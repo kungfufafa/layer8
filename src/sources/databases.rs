@@ -176,6 +176,21 @@ pub async fn find_databases(login: &Login, private_key: &str) -> Result<Vec<Foun
     Ok(parse(&output.text))
 }
 
+/// Prints whether an engine accepts connections, for which it doesn't have to let anyone in.
+pub fn check_script(place: &Place) -> String {
+    let check = match place.engine {
+        Engine::Postgres => "pg_isready -q",
+        Engine::Mysql => {
+            "if command -v mariadb-admin >/dev/null; then mariadb-admin ping; else mysqladmin ping; fi >/dev/null 2>&1"
+        }
+    };
+
+    format!(
+        "{{\n{TOOLS}if {}; then echo up; else echo down; fi\n}} </dev/null 2>/dev/null\n",
+        place.enter(check, "")
+    )
+}
+
 /// Prints a copy of a database, in the format of [`Engine::extension`].
 pub fn dump_script(place: &Place, database: &str) -> String {
     let dump = match place.engine {

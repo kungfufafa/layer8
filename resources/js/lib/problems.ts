@@ -136,6 +136,11 @@ const describers: Record<string, Describe> = {
     }),
     backup_failed: (label, { reason }) => ({ title: `${label}: backup terakhir gagal`, hint: String(reason) }),
     restore_failed: (label, { reason }) => ({ title: `${label}: backup-nya gagal dipulihkan`, hint: String(reason) }),
+    not_answering: (label, { reason }) => ({ title: `${label}: mati`, hint: String(reason) }),
+    certificate_expiring: (label, { days }) => ({
+        title: `${label}: SSL-nya ${late(days)}`,
+        hint: 'Biasanya diperpanjang otomatis jauh sebelum ini, jadi cek kenapa kali ini gagal.',
+    }),
     refs_decommissioned: (label, { target }) => ({
         title: `${label}: masih memakai ${target} yang sudah dihentikan`,
         hint: 'Ganti dengan yang masih aktif, atau hentikan juga item ini.',

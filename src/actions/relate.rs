@@ -1,4 +1,5 @@
 use laravel::db;
+use laravel::lang;
 use laravel::model::create;
 use laravel::validation::invalid;
 
@@ -12,15 +13,15 @@ pub async fn relate(
     let (from, to) = (from.into(), to.into());
 
     if from == to {
-        invalid!(relation => "An item can't be related to itself.");
+        invalid!(relation => lang::get!("An item can't be related to itself."));
     }
 
     if !rel_type.allows(from.entity_type, to.entity_type) {
-        invalid!(relation => "These items can't be related this way.");
+        invalid!(relation => lang::get!("These items can't be related this way."));
     }
 
     if !from.exists().await? || !to.exists().await? {
-        invalid!(relation => "One of these items no longer exists.");
+        invalid!(relation => lang::get!("One of these items no longer exists."));
     }
 
     let relation =

@@ -5,6 +5,7 @@ mod billing;
 mod differences;
 mod facts;
 mod labels;
+mod monitoring;
 mod paths;
 mod problems;
 mod projects;
@@ -19,13 +20,15 @@ use serde_json::Value;
 use crate::models::{
     App, Backup, BackupPlan, Certificate, Client, ComputeNode, DataResource, DataStore, Deployment, DnsRecord, Domain,
     EntityKey, EntityType, Environment, ExternalService, FieldMeta, FieldState, GraphSetting, Hop, HopListener,
-    HopRule, IgnoredDifference, Ip, Lifecycle, LinkedAccount, Network, Person, Policy, PolicyAttachment, Project,
-    Provider, Relation, RelationType, ServerConnection, Subdomain, Subscription, Team, Workload, for_each_entity,
+    HopRule, IgnoredDifference, Ip, Lifecycle, LinkedAccount, Monitor, Network, Person, Policy, PolicyAttachment,
+    Project, Provider, Relation, RelationType, ServerConnection, Subdomain, Subscription, Team, Workload,
+    for_each_entity,
 };
 
 pub use billing::{Coverage, DomainCare, ExpiryBucket, ProjectCost, SubscriptionBilling};
 pub use differences::{Comparison, Confirmation, Difference, DifferenceKind, Fix};
 pub use facts::{Connection, Listing};
+pub use monitoring::Target;
 pub use paths::{Path, PathStatus, Step, StepKind, StepNote, StepStatus};
 pub use problems::{Problem, ProblemCode, Severity};
 pub use projects::EffectiveProjects;
@@ -61,6 +64,7 @@ macro_rules! graph {
             pub finished_backups: Vec<Backup>,
             /// The latest backup of every plan that was tried out.
             pub tested_backups: Vec<Backup>,
+            pub monitors: Vec<Monitor>,
             pub ignored: HashMap<String, u64>,
             pub today: Date,
             pub expiry_warn_days: i64,
@@ -93,6 +97,7 @@ macro_rules! graph {
                     backup_plans: BackupPlan::query().order_by(BackupPlan::id).get().await?,
                     finished_backups: Backup::latest_finished().await?,
                     tested_backups: Backup::latest_tested().await?,
+                    monitors: Monitor::query().order_by(Monitor::id).get().await?,
                     ignored: IgnoredDifference::query()
                         .get()
                         .await?

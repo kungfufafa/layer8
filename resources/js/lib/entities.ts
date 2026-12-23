@@ -218,7 +218,7 @@ export const entities: Record<EntityType, EntityConfig> = {
             },
         ],
         links: [project],
-        columns: ['domain_id', 'path', 'belongs_to_project'],
+        columns: ['monitor', 'domain_id', 'path', 'belongs_to_project'],
         children: { dns_record: 'subdomain_id' },
     },
     dns_record: {

@@ -60,13 +60,13 @@ pub async fn update(mut linked_account: LinkedAccount, Valid(input): Valid<Accou
 
     // Otherwise the token would be sent to a place that whoever gave it doesn't know about...
     if address != linked_account.address && input.token.is_none() {
-        invalid!(token => "Enter the token again to use it at another address.");
+        invalid!(token => lang::get!("Enter the token again to use it at another address."));
     }
 
     if input.token.is_some() || input.fingerprint.is_some() || linked_account.failure.is_some() {
         let current = linked_account.access().ok();
         let Some(token) = input.token.or_else(|| Some(current.as_ref()?.token.clone())) else {
-            invalid!(token => "The :attribute field is required.");
+            invalid!(token => lang::get!("The :attribute field is required.", attribute = lang::get!("token")));
         };
         let access = Access {
             source: linked_account.source,
@@ -96,6 +96,6 @@ fn address_of(source: Source, address: Option<&str>) -> laravel::Result<Option<S
 
     match urls::secure_origin(address, PROXMOX_PORT) {
         Some(origin) => Ok(Some(origin)),
-        None => invalid!(address => "Enter an address such as https://192.0.2.10:8006."),
+        None => invalid!(address => lang::get!("Enter an address such as https://192.0.2.10:8006.")),
     }
 }

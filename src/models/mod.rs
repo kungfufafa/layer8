@@ -1,3 +1,4 @@
+mod alert;
 mod app;
 mod backup;
 mod catalog;
@@ -10,7 +11,9 @@ mod entity;
 mod field_meta;
 mod hop;
 mod linked_account;
+mod monitor;
 mod network;
+mod notification_channel;
 mod policy;
 mod provider;
 mod relation;
@@ -18,6 +21,7 @@ mod server_connection;
 mod team;
 mod user;
 
+pub use alert::{Alert, AlertKind, format_time};
 pub use app::{App, AppFactory, Deployment, DeploymentFactory, Workload};
 pub use backup::{
     Backup, BackupDestination, BackupFile, BackupFiles, BackupPlan, BackupStatus, DestinationKind, Engine, Frequency,
@@ -35,7 +39,9 @@ pub use entity::{Child, EntityKey, EntityType, Lifecycle, OnDelete};
 pub use field_meta::{FieldMeta, FieldState};
 pub use hop::{Certificate, Hop, HopCategory, HopListener, HopRule, TlsMode};
 pub use linked_account::{IgnoredDifference, LinkedAccount, Source, SyncFailure};
+pub use monitor::{Monitor, MonitorHour, MonitorStatus, Outage};
 pub use network::{Exposure, Ip, Network};
+pub use notification_channel::NotificationChannel;
 pub use policy::{Policy, PolicyAttachment};
 pub use provider::{BillingCycle, Provider, ProviderFactory, ServiceKind, Subscription};
 pub use relation::{Relation, RelationType};

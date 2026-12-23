@@ -1,10 +1,15 @@
+import { Link } from '@inertiajs/react';
+
 import { CostText, Unknown } from '@/components/inventory/attributes';
 import { EntityChip, EntityChips } from '@/components/inventory/entity-chip';
 import { Facts, Row } from '@/components/inventory/facts';
 import { ConnectionSection } from '@/components/inventory/server-facts';
+import { MonitorStatus } from '@/components/monitors/monitor-status';
 import { Badge } from '@/components/ui/badge';
-import { coverages, expiryBuckets, formatDate, formatDaysLeft, formatMoney } from '@/lib/inventory';
+import { coverages, expiryBuckets, formatDate, formatDateTime, formatDaysLeft, formatMoney } from '@/lib/inventory';
+import { formatResponse } from '@/lib/monitors';
 import type { Billing, DomainCare, Item } from '@/types/inventory';
+import type { Monitor } from '@/types/monitors';
 
 export function ExpiryBadge({ billing }: { billing: Billing }) {
     const { label, color } = expiryBuckets[billing.bucket];
@@ -56,12 +61,34 @@ function BillingFacts({ billing, currency }: { billing: Billing; currency: strin
     );
 }
 
+function MonitorFacts({ monitor }: { monitor: Monitor }) {
+    const { id, changed_at, failure, response_ms, certificate_expires_at } = monitor;
+
+    return (
+        <Facts title="Status">
+            <Row label="Sekarang">
+                <MonitorStatus monitor={monitor} />
+                {changed_at && <span className="text-muted-foreground">sejak {formatDateTime(changed_at)}</span>}
+            </Row>
+            {failure && <Row label="Kenapa">{failure}</Row>}
+            {response_ms !== null && <Row label="Waktu respons">{formatResponse(response_ms)}</Row>}
+            {certificate_expires_at && <Row label="SSL habis">{formatDateTime(certificate_expires_at)}</Row>}
+            <Row label="Riwayat">
+                <Link href={`/monitors?monitor=${id}`} className="text-primary hover:underline">
+                    Lihat uptime
+                </Link>
+            </Row>
+        </Facts>
+    );
+}
+
 /** What is worked out for an item from everything around it. */
 export function ItemFacts({ item, isDomain }: { item: Item; isDomain: boolean }) {
-    const { care, billing, coverage, subscriptions, cost } = item.facts ?? {};
+    const { care, billing, coverage, subscriptions, cost, monitor } = item.facts ?? {};
 
     return (
         <>
+            {monitor && <MonitorFacts monitor={monitor} />}
             {care && !isDomain && <CareFacts care={care} />}
             {billing && <BillingFacts billing={billing} currency={String(item.values.currency)} />}
             {coverage && <ConnectionSection item={item} />}

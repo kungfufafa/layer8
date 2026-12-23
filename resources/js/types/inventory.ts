@@ -1,3 +1,5 @@
+import type { Monitor } from '@/types/monitors';
+
 export type Lifecycle = 'planned' | 'active' | 'deprecated' | 'decommissioned';
 
 export type EntityType =
@@ -91,6 +93,7 @@ export interface Facts {
     cost?: Cost;
     specs?: KnownSpecs | null;
     connection?: ServerConnection | null;
+    monitor?: Monitor | null;
 }
 
 /** What a server has, as far as it's known, with sizes in bytes. */

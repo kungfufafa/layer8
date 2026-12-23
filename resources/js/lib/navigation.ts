@@ -2,6 +2,7 @@ import {
     IconAlertTriangle,
     IconCalendarDue,
     IconDatabaseExport,
+    IconHeartbeat,
     IconHistory,
     IconRefresh,
     IconSettings,
@@ -25,6 +26,7 @@ export const pageGroups: { label: string; pages: PageLink[] }[] = [
     {
         label: 'Ringkasan',
         pages: [
+            { label: 'Status', href: '/monitors', icon: IconHeartbeat },
             { label: 'Masalah', href: '/problems', icon: IconAlertTriangle },
             { label: 'Sinkronisasi', href: '/syncs', icon: IconRefresh },
             { label: 'Backup', href: '/backups', icon: IconDatabaseExport },

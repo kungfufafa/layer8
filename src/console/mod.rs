@@ -1,9 +1,10 @@
 mod create_user;
 mod inspire;
 
+use laravel::prelude::*;
 use laravel::schedule::{self, Schedule};
 
-use crate::actions::{read_servers, start_due_backups, sync_accounts};
+use crate::actions::{check_monitors, forget_old_checks, read_servers, send_alerts, start_due_backups, sync_accounts};
 
 #[schedule::tasks]
 fn schedule(schedule: &mut Schedule) {
@@ -23,4 +24,17 @@ fn schedule(schedule: &mut Schedule) {
         .name("start-due-backups")
         .every_minute()
         .without_overlapping();
+    // Being turned off in the middle of a check shouldn't stop them for a day...
+    schedule
+        .call(watch)
+        .name("watch")
+        .every_minute()
+        .without_overlapping_for(5.minutes());
+    schedule.call(forget_old_checks).name("forget-old-checks").hourly();
+}
+
+async fn watch() -> laravel::Result<()> {
+    check_monitors().await?;
+
+    send_alerts().await
 }

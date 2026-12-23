@@ -6,6 +6,7 @@ import {
     IconCpu,
     IconFileText,
     IconHash,
+    IconHeartbeat,
     IconLink,
     IconRoute,
     IconShieldCheck,
@@ -16,6 +17,7 @@ import {
 import type { ReactNode } from 'react';
 
 import { EntityChip, EntityChips } from '@/components/inventory/entity-chip';
+import { MonitorStatus } from '@/components/monitors/monitor-status';
 import { Badge } from '@/components/ui/badge';
 import { entities, type Field, type LinkField } from '@/lib/entities';
 import { coverages, formatDate, formatMoney, formatSize, pathStatuses } from '@/lib/inventory';
@@ -181,6 +183,11 @@ const factColumns: Record<string, Column> = {
             ) : (
                 <Unknown />
             ),
+    },
+    monitor: {
+        label: 'Kondisi',
+        icon: IconHeartbeat,
+        render: ({ facts }) => facts?.monitor && <MonitorStatus monitor={facts.monitor} />,
     },
     path: {
         label: 'Jalur',

@@ -4,6 +4,8 @@ import { cn } from 'cn';
 const colors = {
     green: 'bg-tag-green text-tag-green-foreground',
     red: 'bg-tag-red text-tag-red-foreground',
+    orange: 'bg-tag-orange text-tag-orange-foreground',
+    gray: 'bg-tag-gray text-tag-gray-foreground',
 };
 
 function Status({ color, className, ...props }: ComponentProps<'span'> & { color: keyof typeof colors }) {

@@ -5,9 +5,10 @@ use laravel::routing::resource;
 use crate::http::handlers::{
     applied_differences, apps, backup_destinations, backup_plans, backups, certificates, changes, clients,
     compute_nodes, data_resources, data_stores, deployments, dns_records, domains, environments, external_services,
-    hop_listeners, hop_rules, hops, ignored_differences, ips, kinds, linked_accounts, login, networks, password,
-    people, policies, problems, project_assignments, projects, providers, published_differences, renewals,
-    server_connections, settings, subdomains, subscriptions, syncs, teams, templates, workloads,
+    hop_listeners, hop_rules, hops, ignored_differences, ips, kinds, linked_accounts, login, monitors, networks,
+    notification_channels, password, people, policies, problems, project_assignments, projects, providers,
+    published_differences, renewals, server_connections, settings, subdomains, subscriptions, syncs, teams,
+    telegram_chats, telegram_messages, templates, workloads,
 };
 use crate::http::middleware::{reject_secrets, remember_author};
 
@@ -32,6 +33,10 @@ pub fn routes(route: &mut Router) {
             backup_destinations::authorization::CALLBACK,
             backup_destinations::authorization::store,
         );
+        resource!(notification_channels);
+        resource!(notification_channels::pause).single();
+        resource!(telegram_chats);
+        resource!(telegram_messages);
     });
 
     route
@@ -63,6 +68,9 @@ pub fn routes(route: &mut Router) {
             resource!(backups::files);
             resource!(backups::test).single();
             resource!(backup_plans);
+
+            resource!(monitors);
+            resource!(monitors::pause).single();
 
             resource!(clients);
             resource!(projects);

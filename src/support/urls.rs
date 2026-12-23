@@ -36,6 +36,16 @@ pub fn clean(text: &str) -> Option<String> {
     Some(format!("{}{path}{query}", url.origin().ascii_serialization()))
 }
 
+/// Turns what someone wants to have checked into a web address, or a host with a port. Returns `None`
+/// when it's neither.
+pub fn reachable(text: &str) -> Option<String> {
+    let text = text.trim();
+    let as_host = Url::parse(&format!("tcp://{text}")).ok()?;
+    let is_port = !text.contains(['/', '@', ' ']) && as_host.port().is_some() && as_host.host_str().is_some();
+
+    if is_port { Some(text.to_owned()) } else { clean(text) }
+}
+
 /// Turns the address of a server into one without a path, on the usual port unless it names a
 /// scheme or a port itself. Returns `None` when what is sent there could be read along the way.
 pub fn secure_origin(text: &str, usual_port: u16) -> Option<String> {

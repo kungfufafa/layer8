@@ -187,7 +187,7 @@ async fn items_can_be_moved_to_a_project_together(app: Application) -> laravel::
         .json(json!({ "project_id": new.id, "entities": [EntityKey::from(&domains[2]), EntityType::Team.key(1)] }))
         .acting_as(&user)
         .await
-        .assert_invalid(&["relation"]);
+        .assert_invalid_messages(&[("relation", "tidak bisa dihubungkan")]);
 
     let graph = Graph::load().await?;
     assert_eq!(graph.direct_projects(&domains[2]), [old.id].into());

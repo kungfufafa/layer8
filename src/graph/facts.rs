@@ -94,6 +94,7 @@ impl Graph {
                 json!({
                     "trace": path.map(|path| self.trace(path.clone(), problems)),
                     "care": domain.map(|domain| self.domain_care(domain)),
+                    "monitor": self.monitor_of(key),
                 })
             }
             EntityType::Domain => self.find::<Domain>(key.id).map_or(Value::Null, |domain| {
@@ -116,10 +117,12 @@ impl Graph {
                     "subscriptions": subscriptions,
                     "specs": self.specs(server),
                     "connection": self.connection(server),
+                    "monitor": self.monitor_of(key),
                 })
             }),
             EntityType::Project => json!({ "cost": self.project_cost(key.id) }),
             EntityType::Client => json!({ "cost": self.client_cost(key.id) }),
+            EntityType::DataStore => json!({ "monitor": self.monitor_of(key) }),
             _ => Value::Null,
         }
     }

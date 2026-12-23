@@ -8,11 +8,11 @@ use serde_json::{Map, Value};
 
 use crate::graph::billing::split_list;
 use crate::graph::paths::covers_host;
-use crate::graph::{Coverage, Graph, Path, StepNote};
+use crate::graph::{Coverage, Graph, Path, StepNote, Target};
 use crate::models::{
     App, Backup, Certificate, DataResource, DataStore, Deployment, DnsRecord, EntityKey, EntityType, Environment,
-    EnvironmentClass, Exposure, FieldState, Hop, HopCategory, HopListener, Ip, Lifecycle, Network, Person,
-    RelationType, ServiceKind, Subdomain, TlsMode, Workload,
+    EnvironmentClass, Exposure, FieldState, Hop, HopCategory, HopListener, Ip, Lifecycle, MonitorStatus, Network,
+    Person, RelationType, ServiceKind, Subdomain, TlsMode, Workload,
 };
 use crate::support::cidr::Cidr;
 
@@ -75,6 +75,8 @@ pub enum ProblemCode {
     RestoreStale,
     BackupFailed,
     RestoreFailed,
+    NotAnswering,
+    CertificateExpiring,
     PicInactive,
     #[serde(rename = "tier1_single_pic")]
     Tier1SinglePic,
@@ -115,6 +117,7 @@ impl Graph {
         findings.check_resilience();
         findings.check_data();
         findings.check_backups();
+        findings.check_monitors();
         findings.check_people();
         findings.check_domains();
         findings.check_subscriptions(paths);
@@ -643,6 +646,32 @@ impl Findings<'_> {
             if let Some(failure) = tested.and_then(|backup| backup.test_failure.as_deref()) {
                 self.add(Severity::Error, ProblemCode::RestoreFailed, store)
                     .with("reason", failure);
+            }
+        }
+    }
+
+    fn check_monitors(&mut self) {
+        let now = laravel::now().timestamp();
+
+        for Target { monitor, entity, .. } in self.graph.targets() {
+            let Some(entity) = entity.filter(|_| !monitor.is_paused) else {
+                continue;
+            };
+
+            if monitor.status == MonitorStatus::Down {
+                self.add(Severity::Error, ProblemCode::NotAnswering, entity)
+                    .with("reason", monitor.failure.as_deref());
+            }
+
+            if let Some(expiry) = monitor.expiring_certificate(now) {
+                let days = expiry.duration_since(now).as_secs().div_euclid(86400);
+                let severity = if days <= CRITICAL_DAYS {
+                    Severity::Error
+                } else {
+                    Severity::Warning
+                };
+                self.add(severity, ProblemCode::CertificateExpiring, entity)
+                    .with("days", days);
             }
         }
     }

@@ -3,6 +3,7 @@
 
 mod cloudflare;
 mod databases;
+mod health;
 mod hostinger;
 mod proxmox;
 mod publish;
@@ -20,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use crate::models::{BillingCycle, HostType, Ownership, ServiceKind, Source};
 
 pub use databases::{FoundDatabase, FoundStore, Place, dump_script, find_databases, restore_script};
+pub use health::{Answer, Finding, Probe, Prober, explain_status};
 pub use publish::{PublishError, RecordChange};
 pub use server::{Disk, Reading, Specs, read_server};
 
