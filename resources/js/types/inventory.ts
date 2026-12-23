@@ -77,6 +77,8 @@ export interface Item {
     related: Connection[];
     projects: { ids: number[]; inherited: boolean };
     facts: Facts | null;
+    /** When a provider last reported this exactly as it's recorded. */
+    confirmed: { source: string; at: string } | null;
 }
 
 export interface Facts {
@@ -165,6 +167,36 @@ export interface Kind {
     category: string;
     kind: string;
     label: string;
+}
+
+export type Source = 'hostinger' | 'cloudflare';
+export type DifferenceKind = 'missing' | 'changed' | 'gone';
+
+export interface Difference {
+    key: string;
+    /** The name of the linked account that reported it. */
+    source: string;
+    kind: DifferenceKind;
+    entity_type: EntityType;
+    entity: EntityKey | null;
+    label: string;
+    field: string | null;
+    recorded: Value;
+    observed: Value;
+    ignored_id: number | null;
+}
+
+export interface LinkedAccount {
+    id: number;
+    source: Source;
+    name: string;
+    provider: EntityKey | null;
+    synced_at: string | null;
+    failure: 'unauthorized' | 'unreachable' | 'unexpected' | null;
+    domains: number;
+    records: number;
+    servers: number;
+    subscriptions: number;
 }
 
 export type ChangeAction = 'create' | 'update' | 'delete' | 'restore' | 'assign_project' | 'apply_template';

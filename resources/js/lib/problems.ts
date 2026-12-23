@@ -1,12 +1,13 @@
-import type { Problem } from '@/types/inventory';
+import { describeValue, labelOfField } from '@/lib/differences';
 import { stepNotes } from '@/lib/inventory';
+import type { EntityType, Problem } from '@/types/inventory';
 
 interface Text {
     title: string;
     hint: string;
 }
 
-type Describe = (label: string, values: Problem['values']) => Text;
+type Describe = (label: string, values: Problem['values'], type: EntityType) => Text;
 
 const dnsReasons: Record<string, string> = {
     ip_unknown: 'IP itu belum ada di inventaris. Tambahkan IP-nya, atau perbaiki target DNS.',
@@ -26,6 +27,16 @@ const late = (days: Problem['values'][string]) =>
     Number(days) < 0 ? `sudah lewat ${-Number(days)} hari` : `habis dalam ${days} hari`;
 
 const describers: Record<string, Describe> = {
+    differs_from_provider: (label, { source, field, recorded, observed }, type) =>
+        field
+            ? {
+                  title: `${label}: ${labelOfField(type, String(field))} berbeda dengan ${source}`,
+                  hint: `Tercatat ${describeValue(String(field), recorded)}, kenyataannya ${describeValue(String(field), observed)}.`,
+              }
+            : {
+                  title: `${label}: tidak ada di ${source}`,
+                  hint: 'Hapus atau hentikan juga di sini kalau memang sudah tidak dipakai. Pilihan lain ada di Sinkronisasi.',
+              },
     path_incomplete: (label, { note, at }) => ({
         title: `${label}: jalurnya berhenti di ${at}`,
         hint: stepNotes[note as keyof typeof stepNotes],
@@ -203,6 +214,8 @@ const describers: Record<string, Describe> = {
     project_missing: (label) => ({ title: `${label}: belum masuk project`, hint: 'Pilih project-nya.' }),
 };
 
-export function describeProblem({ code, label, host, values }: Problem): Text {
-    return describers[code]?.(host && code !== 'dns_dangling' ? host : label, values) ?? { title: label, hint: code };
+export function describeProblem({ code, entity, label, host, values }: Problem): Text {
+    const name = host && code !== 'dns_dangling' ? host : label;
+
+    return describers[code]?.(name, values, entity.entity_type) ?? { title: label, hint: code };
 }

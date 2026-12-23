@@ -1,6 +1,6 @@
 import { useForm } from '@inertiajs/react';
 import { IconPlus, IconX } from '@tabler/icons-react';
-import { type ReactNode, type SubmitEvent, useEffect, useRef } from 'react';
+import { type ReactNode, type SubmitEvent, useEffect, useRef, useState } from 'react';
 
 import { Choice, FormField } from '@/components/form-field';
 import { useKinds } from '@/components/inventory/attributes';
@@ -12,6 +12,7 @@ import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
+import { useDnsHost } from '@/hooks/use-dns-host';
 import { entities, type Field, type LinkField } from '@/lib/entities';
 import { formatMoney, keyOf, lifecycleKeys, lifecycles } from '@/lib/inventory';
 import {
@@ -148,6 +149,15 @@ export function ItemForm({ type, item, query, onCancel, onSaved, onHasChanges }:
     const itself = item && { entity_type: type, id: item.id };
     const title = item ? `Ubah ${item.label}` : `Tambah ${label}`;
 
+    const findDnsHost = useDnsHost();
+    const [shouldPublish, setShouldPublish] = useState(true);
+    const { subdomain_id, record_type, target, proxied } = data.values;
+    const isPublishable =
+        type === 'dns_record' &&
+        (data.lifecycle === 'active' || data.lifecycle === 'deprecated') &&
+        (!item || target !== item.values.target || proxied !== item.values.proxied);
+    const dnsHost = isPublishable ? findDnsHost(subdomain_id, record_type) : undefined;
+
     useEffect(() => {
         onHasChanges(isDirty);
 
@@ -179,7 +189,9 @@ export function ItemForm({ type, item, query, onCancel, onSaved, onHasChanges }:
     const save = (event: SubmitEvent<HTMLFormElement>) => {
         event.preventDefault();
 
-        form.transform((current) => toPayload(type, current) as never);
+        form.transform(
+            (current) => ({ ...toPayload(type, current), ...(dnsHost && { publish: shouldPublish }) }) as never,
+        );
         form.submit(item ? 'put' : 'post', item ? `${path}/${item.id}` : path, {
             preserveScroll: true,
             onSuccess: ({ props }) => onSaved(props.items as Item[]),
@@ -511,7 +523,18 @@ export function ItemForm({ type, item, query, onCancel, onSaved, onHasChanges }:
                         )}
                     </Section>
                 </div>
-                <div className="flex shrink-0 justify-end gap-2 border-t border-border-light bg-background-secondary p-2">
+                <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-border-light bg-background-secondary p-2">
+                    {dnsHost && (
+                        <label className="mr-auto flex cursor-pointer items-center gap-2">
+                            <Checkbox checked={shouldPublish} onCheckedChange={setShouldPublish} />
+                            <span>
+                                Terapkan juga di {dnsHost}
+                                <span className="block text-xs text-muted-foreground">
+                                    {shouldPublish ? 'Langsung berlaku di internet.' : 'Hanya dicatat di Layer8.'}
+                                </span>
+                            </span>
+                        </label>
+                    )}
                     <Button variant="outline" size="sm" onClick={onCancel}>
                         Batal
                     </Button>

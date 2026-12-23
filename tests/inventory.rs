@@ -528,7 +528,8 @@ async fn the_known_children_match_the_foreign_keys(_app: Application) -> laravel
         "SELECT confrelid::regclass::text, conrelid::regclass::text, attname::text, confdeltype::text
          FROM pg_constraint
          JOIN pg_attribute ON attrelid = conrelid AND attnum = conkey[1]
-         WHERE contype = 'f' AND conrelid <> 'policy_attachments'::regclass"
+         WHERE contype = 'f'
+             AND conrelid NOT IN ('policy_attachments'::regclass, 'linked_accounts'::regclass)"
     )
     .select_as()
     .await?;

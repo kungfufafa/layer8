@@ -1,9 +1,11 @@
 use laravel::inertia::Page;
 use laravel::model::{create, update};
 use laravel::prelude::*;
+use laravel::validation::invalid;
+use laravel::{db, lang};
 
-use crate::actions::Details;
-use crate::http::inventory::{self, DeleteOptions};
+use crate::actions::{Details, RecordEdit, delete_entity, publish_record};
+use crate::http::inventory::{self, toast};
 use crate::models::{DnsRecord, EntityType, Subdomain};
 use crate::rules::DnsTarget;
 
@@ -18,8 +20,20 @@ pub struct DnsRecordInput {
     #[validate(max_length(2000), DnsTarget)]
     target: String,
     proxied: Option<bool>,
+    /// Whether to change the record at the provider that hosts the DNS too.
+    #[serde(default)]
+    #[fill(skip)]
+    publish: bool,
     #[fill(skip)]
     details: Details,
+}
+
+#[laravel::query]
+pub struct DeleteOptions {
+    #[default]
+    force: bool,
+    #[default]
+    publish: bool,
 }
 
 pub async fn index() -> laravel::Result<Page> {
@@ -27,16 +41,57 @@ pub async fn index() -> laravel::Result<Page> {
 }
 
 pub async fn store(Valid(input): Valid<DnsRecordInput>) -> laravel::Result<Redirect> {
-    inventory::created(&input.details, async { create!(DnsRecord { ..&input }).await }).await
+    let mut published = None;
+
+    let saved = inventory::created(&input.details, async {
+        let record = create!(DnsRecord { ..&input }).await?;
+
+        if input.publish {
+            published = Some(publish_record(&record, RecordEdit::Added).await?);
+        }
+
+        Ok(record)
+    })
+    .await?;
+
+    published.map_or(Ok(saved), |change| toast(&change.summary))
 }
 
 pub async fn update(mut dns_record: DnsRecord, Valid(input): Valid<DnsRecordInput>) -> laravel::Result<Redirect> {
-    inventory::updated((&dns_record).into(), &input.details, async {
-        update!(dns_record { ..&input }).await
+    let is_moved = dns_record.subdomain_id != input.subdomain_id || dns_record.record_type != input.record_type;
+    let from = dns_record.target.clone();
+    let mut published = None;
+
+    if input.publish && is_moved {
+        invalid!(publish => lang::get!(
+            "A provider can't rename a record or change its type. Add a new one, then delete this one."
+        ));
+    }
+
+    let saved = inventory::updated((&dns_record).into(), &input.details, async {
+        update!(dns_record { ..&input }).await?;
+
+        if input.publish {
+            published = Some(publish_record(&dns_record, RecordEdit::Changed { from: &from }).await?);
+        }
+
+        Ok(())
     })
-    .await
+    .await?;
+
+    published.map_or(Ok(saved), |change| toast(&change.summary))
 }
 
 pub async fn destroy(dns_record: DnsRecord, Query(options): Query<DeleteOptions>) -> laravel::Result<Redirect> {
-    inventory::deleted(&dns_record, options).await
+    if !options.publish {
+        return inventory::deleted(&dns_record, inventory::DeleteOptions { force: options.force }).await;
+    }
+
+    let change = db::transaction(async |_| {
+        delete_entity(&dns_record, options.force).await?;
+        publish_record(&dns_record, RecordEdit::Removed).await
+    })
+    .await?;
+
+    toast(&change.summary)
 }

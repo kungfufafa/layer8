@@ -2,6 +2,7 @@
 //! from.
 
 mod billing;
+mod differences;
 mod facts;
 mod labels;
 mod paths;
@@ -17,12 +18,13 @@ use serde_json::Value;
 
 use crate::models::{
     App, Certificate, Client, ComputeNode, DataResource, DataStore, Deployment, DnsRecord, Domain, EntityKey,
-    EntityType, Environment, ExternalService, FieldMeta, FieldState, GraphSetting, Hop, HopListener, HopRule, Ip,
-    Lifecycle, Network, Person, Policy, PolicyAttachment, Project, Provider, Relation, RelationType, Subdomain,
-    Subscription, Team, Workload, for_each_entity,
+    EntityType, Environment, ExternalService, FieldMeta, FieldState, GraphSetting, Hop, HopListener, HopRule,
+    IgnoredDifference, Ip, Lifecycle, LinkedAccount, Network, Person, Policy, PolicyAttachment, Project, Provider,
+    Relation, RelationType, Subdomain, Subscription, Team, Workload, for_each_entity,
 };
 
 pub use billing::{Coverage, DomainCare, ExpiryBucket, ProjectCost, SubscriptionBilling};
+pub use differences::{Comparison, Confirmation, Difference, DifferenceKind, Fix};
 pub use facts::{Connection, Listing};
 pub use paths::{Path, PathStatus, Step, StepKind, StepNote, StepStatus};
 pub use problems::{Problem, ProblemCode, Severity};
@@ -52,6 +54,8 @@ macro_rules! graph {
             pub relations: Vec<Relation>,
             pub field_meta: Vec<FieldMeta>,
             pub attachments: Vec<PolicyAttachment>,
+            pub accounts: Vec<LinkedAccount>,
+            pub ignored: HashMap<String, u64>,
             pub today: Date,
             pub expiry_warn_days: i64,
             pub restore_test_max_days: i64,
@@ -78,6 +82,13 @@ macro_rules! graph {
                     relations,
                     field_meta: FieldMeta::query().get().await?,
                     attachments: PolicyAttachment::query().order_by(PolicyAttachment::id).get().await?,
+                    accounts: LinkedAccount::query().order_by(LinkedAccount::id).get().await?,
+                    ignored: IgnoredDifference::query()
+                        .get()
+                        .await?
+                        .into_iter()
+                        .map(|ignored| (ignored.key, ignored.id))
+                        .collect(),
                     today: laravel::now().date(),
                     expiry_warn_days: GraphSetting::days("domain_expiry_warn_days", 30).await?,
                     restore_test_max_days: GraphSetting::days("restore_test_max_days", 90).await?,

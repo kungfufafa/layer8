@@ -47,6 +47,7 @@ pub enum ProblemCode {
     SubscriptionExpiry,
     SubscriptionAutoRenew,
     ProdSubscriptionExpiring,
+    DiffersFromProvider,
     PathLoop,
     PathIncomplete,
     PortMismatch,
@@ -116,6 +117,7 @@ impl Graph {
         findings.check_subscriptions(paths);
         findings.check_coverage();
         findings.check_profiles();
+        findings.check_providers();
 
         let mut problems = findings.problems;
         problems.sort_by(|a, b| (a.severity, a.code, &a.label).cmp(&(b.severity, b.code, &b.label)));
@@ -176,6 +178,21 @@ impl Findings<'_> {
 
         if self.graph.field_states(entity).get(field) != Some(&FieldState::NotApplicable) {
             self.add(severity, code, entity).with("field", field);
+        }
+    }
+
+    fn check_providers(&mut self) {
+        for difference in self.graph.compare().differences {
+            let Some(entity) = difference.entity.filter(|_| difference.ignored_id.is_none()) else {
+                continue;
+            };
+
+            self.add(Severity::Warning, ProblemCode::DiffersFromProvider, entity)
+                .with("key", difference.key)
+                .with("source", difference.source)
+                .with("field", difference.field)
+                .with("recorded", difference.recorded)
+                .with("observed", difference.observed);
         }
     }
 

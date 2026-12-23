@@ -1,5 +1,6 @@
 import { IconAlertOctagon, IconAlertTriangle, IconInfoCircle } from '@tabler/icons-react';
 
+import { ApplyDifference } from '@/components/inventory/apply-difference';
 import { describeProblem } from '@/lib/problems';
 import type { Problem, Severity } from '@/types/inventory';
 
@@ -30,6 +31,7 @@ export function ProblemList({ problems }: { problems: Problem[] }) {
                         <div className="min-w-0">
                             <p className="wrap-break-word">{title}</p>
                             <p className="text-xs text-muted-foreground">{hint}</p>
+                            <ApplyDifference problem={problem} className="mt-1" />
                         </div>
                     </li>
                 );

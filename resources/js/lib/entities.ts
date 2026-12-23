@@ -130,7 +130,7 @@ const serviceKinds = {
     isp_link: 'Internet (ISP)',
     other: 'Lainnya',
 };
-const billingCycles = {
+export const billingCycles: Record<string, string> = {
     monthly: 'Bulanan',
     quarterly: 'Per 3 bulan',
     yearly: 'Tahunan',

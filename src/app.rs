@@ -26,6 +26,9 @@ pub fn configure() -> ApplicationBuilder {
                 web.append(inertia::middleware(HandleInertiaRequests));
             });
         })
+        .with_errors(|errors, _| {
+            errors.dont_flash(["token"]);
+        })
 }
 
 pub fn create() -> Application {

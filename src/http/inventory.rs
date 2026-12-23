@@ -10,12 +10,12 @@ use serde_json::{Value, json};
 
 use crate::actions::{Details, delete_entity, describe};
 use crate::graph::Graph;
-use crate::models::{Change, ChangeAction, EntityKey, EntityType, GraphKind, RelationType};
+use crate::models::{Change, ChangeAction, EntityKey, EntityType, GraphKind, LinkedAccount, RelationType};
 
 #[laravel::query]
 pub struct DeleteOptions {
     #[default]
-    force: bool,
+    pub force: bool,
 }
 
 /// A message about a change, which can be undone while `undo` names it.
@@ -29,6 +29,7 @@ pub async fn page(entity_type: EntityType) -> laravel::Result<Page> {
     let graph = Graph::load().await?;
     let paths = graph.paths();
     let problems = graph.problems(&paths);
+    let confirmed = graph.compare().confirmed;
 
     let items: Vec<Value> = graph
         .rows(entity_type)
@@ -45,6 +46,7 @@ pub async fn page(entity_type: EntityType) -> laravel::Result<Page> {
                 "related": graph.connections(key),
                 "projects": graph.effective_projects(key),
                 "facts": graph.facts(key, &paths, &problems),
+                "confirmed": confirmed.get(&key),
             })
         })
         .collect();
@@ -53,11 +55,19 @@ pub async fn page(entity_type: EntityType) -> laravel::Result<Page> {
         .into_iter()
         .filter(|problem| problem.entity.entity_type == entity_type)
         .collect();
+    let dns_hosts: BTreeMap<String, String> = match entity_type {
+        EntityType::DnsRecord => LinkedAccount::dns_hosts()
+            .await?
+            .into_iter()
+            .map(|(domain, account)| (domain, account.name))
+            .collect(),
+        _ => BTreeMap::new(),
+    };
     let kinds = GraphKind::query().order_by(GraphKind::label).get().await?;
 
     Ok(inertia::render(
         "Inventory/Index",
-        props! { "type" => entity_type, items, problems, kinds, "directory" => graph.directory() },
+        props! { "type" => entity_type, items, problems, kinds, dns_hosts, "directory" => graph.directory() },
     ))
 }
 

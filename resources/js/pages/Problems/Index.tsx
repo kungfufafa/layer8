@@ -1,6 +1,7 @@
 import { IconAlertTriangle, IconCircleCheck } from '@tabler/icons-react';
 import { useState } from 'react';
 
+import { ApplyDifference } from '@/components/inventory/apply-difference';
 import { EntityChip } from '@/components/inventory/entity-chip';
 import { SeverityIcon } from '@/components/inventory/problem-list';
 import { Empty, Page, Toolbar } from '@/components/page';
@@ -61,6 +62,7 @@ export default function Index({ problems }: { problems: Problem[] }) {
                                                     <p className="wrap-anywhere">{title}</p>
                                                     <p className="text-xs text-muted-foreground">{hint}</p>
                                                 </div>
+                                                <ApplyDifference problem={problem} className="ml-auto" />
                                             </div>
                                         </TableCell>
                                         <TableCell className="max-w-64">

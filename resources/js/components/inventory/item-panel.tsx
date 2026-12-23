@@ -1,6 +1,7 @@
 import { Link } from '@inertiajs/react';
 import {
     IconAlertTriangle,
+    IconCircleCheck,
     IconExternalLink,
     IconInfoCircle,
     IconPencil,
@@ -20,7 +21,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { connections, entities } from '@/lib/entities';
-import { keyOf, lifecycles, splitTags } from '@/lib/inventory';
+import { formatDateTime, keyOf, lifecycles, splitTags } from '@/lib/inventory';
 import { isShown, valueOf } from '@/lib/items';
 import type { EntityKey, EntityType, Item, Problem } from '@/types/inventory';
 
@@ -150,6 +151,12 @@ export function ItemPanel({ type, item, problems, onEdit, onDelete, onClose }: P
                             );
                         })}
                     </dl>
+                    {item.confirmed && (
+                        <p className="flex items-center gap-1 text-xs text-muted-foreground">
+                            <IconCircleCheck className="size-4 shrink-0 text-tag-green-foreground" />
+                            Cocok dengan {item.confirmed.source}, dicek {formatDateTime(item.confirmed.at)}
+                        </p>
+                    )}
                     <ItemFacts item={item} isDomain={type === 'domain'} />
                     {tags.length > 0 && (
                         <section className="flex flex-col gap-1.5">

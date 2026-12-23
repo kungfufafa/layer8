@@ -3,10 +3,11 @@ use laravel::prelude::*;
 use laravel::routing::resource;
 
 use crate::http::handlers::{
-    apps, certificates, changes, clients, compute_nodes, data_resources, data_stores, deployments, dns_records,
-    domains, environments, external_services, hop_listeners, hop_rules, hops, ips, kinds, login, networks, password,
-    people, policies, problems, project_assignments, projects, providers, renewals, settings, subdomains,
-    subscriptions, teams, templates, workloads,
+    applied_differences, apps, certificates, changes, clients, compute_nodes, data_resources, data_stores, deployments,
+    dns_records, domains, environments, external_services, hop_listeners, hop_rules, hops, ignored_differences, ips,
+    kinds, linked_accounts, login, networks, password, people, policies, problems, project_assignments, projects,
+    providers, published_differences, renewals, settings, subdomains, subscriptions, syncs, teams, templates,
+    workloads,
 };
 use crate::http::middleware::{reject_secrets, remember_author};
 
@@ -21,6 +22,7 @@ pub fn routes(route: &mut Router) {
     route.middleware(Authenticate).group(|route| {
         route.post("/logout", login::destroy);
         resource!(password).single();
+        resource!(linked_accounts);
     });
 
     route
@@ -57,6 +59,10 @@ pub fn routes(route: &mut Router) {
             resource!(project_assignments);
             resource!(problems);
             resource!(renewals);
+            resource!(syncs);
+            resource!(applied_differences);
+            resource!(published_differences);
+            resource!(ignored_differences);
             resource!(changes);
             resource!(changes::restoration).single();
             resource!(templates);

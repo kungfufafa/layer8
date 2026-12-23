@@ -10,6 +10,7 @@ use crate::support::urls;
 
 /// When and where a domain is renewed, which is kept in the domain's subscription.
 #[laravel::input]
+#[derive(Default)]
 pub struct Renewal {
     expires_on: Option<Date>,
     auto_renew: Option<bool>,
@@ -59,6 +60,29 @@ pub async fn renew_domain(domain: &Domain, renewal: &Renewal, registrar: Option<
     relate(&subscription, RelationType::Covers, domain).await?;
 
     Ok(())
+}
+
+/// Changes only when a domain expires, and keeps the other terms. Returns the domain's subscription
+/// if it had to be added.
+pub async fn set_domain_expiry(
+    domain: &Domain,
+    expires_on: Date,
+    registrar: EntityKey,
+) -> laravel::Result<Option<EntityKey>> {
+    if let Some(mut subscription) = subscription_of(domain).await? {
+        update!(subscription { expires_on }).await?;
+
+        return Ok(None);
+    }
+
+    let renewal = Renewal {
+        expires_on: Some(expires_on),
+        ..Renewal::default()
+    };
+
+    renew_domain(domain, &renewal, Some(registrar)).await?;
+
+    Ok(subscription_of(domain).await?.as_ref().map(EntityKey::from))
 }
 
 async fn subscription_of(domain: &Domain) -> laravel::Result<Option<Subscription>> {
