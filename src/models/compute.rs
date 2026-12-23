@@ -42,6 +42,8 @@ pub struct ComputeNode {
     pub environment_id: Option<u64>,
     pub host_type: Option<HostType>,
     pub provider_id: Option<u64>,
+    /// What the provider calls it.
+    pub provider_ref: Option<String>,
     pub location: Option<String>,
     pub site: Option<String>,
     pub ownership: Option<Ownership>,

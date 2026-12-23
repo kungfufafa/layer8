@@ -21,6 +21,8 @@ pub struct ComputeNodeInput {
     host_type: Option<HostType>,
     #[validate(exists(Provider::id), label = "provider")]
     provider_id: Option<u64>,
+    #[validate(max_length(100))]
+    provider_ref: Option<String>,
     #[validate(max_length(255))]
     location: Option<String>,
     #[validate(max_length(255))]

@@ -89,6 +89,38 @@ export interface Facts {
     coverage?: Coverage;
     subscriptions?: EntityKey[];
     cost?: Cost;
+    specs?: KnownSpecs | null;
+    connection?: ServerConnection | null;
+}
+
+/** What a server has, as far as it's known, with sizes in bytes. */
+export interface Specs {
+    is_running: boolean | null;
+    cpus: number | null;
+    memory: number | null;
+    memory_used: number | null;
+    disks: { mount: string | null; size: number; used: number | null }[];
+    system: string | null;
+    started_at: string | null;
+    addresses: string[];
+}
+
+export interface KnownSpecs extends Specs {
+    source: string;
+    at: string;
+}
+
+export type SyncFailure = 'unauthorized' | 'unreachable' | 'untrusted' | 'unexpected';
+
+export interface ServerConnection {
+    id: number;
+    compute_node_id: number;
+    host: string;
+    port: number;
+    username: string;
+    specs: Specs;
+    read_at: string | null;
+    failure: SyncFailure | null;
 }
 
 export type StepKind = 'dns' | 'ip' | 'hop' | 'workload' | 'server';
@@ -169,7 +201,7 @@ export interface Kind {
     label: string;
 }
 
-export type Source = 'hostinger' | 'cloudflare';
+export type Source = 'hostinger' | 'cloudflare' | 'proxmox';
 export type DifferenceKind = 'missing' | 'changed' | 'gone';
 
 export interface Difference {
@@ -190,9 +222,10 @@ export interface LinkedAccount {
     id: number;
     source: Source;
     name: string;
+    address: string | null;
     provider: EntityKey | null;
     synced_at: string | null;
-    failure: 'unauthorized' | 'unreachable' | 'unexpected' | null;
+    failure: SyncFailure | null;
     domains: number;
     records: number;
     servers: number;

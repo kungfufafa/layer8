@@ -417,6 +417,12 @@ export const entities: Record<EntityType, EntityConfig> = {
             { name: 'environment_id', label: 'Environment', type: 'entity', entity: 'environment', tracked: true },
             { name: 'ownership', label: 'Kepemilikan', type: 'choice', choices: ownerships, tracked: true },
             { name: 'provider_id', label: 'Provider', type: 'entity', entity: 'provider' },
+            {
+                name: 'provider_ref',
+                label: 'ID di provider',
+                type: 'text',
+                hint: 'Terisi otomatis kalau servernya dibaca dari akun yang terhubung.',
+            },
             { name: 'site', label: 'Lokasi sendiri', type: 'text', placeholder: 'Ruang server kantor' },
             { name: 'location', label: 'Region provider', type: 'text', placeholder: 'Jakarta' },
             {
@@ -438,7 +444,7 @@ export const entities: Record<EntityType, EntityConfig> = {
             project,
         ],
         gaps: { ...covers, site: 'Lokasi' },
-        columns: ['host_type', 'environment_id', 'coverage', 'belongs_to_project'],
+        columns: ['host_type', 'specs', 'environment_id', 'coverage', 'belongs_to_project'],
     },
     app: {
         label: 'Aplikasi',

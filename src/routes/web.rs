@@ -6,8 +6,8 @@ use crate::http::handlers::{
     applied_differences, apps, certificates, changes, clients, compute_nodes, data_resources, data_stores, deployments,
     dns_records, domains, environments, external_services, hop_listeners, hop_rules, hops, ignored_differences, ips,
     kinds, linked_accounts, login, networks, password, people, policies, problems, project_assignments, projects,
-    providers, published_differences, renewals, settings, subdomains, subscriptions, syncs, teams, templates,
-    workloads,
+    providers, published_differences, renewals, server_connections, settings, subdomains, subscriptions, syncs, teams,
+    templates, workloads,
 };
 use crate::http::middleware::{reject_secrets, remember_author};
 
@@ -38,6 +38,7 @@ pub fn routes(route: &mut Router) {
             resource!(hop_rules);
             resource!(certificates);
             resource!(compute_nodes);
+            resource!(server_connections);
 
             resource!(environments);
             resource!(apps);

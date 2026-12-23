@@ -10,8 +10,7 @@ use crate::actions::{delete_entity, parent_domain, relate, set_domain_expiry};
 use crate::graph::{Difference, Fix, Graph};
 use crate::models::{
     BillingCycle, Change, ChangeAction, ComputeCategory, ComputeNode, DnsRecord, Domain, EntityKey, EntityType,
-    Exposure, HostType, Ip, Lifecycle, LinkedAccount, Ownership, Provider, RelationType, Source, Subdomain,
-    Subscription,
+    Exposure, Ip, Lifecycle, LinkedAccount, Provider, Relation, RelationType, Source, Subdomain, Subscription,
 };
 use crate::sources::{ObservedRecord, ObservedServer, ObservedSubscription};
 
@@ -79,7 +78,7 @@ async fn apply(difference: &Difference, account: &LinkedAccount) -> laravel::Res
     let added = match &difference.fix {
         Fix::AddDomain(name) => add_domain(name).await?,
         Fix::AddRecord(record) => add_record(record, account).await?,
-        Fix::AddIp(address) => add_ip(address).await?,
+        Fix::AddIp(address) => Some(add_ip(address).await?),
         Fix::AddServer(server) => add_server(server, account).await?,
         Fix::AddSubscription(subscription) => add_subscription(subscription, account).await?,
         fix => {
@@ -145,7 +144,7 @@ async fn add_record(record: &ObservedRecord, account: &LinkedAccount) -> laravel
     Ok(Some((&record).into()))
 }
 
-async fn add_ip(address: &str) -> laravel::Result<Option<EntityKey>> {
+pub(super) async fn add_ip(address: &str) -> laravel::Result<EntityKey> {
     let is_internal = match address.parse() {
         Ok(IpAddr::V4(address)) => address.is_private(),
         Ok(IpAddr::V6(address)) => address.is_unique_local(),
@@ -158,16 +157,17 @@ async fn add_ip(address: &str) -> laravel::Result<Option<EntityKey>> {
     };
     let ip = create!(Ip { address, exposure }).await?;
 
-    Ok(Some((&ip).into()))
+    Ok((&ip).into())
 }
 
 async fn add_server(server: &ObservedServer, account: &LinkedAccount) -> laravel::Result<Option<EntityKey>> {
     let server = create!(ComputeNode {
         name: &server.name,
         category: ComputeCategory::Host,
-        host_type: HostType::Vps,
-        ownership: Ownership::Paid,
+        host_type: server.host_type,
+        ownership: server.ownership,
         provider_id: provider_for(account).await?.id,
+        provider_ref: server.reference.clone(),
         attributes: public_ip(server.address.as_deref()),
     })
     .await?;
@@ -260,6 +260,8 @@ async fn change_server(mut server: ComputeNode, fix: &Fix, account: &LinkedAccou
             let provider_id = provider_for(account).await?.id;
             update!(server { provider_id }).await
         }
+        Fix::SetReference(provider_ref) => update!(server { provider_ref }).await,
+        Fix::SetHost(host) => set_host(&server, *host).await,
         Fix::Decommission => {
             update!(server {
                 lifecycle: Lifecycle::Decommissioned
@@ -268,6 +270,16 @@ async fn change_server(mut server: ComputeNode, fix: &Fix, account: &LinkedAccou
         }
         _ => Ok(()),
     }
+}
+
+async fn set_host(server: &ComputeNode, host: EntityKey) -> laravel::Result<()> {
+    let hosts = Relation::rel_type.eq(RelationType::RunsOn)
+        & Relation::from_type.eq(EntityType::ComputeNode)
+        & Relation::from_id.eq(server.id);
+    Relation::query().filter(hosts).delete().await?;
+    relate(server, RelationType::RunsOn, host).await?;
+
+    Ok(())
 }
 
 async fn change_subscription(
@@ -345,8 +357,12 @@ async fn provider_for(account: &LinkedAccount) -> laravel::Result<Provider> {
 
 async fn add_provider(account: &LinkedAccount) -> laravel::Result<Provider> {
     let (kinds, manage_url) = match account.source {
-        Source::Hostinger => ("registrar,dns_host,web_hosting,cloud", "https://hpanel.hostinger.com"),
-        Source::Cloudflare => ("dns_host,cdn", "https://dash.cloudflare.com"),
+        Source::Hostinger => (
+            "registrar,dns_host,web_hosting,cloud",
+            Some("https://hpanel.hostinger.com"),
+        ),
+        Source::Cloudflare => ("dns_host,cdn", Some("https://dash.cloudflare.com")),
+        Source::Proxmox => ("cloud", account.address.as_deref()),
     };
     let provider = create!(Provider {
         name: &account.name,

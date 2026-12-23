@@ -13,9 +13,11 @@ import {
 
 import { AttributeValue, iconOf } from '@/components/inventory/attributes';
 import { EntityChips } from '@/components/inventory/entity-chip';
-import { ItemFacts, Row } from '@/components/inventory/item-facts';
+import { Row } from '@/components/inventory/facts';
+import { ItemFacts } from '@/components/inventory/item-facts';
 import { PathSteps } from '@/components/inventory/path-steps';
 import { ProblemList } from '@/components/inventory/problem-list';
+import { SpecFacts } from '@/components/inventory/server-facts';
 import { SidePanel } from '@/components/side-panel';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -75,7 +77,7 @@ export function ItemPanel({ type, item, problems, onEdit, onDelete, onClose }: P
     const relatedCount = related.reduce((count, [, keys]) => count + keys.length, 0);
     const tags = splitTags(item.values.tags);
     const values = Object.fromEntries(fields.map((field) => [field.name, valueOf(item, field)]));
-    const { trace, care } = item.facts ?? {};
+    const { trace, care, specs } = item.facts ?? {};
 
     const additions = [
         ...Object.entries(children).map(([child, field]) => ({
@@ -130,6 +132,7 @@ export function ItemPanel({ type, item, problems, onEdit, onDelete, onClose }: P
                     </TabsContent>
                 )}
                 <TabsContent value="details" className="flex flex-col gap-5 overflow-y-auto p-3">
+                    {specs && <SpecFacts specs={specs} />}
                     <dl className="flex flex-col gap-1">
                         {[...fields.filter((field) => isShown(field, values)), ...links].map((attribute) => {
                             const AttributeIcon = iconOf(attribute);

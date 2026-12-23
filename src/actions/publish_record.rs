@@ -49,11 +49,11 @@ pub async fn publish_record(record: &DnsRecord, edit: RecordEdit<'_>) -> laravel
         recorded: siblings.iter().map(|record| normalize_target(&record.target)).collect(),
     };
 
-    let Ok(token) = account.decrypted_token() else {
+    let Ok(access) = account.access() else {
         invalid!(publish => refused(&account.name));
     };
 
-    if let Err(error) = sources::publish(account.source, &token, &change).await {
+    if let Err(error) = sources::publish(&access, &change).await {
         tracing::warn!(account = account.name, %error, "a record couldn't be changed at a provider");
         invalid!(publish => explain(&error, &account.name, &name));
     }

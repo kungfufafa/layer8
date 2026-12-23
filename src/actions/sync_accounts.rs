@@ -14,14 +14,14 @@ pub async fn sync_accounts() -> laravel::Result<()> {
 }
 
 async fn sync_account(mut account: LinkedAccount) -> laravel::Result<()> {
-    let Ok(token) = account.decrypted_token() else {
+    let Ok(access) = account.access() else {
         return update!(account {
             failure: SyncFailure::Unauthorized
         })
         .await;
     };
 
-    match sources::observe(account.source, &token).await {
+    match sources::observe(&access).await {
         Ok(observation) => {
             update!(account {
                 observation,

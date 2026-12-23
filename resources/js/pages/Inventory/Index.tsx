@@ -1,5 +1,5 @@
 import { router, usePage } from '@inertiajs/react';
-import { IconPlus } from '@tabler/icons-react';
+import { IconPlugConnected, IconPlus } from '@tabler/icons-react';
 import { useState } from 'react';
 
 import { AssignProject } from '@/components/inventory/assign-project';
@@ -9,6 +9,7 @@ import { DiscardChanges } from '@/components/inventory/discard-changes';
 import { ItemForm } from '@/components/inventory/item-form';
 import { ItemPanel } from '@/components/inventory/item-panel';
 import { SeverityIcon } from '@/components/inventory/problem-list';
+import { ServerConnectionForm } from '@/components/inventory/server-connection-form';
 import { Empty, Page, Toolbar } from '@/components/page';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -78,6 +79,7 @@ function Inventory({ type, items, problems }: Props) {
     const [sort, setSort] = useState<keyof typeof sorts>('name');
     const [selected, setSelected] = useState<number[]>([]);
     const [deleting, setDeleting] = useState<Item | null>(null);
+    const [isConnecting, setIsConnecting] = useState(false);
 
     const query = new URLSearchParams(url.split('?')[1]);
     const openItem = items.find(({ id }) => id === Number(query.get('item')));
@@ -115,17 +117,26 @@ function Inventory({ type, items, problems }: Props) {
         show(`?item=${id}`);
     };
 
-    const addButton = (
-        <Button size="sm" onClick={() => guard(() => show('?add'))}>
-            <IconPlus /> Tambah
-        </Button>
+    /** The narrow header has no room for the whole label. */
+    const addButtons = (labelClass?: string) => (
+        <span className="flex justify-center gap-2">
+            {type === 'compute_node' && (
+                <Button variant="outline" size="sm" onClick={() => setIsConnecting(true)}>
+                    <IconPlugConnected />
+                    <span className={labelClass}>Hubungkan lewat SSH</span>
+                </Button>
+            )}
+            <Button size="sm" onClick={() => guard(() => show('?add'))}>
+                <IconPlus /> Tambah
+            </Button>
+        </span>
     );
 
     return (
         <Page
             icon={Icon}
             title={label}
-            actions={addButton}
+            actions={addButtons('max-md:sr-only')}
             onClosePanel={openItem || isAdding ? close : undefined}
             panel={
                 isEditing ? (
@@ -315,7 +326,7 @@ function Inventory({ type, items, problems }: Props) {
                         {items.length === 0 ? (
                             <>
                                 <p className="max-w-sm">{description}</p>
-                                {addButton}
+                                {addButtons()}
                             </>
                         ) : (
                             <p>Tidak ada yang cocok dengan filter ini.</p>
@@ -335,6 +346,7 @@ function Inventory({ type, items, problems }: Props) {
                     }}
                 />
             )}
+            {isConnecting && <ServerConnectionForm onClose={() => setIsConnecting(false)} />}
             <DiscardChanges isOpen={isAsking} onDiscard={discard} onKeep={keepEditing} />
         </Page>
     );

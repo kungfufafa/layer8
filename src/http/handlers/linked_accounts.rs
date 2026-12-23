@@ -1,10 +1,16 @@
 use laravel::lang;
 use laravel::model::update;
 use laravel::prelude::*;
+use laravel::validation::invalid;
 
-use crate::actions::{link_account, replace_token};
+use crate::actions::{change_access, link_account};
 use crate::http::inventory::toast;
 use crate::models::{LinkedAccount, Source};
+use crate::sources::Access;
+use crate::support::urls;
+
+/// Where Proxmox listens, unless someone puts it behind something else.
+const PROXMOX_PORT: u16 = 8006;
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -14,6 +20,10 @@ pub struct NewAccountInput {
     name: String,
     #[validate(max_length(1000), label = "token")]
     token: String,
+    #[validate(max_length(255), required_if(source, "proxmox"), label = "address")]
+    address: Option<String>,
+    #[validate(max_length(100))]
+    fingerprint: Option<String>,
 }
 
 #[laravel::input]
@@ -24,17 +34,47 @@ pub struct AccountInput {
     /// Left out to keep the current one.
     #[validate(max_length(1000), label = "token")]
     token: Option<String>,
+    #[validate(max_length(255), label = "address")]
+    address: Option<String>,
+    #[validate(max_length(100))]
+    fingerprint: Option<String>,
 }
 
 pub async fn store(Valid(input): Valid<NewAccountInput>) -> laravel::Result<Redirect> {
-    let account = link_account(input.source, &input.name, &input.token).await?;
+    let access = Access {
+        source: input.source,
+        token: input.token,
+        address: address_of(input.source, input.address.as_deref())?,
+        fingerprint: input.fingerprint,
+    };
+    let account = link_account(&input.name, &access).await?;
 
     toast(&lang::get!(":name was linked.", name = account.name))
 }
 
 pub async fn update(mut linked_account: LinkedAccount, Valid(input): Valid<AccountInput>) -> laravel::Result<Redirect> {
-    if let Some(token) = &input.token {
-        replace_token(&mut linked_account, token).await?;
+    let address = match address_of(linked_account.source, input.address.as_deref())? {
+        Some(address) => Some(address),
+        None => linked_account.address.clone(),
+    };
+
+    // Otherwise the token would be sent to a place that whoever gave it doesn't know about...
+    if address != linked_account.address && input.token.is_none() {
+        invalid!(token => "Enter the token again to use it at another address.");
+    }
+
+    if input.token.is_some() || input.fingerprint.is_some() || linked_account.failure.is_some() {
+        let current = linked_account.access().ok();
+        let Some(token) = input.token.or_else(|| Some(current.as_ref()?.token.clone())) else {
+            invalid!(token => "The :attribute field is required.");
+        };
+        let access = Access {
+            source: linked_account.source,
+            token,
+            address,
+            fingerprint: input.fingerprint.or_else(|| current?.fingerprint),
+        };
+        change_access(&mut linked_account, &access).await?;
     }
 
     update!(linked_account { name: &input.name }).await?;
@@ -47,4 +87,15 @@ pub async fn destroy(linked_account: LinkedAccount) -> laravel::Result<Redirect>
     linked_account.delete().await?;
 
     toast(&lang::get!(":name was unlinked.", name = name))
+}
+
+fn address_of(source: Source, address: Option<&str>) -> laravel::Result<Option<String>> {
+    let Some(address) = address.filter(|_| source == Source::Proxmox) else {
+        return Ok(None);
+    };
+
+    match urls::secure_origin(address, PROXMOX_PORT) {
+        Some(origin) => Ok(Some(origin)),
+        None => invalid!(address => "Enter an address such as https://192.0.2.10:8006."),
+    }
 }

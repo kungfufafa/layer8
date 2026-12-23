@@ -7,7 +7,7 @@ use laravel::prelude::*;
 use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use crate::sources::Observation;
+use crate::sources::{Access, Observation, ObserveError};
 
 /// An account at a provider that Layer8 reads, and where it can change DNS records.
 #[model]
@@ -18,6 +18,9 @@ pub struct LinkedAccount {
     /// Encrypted, and only decrypted when it's used, so that every page still works without the key.
     #[serde(skip)]
     pub token: String,
+    /// Where to find a provider that everyone runs themselves.
+    pub address: Option<String>,
+    pub fingerprint: Option<String>,
     /// The provider in the inventory that stands for this account.
     pub provider_id: Option<u64>,
     #[default]
@@ -39,19 +42,28 @@ pub struct IgnoredDifference {
 pub enum Source {
     Hostinger,
     Cloudflare,
+    Proxmox,
 }
 
+/// Why a provider or a server couldn't be read.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Enum)]
 #[serde(rename_all = "snake_case")]
 pub enum SyncFailure {
     Unauthorized,
     Unreachable,
+    /// It identified itself differently than before.
+    Untrusted,
     Unexpected,
 }
 
 impl LinkedAccount {
-    pub fn decrypted_token(&self) -> laravel::Result<String> {
-        crypt::decrypt_string(&self.token)
+    pub fn access(&self) -> laravel::Result<Access> {
+        Ok(Access {
+            source: self.source,
+            token: crypt::decrypt_string(&self.token)?,
+            address: self.address.clone(),
+            fingerprint: self.fingerprint.clone(),
+        })
     }
 
     /// The accounts where DNS records can be changed, by the domain they host.
@@ -75,6 +87,7 @@ impl Source {
         match self {
             Self::Hostinger => "Hostinger",
             Self::Cloudflare => "Cloudflare",
+            Self::Proxmox => "Proxmox",
         }
     }
 }
@@ -86,6 +99,16 @@ impl From<&client::Error> for SyncFailure {
             client::Error::Status(response) if matches!(response.status().as_u16(), 401 | 403) => Self::Unauthorized,
             client::Error::Status(response) if response.status() == 429 || response.server_error() => Self::Unreachable,
             _ => Self::Unexpected,
+        }
+    }
+}
+
+impl From<&ObserveError> for SyncFailure {
+    fn from(error: &ObserveError) -> Self {
+        match error {
+            ObserveError::Request(error) => error.into(),
+            ObserveError::Untrusted(_) => Self::Untrusted,
+            ObserveError::NothingVisible => Self::Unauthorized,
         }
     }
 }

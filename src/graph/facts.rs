@@ -1,13 +1,16 @@
 use std::collections::BTreeSet;
 
 use laravel::numeric::Decimal;
+use laravel::time::Timestamp;
 use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::graph::{Graph, Path, Problem, ProjectCost};
 use crate::models::{
-    ComputeNode, Domain, EntityKey, EntityType, FieldState, Lifecycle, Project, ServiceKind, Subdomain, Subscription,
+    ComputeNode, Domain, EntityKey, EntityType, FieldState, Lifecycle, Project, ServerConnection, ServiceKind,
+    Subdomain, Subscription,
 };
+use crate::sources::Specs;
 
 /// What pickers, search, and links need to know about an entity.
 #[derive(Clone, Debug, Serialize)]
@@ -26,6 +29,15 @@ pub struct Connection {
     pub via: &'static str,
     pub outgoing: bool,
     pub entity: EntityKey,
+}
+
+/// What a server has, and who said so.
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct KnownSpecs<'a> {
+    #[serde(flatten)]
+    pub specs: &'a Specs,
+    pub source: &'a str,
+    pub at: Timestamp,
 }
 
 impl Graph {
@@ -99,12 +111,55 @@ impl Graph {
             EntityType::ComputeNode => self.find::<ComputeNode>(key.id).map_or(Value::Null, |server| {
                 let subscriptions: Vec<_> = self.subscriptions_covering(server).map(EntityKey::from).collect();
 
-                json!({ "coverage": self.coverage(server), "subscriptions": subscriptions })
+                json!({
+                    "coverage": self.coverage(server),
+                    "subscriptions": subscriptions,
+                    "specs": self.specs(server),
+                    "connection": self.connection(server),
+                })
             }),
             EntityType::Project => json!({ "cost": self.project_cost(key.id) }),
             EntityType::Client => json!({ "cost": self.client_cost(key.id) }),
             _ => Value::Null,
         }
+    }
+
+    pub fn connection(&self, server: &ComputeNode) -> Option<&ServerConnection> {
+        self.connections
+            .iter()
+            .find(|connection| connection.compute_node_id == server.id)
+    }
+
+    /// A server knows more about itself than its provider does, as long as it can be reached.
+    pub fn specs(&self, server: &ComputeNode) -> Option<KnownSpecs<'_>> {
+        let connection = self.connection(server);
+        let own = connection.and_then(|connection| {
+            Some(KnownSpecs {
+                specs: &connection.specs,
+                source: "SSH",
+                at: connection.read_at?,
+            })
+        });
+
+        if connection.is_some_and(|connection| connection.failure.is_none()) {
+            return own;
+        }
+
+        let observed = self.accounts.iter().find_map(|account| {
+            let mut servers = account.observation.servers.iter();
+            let observed = servers.find(|observed| {
+                self.observed_server(account, observed)
+                    .is_some_and(|known| known.id == server.id)
+            })?;
+
+            Some(KnownSpecs {
+                specs: &observed.specs,
+                source: &account.name,
+                at: account.synced_at?,
+            })
+        });
+
+        observed.or(own)
     }
 
     pub fn client_cost(&self, client_id: u64) -> ProjectCost {

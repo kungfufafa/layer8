@@ -1,5 +1,5 @@
 import { router } from '@inertiajs/react';
-import { IconCircleCheck, IconPlus, IconRefresh } from '@tabler/icons-react';
+import { IconCircleCheck, IconPlugConnected, IconPlus, IconRefresh } from '@tabler/icons-react';
 import { cn } from 'cn';
 import { useState } from 'react';
 
@@ -7,6 +7,8 @@ import { AccountForm } from '@/components/inventory/account-form';
 import { DifferenceRow } from '@/components/inventory/difference-row';
 import { LinkedAccountRow } from '@/components/inventory/linked-account-row';
 import { PublishDifference } from '@/components/inventory/publish-difference';
+import { ServerConnectionForm } from '@/components/inventory/server-connection-form';
+import { ServerConnectionRow } from '@/components/inventory/server-connection-row';
 import { SourceIcon } from '@/components/inventory/source-icon';
 import { Empty, Page, Section, Sections } from '@/components/page';
 import { Button } from '@/components/ui/button';
@@ -14,10 +16,11 @@ import { Card, CardContent, CardFooter } from '@/components/ui/card';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { applyDifferences, differenceKinds, ignoreDifferences, sources } from '@/lib/differences';
-import type { Difference, DifferenceKind, LinkedAccount, Source } from '@/types/inventory';
+import type { Difference, DifferenceKind, LinkedAccount, ServerConnection, Source } from '@/types/inventory';
 
 interface Props {
     accounts: LinkedAccount[];
+    connections: ServerConnection[];
     differences: Difference[];
 }
 
@@ -37,7 +40,7 @@ const views: Record<View, { label: string; includes: (difference: Difference) =>
     ignored: { label: 'Diabaikan', includes: ({ ignored_id }) => ignored_id !== null },
 };
 
-export default function Index({ accounts, differences }: Props) {
+export default function Index({ accounts, connections, differences }: Props) {
     const [isChecking, setIsChecking] = useState(false);
 
     const check = () =>
@@ -57,7 +60,7 @@ export default function Index({ accounts, differences }: Props) {
             title="Sinkronisasi"
             parents={[{ label: 'Ringkasan' }]}
             actions={
-                accounts.length > 0 && (
+                (accounts.length > 0 || connections.length > 0) && (
                     <Button size="sm" disabled={isChecking} onClick={check}>
                         <IconRefresh className={cn(isChecking && 'animate-spin')} />
                         {isChecking ? 'Mengecek...' : 'Cek sekarang'}
@@ -71,6 +74,12 @@ export default function Index({ accounts, differences }: Props) {
                     description="Domain, DNS, server, dan langganannya dibaca otomatis tiap jam, dan DNS-nya bisa diatur dari Layer8."
                 >
                     <Accounts accounts={accounts} />
+                </Section>
+                <Section
+                    title="Server lewat SSH"
+                    description="CPU, RAM, disk, dan sistemnya dibaca langsung dari servernya tiap jam, di penyedia mana pun."
+                >
+                    <Connections connections={connections} />
                 </Section>
                 {accounts.length > 0 && (
                     <Section
@@ -126,6 +135,32 @@ function Accounts({ accounts }: { accounts: LinkedAccount[] }) {
                 </>
             )}
             {linking && <AccountForm initialSource={linking} accounts={accounts} onClose={() => setLinking(null)} />}
+        </Card>
+    );
+}
+
+function Connections({ connections }: { connections: ServerConnection[] }) {
+    const [isConnecting, setIsConnecting] = useState(false);
+
+    return (
+        <Card>
+            <CardContent className="p-0">
+                {connections.length > 0 ? (
+                    <ul className="divide-y">
+                        {connections.map((connection) => (
+                            <ServerConnectionRow key={connection.id} connection={connection} />
+                        ))}
+                    </ul>
+                ) : (
+                    <p className="px-4 py-2.5 text-muted-foreground">Belum ada server terhubung</p>
+                )}
+            </CardContent>
+            <CardFooter className="px-2 py-1.5">
+                <Button variant="ghost" size="sm" onClick={() => setIsConnecting(true)}>
+                    <IconPlugConnected /> Hubungkan server
+                </Button>
+            </CardFooter>
+            {isConnecting && <ServerConnectionForm onClose={() => setIsConnecting(false)} />}
         </Card>
     );
 }

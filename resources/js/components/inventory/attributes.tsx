@@ -3,6 +3,7 @@ import {
     IconCalendar,
     IconCategory,
     IconCoin,
+    IconCpu,
     IconFileText,
     IconHash,
     IconLink,
@@ -17,9 +18,9 @@ import type { ReactNode } from 'react';
 import { EntityChip, EntityChips } from '@/components/inventory/entity-chip';
 import { Badge } from '@/components/ui/badge';
 import { entities, type Field, type LinkField } from '@/lib/entities';
-import { coverages, formatDate, formatMoney, pathStatuses } from '@/lib/inventory';
+import { coverages, formatDate, formatMoney, formatSize, pathStatuses } from '@/lib/inventory';
 import { isBlank, markOf, textOf, valueOf } from '@/lib/items';
-import type { Cost, EntityKey, EntityType, Item, Kind } from '@/types/inventory';
+import type { Cost, EntityKey, EntityType, Item, Kind, Specs } from '@/types/inventory';
 
 export type Attribute = Field | LinkField;
 
@@ -157,6 +158,13 @@ export function CostText({ cost }: { cost: Cost }) {
     );
 }
 
+/** The short version of what a server has, such as "2 core, 4 GB, 80 GB". */
+export function summaryOf({ cpus, memory, disks }: Specs) {
+    const disk = disks.reduce((total, { size }) => total + size, 0);
+
+    return [cpus && `${cpus} core`, memory && formatSize(memory), disk && formatSize(disk)].filter(Boolean).join(' · ');
+}
+
 interface Column {
     label: string;
     icon: TablerIcon;
@@ -181,6 +189,11 @@ const factColumns: Record<string, Column> = {
             facts?.trace && (
                 <Badge variant={pathStatuses[facts.trace.status].color}>{pathStatuses[facts.trace.status].label}</Badge>
             ),
+    },
+    specs: {
+        label: 'Spesifikasi',
+        icon: IconCpu,
+        render: ({ facts }) => facts?.specs && summaryOf(facts.specs),
     },
     coverage: {
         label: 'Pembayaran',

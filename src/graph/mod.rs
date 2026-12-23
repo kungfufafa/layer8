@@ -20,7 +20,7 @@ use crate::models::{
     App, Certificate, Client, ComputeNode, DataResource, DataStore, Deployment, DnsRecord, Domain, EntityKey,
     EntityType, Environment, ExternalService, FieldMeta, FieldState, GraphSetting, Hop, HopListener, HopRule,
     IgnoredDifference, Ip, Lifecycle, LinkedAccount, Network, Person, Policy, PolicyAttachment, Project, Provider,
-    Relation, RelationType, Subdomain, Subscription, Team, Workload, for_each_entity,
+    Relation, RelationType, ServerConnection, Subdomain, Subscription, Team, Workload, for_each_entity,
 };
 
 pub use billing::{Coverage, DomainCare, ExpiryBucket, ProjectCost, SubscriptionBilling};
@@ -55,6 +55,7 @@ macro_rules! graph {
             pub field_meta: Vec<FieldMeta>,
             pub attachments: Vec<PolicyAttachment>,
             pub accounts: Vec<LinkedAccount>,
+            pub connections: Vec<ServerConnection>,
             pub ignored: HashMap<String, u64>,
             pub today: Date,
             pub expiry_warn_days: i64,
@@ -83,6 +84,7 @@ macro_rules! graph {
                     field_meta: FieldMeta::query().get().await?,
                     attachments: PolicyAttachment::query().order_by(PolicyAttachment::id).get().await?,
                     accounts: LinkedAccount::query().order_by(LinkedAccount::id).get().await?,
+                    connections: ServerConnection::query().get().await?,
                     ignored: IgnoredDifference::query()
                         .get()
                         .await?

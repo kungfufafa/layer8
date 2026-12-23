@@ -29,6 +29,7 @@ pub mod projects;
 pub mod providers;
 pub mod published_differences;
 pub mod renewals;
+pub mod server_connections;
 pub mod settings;
 pub mod subdomains;
 pub mod subscriptions;

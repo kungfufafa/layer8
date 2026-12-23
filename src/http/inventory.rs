@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use crate::actions::{Details, delete_entity, describe};
 use crate::graph::Graph;
-use crate::models::{Change, ChangeAction, EntityKey, EntityType, GraphKind, LinkedAccount, RelationType};
+use crate::models::{Change, ChangeAction, EntityKey, EntityType, GraphKind, LinkedAccount, RelationType, SshKey};
 
 #[laravel::query]
 pub struct DeleteOptions {
@@ -67,7 +67,17 @@ pub async fn page(entity_type: EntityType) -> laravel::Result<Page> {
 
     Ok(inertia::render(
         "Inventory/Index",
-        props! { "type" => entity_type, items, problems, kinds, dns_hosts, "directory" => graph.directory() },
+        props! {
+            "type" => entity_type,
+            items,
+            problems,
+            kinds,
+            dns_hosts,
+            "directory" => graph.directory(),
+            if entity_type == EntityType::ComputeNode {
+                ssh_key => inertia::optional(SshKey::current),
+            }
+        },
     ))
 }
 

@@ -66,14 +66,14 @@ export function LinkedAccountRow({ account, accounts }: Props) {
                         : 'Belum pernah dibaca'}
                 </p>
             </div>
-            {failure === 'unauthorized' && (
+            {(failure === 'unauthorized' || failure === 'untrusted') && (
                 <Button
                     variant="outline"
                     size="sm"
                     className="max-md:col-start-2 max-md:row-start-3 max-md:mt-2 max-md:justify-self-start md:col-start-3 md:row-span-2 md:row-start-1"
                     onClick={() => setAction('edit')}
                 >
-                    Ganti token
+                    {failure === 'untrusted' ? 'Periksa' : 'Ganti token'}
                 </Button>
             )}
             <Status color={failure ? 'red' : 'green'} className="col-start-3 row-start-1 md:col-start-4 md:row-span-2">
@@ -88,7 +88,7 @@ export function LinkedAccountRow({ account, accounts }: Props) {
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="w-auto">
                     <DropdownMenuItem onClick={() => setAction('edit')}>
-                        <IconPencil /> Ubah nama atau token
+                        <IconPencil /> Ubah
                     </DropdownMenuItem>
                     {provider && (
                         <DropdownMenuItem onClick={() => router.visit(hrefOf(provider))}>

@@ -13,6 +13,7 @@ mod network;
 mod policy;
 mod provider;
 mod relation;
+mod server_connection;
 mod team;
 mod user;
 
@@ -34,5 +35,6 @@ pub use network::{Exposure, Ip, Network};
 pub use policy::{Policy, PolicyAttachment};
 pub use provider::{BillingCycle, Provider, ProviderFactory, ServiceKind, Subscription};
 pub use relation::{Relation, RelationType};
+pub use server_connection::{ServerConnection, SshKey};
 pub use team::{Person, Team};
 pub use user::{User, UserFactory};

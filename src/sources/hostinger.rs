@@ -6,11 +6,11 @@ use laravel::time::civil::Date;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::models::{BillingCycle, ServiceKind};
+use crate::models::{BillingCycle, HostType, Ownership, ServiceKind};
 use crate::sources::publish::{PublishError, RecordChange, Step};
 use crate::sources::{
-    Observation, ObservedDomain, ObservedRecord, ObservedServer, ObservedSubscription, api, clean, general_type,
-    normalize_target, writing_api,
+    Disk, Observation, ObservedDomain, ObservedRecord, ObservedServer, ObservedSubscription, Specs, api, clean,
+    general_type, normalize_target, writing_api,
 };
 
 const URL: &str = "https://developers.hostinger.com";
@@ -49,10 +49,21 @@ struct Record {
 
 #[derive(Deserialize)]
 struct VirtualMachine {
+    id: u64,
     hostname: String,
     state: String,
     subscription_id: Option<String>,
     ipv4: Option<Vec<Address>>,
+    cpus: Option<u32>,
+    /// In megabytes, as is the disk.
+    memory: Option<u64>,
+    disk: Option<u64>,
+    template: Option<Template>,
+}
+
+#[derive(Deserialize)]
+struct Template {
+    name: String,
 }
 
 #[derive(Deserialize)]
@@ -93,14 +104,7 @@ pub async fn observe(token: &str) -> Result<Observation, Error> {
     let servers: Vec<_> = machines
         .into_iter()
         .filter(|machine| !matches!(machine.state.as_str(), "destroying" | "destroyed"))
-        .map(|machine| ObservedServer {
-            name: clean(&machine.hostname),
-            address: machine
-                .ipv4
-                .and_then(|addresses| addresses.into_iter().next())
-                .map(|address| address.address),
-            subscription_ref: machine.subscription_id,
-        })
+        .map(observed_server)
         .collect();
 
     let subscriptions: Vec<Subscription> = api.get("/api/billing/v1/subscriptions").await?.json()?;
@@ -116,6 +120,43 @@ pub async fn observe(token: &str) -> Result<Observation, Error> {
         servers,
         subscriptions,
     })
+}
+
+fn observed_server(machine: VirtualMachine) -> ObservedServer {
+    let bytes = |megabytes: u64| megabytes * 1024 * 1024;
+    let addresses: Vec<_> = machine
+        .ipv4
+        .into_iter()
+        .flatten()
+        .map(|address| address.address)
+        .collect();
+
+    ObservedServer {
+        name: clean(&machine.hostname),
+        address: addresses.first().cloned(),
+        reference: Some(machine.id.to_string()),
+        host: None,
+        host_type: Some(HostType::Vps),
+        ownership: Some(Ownership::Paid),
+        subscription_ref: machine.subscription_id,
+        specs: Specs {
+            is_running: Some(machine.state == "running"),
+            cpus: machine.cpus,
+            memory: machine.memory.map(bytes),
+            disks: machine
+                .disk
+                .map(|size| Disk {
+                    mount: None,
+                    size: bytes(size),
+                    used: None,
+                })
+                .into_iter()
+                .collect(),
+            system: machine.template.map(|template| template.name),
+            addresses,
+            ..Specs::default()
+        },
+    }
 }
 
 async fn observe_domain(

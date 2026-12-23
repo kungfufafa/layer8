@@ -77,6 +77,7 @@ pub enum Fix {
     SetProxied(bool),
     SetAddress(String),
     SetProvider,
+    SetHost(EntityKey),
     SetReference(String),
     SetAutoRenew(bool),
     SetPrice(Decimal, String),
@@ -146,6 +147,41 @@ impl Graph {
         }
     }
 
+    /// Finds the server that a provider reported. Its addresses come before its name, because people
+    /// rename servers.
+    pub fn observed_server(&self, account: &LinkedAccount, observed: &ObservedServer) -> Option<&ComputeNode> {
+        let provider_id = self.provider_of(account).map(|provider| provider.id);
+        let reference = observed.reference.as_ref();
+        let is_from_here = |server: &ComputeNode| {
+            provider_id.is_some() && server.provider_id == provider_id && server.provider_ref.is_some()
+        };
+        let mut servers = self
+            .compute_nodes
+            .iter()
+            .filter(|server| server.lifecycle != Lifecycle::Decommissioned);
+
+        servers
+            .clone()
+            .find(|server| is_from_here(server) && server.provider_ref.as_ref() == reference)
+            .or_else(|| {
+                let address = observed.address.as_deref()?;
+                servers
+                    .clone()
+                    .find(|server| server.recorded_public_ip() == Some(address))
+            })
+            .or_else(|| {
+                servers.clone().find(|server| {
+                    let connection = self.connection(server).filter(|_| !is_from_here(server));
+                    let mut own = connection.iter().flat_map(|connection| &connection.specs.addresses);
+
+                    own.any(|address| observed.specs.addresses.contains(address))
+                })
+            })
+            .or_else(|| {
+                servers.find(|server| !is_from_here(server) && server.name.eq_ignore_ascii_case(&observed.name))
+            })
+    }
+
     /// Finds the provider that a new account is probably about, preferably by its own name.
     pub fn unlinked_provider(&self, source: Source, name: &str) -> Option<&Provider> {
         let source = source.name().to_lowercase();
@@ -196,12 +232,27 @@ impl<'a> Comparing<'a> {
         }
 
         let mut servers: HashMap<&str, EntityKey> = HashMap::new();
+        let mut paid: HashMap<&str, EntityKey> = HashMap::new();
 
         for observed in &observation.servers {
-            let server = self.compare_server(observed);
+            let Some(server) = self.compare_server(observed) else {
+                continue;
+            };
 
-            if let (Some(server), Some(reference)) = (server, &observed.subscription_ref) {
+            if let Some(reference) = &observed.reference {
                 servers.insert(reference, server);
+            }
+
+            if let Some(reference) = &observed.subscription_ref {
+                paid.insert(reference, server);
+            }
+        }
+
+        for observed in &observation.servers {
+            let of = |reference: &Option<String>| servers.get(reference.as_deref()?).copied();
+
+            if let (Some(server), Some(host)) = (of(&observed.reference), of(&observed.host)) {
+                self.compare_host(server, host);
             }
         }
 
@@ -213,7 +264,7 @@ impl<'a> Comparing<'a> {
                     .iter()
                     .find(|domain| domain.name == *name)
                     .map(EntityKey::from),
-                None => servers.get(subscription.reference.as_str()).copied(),
+                None => paid.get(subscription.reference.as_str()).copied(),
             };
             self.compare_subscription(subscription, covered);
         }
@@ -399,11 +450,11 @@ impl<'a> Comparing<'a> {
             self.compare_address(address);
         }
 
-        let Some(server) = self.find_server(observed) else {
+        let Some(server) = self.graph.observed_server(self.account, observed) else {
             self.missing(
                 EntityType::ComputeNode,
                 &observed.name,
-                json!(observed.address),
+                json!(observed.address.as_ref().or(observed.reference.as_ref())),
                 Fix::AddServer(observed.clone()),
             );
             return None;
@@ -420,21 +471,33 @@ impl<'a> Comparing<'a> {
         }
         self.compare_provider(server, server.provider_id);
 
+        if let Some(reference) = &observed.reference {
+            self.field(
+                server,
+                "provider_ref",
+                json!(server.provider_ref),
+                json!(reference),
+                Fix::SetReference(reference.clone()),
+            );
+        }
+
         Some(server.into())
     }
 
-    /// Finds a server by its address first, because people rename servers.
-    fn find_server(&self, observed: &ObservedServer) -> Option<&'a ComputeNode> {
-        let mut servers = self
-            .graph
-            .compute_nodes
+    fn compare_host(&mut self, server: EntityKey, host: EntityKey) {
+        let hosts: Vec<_> = self.graph.related(server, RelationType::RunsOn).collect();
+        let recorded = hosts
             .iter()
-            .filter(|server| server.lifecycle != Lifecycle::Decommissioned);
+            .find(|&&recorded| recorded == host)
+            .or_else(|| hosts.first());
 
-        servers
-            .clone()
-            .find(|server| observed.address.is_some() && server.recorded_public_ip() == observed.address.as_deref())
-            .or_else(|| servers.find(|server| server.name.eq_ignore_ascii_case(&observed.name)))
+        self.field(
+            server,
+            RelationType::RunsOn.name(),
+            json!(recorded.map(|&recorded| self.graph.label(recorded))),
+            json!(self.graph.label(host)),
+            Fix::SetHost(host),
+        );
     }
 
     fn compare_subscription(&mut self, observed: &ObservedSubscription, covered: Option<EntityKey>) {
@@ -552,17 +615,26 @@ impl<'a> Comparing<'a> {
             provider_id == Some(provider.id) && matches!(lifecycle, Lifecycle::Active | Lifecycle::Deprecated)
         };
 
-        if self.account.source != Source::Hostinger {
-            return;
-        }
+        let source = self.account.source;
+        // Not everything that is recorded at a provider was once reported by it...
+        let is_reported = |server: &ComputeNode| match source {
+            Source::Hostinger => server.host_type == Some(HostType::Vps),
+            Source::Proxmox => server.provider_ref.is_some(),
+            Source::Cloudflare => false,
+        };
 
         for server in &self.graph.compute_nodes {
             if is_here(server.provider_id, server.lifecycle)
-                && server.host_type == Some(HostType::Vps)
+                && is_reported(server)
                 && !self.recognized.contains(&server.into())
             {
-                self.gone(server, json!(server.recorded_public_ip()), Fix::Decommission);
+                let recorded = server.recorded_public_ip().or(server.provider_ref.as_deref());
+                self.gone(server, json!(recorded), Fix::Decommission);
             }
+        }
+
+        if source != Source::Hostinger {
+            return;
         }
 
         for subscription in &self.graph.subscriptions {

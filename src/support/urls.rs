@@ -35,3 +35,26 @@ pub fn clean(text: &str) -> Option<String> {
 
     Some(format!("{}{path}{query}", url.origin().ascii_serialization()))
 }
+
+/// Turns the address of a server into one without a path, on the usual port unless it names a
+/// scheme or a port itself. Returns `None` when what is sent there could be read along the way.
+pub fn secure_origin(text: &str, usual_port: u16) -> Option<String> {
+    let text = text.trim();
+    let has_scheme = text.contains("://");
+    let mut url = Url::parse(&if has_scheme {
+        text.to_owned()
+    } else {
+        format!("https://{text}")
+    })
+    .ok()?;
+
+    if url.scheme() != "https" || url.host_str().is_none() {
+        return None;
+    }
+
+    if !has_scheme && url.port().is_none() {
+        url.set_port(Some(usual_port)).ok()?;
+    }
+
+    Some(url.origin().ascii_serialization())
+}

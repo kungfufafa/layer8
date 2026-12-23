@@ -1,28 +1,10 @@
-import type { ReactNode } from 'react';
-
 import { CostText, Unknown } from '@/components/inventory/attributes';
 import { EntityChip, EntityChips } from '@/components/inventory/entity-chip';
+import { Facts, Row } from '@/components/inventory/facts';
+import { ConnectionSection } from '@/components/inventory/server-facts';
 import { Badge } from '@/components/ui/badge';
 import { coverages, expiryBuckets, formatDate, formatDaysLeft, formatMoney } from '@/lib/inventory';
 import type { Billing, DomainCare, Item } from '@/types/inventory';
-
-export function Row({ label, children }: { label: ReactNode; children: ReactNode }) {
-    return (
-        <div className="flex min-h-6 gap-2">
-            <dt className="flex h-6 w-40 shrink-0 items-center gap-1 text-xs text-muted-foreground">{label}</dt>
-            <dd className="flex min-w-0 flex-1 flex-wrap items-center gap-1 wrap-anywhere">{children || '-'}</dd>
-        </div>
-    );
-}
-
-function Facts({ title, children }: { title: string; children: ReactNode }) {
-    return (
-        <section className="flex flex-col gap-1.5">
-            <h3 className="font-medium">{title}</h3>
-            <dl className="flex flex-col gap-1">{children}</dl>
-        </section>
-    );
-}
 
 export function ExpiryBadge({ billing }: { billing: Billing }) {
     const { label, color } = expiryBuckets[billing.bucket];
@@ -82,6 +64,7 @@ export function ItemFacts({ item, isDomain }: { item: Item; isDomain: boolean })
         <>
             {care && !isDomain && <CareFacts care={care} />}
             {billing && <BillingFacts billing={billing} currency={String(item.values.currency)} />}
+            {coverage && <ConnectionSection item={item} />}
             {coverage && (
                 <Facts title="Pembayaran">
                     <Row label="Status">

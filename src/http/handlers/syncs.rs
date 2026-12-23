@@ -1,12 +1,12 @@
 use laravel::inertia::{self, Page, props};
-use laravel::lang;
 use laravel::prelude::*;
+use laravel::{lang, task};
 use serde_json::{Value, json};
 
-use crate::actions::sync_accounts;
+use crate::actions::{read_servers, sync_accounts};
 use crate::graph::Graph;
 use crate::http::inventory::toast;
-use crate::models::EntityKey;
+use crate::models::{EntityKey, SshKey};
 
 pub async fn index() -> laravel::Result<Page> {
     let graph = Graph::load().await?;
@@ -20,6 +20,7 @@ pub async fn index() -> laravel::Result<Page> {
                 "id": account.id,
                 "source": account.source,
                 "name": account.name,
+                "address": account.address,
                 "provider": graph.provider_of(account).map(EntityKey::from),
                 "synced_at": account.synced_at,
                 "failure": account.failure,
@@ -33,12 +34,18 @@ pub async fn index() -> laravel::Result<Page> {
 
     Ok(inertia::render(
         "Syncs/Index",
-        props! { accounts, "differences" => graph.compare().differences, "directory" => graph.directory() },
+        props! {
+            accounts,
+            "connections" => &graph.connections,
+            ssh_key => inertia::optional(SshKey::current),
+            "differences" => graph.compare().differences,
+            "directory" => graph.directory(),
+        },
     ))
 }
 
 pub async fn store() -> laravel::Result<Redirect> {
-    sync_accounts().await?;
+    task::try_join!(sync_accounts(), read_servers())?;
 
-    toast(&lang::get!("The accounts were checked."))
+    toast(&lang::get!("Everything was checked."))
 }

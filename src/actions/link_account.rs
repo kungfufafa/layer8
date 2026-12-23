@@ -1,24 +1,25 @@
-use laravel::http::client;
 use laravel::model::{create, update};
 use laravel::validation::invalid;
 use laravel::{crypt, lang};
 
 use crate::graph::Graph;
 use crate::models::{LinkedAccount, Source, SyncFailure};
-use crate::sources::{self, Observation};
+use crate::sources::{self, Access, Observation, ObserveError};
 
 /// Links an account after reading it once, so that a wrong token is noticed right away.
-pub async fn link_account(source: Source, name: &str, token: &str) -> laravel::Result<LinkedAccount> {
-    let observation = read(source, token, None).await?;
+pub async fn link_account(name: &str, access: &Access) -> laravel::Result<LinkedAccount> {
+    let observation = read(access, None).await?;
     let provider_id = Graph::load()
         .await?
-        .unlinked_provider(source, name)
+        .unlinked_provider(access.source, name)
         .map(|provider| provider.id);
 
     create!(LinkedAccount {
-        source,
+        source: access.source,
         name,
-        token: crypt::encrypt_string(token)?,
+        token: crypt::encrypt_string(&access.token)?,
+        address: access.address.clone(),
+        fingerprint: access.fingerprint.clone(),
         provider_id,
         observation,
         synced_at: laravel::now().timestamp(),
@@ -26,11 +27,13 @@ pub async fn link_account(source: Source, name: &str, token: &str) -> laravel::R
     .await
 }
 
-pub async fn replace_token(account: &mut LinkedAccount, token: &str) -> laravel::Result<()> {
-    let observation = read(account.source, token, Some(account.id)).await?;
+pub async fn change_access(account: &mut LinkedAccount, access: &Access) -> laravel::Result<()> {
+    let observation = read(access, Some(account.id)).await?;
 
     update!(account {
-        token: crypt::encrypt_string(token)?,
+        token: crypt::encrypt_string(&access.token)?,
+        address: access.address.clone(),
+        fingerprint: access.fingerprint.clone(),
         observation,
         synced_at: laravel::now().timestamp(),
         failure: None,
@@ -38,18 +41,26 @@ pub async fn replace_token(account: &mut LinkedAccount, token: &str) -> laravel:
     .await
 }
 
-async fn read(source: Source, token: &str, account_id: Option<u64>) -> laravel::Result<Observation> {
-    let observation = match sources::observe(source, token).await {
+async fn read(access: &Access, account_id: Option<u64>) -> laravel::Result<Observation> {
+    let observation = match sources::observe(access).await {
         Ok(observation) => observation,
+        // The form shows this fingerprint, and sends it back once someone has compared it...
+        Err(ObserveError::Untrusted(fingerprint)) => invalid!(fingerprint => fingerprint),
         Err(error) => {
-            tracing::warn!(source = source.name(), %error, "an account couldn't be linked");
-            invalid!(token => explain(&error, source));
+            tracing::warn!(source = access.source.name(), %error, "an account couldn't be linked");
+            let is_elsewhere = access.address.is_some() && SyncFailure::from(&error) == SyncFailure::Unreachable;
+            let field = if is_elsewhere { "address" } else { "token" };
+
+            invalid!(field.to_string() => explain(&error, access.source));
         }
     };
 
     let accounts = LinkedAccount::query().get().await?;
     let is_same = |account: &&LinkedAccount| {
-        account.source == source && Some(account.id) != account_id && covers(&account.observation, &observation)
+        account.source == access.source
+            && account.address == access.address
+            && Some(account.id) != account_id
+            && covers(&account.observation, &observation)
     };
 
     if let Some(account) = accounts.iter().find(is_same) {
@@ -75,11 +86,19 @@ fn covers(known: &Observation, read: &Observation) -> bool {
         })
 }
 
-fn explain(error: &client::Error, source: Source) -> String {
+fn explain(error: &ObserveError, source: Source) -> String {
     let source = source.name();
-    // Cloudflare doesn't recognize a token that was cut off as one at all...
     let failure = match error {
-        client::Error::Status(response) if response.status() == 400 => SyncFailure::Unauthorized,
+        ObserveError::NothingVisible => {
+            return lang::get!(
+                ":source accepted this token, but doesn't let it see anything. Check its permissions.",
+                source = source
+            );
+        }
+        // Cloudflare doesn't recognize a token that was cut off as one at all...
+        ObserveError::Request(error) if error.response().is_some_and(|response| response.status() == 400) => {
+            SyncFailure::Unauthorized
+        }
         error => SyncFailure::from(error),
     };
 
@@ -89,6 +108,8 @@ fn explain(error: &client::Error, source: Source) -> String {
             source = source
         ),
         SyncFailure::Unreachable => lang::get!(":source couldn't be reached. Try again later.", source = source),
-        SyncFailure::Unexpected => lang::get!(":source gave an answer that couldn't be read.", source = source),
+        SyncFailure::Untrusted | SyncFailure::Unexpected => {
+            lang::get!(":source gave an answer that couldn't be read.", source = source)
+        }
     }
 }

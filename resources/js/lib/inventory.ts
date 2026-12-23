@@ -114,6 +114,32 @@ export function formatMoney(amount: string, currency = 'IDR') {
     }
 }
 
+/** Suggests a name, with a number when something else already has it. */
+export function suggestName(label: string, others: { name: string }[]) {
+    const isTaken = (name: string) => others.some((other) => other.name.toLowerCase() === name.toLowerCase());
+    let name = label;
+
+    for (let number = 2; isTaken(name); number++) {
+        name = `${label} ${number}`;
+    }
+
+    return name;
+}
+
+const sizeUnits = ['KB', 'MB', 'GB', 'TB', 'PB'];
+
+/** Writes a size in bytes the way that providers sell it. */
+export function formatSize(bytes: number) {
+    let size = bytes / 1024;
+    let unit = 0;
+
+    for (; size >= 1000 && unit < sizeUnits.length - 1; unit++) {
+        size /= 1024;
+    }
+
+    return `${new Intl.NumberFormat('id', { maximumFractionDigits: size < 10 ? 1 : 0 }).format(size)} ${sizeUnits[unit]}`;
+}
+
 export function formatDaysLeft(days: number) {
     if (days === 0) {
         return 'Hari ini';

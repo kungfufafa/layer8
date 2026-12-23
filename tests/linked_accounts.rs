@@ -180,7 +180,7 @@ async fn a_token_is_never_shown_or_stored_readably(app: Application) -> laravel:
 
     let account = LinkedAccount::query().first_or_fail().await?;
     assert!(!account.token.contains("toko-token"));
-    assert_eq!(account.decrypted_token()?, "toko-token");
+    assert_eq!(account.access()?.token, "toko-token");
 
     for path in ["/syncs", "/domains", "/providers"] {
         app.get(path)
@@ -271,16 +271,16 @@ async fn an_account_can_be_renamed_get_a_new_token_or_be_unlinked(app: Applicati
     change("Hostinger toko", "").await.assert_valid(&[]);
     account.refresh().await?;
     assert_eq!(account.name, "Hostinger toko");
-    assert_eq!(account.decrypted_token()?, "toko-token");
+    assert_eq!(account.access()?.token, "toko-token");
 
     change("Lain", "salah").await.assert_invalid(&["token"]);
     account.refresh().await?;
     assert_eq!(account.name, "Hostinger toko");
-    assert_eq!(account.decrypted_token()?, "toko-token");
+    assert_eq!(account.access()?.token, "toko-token");
 
     change("Hostinger toko", "baru-token").await.assert_valid(&[]);
     account.refresh().await?;
-    assert_eq!(account.decrypted_token()?, "baru-token");
+    assert_eq!(account.access()?.token, "baru-token");
     assert_eq!(account.observation.domains[0].name, "baru.example");
 
     app.delete(&path).acting_as(&user).await.assert_redirect();

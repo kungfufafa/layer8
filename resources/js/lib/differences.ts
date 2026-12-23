@@ -3,9 +3,9 @@ import { toast } from 'sonner';
 
 import { billingCycles, entities } from '@/lib/entities';
 import { formatDate, formatMoney } from '@/lib/inventory';
-import type { Difference, DifferenceKind, EntityType, LinkedAccount, Source, Value } from '@/types/inventory';
+import type { Difference, DifferenceKind, EntityType, Source, SyncFailure, Value } from '@/types/inventory';
 
-export const sources: Record<Source, { label: string; tokenUrl: string; permissions: string }> = {
+export const sources: Record<Source, { label: string; tokenUrl?: string; permissions: string }> = {
     hostinger: {
         label: 'Hostinger',
         tokenUrl: 'https://hpanel.hostinger.com/profile/api',
@@ -16,11 +16,23 @@ export const sources: Record<Source, { label: string; tokenUrl: string; permissi
         tokenUrl: 'https://dash.cloudflare.com/profile/api-tokens',
         permissions: 'Izin yang dibutuhkan: Zone Read dan DNS Edit. Kalau cuma mau membaca, cukup DNS Read.',
     },
+    proxmox: {
+        label: 'Proxmox',
+        permissions: 'Cukup izin baca. Tempel “full-tokenid” dan “value” dari hasil perintah tadi.',
+    },
 };
 
-export const syncFailures: Record<NonNullable<LinkedAccount['failure']>, string> = {
+export const syncFailures: Record<SyncFailure, string> = {
     unauthorized: 'Tokennya ditolak. Ganti tokennya, atau periksa izinnya.',
     unreachable: 'Tidak bisa dihubungi. Nanti dicoba lagi otomatis.',
+    untrusted: 'Sertifikatnya bukan yang dulu dicocokkan. Periksa dulu sebelum dilanjutkan.',
+    unexpected: 'Jawabannya tidak bisa dibaca. Rinciannya ada di log aplikasi.',
+};
+
+export const connectionFailures: Record<SyncFailure, string> = {
+    unauthorized: 'Server menolak kunci Layer8. Jalankan lagi perintahnya di server, lalu hubungkan ulang.',
+    unreachable: 'Server tidak menjawab. Nanti dicoba lagi otomatis.',
+    untrusted: 'Kunci servernya berbeda dari sebelumnya. Kalau memang baru dipasang ulang, hubungkan lagi.',
     unexpected: 'Jawabannya tidak bisa dibaca. Rinciannya ada di log aplikasi.',
 };
 
