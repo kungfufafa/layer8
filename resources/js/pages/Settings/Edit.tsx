@@ -1,49 +1,83 @@
-import { router, useForm } from '@inertiajs/react';
-import { IconPlus, IconSettings, IconX } from '@tabler/icons-react';
-import type { ReactNode, SubmitEvent } from 'react';
+import { Link, router, useForm, usePage } from '@inertiajs/react';
+import {
+    IconCalendarDue,
+    IconChevronRight,
+    IconCode,
+    IconDatabaseImport,
+    IconDeviceFloppy,
+    IconMinus,
+    IconPlayerPlay,
+    IconPlus,
+    IconSettings,
+    IconTrash,
+    type Icon as TablerIcon,
+} from '@tabler/icons-react';
+import { type SubmitEvent, useEffect } from 'react';
 
-import { Choice, FormField } from '@/components/form-field';
-import { Page } from '@/components/page';
-import { Badge } from '@/components/ui/badge';
+import { CardRow } from '@/components/card-row';
+import { DiscardChanges } from '@/components/inventory/discard-changes';
+import { Page, Section, Sections } from '@/components/page';
 import { Button } from '@/components/ui/button';
+import { Card, CardContent } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
+import { useUnsavedChanges } from '@/hooks/use-unsaved-changes';
+import { entities } from '@/lib/entities';
 import type { Kind } from '@/types/inventory';
 
-const categories: Record<string, string> = {
-    hop: 'Hop',
-    compute: 'Fungsi server',
-    framework: 'Framework',
-    runtime: 'Runtime',
-    data_store: 'Penyimpanan data',
-    data_resource: 'Database',
-    external_service: 'Layanan luar',
-    policy: 'Policy',
-    provider: 'Provider',
+const path = '/settings/edit';
+
+const categories: Record<string, { label: string; icon: TablerIcon }> = {
+    hop: { label: 'Hop', icon: entities.hop.icon },
+    compute: { label: 'Fungsi server', icon: entities.compute_node.icon },
+    framework: { label: 'Framework', icon: IconCode },
+    runtime: { label: 'Runtime', icon: IconPlayerPlay },
+    data_store: { label: 'Penyimpanan data', icon: entities.data_store.icon },
+    data_resource: { label: 'Database', icon: entities.data_resource.icon },
+    external_service: { label: 'Layanan luar', icon: entities.external_service.icon },
+    policy: { label: 'Policy', icon: entities.policy.icon },
+    provider: { label: 'Provider', icon: entities.provider.icon },
 };
 
-interface Props {
+const limits = [
+    {
+        name: 'domain_expiry_warn_days',
+        icon: IconCalendarDue,
+        title: 'Masa berlaku langganan',
+        description: 'Masuk ke Masalah kalau sisa waktunya tinggal segini atau kurang.',
+    },
+    {
+        name: 'restore_test_max_days',
+        icon: IconDatabaseImport,
+        title: 'Uji restore',
+        description: 'Masuk ke Masalah kalau uji terakhirnya sudah lebih lama dari ini.',
+    },
+] as const;
+
+type Limits = Record<(typeof limits)[number]['name'], number>;
+
+interface Props extends Limits {
     kinds: Kind[];
-    domain_expiry_warn_days: number;
-    restore_test_max_days: number;
 }
 
-function Section({ title, description, children }: { title: string; description: string; children: ReactNode }) {
-    return (
-        <section className="flex flex-col gap-4">
-            <div>
-                <h2 className="font-medium">{title}</h2>
-                <p className="text-muted-foreground">{description}</p>
-            </div>
-            {children}
-        </section>
+export default function Edit({ kinds, ...days }: Props) {
+    const { url } = usePage();
+    const category = new URLSearchParams(url.split('?')[1]).get('category') ?? '';
+
+    return Object.hasOwn(categories, category) ? (
+        <Kinds key={category} category={category} kinds={kinds.filter((kind) => kind.category === category)} />
+    ) : (
+        <Overview kinds={kinds} days={days} />
     );
 }
 
-function Limits({ domain_expiry_warn_days, restore_test_max_days }: Omit<Props, 'kinds'>) {
-    const { data, setData, errors, processing, transform, put } = useForm({
-        domain_expiry_warn_days: String(domain_expiry_warn_days),
-        restore_test_max_days: String(restore_test_max_days),
+function Overview({ kinds, days }: { kinds: Kind[]; days: Limits }) {
+    const { data, setData, errors, processing, isDirty, transform, put, reset, clearErrors } = useForm({
+        domain_expiry_warn_days: String(days.domain_expiry_warn_days),
+        restore_test_max_days: String(days.restore_test_max_days),
     });
+    const { setHasChanges, isAsking, discard, keepEditing } = useUnsavedChanges();
+
+    useEffect(() => setHasChanges(isDirty), [setHasChanges, isDirty]);
 
     const save = (event: SubmitEvent<HTMLFormElement>) => {
         event.preventDefault();
@@ -51,39 +85,151 @@ function Limits({ domain_expiry_warn_days, restore_test_max_days }: Omit<Props, 
         transform(
             (current) =>
                 Object.fromEntries(
-                    Object.entries(current).map(([name, days]) => [name, days ? Number(days) : null]),
+                    Object.entries(current).map(([name, value]) => [name, value ? Number(value) : null]),
                 ) as never,
         );
         put('/settings', { preserveScroll: true });
     };
 
-    const input = (name: keyof typeof data, label: string) => (
-        <FormField id={name} label={label} error={errors[name]}>
-            <Input
-                id={name}
-                className="w-32"
-                inputMode="numeric"
-                autoComplete="off"
-                value={data[name]}
-                aria-invalid={Boolean(errors[name])}
-                onChange={(event) => setData(name, event.target.value.replace(/\D/g, ''))}
-            />
-        </FormField>
-    );
+    const cancel = () => {
+        reset();
+        clearErrors();
+    };
 
     return (
-        <form noValidate onSubmit={save} className="flex flex-col gap-4">
-            {input('domain_expiry_warn_days', 'Ingatkan sebelum langganan habis (hari)')}
-            {input('restore_test_max_days', 'Uji restore dianggap usang setelah (hari)')}
-            <Button type="submit" size="sm" className="self-start" disabled={processing}>
-                Simpan
-            </Button>
-        </form>
+        <Page
+            icon={IconSettings}
+            title="Pengaturan"
+            parents={[{ label: 'Sistem' }]}
+            actions={
+                <>
+                    {isDirty && (
+                        <Button variant="ghost" size="sm" className="max-md:hidden" onClick={cancel}>
+                            Batal
+                        </Button>
+                    )}
+                    <Button type="submit" form="settings-form" size="sm" disabled={processing || !isDirty}>
+                        <IconDeviceFloppy /> Simpan
+                    </Button>
+                </>
+            }
+        >
+            <Sections>
+                <Section title="Batas waktu" description="Menentukan kapan sesuatu mulai dianggap masalah.">
+                    <form id="settings-form" noValidate onSubmit={save}>
+                        <Card>
+                            <CardContent className="divide-y p-0">
+                                {limits.map(({ name, title, ...row }) => (
+                                    <div key={name} className="px-3 py-2.5">
+                                        <div className="flex items-center gap-x-3 gap-y-2 max-md:flex-wrap">
+                                            <CardRow title={title} {...row}>
+                                                <Days
+                                                    label={title}
+                                                    value={data[name]}
+                                                    isInvalid={Boolean(errors[name])}
+                                                    onChange={(value) => setData(name, value)}
+                                                />
+                                            </CardRow>
+                                        </div>
+                                        {errors[name] && (
+                                            <p className="mt-1.5 text-right text-xs text-destructive">{errors[name]}</p>
+                                        )}
+                                    </div>
+                                ))}
+                            </CardContent>
+                        </Card>
+                    </form>
+                </Section>
+                <Section
+                    title="Daftar jenis"
+                    description="Pilihan yang muncul di form. Buka salah satu untuk mengubahnya."
+                >
+                    <Card>
+                        <CardContent className="p-0">
+                            <ul className="divide-y">
+                                {Object.entries(categories).map(([category, { label, icon }]) => {
+                                    const labels = kinds
+                                        .filter((kind) => kind.category === category)
+                                        .map((kind) => kind.label);
+
+                                    return (
+                                        <li key={category}>
+                                            <Link
+                                                href={`${path}?category=${category}`}
+                                                className="flex items-center gap-3 px-3 py-2.5 hover:bg-accent-lighter focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+                                            >
+                                                <CardRow
+                                                    icon={icon}
+                                                    title={label}
+                                                    description={
+                                                        <p className="truncate">
+                                                            {labels.join(', ') || 'Masih kosong'}
+                                                        </p>
+                                                    }
+                                                >
+                                                    <span className="text-muted-foreground">{labels.length}</span>
+                                                    <IconChevronRight className="size-4 shrink-0 text-foreground-light" />
+                                                </CardRow>
+                                            </Link>
+                                        </li>
+                                    );
+                                })}
+                            </ul>
+                        </CardContent>
+                    </Card>
+                </Section>
+            </Sections>
+            <DiscardChanges isOpen={isAsking} onDiscard={discard} onKeep={keepEditing} />
+        </Page>
     );
 }
 
-function Kinds({ kinds }: { kinds: Kind[] }) {
-    const { data, setData, errors, processing, post } = useForm({ category: 'hop', label: '' });
+interface DaysProps {
+    label: string;
+    value: string;
+    isInvalid: boolean;
+    onChange: (value: string) => void;
+}
+
+function Days({ label, value, isInvalid, onChange }: DaysProps) {
+    const days = Number(value);
+
+    return (
+        <div className="flex shrink-0 items-center gap-1 max-md:basis-full max-md:pl-11">
+            <Button
+                variant="outline"
+                size="icon-sm"
+                aria-label={`Kurangi ${label}`}
+                disabled={days <= 1}
+                onClick={() => onChange(String(days - 1))}
+            >
+                <IconMinus />
+            </Button>
+            <Input
+                aria-label={`${label} (hari)`}
+                className="h-6 w-11 px-1 text-center"
+                inputMode="numeric"
+                autoComplete="off"
+                value={value}
+                aria-invalid={isInvalid}
+                onChange={(event) => onChange(event.target.value.replace(/\D/g, ''))}
+            />
+            <Button
+                variant="outline"
+                size="icon-sm"
+                aria-label={`Tambah ${label}`}
+                onClick={() => onChange(String(days + 1))}
+            >
+                <IconPlus />
+            </Button>
+            <span className="ml-1 text-muted-foreground">hari</span>
+        </div>
+    );
+}
+
+function Kinds({ category, kinds }: { category: string; kinds: Kind[] }) {
+    const { label, icon } = categories[category];
+    const { data, setData, errors, processing, post } = useForm({ category, label: '' });
 
     const add = (event: SubmitEvent<HTMLFormElement>) => {
         event.preventDefault();
@@ -91,79 +237,53 @@ function Kinds({ kinds }: { kinds: Kind[] }) {
     };
 
     return (
-        <>
-            <form noValidate onSubmit={add} className="flex flex-wrap items-start gap-2">
-                <div className="w-44">
-                    <Choice
-                        aria-label="Untuk"
-                        value={data.category}
-                        choices={categories}
-                        onChange={(category) => setData('category', category)}
-                    />
-                </div>
-                <div className="w-52">
-                    <Input
-                        aria-label="Nama jenis"
-                        autoComplete="off"
-                        placeholder="Nama jenis"
-                        value={data.label}
-                        aria-invalid={Boolean(errors.label)}
-                        onChange={(event) => setData('label', event.target.value)}
-                    />
-                    {errors.label && <p className="mt-1.5 text-xs text-destructive">{errors.label}</p>}
-                </div>
-                <Button type="submit" variant="outline" disabled={processing}>
-                    <IconPlus /> Tambah
-                </Button>
-            </form>
-            <dl className="flex flex-col gap-3">
-                {Object.entries(categories).map(([category, label]) => (
-                    <div key={category} className="flex flex-col gap-1.5">
-                        <dt className="text-xs text-muted-foreground">{label}</dt>
-                        <dd className="flex flex-wrap gap-1">
-                            {kinds
-                                .filter((kind) => kind.category === category)
-                                .map((kind) => (
-                                    <Badge key={kind.id} className="pr-0.5">
-                                        {kind.label}
+        <Page icon={icon} title={label} parents={[{ label: 'Sistem' }, { label: 'Pengaturan', href: path }]}>
+            <Sections>
+                <Section
+                    title={label}
+                    description="Pilihan yang muncul di form. Menghapus dari sini tidak mengubah data yang sudah memakainya."
+                >
+                    <form noValidate onSubmit={add} className="flex items-start gap-2">
+                        <div className="flex-1">
+                            <Input
+                                aria-label="Nama jenis"
+                                autoComplete="off"
+                                placeholder="Nama jenis baru"
+                                value={data.label}
+                                aria-invalid={Boolean(errors.label)}
+                                onChange={(event) => setData('label', event.target.value)}
+                            />
+                            {errors.label && <p className="mt-1.5 text-xs text-destructive">{errors.label}</p>}
+                        </div>
+                        <Button type="submit" variant="outline" disabled={processing || !data.label.trim()}>
+                            <IconPlus /> Tambah
+                        </Button>
+                    </form>
+                    <Card>
+                        <CardContent className="p-0">
+                            {kinds.length === 0 && (
+                                <p className="px-3 py-2.5 text-muted-foreground">Belum ada jenis di sini.</p>
+                            )}
+                            <ul className="divide-y">
+                                {kinds.map((kind) => (
+                                    <li key={kind.id} className="flex h-10 items-center gap-2 pr-2 pl-3">
+                                        <span className="min-w-0 flex-1 truncate font-medium">{kind.label}</span>
                                         <Button
                                             variant="ghost"
-                                            size="icon-xs"
-                                            className="size-4 text-current"
+                                            size="icon-sm"
+                                            className="text-muted-foreground"
                                             aria-label={`Hapus ${kind.label}`}
                                             onClick={() => router.delete(`/kinds/${kind.id}`, { preserveScroll: true })}
                                         >
-                                            <IconX />
+                                            <IconTrash />
                                         </Button>
-                                    </Badge>
+                                    </li>
                                 ))}
-                        </dd>
-                    </div>
-                ))}
-            </dl>
-        </>
-    );
-}
-
-export default function Edit({ kinds, ...limits }: Props) {
-    return (
-        <Page icon={IconSettings} title="Pengaturan">
-            <div className="min-h-0 flex-1 overflow-y-auto p-4">
-                <div className="flex max-w-2xl flex-col gap-8">
-                    <Section title="Batas waktu" description="Dipakai untuk menentukan apa yang masuk ke Masalah.">
-                        <Limits
-                            domain_expiry_warn_days={limits.domain_expiry_warn_days}
-                            restore_test_max_days={limits.restore_test_max_days}
-                        />
-                    </Section>
-                    <Section
-                        title="Daftar jenis"
-                        description="Pilihan yang muncul di form. Menghapus dari sini tidak mengubah data yang sudah memakainya."
-                    >
-                        <Kinds kinds={kinds} />
-                    </Section>
-                </div>
-            </div>
+                            </ul>
+                        </CardContent>
+                    </Card>
+                </Section>
+            </Sections>
         </Page>
     );
 }

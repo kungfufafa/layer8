@@ -1,22 +1,55 @@
 import { useForm } from '@inertiajs/react';
-import { IconTemplate } from '@tabler/icons-react';
+import { IconBrandLaravel, IconTemplate, type Icon as TablerIcon } from '@tabler/icons-react';
+import { cn } from 'cn';
 import { type SubmitEvent, useState } from 'react';
 
+import { CardRow } from '@/components/card-row';
 import { FormField } from '@/components/form-field';
 import { DiscardChanges } from '@/components/inventory/discard-changes';
 import { EntitySelect } from '@/components/inventory/entity-picker';
-import { Empty, Page, Toolbar } from '@/components/page';
+import { Page, Section, Sections } from '@/components/page';
 import { SidePanel } from '@/components/side-panel';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Card, CardContent } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { useUnsavedChanges } from '@/hooks/use-unsaved-changes';
+import { entities } from '@/lib/entities';
 import type { EntityType } from '@/types/inventory';
 
 interface Template {
     id: number;
     name: string;
     description: string;
-    definition: { creates?: string[] };
+    definition: { creates?: string[]; framework_kind?: string };
+}
+
+const frameworkIcons: Record<string, TablerIcon> = { laravel: IconBrandLaravel };
+
+/** What applying the template adds to the inventory. */
+function Creates({ template }: { template: Template }) {
+    const added: [EntityType, string][] = [
+        ['app', entities.app.label],
+        ['deployment', entities.deployment.label],
+        ...(template.definition.creates ?? ['web']).map((role): [EntityType, string] => [
+            'workload',
+            `${entities.workload.label} ${role}`,
+        ]),
+    ];
+
+    return (
+        <span className="flex flex-wrap gap-1">
+            {added.map(([type, label]) => {
+                const { icon: Icon } = entities[type];
+
+                return (
+                    <Badge key={label} variant="secondary">
+                        <Icon /> {label}
+                    </Badge>
+                );
+            })}
+        </span>
+    );
 }
 
 const blank = {
@@ -83,10 +116,10 @@ function ApplyTemplate({
         >
             <form noValidate onSubmit={apply} className="flex min-h-0 flex-1 flex-col">
                 <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-3">
-                    <p className="text-muted-foreground">
-                        Yang dibuat: aplikasi, deployment, dan workload{' '}
-                        {(template.definition.creates ?? ['web']).join(' dan ')}.
-                    </p>
+                    <div className="flex flex-col gap-1.5">
+                        <p className="text-xs font-semibold text-foreground-light">Yang dibuat</p>
+                        <Creates template={template} />
+                    </div>
                     <FormField
                         id="service_name"
                         label="Nama layanan *"
@@ -159,15 +192,17 @@ export default function Index({ templates }: { templates: Template[] }) {
     const [chosen, setChosen] = useState<Template | null>(null);
     const { guard, setHasChanges, isAsking, discard, keepEditing } = useUnsavedChanges();
 
-    const close = () => {
+    const choose = (template: Template | null) => {
         setHasChanges(false);
-        setChosen(null);
+        setChosen(template);
     };
+    const close = () => choose(null);
 
     return (
         <Page
             icon={IconTemplate}
             title="Template"
+            parents={[{ label: 'Aplikasi' }]}
             onClosePanel={chosen ? () => guard(close) : undefined}
             panel={
                 chosen && (
@@ -181,35 +216,54 @@ export default function Index({ templates }: { templates: Template[] }) {
                 )
             }
         >
-            <Toolbar label="Buat aplikasi lengkap sekali jalan" />
-            <div className="min-h-0 flex-1 overflow-y-auto border-t border-border-light p-3">
-                {templates.length === 0 && (
-                    <Empty>
-                        <p>Belum ada template.</p>
-                    </Empty>
-                )}
-                <ul className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-                    {templates.map((template) => (
-                        <li key={template.id} className="flex flex-col gap-1 rounded-lg border p-3">
-                            <h2 className="font-medium">{template.name}</h2>
-                            <p className="mb-2 flex-1 text-muted-foreground">{template.description}</p>
-                            <Button
-                                variant="outline"
-                                size="sm"
-                                className="self-start"
-                                onClick={() =>
-                                    guard(() => {
-                                        setHasChanges(false);
-                                        setChosen(template);
-                                    })
-                                }
-                            >
-                                Pakai
-                            </Button>
-                        </li>
-                    ))}
-                </ul>
-            </div>
+            <Sections>
+                <Section
+                    title="Template"
+                    description="Isi satu formulir, lalu aplikasi beserta deployment dan workload-nya langsung dibuat."
+                >
+                    <Card>
+                        <CardContent className="p-0">
+                            {templates.length === 0 && (
+                                <p className="px-3 py-2.5 text-muted-foreground">Belum ada template.</p>
+                            )}
+                            <ul className="divide-y">
+                                {templates.map((template) => (
+                                    <li
+                                        key={template.id}
+                                        className={cn(
+                                            'flex items-start gap-3 px-3 py-3',
+                                            template.id === chosen?.id && 'bg-primary-subtle',
+                                        )}
+                                    >
+                                        <CardRow
+                                            icon={
+                                                frameworkIcons[template.definition.framework_kind ?? ''] ??
+                                                entities.app.icon
+                                            }
+                                            title={template.name}
+                                            description={
+                                                <>
+                                                    <p className="mb-2">{template.description}</p>
+                                                    <Creates template={template} />
+                                                </>
+                                            }
+                                        >
+                                            <Button
+                                                variant="outline"
+                                                size="sm"
+                                                aria-label={`Pakai ${template.name}`}
+                                                onClick={() => guard(() => choose(template))}
+                                            >
+                                                Pakai
+                                            </Button>
+                                        </CardRow>
+                                    </li>
+                                ))}
+                            </ul>
+                        </CardContent>
+                    </Card>
+                </Section>
+            </Sections>
             <DiscardChanges isOpen={isAsking} onDiscard={discard} onKeep={keepEditing} />
         </Page>
     );

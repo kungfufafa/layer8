@@ -12,7 +12,7 @@ const pagesWithoutLayout = ['Login', 'Error'];
 void createInertiaApp({
     serverHead: true,
     progress: {
-        color: '#F53003',
+        color: 'var(--primary)',
     },
     layout: (name) => (pagesWithoutLayout.includes(name) ? undefined : AppLayout),
     withApp: (app) => (

@@ -1,29 +1,20 @@
 import { router } from '@inertiajs/react';
-import { IconArrowRight, IconCircleCheck, IconPlus, IconRefresh } from '@tabler/icons-react';
+import { IconCircleCheck, IconPlus, IconRefresh } from '@tabler/icons-react';
 import { cn } from 'cn';
 import { useState } from 'react';
 
 import { AccountForm } from '@/components/inventory/account-form';
-import { EntityChip } from '@/components/inventory/entity-chip';
-import { LinkedAccountCard } from '@/components/inventory/linked-account-card';
+import { DifferenceRow } from '@/components/inventory/difference-row';
+import { LinkedAccountRow } from '@/components/inventory/linked-account-row';
 import { PublishDifference } from '@/components/inventory/publish-difference';
-import { Empty, Page, Toolbar } from '@/components/page';
-import { Badge } from '@/components/ui/badge';
+import { SourceIcon } from '@/components/inventory/source-icon';
+import { Empty, Page, Section, Sections } from '@/components/page';
 import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardFooter } from '@/components/ui/card';
 import { Checkbox } from '@/components/ui/checkbox';
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import {
-    actionOf,
-    applyDifferences,
-    differenceKinds,
-    ignoreDifferences,
-    labelOfField,
-    reverseActionOf,
-    sidesOf,
-} from '@/lib/differences';
-import { entities } from '@/lib/entities';
-import type { Difference, DifferenceKind, LinkedAccount } from '@/types/inventory';
+import { applyDifferences, differenceKinds, ignoreDifferences, sources } from '@/lib/differences';
+import type { Difference, DifferenceKind, LinkedAccount, Source } from '@/types/inventory';
 
 interface Props {
     accounts: LinkedAccount[];
@@ -47,17 +38,7 @@ const views: Record<View, { label: string; includes: (difference: Difference) =>
 };
 
 export default function Index({ accounts, differences }: Props) {
-    const [view, setView] = useState<View>('all');
-    const [selected, setSelected] = useState<string[]>([]);
     const [isChecking, setIsChecking] = useState(false);
-    const [publishing, setPublishing] = useState<Difference | null>(null);
-    const [isLinking, setIsLinking] = useState(false);
-
-    const isConnected = accounts.length > 0;
-    const rows = differences.filter(views[view].includes);
-    const selectedKeys = rows.filter(({ key }) => selected.includes(key)).map(({ key }) => key);
-    const allSelected = rows.length > 0 && selectedKeys.length === rows.length;
-    const clearSelection = () => setSelected([]);
 
     const check = () =>
         router.post(
@@ -74,217 +55,176 @@ export default function Index({ accounts, differences }: Props) {
         <Page
             icon={IconRefresh}
             title="Sinkronisasi"
+            parents={[{ label: 'Ringkasan' }]}
             actions={
-                isConnected && (
-                    <>
-                        <Button variant="outline" size="sm" onClick={() => setIsLinking(true)}>
-                            <IconPlus /> <span className="max-md:sr-only">Hubungkan akun</span>
-                        </Button>
-                        <Button size="sm" disabled={isChecking} onClick={check}>
-                            <IconRefresh className={cn(isChecking && 'animate-spin')} />
-                            {isChecking ? 'Mengecek...' : 'Cek sekarang'}
-                        </Button>
-                    </>
+                accounts.length > 0 && (
+                    <Button size="sm" disabled={isChecking} onClick={check}>
+                        <IconRefresh className={cn(isChecking && 'animate-spin')} />
+                        {isChecking ? 'Mengecek...' : 'Cek sekarang'}
+                    </Button>
                 )
             }
         >
-            <div className="min-h-0 flex-1 overflow-y-auto">
-                {isConnected && (
-                    <div className="grid gap-2 p-3 md:grid-cols-2">
-                        {accounts.map((account) => (
-                            <LinkedAccountCard key={account.id} account={account} accounts={accounts} />
-                        ))}
-                    </div>
-                )}
-
-                {differences.length > 0 && (
-                    <Toolbar label="Perbedaan" count={rows.length}>
-                        {selectedKeys.length > 0 && (
-                            <span className="ml-2 flex items-center gap-2 text-xs font-normal text-primary">
-                                {selectedKeys.length} dipilih
-                                <Button size="sm" onClick={() => applyDifferences(selectedKeys, clearSelection)}>
-                                    Samakan Layer8
-                                </Button>
-                                <Button
-                                    variant="outline"
-                                    size="sm"
-                                    onClick={() => ignoreDifferences(selectedKeys, clearSelection)}
-                                >
-                                    Abaikan
-                                </Button>
-                            </span>
-                        )}
-                        <Tabs
-                            value={view}
-                            onValueChange={(value) => {
-                                setView(value as View);
-                                clearSelection();
-                            }}
-                            className="ml-auto max-w-full overflow-x-auto"
-                        >
-                            <TabsList>
-                                {Object.entries(views).map(([key, { label, includes }]) => (
-                                    <TabsTrigger key={key} value={key}>
-                                        {label}
-                                        <span className="text-foreground-light">
-                                            {differences.filter(includes).length}
-                                        </span>
-                                    </TabsTrigger>
-                                ))}
-                            </TabsList>
-                        </Tabs>
-                    </Toolbar>
-                )}
-
-                {rows.length > 0 ? (
-                    <div className="pl-3">
-                        <Table className="border-t border-border-light">
-                            <TableHeader>
-                                <TableRow>
-                                    {view !== 'ignored' && (
-                                        <TableHead className="w-8 border-r-0">
-                                            <Checkbox
-                                                aria-label="Pilih semua"
-                                                checked={allSelected}
-                                                indeterminate={selectedKeys.length > 0 && !allSelected}
-                                                onCheckedChange={(checked) =>
-                                                    setSelected(checked ? rows.map(({ key }) => key) : [])
-                                                }
-                                            />
-                                        </TableHead>
-                                    )}
-                                    <TableHead>Item</TableHead>
-                                    <TableHead>Status</TableHead>
-                                    <TableHead>Tercatat → kenyataannya</TableHead>
-                                    <TableHead>Sumber</TableHead>
-                                    <TableHead />
-                                </TableRow>
-                            </TableHeader>
-                            <TableBody>
-                                {rows.map((difference) => (
-                                    <DifferenceRow
-                                        key={difference.key}
-                                        difference={difference}
-                                        isSelected={selected.includes(difference.key)}
-                                        onPublish={() => setPublishing(difference)}
-                                        onSelect={(isSelected) =>
-                                            setSelected((current) =>
-                                                isSelected
-                                                    ? [...current, difference.key]
-                                                    : current.filter((key) => key !== difference.key),
-                                            )
-                                        }
-                                    />
-                                ))}
-                            </TableBody>
-                        </Table>
-                    </div>
-                ) : (
-                    <Empty>
-                        {!isConnected ? (
-                            <>
-                                <p className="max-w-sm">
-                                    Hubungkan akun Hostinger atau Cloudflare. Setelah itu domain, DNS, server, dan
-                                    langganannya dibaca otomatis tiap jam, dan DNS-nya bisa diatur langsung dari Layer8.
-                                </p>
-                                <Button size="sm" onClick={() => setIsLinking(true)}>
-                                    <IconPlus /> Hubungkan akun
-                                </Button>
-                            </>
-                        ) : accounts.every(({ synced_at }) => synced_at === null) ? (
-                            <p>Belum pernah dicek. Klik “Cek sekarang” untuk mulai.</p>
+            <Sections>
+                <Section
+                    title="Akun terhubung"
+                    description="Domain, DNS, server, dan langganannya dibaca otomatis tiap jam, dan DNS-nya bisa diatur dari Layer8."
+                >
+                    <Accounts accounts={accounts} />
+                </Section>
+                {accounts.length > 0 && (
+                    <Section
+                        title="Perbedaan"
+                        description="Yang tercatat di Layer8 dibandingkan dengan isi akun aslinya."
+                    >
+                        {differences.length > 0 ? (
+                            <Differences differences={differences} />
                         ) : (
-                            <>
-                                <IconCircleCheck className="size-6 text-tag-green-foreground" />
-                                <p>Tidak ada perbedaan di sini.</p>
-                            </>
+                            <Card>
+                                <CardContent>
+                                    <AllSettled wasRead={accounts.some(({ synced_at }) => synced_at !== null)} />
+                                </CardContent>
+                            </Card>
                         )}
-                    </Empty>
+                    </Section>
                 )}
-            </div>
-            {isLinking && <AccountForm accounts={accounts} onClose={() => setIsLinking(false)} />}
-            {publishing && <PublishDifference difference={publishing} onClose={() => setPublishing(null)} />}
+            </Sections>
         </Page>
     );
 }
 
-interface RowProps {
-    difference: Difference;
-    isSelected: boolean;
-    onSelect: (isSelected: boolean) => void;
-    onPublish: () => void;
-}
-
-function DifferenceRow({ difference, isSelected, onSelect, onPublish }: RowProps) {
-    const { key, source, kind, entity, entity_type, label, field, ignored_id } = difference;
-    const { icon: Icon, label: type } = entities[entity_type];
-    const [recorded, observed] = sidesOf(difference);
-    const reverseAction = reverseActionOf(difference);
+function Accounts({ accounts }: { accounts: LinkedAccount[] }) {
+    const [linking, setLinking] = useState<Source | null>(null);
 
     return (
-        <TableRow data-state={isSelected ? 'selected' : undefined} className="data-[state=selected]:bg-primary-subtle">
-            {ignored_id === null && (
-                <TableCell className="border-r-0">
-                    <Checkbox aria-label={`Pilih ${label}`} checked={isSelected} onCheckedChange={onSelect} />
-                </TableCell>
-            )}
-            <TableCell className="max-w-72">
-                {entity ? (
-                    <EntityChip entity={entity} />
-                ) : (
-                    <Badge title={`${type}: ${label}`} className="max-w-full">
-                        <Icon /> <span className="truncate">{label}</span>
-                    </Badge>
-                )}
-            </TableCell>
-            <TableCell>
-                <Badge variant={differenceKinds[kind].color}>{differenceKinds[kind].label}</Badge>
-            </TableCell>
-            <TableCell className="min-w-64 whitespace-normal">
-                <span className="flex flex-wrap items-center gap-x-1.5 py-1 wrap-anywhere">
-                    <span className="text-muted-foreground">{field ? labelOfField(entity_type, field) : type}:</span>
-                    <span
-                        className={cn(
-                            'text-muted-foreground',
-                            kind === 'changed' && difference.recorded !== null && 'line-through',
-                        )}
-                    >
-                        {recorded}
-                    </span>
-                    <IconArrowRight aria-label="menjadi" className="size-3.5 shrink-0 text-foreground-light" />
-                    <span>{observed}</span>
-                </span>
-            </TableCell>
-            <TableCell className="text-muted-foreground">{source}</TableCell>
-            <TableCell>
-                <span className="flex gap-1">
-                    {ignored_id === null ? (
-                        <>
-                            <Button variant="outline" size="sm" onClick={() => applyDifferences([key])}>
-                                {actionOf(difference)}
+        <Card>
+            {accounts.length > 0 ? (
+                <>
+                    <CardContent className="p-0">
+                        <ul className="divide-y">
+                            {accounts.map((account) => (
+                                <LinkedAccountRow key={account.id} account={account} accounts={accounts} />
+                            ))}
+                        </ul>
+                    </CardContent>
+                    <CardFooter className="px-2 py-1.5">
+                        <Button variant="ghost" size="sm" onClick={() => setLinking('hostinger')}>
+                            <IconPlus /> Hubungkan akun
+                        </Button>
+                    </CardFooter>
+                </>
+            ) : (
+                <>
+                    <CardContent className="px-4 py-2.5 text-muted-foreground">Belum ada akun terhubung</CardContent>
+                    <CardFooter className="flex-wrap justify-center gap-2 py-4">
+                        {(Object.keys(sources) as Source[]).map((source) => (
+                            <Button key={source} variant="outline" onClick={() => setLinking(source)}>
+                                <SourceIcon source={source} className="size-4" /> Hubungkan {sources[source].label}
                             </Button>
-                            {reverseAction && (
-                                <Button variant="outline" size="sm" onClick={onPublish}>
-                                    {reverseAction} di {source}
-                                </Button>
-                            )}
-                            <Button variant="ghost" size="sm" onClick={() => ignoreDifferences([key])}>
+                        ))}
+                    </CardFooter>
+                </>
+            )}
+            {linking && <AccountForm initialSource={linking} accounts={accounts} onClose={() => setLinking(null)} />}
+        </Card>
+    );
+}
+
+function AllSettled({ wasRead }: { wasRead: boolean }) {
+    if (!wasRead) {
+        return (
+            <p className="text-center text-muted-foreground">Belum pernah dicek. Klik “Cek sekarang” untuk mulai.</p>
+        );
+    }
+
+    return (
+        <div className="flex flex-col items-center gap-1 py-4 text-center">
+            <IconCircleCheck className="mb-1 size-6 text-tag-green-foreground" />
+            <p className="font-medium">Semua cocok</p>
+            <p className="text-muted-foreground">Tidak ada yang perlu disamakan.</p>
+        </div>
+    );
+}
+
+function Differences({ differences }: { differences: Difference[] }) {
+    const [view, setView] = useState<View>('all');
+    const [selected, setSelected] = useState<string[]>([]);
+    const [publishing, setPublishing] = useState<Difference | null>(null);
+
+    const rows = differences.filter(views[view].includes);
+    const selectedKeys = rows.filter(({ key }) => selected.includes(key)).map(({ key }) => key);
+    const allSelected = rows.length > 0 && selectedKeys.length === rows.length;
+    const clearSelection = () => setSelected([]);
+
+    return (
+        <div>
+            <Tabs
+                value={view}
+                onValueChange={(value) => {
+                    setView(value as View);
+                    clearSelection();
+                }}
+                className="[scrollbar-width:none] overflow-x-auto overflow-y-hidden"
+            >
+                <TabsList variant="line" className="min-w-max">
+                    {Object.entries(views).map(([key, { label, includes }]) => (
+                        <TabsTrigger key={key} value={key}>
+                            {label}
+                            <span className="text-foreground-light">{differences.filter(includes).length}</span>
+                        </TabsTrigger>
+                    ))}
+                </TabsList>
+            </Tabs>
+            {rows.length === 0 && <Empty>Tidak ada perbedaan di sini.</Empty>}
+            {rows.length > 0 && view !== 'ignored' && (
+                <div className="flex h-10 items-center gap-2.5 border-b border-border-light px-2 text-muted-foreground">
+                    <Checkbox
+                        aria-label="Pilih semua"
+                        checked={allSelected}
+                        indeterminate={selectedKeys.length > 0 && !allSelected}
+                        onCheckedChange={(checked) => setSelected(checked ? rows.map(({ key }) => key) : [])}
+                    />
+                    {selectedKeys.length > 0 ? (
+                        <>
+                            <span className="text-primary">{selectedKeys.length} dipilih</span>
+                            <Button
+                                size="sm"
+                                className="ml-auto"
+                                onClick={() => applyDifferences(selectedKeys, clearSelection)}
+                            >
+                                Samakan Layer8
+                            </Button>
+                            <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => ignoreDifferences(selectedKeys, clearSelection)}
+                            >
                                 Abaikan
                             </Button>
                         </>
                     ) : (
-                        <Button
-                            variant="outline"
-                            size="sm"
-                            onClick={() =>
-                                router.delete(`/ignored-differences/${ignored_id}`, { preserveScroll: true })
-                            }
-                        >
-                            Tampilkan lagi
-                        </Button>
+                        'Pilih semua'
                     )}
-                </span>
-            </TableCell>
-        </TableRow>
+                </div>
+            )}
+            <ul>
+                {rows.map((difference) => (
+                    <DifferenceRow
+                        key={difference.key}
+                        difference={difference}
+                        isSelected={selected.includes(difference.key)}
+                        onPublish={() => setPublishing(difference)}
+                        onSelect={(isSelected) =>
+                            setSelected((current) =>
+                                isSelected
+                                    ? [...current, difference.key]
+                                    : current.filter((key) => key !== difference.key),
+                            )
+                        }
+                    />
+                ))}
+            </ul>
+            {publishing && <PublishDifference difference={publishing} onClose={() => setPublishing(null)} />}
+        </div>
     );
 }

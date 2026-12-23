@@ -3,6 +3,8 @@ import { IconExternalLink } from '@tabler/icons-react';
 import type { SubmitEvent } from 'react';
 
 import { Choice, FormField } from '@/components/form-field';
+import { SourceIcon } from '@/components/inventory/source-icon';
+import { PasswordInput } from '@/components/password-input';
 import { Button } from '@/components/ui/button';
 import {
     Dialog,
@@ -16,7 +18,14 @@ import { Input } from '@/components/ui/input';
 import { sources } from '@/lib/differences';
 import type { LinkedAccount, Source } from '@/types/inventory';
 
-const labels = { hostinger: sources.hostinger.label, cloudflare: sources.cloudflare.label };
+const choices = Object.fromEntries(
+    Object.entries(sources).map(([source, { label }]) => [
+        source,
+        <span key={source} className="flex items-center gap-2">
+            <SourceIcon source={source as Source} className="size-4" /> {label}
+        </span>,
+    ]),
+);
 
 /** Suggests the provider's name, with a number when another account already has it. */
 function suggestName(source: Source, accounts: LinkedAccount[]) {
@@ -34,13 +43,15 @@ function suggestName(source: Source, accounts: LinkedAccount[]) {
 interface Props {
     /** The account to change, or nothing to link a new one. */
     account?: LinkedAccount;
+    /** The provider that is chosen at first for a new account. */
+    initialSource?: Source;
     accounts: LinkedAccount[];
     onClose: () => void;
 }
 
-export function AccountForm({ account, accounts, onClose }: Props) {
+export function AccountForm({ account, initialSource = 'hostinger', accounts, onClose }: Props) {
     const { data, setData, errors, processing, post, put } = useForm(() => {
-        const source: Source = account?.source ?? 'hostinger';
+        const source: Source = account?.source ?? initialSource;
 
         return { source, name: account?.name ?? suggestName(source, accounts), token: '' };
     });
@@ -79,7 +90,7 @@ export function AccountForm({ account, accounts, onClose }: Props) {
                             <Choice
                                 id="source"
                                 value={data.source}
-                                choices={labels}
+                                choices={choices}
                                 onChange={(source) => changeSource(source as Source)}
                             />
                         </FormField>
@@ -114,9 +125,8 @@ export function AccountForm({ account, accounts, onClose }: Props) {
                             </a>
                         }
                     >
-                        <Input
+                        <PasswordInput
                             id="token"
-                            type="password"
                             autoComplete="off"
                             value={data.token}
                             aria-invalid={Boolean(errors.token)}

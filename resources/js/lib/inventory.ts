@@ -103,9 +103,12 @@ export function formatDateTime(time: string) {
 
 export function formatMoney(amount: string, currency = 'IDR') {
     try {
-        return new Intl.NumberFormat('id', { style: 'currency', currency, maximumFractionDigits: 0 }).format(
-            Number(amount),
-        );
+        return new Intl.NumberFormat('id', {
+            style: 'currency',
+            currency,
+            maximumFractionDigits: currency === 'IDR' ? 0 : undefined,
+            trailingZeroDisplay: 'stripIfInteger',
+        }).format(Number(amount));
     } catch {
         return `${currency} ${amount}`;
     }
