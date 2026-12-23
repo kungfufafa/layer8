@@ -146,9 +146,13 @@ pub async fn deleted(entity: impl Into<EntityKey>, options: DeleteOptions) -> la
 }
 
 pub fn toast(message: &str) -> laravel::Result<Redirect> {
-    inertia::flash("toast", Toast { message, undo: None })?;
+    notify(message)?;
 
     Ok(Redirect::back())
+}
+
+pub fn notify(message: &str) -> laravel::Result<()> {
+    inertia::flash("toast", Toast { message, undo: None })
 }
 
 fn links(graph: &Graph, key: EntityKey) -> BTreeMap<RelationType, Vec<Value>> {

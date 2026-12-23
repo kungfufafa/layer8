@@ -2,6 +2,7 @@
 //! and changes DNS records at providers.
 
 mod cloudflare;
+mod databases;
 mod hostinger;
 mod proxmox;
 mod publish;
@@ -18,6 +19,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::models::{BillingCycle, HostType, Ownership, ServiceKind, Source};
 
+pub use databases::{FoundDatabase, FoundStore, Place, dump_script, find_databases, restore_script};
 pub use publish::{PublishError, RecordChange};
 pub use server::{Disk, Reading, Specs, read_server};
 

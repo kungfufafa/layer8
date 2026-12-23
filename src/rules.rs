@@ -1,5 +1,6 @@
 use std::sync::LazyLock;
 
+use laravel::time::tz::TimeZone;
 use laravel::validation::{Field, RuleError, ValidationRule};
 use regex::Regex;
 
@@ -48,6 +49,18 @@ impl ValidationRule for RegistrableDomain {
             Some(name) if zones::registrable_domain(name) != Some(name) => {
                 Err(field.reject("The :attribute must be a registered domain, such as example.co.id."))
             }
+            _ => Ok(()),
+        }
+    }
+}
+
+/// Accepts the name of a time zone, such as `Asia/Jakarta`.
+pub struct KnownTimezone;
+
+impl ValidationRule for KnownTimezone {
+    async fn validate(&self, field: &Field<'_>) -> Result<(), RuleError> {
+        match text(field) {
+            Some(name) if TimeZone::get(name).is_err() => Err(field.reject("The :attribute isn't a time zone.")),
             _ => Ok(()),
         }
     }

@@ -1,4 +1,5 @@
 mod app;
+mod backup;
 mod catalog;
 mod change;
 mod client;
@@ -18,6 +19,9 @@ mod team;
 mod user;
 
 pub use app::{App, AppFactory, Deployment, DeploymentFactory, Workload};
+pub use backup::{
+    Backup, BackupDestination, BackupFile, BackupFiles, BackupPlan, BackupStatus, DestinationKind, Engine, Frequency,
+};
 pub use catalog::{GraphKind, GraphSetting, StackTemplate};
 pub use change::{Change, ChangeAction};
 pub use client::{Client, ClientFactory, Project, ProjectFactory};

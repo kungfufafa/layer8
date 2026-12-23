@@ -3,7 +3,7 @@ mod inspire;
 
 use laravel::schedule::{self, Schedule};
 
-use crate::actions::{read_servers, sync_accounts};
+use crate::actions::{read_servers, start_due_backups, sync_accounts};
 
 #[schedule::tasks]
 fn schedule(schedule: &mut Schedule) {
@@ -17,5 +17,10 @@ fn schedule(schedule: &mut Schedule) {
         .call(read_servers)
         .name("read-servers")
         .hourly()
+        .without_overlapping();
+    schedule
+        .call(start_due_backups)
+        .name("start-due-backups")
+        .every_minute()
         .without_overlapping();
 }

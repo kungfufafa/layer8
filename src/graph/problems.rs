@@ -10,7 +10,7 @@ use crate::graph::billing::split_list;
 use crate::graph::paths::covers_host;
 use crate::graph::{Coverage, Graph, Path, StepNote};
 use crate::models::{
-    App, Certificate, DataResource, DataStore, Deployment, DnsRecord, EntityKey, EntityType, Environment,
+    App, Backup, Certificate, DataResource, DataStore, Deployment, DnsRecord, EntityKey, EntityType, Environment,
     EnvironmentClass, Exposure, FieldState, Hop, HopCategory, HopListener, Ip, Lifecycle, Network, Person,
     RelationType, ServiceKind, Subdomain, TlsMode, Workload,
 };
@@ -73,6 +73,8 @@ pub enum ProblemCode {
     BackupPolicyMissing,
     RestoreUntested,
     RestoreStale,
+    BackupFailed,
+    RestoreFailed,
     PicInactive,
     #[serde(rename = "tier1_single_pic")]
     Tier1SinglePic,
@@ -112,6 +114,7 @@ impl Graph {
         findings.check_sharing();
         findings.check_resilience();
         findings.check_data();
+        findings.check_backups();
         findings.check_people();
         findings.check_domains();
         findings.check_subscriptions(paths);
@@ -619,6 +622,27 @@ impl Findings<'_> {
                 self.add(Severity::Warning, ProblemCode::RestoreStale, store)
                     .with("days", age)
                     .with("max", max);
+            }
+        }
+    }
+
+    fn check_backups(&mut self) {
+        for plan in &self.graph.backup_plans {
+            let Some(store) = self.graph.find::<DataStore>(plan.data_store_id) else {
+                continue;
+            };
+            let is_own = |backup: &&Backup| backup.backup_plan_id == plan.id;
+            let finished = self.graph.finished_backups.iter().find(is_own);
+            let tested = self.graph.tested_backups.iter().find(is_own);
+
+            if let Some(failure) = finished.and_then(|backup| backup.failure.as_deref()) {
+                self.add(Severity::Error, ProblemCode::BackupFailed, store)
+                    .with("reason", failure);
+            }
+
+            if let Some(failure) = tested.and_then(|backup| backup.test_failure.as_deref()) {
+                self.add(Severity::Error, ProblemCode::RestoreFailed, store)
+                    .with("reason", failure);
             }
         }
     }

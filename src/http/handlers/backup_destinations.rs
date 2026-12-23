@@ -1,0 +1,318 @@
+pub mod authorization;
+
+use laravel::lang;
+use laravel::prelude::*;
+use laravel::validation::invalid;
+use serde_json::{Value, json};
+
+use crate::actions::{NewDestination, delete_destination, rename_destination, save_destination};
+use crate::http::inventory::toast;
+use crate::models::{BackupDestination, DestinationKind, SshKey};
+use crate::support::rclone;
+
+/// What Layer8 calls the place in the settings that it writes itself.
+const REMOTE: &str = "layer8";
+
+/// The settings of every kind of destination, of which each uses a few. When one is changed, secrets
+/// are only needed if something other than its name changes.
+#[laravel::input]
+#[validate(authenticated)]
+pub struct DestinationInput {
+    #[validate(max_length(100), label = "name")]
+    name: String,
+    kind: DestinationKind,
+    #[validate(max_length(500), regex(r"\A[^\r\n]*\z"), label = "folder")]
+    folder: Option<String>,
+    #[validate(max_length(255), regex(r"\A[^\r\n]*\z"), required_if(kind, "s3"), label = "address")]
+    endpoint: Option<String>,
+    #[validate(max_length(100), regex(r"\A[^\r\n]*\z"))]
+    region: Option<String>,
+    #[validate(
+        max_length(255),
+        regex(r"\A[^\r\n]*\z"),
+        required_if(kind, "s3"),
+        label = "access key ID"
+    )]
+    access_key_id: Option<String>,
+    #[validate(max_length(255), regex(r"\A[^\r\n]*\z"), label = "secret access key")]
+    secret_access_key: Option<String>,
+    #[validate(max_length(255), regex(r"\A[A-Za-z0-9][A-Za-z0-9.:_-]*\z"), label = "address")]
+    host: Option<String>,
+    #[validate(min_value(1), label = "port")]
+    port: Option<u16>,
+    #[validate(max_length(255), regex(r"\A[^\r\n]*\z"), label = "username")]
+    username: Option<String>,
+    #[validate(max_length(1000), regex(r"\A[^\r\n]*\z"), label = "password")]
+    password: Option<String>,
+    uses_tls: Option<bool>,
+    #[validate(
+        max_length(255),
+        regex(r"\A[^\r\n]*\z"),
+        required_if(kind, "drive"),
+        label = "client ID"
+    )]
+    client_id: Option<String>,
+    #[validate(max_length(255), regex(r"\A[^\r\n]*\z"), label = "client secret")]
+    client_secret: Option<String>,
+    #[validate(max_length(20000), label = "settings")]
+    config: Option<String>,
+}
+
+pub async fn store(session: Session, Valid(input): Valid<DestinationInput>) -> laravel::Result<Redirect> {
+    reject_taken_name(&input.name, None).await?;
+    let new = input.destination().await?;
+    let destination = save_destination(None, new).await?;
+
+    saved(
+        &destination,
+        &session,
+        lang::get!(":name was added.", name = destination.name),
+    )
+}
+
+pub async fn update(
+    mut backup_destination: BackupDestination,
+    session: Session,
+    Valid(input): Valid<DestinationInput>,
+) -> laravel::Result<Redirect> {
+    reject_taken_name(&input.name, Some(backup_destination.id)).await?;
+    let is_same = input.kind == backup_destination.kind
+        && (input.kind == DestinationKind::Other || input.settings() == backup_destination.settings)
+        && input.folder() == backup_destination.folder;
+
+    if is_same && !input.has_secret() {
+        rename_destination(&mut backup_destination, &input.name).await?;
+
+        return toast(&lang::get!(":name was updated.", name = backup_destination.name));
+    }
+
+    let new = input.destination().await?;
+    let destination = save_destination(Some(backup_destination), new).await?;
+
+    saved(
+        &destination,
+        &session,
+        lang::get!(":name was updated.", name = destination.name),
+    )
+}
+
+pub async fn destroy(backup_destination: BackupDestination) -> laravel::Result<Redirect> {
+    let name = backup_destination.name.clone();
+    delete_destination(backup_destination).await?;
+
+    toast(&lang::get!(":name was removed.", name = name))
+}
+
+fn saved(destination: &BackupDestination, session: &Session, message: String) -> laravel::Result<Redirect> {
+    if destination.kind == DestinationKind::Drive {
+        authorization::redirect(destination, session)
+    } else {
+        toast(&message)
+    }
+}
+
+async fn reject_taken_name(name: &str, own_id: Option<u64>) -> laravel::Result<()> {
+    let known = BackupDestination::query()
+        .filter(BackupDestination::name.eq(name))
+        .first()
+        .await?;
+
+    if known.is_some_and(|known| Some(known.id) != own_id) {
+        invalid!(name => lang::get!("There's already a destination with this name."));
+    }
+
+    Ok(())
+}
+
+impl DestinationInput {
+    async fn destination(&self) -> laravel::Result<NewDestination> {
+        Ok(NewDestination {
+            name: self.name.clone(),
+            kind: self.kind,
+            settings: self.settings(),
+            config: self.config().await?,
+            folder: self.folder(),
+        })
+    }
+
+    /// What may be shown again when someone changes this.
+    fn settings(&self) -> Value {
+        match self.kind {
+            DestinationKind::Drive => json!({ "client_id": self.client_id }),
+            DestinationKind::S3 => json!({
+                "endpoint": self.endpoint(),
+                "region": self.region,
+                "access_key_id": self.access_key_id,
+            }),
+            DestinationKind::Sftp => json!({ "host": self.host, "port": self.port, "username": self.username }),
+            DestinationKind::Ftp => json!({
+                "host": self.host,
+                "port": self.port,
+                "username": self.username,
+                "uses_tls": self.uses_tls(),
+            }),
+            DestinationKind::Other => {
+                let sections = rclone::sections(self.config.as_deref().unwrap_or_default());
+                let name = rclone::remote_name(self.config.as_deref().unwrap_or_default());
+                let kind = name.and_then(|name| sections.get(&name)?.get("type").cloned());
+
+                json!({ "type": kind })
+            }
+        }
+    }
+
+    fn has_secret(&self) -> bool {
+        [
+            &self.secret_access_key,
+            &self.password,
+            &self.client_secret,
+            &self.config,
+        ]
+        .iter()
+        .any(|secret| secret.is_some())
+    }
+
+    fn folder(&self) -> String {
+        self.folder
+            .as_deref()
+            .unwrap_or_default()
+            .trim_end_matches('/')
+            .to_owned()
+    }
+
+    /// Without it, the password is sent in the open.
+    fn uses_tls(&self) -> bool {
+        self.uses_tls.unwrap_or(true)
+    }
+
+    fn endpoint(&self) -> String {
+        let endpoint = self.endpoint.as_deref().unwrap_or_default().trim_end_matches('/');
+
+        if endpoint.contains("://") {
+            endpoint.to_owned()
+        } else {
+            format!("https://{endpoint}")
+        }
+    }
+
+    async fn config(&self) -> laravel::Result<String> {
+        match self.kind {
+            DestinationKind::Drive => {
+                let secret = required(&self.client_secret, "client_secret", "client secret")?;
+
+                Ok(rclone::section(
+                    REMOTE,
+                    &[
+                        ("type", "drive"),
+                        ("scope", "drive.file"),
+                        ("client_id", self.client_id.as_deref().unwrap_or_default()),
+                        ("client_secret", secret),
+                    ],
+                ))
+            }
+            DestinationKind::S3 => {
+                let secret = required(&self.secret_access_key, "secret_access_key", "secret access key")?;
+                required(&self.folder, "folder", "bucket")?;
+                let endpoint = self.endpoint();
+                let is_cloudflare = endpoint.ends_with(".r2.cloudflarestorage.com");
+                let region = self.region.as_deref().unwrap_or_default();
+
+                Ok(rclone::section(
+                    REMOTE,
+                    &[
+                        ("type", "s3"),
+                        ("provider", if is_cloudflare { "Cloudflare" } else { "Other" }),
+                        ("endpoint", &endpoint),
+                        ("region", if is_cloudflare { "auto" } else { region }),
+                        ("access_key_id", self.access_key_id.as_deref().unwrap_or_default()),
+                        ("secret_access_key", secret),
+                        // A key for one bucket isn't allowed to look for others...
+                        ("no_check_bucket", "true"),
+                    ],
+                ))
+            }
+            DestinationKind::Sftp => {
+                let (host, port, username) = self.login()?;
+                let password = self.obscured_password().await?;
+                let key = match password {
+                    Some(_) => String::new(),
+                    None => SshKey::current().await?.decrypted()?.trim_end().replace('\n', r"\n"),
+                };
+
+                Ok(rclone::section(
+                    REMOTE,
+                    &[
+                        ("type", "sftp"),
+                        ("host", host),
+                        ("port", &port),
+                        ("user", username),
+                        ("pass", password.as_deref().unwrap_or_default()),
+                        ("key_pem", &key),
+                    ],
+                ))
+            }
+            DestinationKind::Ftp => {
+                let (host, port, username) = self.login()?;
+                required(&self.password, "password", "password")?;
+                let password = self.obscured_password().await?.unwrap_or_default();
+
+                Ok(rclone::section(
+                    REMOTE,
+                    &[
+                        ("type", "ftp"),
+                        ("host", host),
+                        ("port", &port),
+                        ("user", username),
+                        ("pass", &password),
+                        ("explicit_tls", if self.uses_tls() { "true" } else { "false" }),
+                    ],
+                ))
+            }
+            DestinationKind::Other => {
+                let config = required(&self.config, "config", "settings")?;
+                let config = match rclone::normalize(config).await {
+                    Ok(config) => config,
+                    Err(failure) => invalid!(config => failure),
+                };
+
+                if rclone::remote_name(&config).is_none() {
+                    invalid!(config => lang::get!("Paste the settings of one place, starting with its name between [ and ]."));
+                }
+
+                if rclone::is_unsafe(&config) {
+                    invalid!(config => lang::get!("Settings that run programs on this computer aren't allowed."));
+                }
+
+                Ok(config)
+            }
+        }
+    }
+
+    fn login(&self) -> laravel::Result<(&str, String, &str)> {
+        let host = required(&self.host, "host", "address")?;
+        let username = required(&self.username, "username", "username")?;
+        let port = self.port.map(|port| port.to_string()).unwrap_or_default();
+
+        Ok((host, port, username))
+    }
+
+    async fn obscured_password(&self) -> laravel::Result<Option<String>> {
+        let Some(password) = &self.password else {
+            return Ok(None);
+        };
+
+        match rclone::obscure(password).await {
+            Ok(password) => Ok(Some(password)),
+            Err(failure) => invalid!(destination => failure),
+        }
+    }
+}
+
+fn required<'a>(value: &'a Option<String>, field: &str, label: &str) -> laravel::Result<&'a str> {
+    match value {
+        Some(value) => Ok(value),
+        None => {
+            invalid!(field.to_string() => lang::get!("The :label is needed.", label = lang::get!(label)));
+        }
+    }
+}

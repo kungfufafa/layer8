@@ -17,10 +17,10 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::models::{
-    App, Certificate, Client, ComputeNode, DataResource, DataStore, Deployment, DnsRecord, Domain, EntityKey,
-    EntityType, Environment, ExternalService, FieldMeta, FieldState, GraphSetting, Hop, HopListener, HopRule,
-    IgnoredDifference, Ip, Lifecycle, LinkedAccount, Network, Person, Policy, PolicyAttachment, Project, Provider,
-    Relation, RelationType, ServerConnection, Subdomain, Subscription, Team, Workload, for_each_entity,
+    App, Backup, BackupPlan, Certificate, Client, ComputeNode, DataResource, DataStore, Deployment, DnsRecord, Domain,
+    EntityKey, EntityType, Environment, ExternalService, FieldMeta, FieldState, GraphSetting, Hop, HopListener,
+    HopRule, IgnoredDifference, Ip, Lifecycle, LinkedAccount, Network, Person, Policy, PolicyAttachment, Project,
+    Provider, Relation, RelationType, ServerConnection, Subdomain, Subscription, Team, Workload, for_each_entity,
 };
 
 pub use billing::{Coverage, DomainCare, ExpiryBucket, ProjectCost, SubscriptionBilling};
@@ -56,6 +56,11 @@ macro_rules! graph {
             pub attachments: Vec<PolicyAttachment>,
             pub accounts: Vec<LinkedAccount>,
             pub connections: Vec<ServerConnection>,
+            pub backup_plans: Vec<BackupPlan>,
+            /// The latest backup of every plan that is over.
+            pub finished_backups: Vec<Backup>,
+            /// The latest backup of every plan that was tried out.
+            pub tested_backups: Vec<Backup>,
             pub ignored: HashMap<String, u64>,
             pub today: Date,
             pub expiry_warn_days: i64,
@@ -85,6 +90,9 @@ macro_rules! graph {
                     attachments: PolicyAttachment::query().order_by(PolicyAttachment::id).get().await?,
                     accounts: LinkedAccount::query().order_by(LinkedAccount::id).get().await?,
                     connections: ServerConnection::query().get().await?,
+                    backup_plans: BackupPlan::query().order_by(BackupPlan::id).get().await?,
+                    finished_backups: Backup::latest_finished().await?,
+                    tested_backups: Backup::latest_tested().await?,
                     ignored: IgnoredDifference::query()
                         .get()
                         .await?

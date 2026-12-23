@@ -1,0 +1,168 @@
+import { Link, usePoll } from '@inertiajs/react';
+import { IconDatabaseExport, IconPlus } from '@tabler/icons-react';
+import { useEffect, useState } from 'react';
+
+import { AddPlans } from '@/components/backups/add-plans';
+import { DestinationForm } from '@/components/backups/destination-form';
+import { DestinationRow } from '@/components/backups/destination-row';
+import { PlanPanel } from '@/components/backups/plan-panel';
+import { PlanRow } from '@/components/backups/plan-row';
+import { Page, Section, Sections } from '@/components/page';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardFooter } from '@/components/ui/card';
+import { destinationKinds, isBusy } from '@/lib/backups';
+import type { Destination, DestinationKind, Plan } from '@/types/backups';
+
+interface Props {
+    plans: Plan[];
+    destinations: Destination[];
+    has_servers: boolean;
+    google_callback: string;
+}
+
+export default function Index({ plans, destinations, has_servers, google_callback }: Props) {
+    const [openId, setOpenId] = useState<number | null>(null);
+    const open = plans.find(({ id }) => id === openId);
+    const closePanel = () => setOpenId(null);
+    const isRunning = plans.some(isBusy);
+    const { start, stop } = usePoll(3000, { only: ['plans', 'destinations'] }, { autoStart: false });
+
+    useEffect(() => {
+        if (isRunning) {
+            start();
+        }
+
+        return stop;
+    }, [isRunning]);
+
+    return (
+        <Page
+            icon={IconDatabaseExport}
+            title="Backup"
+            parents={[{ label: 'Ringkasan' }]}
+            panel={open && <PlanPanel plan={open} onClose={closePanel} />}
+            onClosePanel={closePanel}
+        >
+            <Sections>
+                <Section
+                    title="Database"
+                    description="Disalin langsung dari servernya ke penyimpanan Anda, sesuai jadwal."
+                >
+                    <Plans plans={plans} destinations={destinations} hasServers={has_servers} onOpen={setOpenId} />
+                </Section>
+                <Section title="Penyimpanan" description="Tempat menyimpan backup. Bisa lebih dari satu.">
+                    <Destinations destinations={destinations} plans={plans} googleCallback={google_callback} />
+                </Section>
+            </Sections>
+        </Page>
+    );
+}
+
+interface PlansProps {
+    plans: Plan[];
+    destinations: Destination[];
+    hasServers: boolean;
+    onOpen: (id: number) => void;
+}
+
+function Plans({ plans, destinations, hasServers, onOpen }: PlansProps) {
+    const [isAdding, setIsAdding] = useState(false);
+    const canAdd = hasServers && destinations.some(({ checked_at }) => checked_at);
+
+    return (
+        <Card>
+            <CardContent className="p-0">
+                {plans.length > 0 ? (
+                    <ul className="divide-y">
+                        {plans.map((plan) => (
+                            <PlanRow
+                                key={plan.id}
+                                plan={plan}
+                                destinations={destinations}
+                                onOpen={() => onOpen(plan.id)}
+                            />
+                        ))}
+                    </ul>
+                ) : (
+                    <p className="px-4 py-2.5 text-muted-foreground">
+                        {!hasServers ? (
+                            <>
+                                Hubungkan dulu servernya lewat SSH di{' '}
+                                <Link href="/syncs" className="text-primary hover:underline">
+                                    Sinkronisasi
+                                </Link>
+                                .
+                            </>
+                        ) : canAdd ? (
+                            'Belum ada database yang di-backup'
+                        ) : (
+                            'Tambahkan dulu penyimpanannya di bawah.'
+                        )}
+                    </p>
+                )}
+            </CardContent>
+            <CardFooter className="px-2 py-1.5">
+                <Button variant="ghost" size="sm" disabled={!canAdd} onClick={() => setIsAdding(true)}>
+                    <IconPlus /> Tambah database
+                </Button>
+            </CardFooter>
+            {isAdding && <AddPlans destinations={destinations} onClose={() => setIsAdding(false)} />}
+        </Card>
+    );
+}
+
+interface DestinationsProps {
+    destinations: Destination[];
+    plans: Plan[];
+    googleCallback: string;
+}
+
+function Destinations({ destinations, plans, googleCallback }: DestinationsProps) {
+    const [adding, setAdding] = useState<DestinationKind | null>(null);
+
+    return (
+        <Card>
+            {destinations.length > 0 ? (
+                <>
+                    <CardContent className="p-0">
+                        <ul className="divide-y">
+                            {destinations.map((destination) => (
+                                <DestinationRow
+                                    key={destination.id}
+                                    destination={destination}
+                                    destinations={destinations}
+                                    plans={plans}
+                                    googleCallback={googleCallback}
+                                />
+                            ))}
+                        </ul>
+                    </CardContent>
+                    <CardFooter className="px-2 py-1.5">
+                        <Button variant="ghost" size="sm" onClick={() => setAdding('drive')}>
+                            <IconPlus /> Tambah penyimpanan
+                        </Button>
+                    </CardFooter>
+                </>
+            ) : (
+                <>
+                    <CardContent className="px-4 py-2.5 text-muted-foreground">Belum ada penyimpanan</CardContent>
+                    <CardFooter className="flex-wrap justify-center gap-2 py-4">
+                        {Object.entries(destinationKinds).map(([kind, { label, icon: Icon }]) => (
+                            <Button key={kind} variant="outline" onClick={() => setAdding(kind as DestinationKind)}>
+                                <Icon /> {label}
+                            </Button>
+                        ))}
+                    </CardFooter>
+                </>
+            )}
+            {adding && (
+                <DestinationForm
+                    initialKind={adding}
+                    destinations={destinations}
+                    googleCallback={googleCallback}
+                    onClose={() => setAdding(null)}
+                />
+            )}
+        </Card>
+    );
+}

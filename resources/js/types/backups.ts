@@ -1,0 +1,81 @@
+import type { EntityKey, SyncFailure } from '@/types/inventory';
+
+export type DestinationKind = 'drive' | 's3' | 'sftp' | 'ftp' | 'other';
+export type Frequency = 'hourly' | 'daily' | 'weekly';
+export type Engine = 'postgres' | 'mysql';
+
+export interface Destination {
+    id: number;
+    name: string;
+    kind: DestinationKind;
+    settings: {
+        client_id?: string;
+        endpoint?: string;
+        region?: string | null;
+        access_key_id?: string;
+        host?: string;
+        port?: number | null;
+        username?: string;
+        uses_tls?: boolean;
+        type?: string;
+    };
+    folder: string;
+    checked_at: string | null;
+    failure: string | null;
+}
+
+export interface BackupFile {
+    database: string;
+    path: string;
+    size: number;
+}
+
+export interface Backup {
+    id: number;
+    status: 'running' | 'succeeded' | 'failed';
+    files: BackupFile[];
+    failure: string | null;
+    started_at: string;
+    finished_at: string | null;
+    is_testing: boolean;
+    tested_at: string | null;
+    test_failure: string | null;
+}
+
+export interface Schedule {
+    backup_destination_id: number | null;
+    frequency: Frequency;
+    hour: number;
+    timezone: string;
+    keep_days: number;
+    tests_restores: boolean;
+}
+
+export interface Plan extends Schedule {
+    id: number;
+    name: string;
+    kind: string;
+    store: EntityKey;
+    server: string;
+    engine: Engine;
+    last_succeeded_at: string | null;
+    /** The latest one first. */
+    backups: Backup[];
+}
+
+export interface FoundStore {
+    engine: Engine;
+    container: string | null;
+    kind: string;
+    /** Nothing when the databases didn't let Layer8 in. */
+    version: string | null;
+    databases: { name: string; size: number }[];
+    is_planned: boolean;
+}
+
+export interface FoundServer {
+    compute_node_id: number;
+    server: string;
+    stores: FoundStore[];
+    failure?: SyncFailure;
+}

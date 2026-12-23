@@ -124,16 +124,18 @@ const describers: Record<string, Describe> = {
     }),
     backup_policy_missing: (label) => ({
         title: `${label}: data produksi belum punya jadwal backup`,
-        hint: 'Isi jadwal backup-nya.',
+        hint: 'Hubungkan servernya, lalu tambahkan databasenya di halaman Backup.',
     }),
     restore_untested: (label) => ({
         title: `${label}: backup belum pernah diuji`,
-        hint: 'Coba restore sekali, lalu catat tanggalnya.',
+        hint: 'Pilih “Coba restore” di halaman Backup, atau catat tanggalnya kalau sudah dicoba sendiri.',
     }),
     restore_stale: (label, { days, max }) => ({
         title: `${label}: uji restore terakhir ${days} hari lalu`,
         hint: `Batasnya ${max} hari. Uji lagi, lalu catat tanggalnya.`,
     }),
+    backup_failed: (label, { reason }) => ({ title: `${label}: backup terakhir gagal`, hint: String(reason) }),
+    restore_failed: (label, { reason }) => ({ title: `${label}: backup-nya gagal dipulihkan`, hint: String(reason) }),
     refs_decommissioned: (label, { target }) => ({
         title: `${label}: masih memakai ${target} yang sudah dihentikan`,
         hint: 'Ganti dengan yang masih aktif, atau hentikan juga item ini.',

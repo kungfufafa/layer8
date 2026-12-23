@@ -3,11 +3,11 @@ use laravel::prelude::*;
 use laravel::routing::resource;
 
 use crate::http::handlers::{
-    applied_differences, apps, certificates, changes, clients, compute_nodes, data_resources, data_stores, deployments,
-    dns_records, domains, environments, external_services, hop_listeners, hop_rules, hops, ignored_differences, ips,
-    kinds, linked_accounts, login, networks, password, people, policies, problems, project_assignments, projects,
-    providers, published_differences, renewals, server_connections, settings, subdomains, subscriptions, syncs, teams,
-    templates, workloads,
+    applied_differences, apps, backup_destinations, backup_plans, backups, certificates, changes, clients,
+    compute_nodes, data_resources, data_stores, deployments, dns_records, domains, environments, external_services,
+    hop_listeners, hop_rules, hops, ignored_differences, ips, kinds, linked_accounts, login, networks, password,
+    people, policies, problems, project_assignments, projects, providers, published_differences, renewals,
+    server_connections, settings, subdomains, subscriptions, syncs, teams, templates, workloads,
 };
 use crate::http::middleware::{reject_secrets, remember_author};
 
@@ -23,6 +23,15 @@ pub fn routes(route: &mut Router) {
         route.post("/logout", login::destroy);
         resource!(password).single();
         resource!(linked_accounts);
+        resource!(backup_destinations);
+        route.get(
+            "/backup-destinations/{backup_destination}/authorization",
+            backup_destinations::authorization::create,
+        );
+        route.get(
+            backup_destinations::authorization::CALLBACK,
+            backup_destinations::authorization::store,
+        );
     });
 
     route
@@ -49,6 +58,11 @@ pub fn routes(route: &mut Router) {
             resource!(data_resources);
             resource!(external_services);
             resource!(policies);
+
+            resource!(backups);
+            resource!(backups::files);
+            resource!(backups::test).single();
+            resource!(backup_plans);
 
             resource!(clients);
             resource!(projects);

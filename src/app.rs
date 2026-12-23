@@ -27,7 +27,7 @@ pub fn configure() -> ApplicationBuilder {
             });
         })
         .with_errors(|errors, _| {
-            errors.dont_flash(["token"]);
+            errors.dont_flash(["token", "secret_access_key", "client_secret", "config"]);
         })
 }
 
