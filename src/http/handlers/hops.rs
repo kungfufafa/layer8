@@ -1,0 +1,55 @@
+use laravel::inertia::Page;
+use laravel::model::{create, update};
+use laravel::prelude::*;
+
+use crate::actions::Details;
+use crate::http::inventory::{self, DeleteOptions};
+use crate::models::{EntityType, Hop, HopCategory, TlsMode};
+
+#[laravel::input(fills = Hop)]
+#[validate(authenticated)]
+pub struct HopInput {
+    #[validate(max_length(255))]
+    name: String,
+    category: HopCategory,
+    #[fill(skip)]
+    #[validate(max_length(100))]
+    kind: Option<String>,
+    tls_mode: Option<TlsMode>,
+    #[validate(max_length(255))]
+    config_location: Option<String>,
+    #[validate(max_length(255))]
+    managed_by: Option<String>,
+    #[fill(skip)]
+    details: Details,
+}
+
+pub async fn index() -> laravel::Result<Page> {
+    inventory::page(EntityType::Hop).await
+}
+
+pub async fn store(Valid(input): Valid<HopInput>) -> laravel::Result<Redirect> {
+    inventory::created(&input.details, async {
+        create!(Hop {
+            kind: input.kind.as_deref().unwrap_or_default(),
+            ..&input
+        })
+        .await
+    })
+    .await
+}
+
+pub async fn update(mut hop: Hop, Valid(input): Valid<HopInput>) -> laravel::Result<Redirect> {
+    inventory::updated((&hop).into(), &input.details, async {
+        update!(hop {
+            kind: input.kind.as_deref().unwrap_or_default(),
+            ..&input
+        })
+        .await
+    })
+    .await
+}
+
+pub async fn destroy(hop: Hop, Query(options): Query<DeleteOptions>) -> laravel::Result<Redirect> {
+    inventory::deleted(&hop, options).await
+}

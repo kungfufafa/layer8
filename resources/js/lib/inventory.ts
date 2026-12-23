@@ -1,0 +1,120 @@
+import type {
+    ChangeAction,
+    Coverage,
+    EntityKey,
+    ExpiryBucket,
+    Lifecycle,
+    PathStatus,
+    Severity,
+    StepKind,
+    StepNote,
+} from '@/types/inventory';
+
+export const lifecycles = {
+    planned: { label: 'Direncanakan', color: 'sky' },
+    active: { label: 'Aktif', color: 'green' },
+    deprecated: { label: 'Akan dihentikan', color: 'orange' },
+    decommissioned: { label: 'Sudah dihentikan', color: 'red' },
+} as const satisfies Record<Lifecycle, unknown>;
+
+export const lifecycleKeys = Object.keys(lifecycles) as Lifecycle[];
+
+export const changeActions = {
+    create: { label: 'Ditambah', color: 'green' },
+    update: { label: 'Diubah', color: 'sky' },
+    delete: { label: 'Dihapus', color: 'red' },
+    restore: { label: 'Dipulihkan', color: 'purple' },
+    assign_project: { label: 'Project diatur', color: 'purple' },
+    apply_template: { label: 'Template dipakai', color: 'purple' },
+} as const satisfies Record<ChangeAction, unknown>;
+
+export const severities = {
+    error: { label: 'Salah', color: 'red' },
+    warning: { label: 'Perlu dicek', color: 'orange' },
+    info: { label: 'Info', color: 'sky' },
+} as const satisfies Record<Severity, unknown>;
+
+export const pathStatuses = {
+    complete: { label: 'Lengkap', color: 'green' },
+    incomplete: { label: 'Belum lengkap', color: 'orange' },
+    error: { label: 'Putus', color: 'red' },
+    no_dns: { label: 'Belum ada DNS', color: 'gray' },
+} as const satisfies Record<PathStatus, unknown>;
+
+export const expiryBuckets = {
+    expired: { label: 'Sudah habis', color: 'red' },
+    week: { label: '7 hari lagi', color: 'red' },
+    month: { label: '30 hari lagi', color: 'orange' },
+    quarter: { label: '90 hari lagi', color: 'yellow' },
+    later: { label: 'Masih lama', color: 'green' },
+    unknown: { label: 'Belum diisi', color: 'gray' },
+    not_applicable: { label: 'Tidak berlaku', color: 'gray' },
+} as const satisfies Record<ExpiryBucket, unknown>;
+
+export const coverages = {
+    self_owned: { label: 'Milik sendiri', color: 'green' },
+    covered: { label: 'Ada langganan', color: 'green' },
+    inherited: { label: 'Ikut server induk', color: 'sky' },
+    unknown: { label: 'Belum ada langganan', color: 'orange' },
+} as const satisfies Record<Coverage, unknown>;
+
+export const stepKinds: Record<StepKind, string> = {
+    dns: 'DNS',
+    ip: 'IP',
+    hop: 'Hop',
+    workload: 'Workload',
+    server: 'Server',
+};
+
+export const stepNotes: Record<StepNote, string> = {
+    dns_unknown: 'DNS record-nya belum dicatat.',
+    cname_outside_inventory: 'CNAME ini mengarah ke nama di luar inventaris.',
+    cname_loop: 'CNAME-nya berputar balik.',
+    ip_not_in_inventory: 'IP ini belum ada di inventaris.',
+    no_listener: 'Belum ada listener di IP ini.',
+    no_matching_rule: 'Belum ada aturan untuk host ini.',
+    rule_without_target: 'Aturannya belum punya tujuan.',
+    hop_loop: 'Trafiknya berputar balik ke hop yang sama.',
+    route_unknown: 'Dicocokkan dari nama aplikasi. Rute ke sini belum dicatat.',
+    server_unknown: 'Servernya belum dicatat.',
+};
+
+export function splitTags(tags: string) {
+    return tags
+        .split(',')
+        .map((tag) => tag.trim())
+        .filter(Boolean);
+}
+
+export function keyOf({ entity_type, id }: EntityKey) {
+    return `${entity_type}:${id}`;
+}
+
+const dateFormat = new Intl.DateTimeFormat('id', { dateStyle: 'medium', timeZone: 'UTC' });
+const dateTimeFormat = new Intl.DateTimeFormat('id', { dateStyle: 'medium', timeStyle: 'short' });
+
+export function formatDate(date: string) {
+    return dateFormat.format(new Date(date));
+}
+
+export function formatDateTime(time: string) {
+    return dateTimeFormat.format(new Date(time));
+}
+
+export function formatMoney(amount: string, currency = 'IDR') {
+    try {
+        return new Intl.NumberFormat('id', { style: 'currency', currency, maximumFractionDigits: 0 }).format(
+            Number(amount),
+        );
+    } catch {
+        return `${currency} ${amount}`;
+    }
+}
+
+export function formatDaysLeft(days: number) {
+    if (days === 0) {
+        return 'Hari ini';
+    }
+
+    return days < 0 ? `Lewat ${-days} hari` : `${days} hari lagi`;
+}

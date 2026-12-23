@@ -1,0 +1,13 @@
+use laravel::inertia::{self, Page, props};
+
+use crate::graph::Graph;
+
+pub async fn index() -> laravel::Result<Page> {
+    let graph = Graph::load().await?;
+    let problems = graph.problems(&graph.paths());
+
+    Ok(inertia::render(
+        "Problems/Index",
+        props! { problems, "directory" => graph.directory() },
+    ))
+}

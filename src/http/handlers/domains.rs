@@ -1,0 +1,72 @@
+use laravel::inertia::Page;
+use laravel::model::{create, update};
+use laravel::prelude::*;
+use laravel::validation::{DatabaseRules, Rule, Rules};
+
+use crate::actions::{Details, Renewal, renew_domain};
+use crate::http::inventory::{self, DeleteOptions};
+use crate::models::{Domain, EntityType, RelationType};
+use crate::rules::RegistrableDomain;
+
+#[laravel::input(fills = Domain)]
+#[validate(authenticated, rules = Self::rules)]
+pub struct DomainInput {
+    #[transform(lowercase)]
+    #[validate(bail, required, max_length(253), RegistrableDomain, label = "domain")]
+    name: String,
+    #[validate(max_length(255))]
+    auto_renew_method: Option<String>,
+    #[validate(max_length(1000))]
+    nameservers: Option<String>,
+    #[validate(max_length(255))]
+    owner: Option<String>,
+    #[fill(skip)]
+    renewal: Renewal,
+    #[fill(skip)]
+    details: Details,
+}
+
+impl DomainInput {
+    async fn rules(&self, request: &Request, rules: Rules) -> laravel::Result<Rules> {
+        let unique = Rule::unique(Domain::name);
+
+        Ok(rules.field(
+            "name",
+            [if request.route_is(update) {
+                unique.ignore_route::<Domain>("domain")
+            } else {
+                unique
+            }],
+        ))
+    }
+}
+
+pub async fn index() -> laravel::Result<Page> {
+    inventory::page(EntityType::Domain).await
+}
+
+pub async fn store(Valid(input): Valid<DomainInput>) -> laravel::Result<Redirect> {
+    let registrar = input.details.target(RelationType::RegisteredAt);
+
+    inventory::created(&input.details, async {
+        let domain = create!(Domain { ..&input }).await?;
+        renew_domain(&domain, &input.renewal, registrar).await?;
+
+        Ok(domain)
+    })
+    .await
+}
+
+pub async fn update(mut domain: Domain, Valid(input): Valid<DomainInput>) -> laravel::Result<Redirect> {
+    let registrar = input.details.target(RelationType::RegisteredAt);
+
+    inventory::updated((&domain).into(), &input.details, async {
+        update!(domain { ..&input }).await?;
+        renew_domain(&domain, &input.renewal, registrar).await
+    })
+    .await
+}
+
+pub async fn destroy(domain: Domain, Query(options): Query<DeleteOptions>) -> laravel::Result<Redirect> {
+    inventory::deleted(&domain, options).await
+}

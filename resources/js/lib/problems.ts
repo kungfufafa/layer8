@@ -1,0 +1,208 @@
+import type { Problem } from '@/types/inventory';
+import { stepNotes } from '@/lib/inventory';
+
+interface Text {
+    title: string;
+    hint: string;
+}
+
+type Describe = (label: string, values: Problem['values']) => Text;
+
+const dnsReasons: Record<string, string> = {
+    ip_unknown: 'IP itu belum ada di inventaris. Tambahkan IP-nya, atau perbaiki target DNS.',
+    ip_decommissioned: 'IP itu sudah dihentikan. Arahkan DNS ke IP yang masih dipakai.',
+    outside_inventory: 'Nama itu tidak ada di inventaris. Abaikan kalau memang milik pihak lain.',
+    subdomain_decommissioned: 'Subdomain itu sudah dihentikan. Arahkan CNAME ke yang masih dipakai.',
+};
+
+const weakReasons: Record<string, string> = {
+    tier: 'tier-nya lebih rendah',
+    environment: 'bukan environment produksi',
+    deprecated: 'akan dihentikan',
+    owner: 'belum punya tim pemilik',
+};
+
+const late = (days: Problem['values'][string]) =>
+    Number(days) < 0 ? `sudah lewat ${-Number(days)} hari` : `habis dalam ${days} hari`;
+
+const describers: Record<string, Describe> = {
+    path_incomplete: (label, { note, at }) => ({
+        title: `${label}: jalurnya berhenti di ${at}`,
+        hint: stepNotes[note as keyof typeof stepNotes],
+    }),
+    path_loop: (label) => ({ title: `${label}: jalurnya berputar`, hint: 'Periksa CNAME dan aturan hop-nya.' }),
+    port_mismatch: (label, { target_port, listen_port }) => ({
+        title: `${label}: port tujuan tidak cocok`,
+        hint: `Aturannya mengirim ke port ${target_port}, tapi workload-nya listen di ${listen_port}.`,
+    }),
+    duplicate_match: (label, { count }) => ({
+        title: `${label}: ada ${count} aturan yang sama`,
+        hint: 'Hapus salah satunya, karena hanya satu yang akan dipakai.',
+    }),
+    prod_workload_unused: (label) => ({
+        title: `${label}: workload produksi tidak dipakai subdomain mana pun`,
+        hint: 'Tambahkan aturan hop yang mengarah ke sini, atau hentikan workload-nya.',
+    }),
+    hop_unused: (label) => ({
+        title: `${label}: hop tidak dilewati subdomain mana pun`,
+        hint: 'Lengkapi listener dan aturannya, atau hentikan kalau sudah tidak dipakai.',
+    }),
+    subdomain_orphan: (label) => ({
+        title: `${label}: belum punya domain induk`,
+        hint: 'Buka lalu simpan ulang subdomain-nya. Domain induknya akan dibuat otomatis.',
+    }),
+    dns_missing: (label) => ({
+        title: `${label}: aplikasinya ada, tapi DNS-nya belum dicatat`,
+        hint: 'Tambahkan DNS record untuk subdomain ini.',
+    }),
+    dns_dangling: (label, { target, reason }) => ({
+        title: `${label} mengarah ke ${target}`,
+        hint: dnsReasons[String(reason)],
+    }),
+    dns_without_zone: (label) => ({
+        title: `${label}: tidak punya domain induk`,
+        hint: 'Perbaiki subdomain-nya dulu.',
+    }),
+    prod_dns_other_env: (label, { target, server }) => ({
+        title: `${label}: subdomain produksi mengarah ke server lain`,
+        hint: `${target} adalah IP ${server}, yang bukan server produksi.`,
+    }),
+    tls_termination_unknown: (label) => ({
+        title: `${label}: belum jelas HTTPS-nya dibuka di mana`,
+        hint: 'Isi mode HTTPS di hop yang dilewati, atau tambahkan sertifikat di listener-nya.',
+    }),
+    cert_hostname: (label, { hostnames }) => ({
+        title: `${label}: tidak tercakup sertifikat`,
+        hint: `Sertifikat di listener itu hanya untuk ${hostnames}.`,
+    }),
+    http_after_tls: (label) => ({
+        title: `${label}: trafik diteruskan tanpa enkripsi`,
+        hint: 'HTTPS dibuka di sini lalu diteruskan ke port 80. Pastikan jaringannya memang internal.',
+    }),
+    listen_conflict: (label, { address, count }) => ({
+        title: `${label}: ${address} dipakai ${count} workload`,
+        hint: 'Dua proses di server yang sama tidak bisa memakai alamat dan port yang sama.',
+    }),
+    listener_conflict: (label, { address, count }) => ({
+        title: `${label}: ${address} dipakai ${count} listener`,
+        hint: 'Hapus listener yang dobel.',
+    }),
+    ip_outside_cidr: (label, { cidr }) => ({
+        title: `${label}: di luar network ${cidr}`,
+        hint: 'Pilih network yang benar, atau perbaiki CIDR-nya.',
+    }),
+    shared_data: (label) => ({
+        title: `${label}: dipakai bersama produksi dan bukan produksi`,
+        hint: 'Pisahkan databasenya supaya percobaan di staging tidak merusak data asli.',
+    }),
+    shared_host: (label) => ({
+        title: `${label}: menjalankan produksi dan bukan produksi`,
+        hint: 'Beban di staging bisa mengganggu produksi.',
+    }),
+    tier_inversion: (label, { target, reason }) => ({
+        title: `${label}: bergantung pada ${target}`,
+        hint: `Aplikasi tier 1 sebaiknya tidak bergantung penuh pada itu, karena ${weakReasons[String(reason)]}.`,
+    }),
+    spof_instance: (label) => ({
+        title: `${label}: hanya satu instance`,
+        hint: 'Aplikasi tier 1 ikut mati kalau instance ini mati.',
+    }),
+    spof_host: (label) => ({
+        title: `${label}: bergantung pada satu server`,
+        hint: 'Aplikasi tier 1 ikut mati kalau server ini mati.',
+    }),
+    backup_policy_missing: (label) => ({
+        title: `${label}: data produksi belum punya jadwal backup`,
+        hint: 'Isi jadwal backup-nya.',
+    }),
+    restore_untested: (label) => ({
+        title: `${label}: backup belum pernah diuji`,
+        hint: 'Coba restore sekali, lalu catat tanggalnya.',
+    }),
+    restore_stale: (label, { days, max }) => ({
+        title: `${label}: uji restore terakhir ${days} hari lalu`,
+        hint: `Batasnya ${max} hari. Uji lagi, lalu catat tanggalnya.`,
+    }),
+    refs_decommissioned: (label, { target }) => ({
+        title: `${label}: masih memakai ${target} yang sudah dihentikan`,
+        hint: 'Ganti dengan yang masih aktif, atau hentikan juga item ini.',
+    }),
+    pic_inactive: (label, { person }) => ({
+        title: `${label}: ${person} sudah tidak aktif`,
+        hint: 'Pilih PIC yang baru.',
+    }),
+    tier1_single_pic: (label, { person }) => ({
+        title: `${label}: PIC-nya hanya ${person}`,
+        hint: 'Aplikasi tier 1 sebaiknya punya PIC cadangan.',
+    }),
+    domain_registrar_unknown: (label) => ({
+        title: `${label}: registrar belum diketahui`,
+        hint: 'Isi di mana domain ini didaftarkan.',
+    }),
+    domain_dns_host_unknown: (label) => ({
+        title: `${label}: tempat mengatur DNS belum diketahui`,
+        hint: 'Isi provider DNS-nya.',
+    }),
+    domain_ns_mismatch: (label, { dns_host, nameservers }) => ({
+        title: `${label}: nameserver tidak cocok dengan ${dns_host}`,
+        hint: `Nameserver yang tercatat: ${nameservers}.`,
+    }),
+    paid_without_subscription: (label) => ({
+        title: `${label}: belum ada langganannya`,
+        hint: 'Tambahkan langganannya, atau tandai tidak berlaku kalau memang gratis.',
+    }),
+    subscription_covers_nothing: (label) => ({
+        title: `${label}: belum jelas untuk apa`,
+        hint: 'Pilih domain, server, atau item lain yang dibayar dengan langganan ini.',
+    }),
+    subscription_expiry_unknown: (label) => ({
+        title: `${label}: tanggal habis belum diisi`,
+        hint: 'Isi tanggalnya supaya masuk ke Segera habis.',
+    }),
+    subscription_expiry_past: (label, { days }) => ({
+        title: `${label}: ${late(days)}`,
+        hint: 'Perpanjang, lalu perbarui tanggalnya.',
+    }),
+    subscription_expiry_critical: (label, { days }) => ({
+        title: `${label}: ${late(days)}`,
+        hint: 'Perpanjang sekarang.',
+    }),
+    subscription_expiry: (label, { days }) => ({ title: `${label}: ${late(days)}`, hint: 'Siapkan perpanjangannya.' }),
+    subscription_auto_renew: (label, { auto_renew }) => ({
+        title: `${label}: perpanjang otomatis ${auto_renew === false ? 'mati' : 'belum diketahui'}`,
+        hint: 'Masa berlakunya hampir habis, jadi perpanjang manual atau nyalakan perpanjang otomatis.',
+    }),
+    subscription_split_missing: (label, { projects }) => ({
+        title: `${label}: dipakai ${projects} project tanpa pembagian biaya`,
+        hint: 'Isi persen tiap project. Selama kosong, biayanya dibagi rata.',
+    }),
+    prod_subscription_expiring: (label, { subscription, days }) => ({
+        title: `${label}: bergantung pada ${subscription}`,
+        hint: `Langganan itu ${late(days)}, dan subdomain produksi ini ikut mati.`,
+    }),
+    profile_workload: (label) => ({ title: `${label}: belum punya workload`, hint: 'Tambahkan proses yang berjalan.' }),
+    profile_listen: (label) => ({
+        title: `${label}: port atau socket belum diketahui`,
+        hint: 'Isi supaya bisa dicocokkan dengan aturan hop.',
+    }),
+    profile_runs_on: (label) => ({
+        title: `${label}: servernya belum diketahui`,
+        hint: 'Pilih server tempatnya berjalan.',
+    }),
+    profile_owner: (label) => ({ title: `${label}: belum punya tim pemilik`, hint: 'Pilih tim pemiliknya.' }),
+    profile_pic: (label) => ({ title: `${label}: belum punya PIC`, hint: 'Pilih orang yang bisa dihubungi.' }),
+    profile_data: (label) => ({
+        title: `${label}: datanya belum dicatat`,
+        hint: 'Pilih database yang dipakai, atau tandai tidak berlaku.',
+    }),
+    compute_type_unknown: (label) => ({ title: `${label}: jenis host belum diketahui`, hint: 'VPS, VM, atau fisik?' }),
+    compute_placement_unknown: (label) => ({
+        title: `${label}: lokasinya belum diketahui`,
+        hint: 'Isi lokasi sendiri, provider, atau region-nya.',
+    }),
+    project_missing: (label) => ({ title: `${label}: belum masuk project`, hint: 'Pilih project-nya.' }),
+};
+
+export function describeProblem({ code, label, host, values }: Problem): Text {
+    return describers[code]?.(host && code !== 'dns_dangling' ? host : label, values) ?? { title: label, hint: code };
+}

@@ -1,0 +1,562 @@
+use std::collections::HashMap;
+
+use app::actions::{delete_entity, relate};
+use app::models::{
+    App, Deployment, Domain, EntityType, Environment, FieldMeta, FieldState, OnDelete, Provider, Relation,
+    RelationType, Subscription, Team, User,
+};
+use app::seeders;
+use app::support::urls;
+use app::support::zones::registrable_domain;
+use laravel::db;
+use laravel::model::create;
+use laravel::testing::prelude::*;
+use serde_json::Value;
+
+#[laravel::test]
+async fn every_kind_of_entity_can_be_added_changed_and_deleted(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let mut ids: HashMap<&str, u64> = HashMap::new();
+
+    // Each entry may point at the ones before it, by the path they were added to...
+    let entries: [(&str, &str, Value, &str, &str); 24] = [
+        ("clients", "clients", json!({ "name": "Klien" }), "name", "Klien A"),
+        (
+            "projects",
+            "projects",
+            json!({ "name": "Portal", "client_id": "clients" }),
+            "name",
+            "Portal A",
+        ),
+        ("teams", "teams", json!({ "name": "Platform" }), "name", "Infra"),
+        (
+            "people",
+            "people",
+            json!({ "name": "Rani", "active": true }),
+            "name",
+            "Rani A",
+        ),
+        (
+            "providers",
+            "provider_accounts",
+            json!({ "name": "Cloud", "kinds": ["cloud", "isp"], "manage_url": "https://user:pw@panel.example.com/#top" }),
+            "name",
+            "Cloud A",
+        ),
+        (
+            "domains",
+            "domains",
+            json!({ "name": "example.com", "renewal": { "expires_on": "2027-06-30", "price": "250000" } }),
+            "name",
+            "example.net",
+        ),
+        (
+            "subdomains",
+            "subdomains",
+            json!({ "hostname": "www.example.org" }),
+            "hostname",
+            "app.example.org",
+        ),
+        (
+            "dns-records",
+            "dns_records",
+            json!({ "subdomain_id": "subdomains", "record_type": "a", "target": "192.0.2.10" }),
+            "target",
+            "192.0.2.11",
+        ),
+        (
+            "networks",
+            "networks",
+            json!({ "name": "LAN", "cidr": "10.0.0.0/24", "gateway": "10.0.0.1" }),
+            "name",
+            "LAN A",
+        ),
+        (
+            "ips",
+            "ips",
+            json!({ "address": "10.0.0.5", "network_id": "networks", "exposure": "internal" }),
+            "address",
+            "10.0.0.6",
+        ),
+        (
+            "environments",
+            "environments",
+            json!({ "name": "Production", "class": "prod" }),
+            "name",
+            "Produksi",
+        ),
+        (
+            "compute-nodes",
+            "compute_nodes",
+            json!({ "name": "vm-1", "category": "host", "recorded_public_ip": "192.0.2.10" }),
+            "name",
+            "vm-2",
+        ),
+        (
+            "apps",
+            "apps",
+            json!({ "service_name": "www.example.org", "tier": 1 }),
+            "service_name",
+            "app.example.org",
+        ),
+        (
+            "deployments",
+            "deployments",
+            json!({ "app_id": "apps", "environment_id": "environments" }),
+            "location",
+            "Jakarta",
+        ),
+        (
+            "workloads",
+            "workloads",
+            json!({ "deployment_id": "deployments", "role": "web", "listen_port": 8080 }),
+            "role",
+            "worker",
+        ),
+        (
+            "hops",
+            "hops",
+            json!({ "name": "proxy", "category": "proxy", "tls_mode": "terminate" }),
+            "name",
+            "proxy-1",
+        ),
+        (
+            "hop-listeners",
+            "hop_listeners",
+            json!({ "hop_id": "hops", "ip_id": "ips", "port": 443, "protocol": "tcp" }),
+            "protocol",
+            "udp",
+        ),
+        (
+            "hop-rules",
+            "hop_rules",
+            json!({ "listener_id": "hop-listeners", "target_workload_id": "workloads", "target_port": 8080 }),
+            "match_host",
+            "*.example.org",
+        ),
+        (
+            "certificates",
+            "certificates",
+            json!({ "listener_id": "hop-listeners", "hostnames": "example.org" }),
+            "hostnames",
+            "*.example.org",
+        ),
+        (
+            "data-stores",
+            "data_stores",
+            json!({ "name": "postgres", "kind": "postgresql" }),
+            "name",
+            "postgres-1",
+        ),
+        (
+            "data-resources",
+            "data_resources",
+            json!({ "store_id": "data-stores", "name": "portal", "kind": "database" }),
+            "name",
+            "portal-1",
+        ),
+        (
+            "external-services",
+            "external_services",
+            json!({ "name": "Pay" }),
+            "name",
+            "Pay A",
+        ),
+        (
+            "policies",
+            "policies",
+            json!({ "name": "SSH", "category": "firewall" }),
+            "name",
+            "SSH A",
+        ),
+        (
+            "subscriptions",
+            "subscriptions",
+            json!({ "service_kind": "vps", "plan_name": "VPS", "currency": "idr", "billing_cycle": "monthly" }),
+            "plan_name",
+            "VPS A",
+        ),
+    ];
+
+    for (path, table, input, field, changed) in &entries {
+        let mut input = input.clone();
+
+        for value in input.as_object_mut().expect("the input is an object").values_mut() {
+            if let Some(&id) = value.as_str().and_then(|value| ids.get(value)) {
+                *value = json!(id);
+            }
+        }
+
+        input["details"] = json!({ "lifecycle": "active" });
+
+        if *path == "domains" {
+            input["renewal"]["auto_renew"] = json!(true);
+        }
+
+        app.post(format!("/{path}"))
+            .acting_as(&user)
+            .json(input.clone())
+            .await
+            .assert_redirect()
+            .assert_valid(&[]);
+
+        let id: u64 = db::table(*table)
+            .order_by(db::col("id").desc())
+            .value("id")
+            .await?
+            .unwrap_or_default();
+        ids.insert(path, id);
+
+        input[field] = json!(changed);
+        input["details"] = json!({ "lifecycle": "deprecated", "notes": "Dicek.", "not_applicable": ["owner"] });
+
+        app.put(format!("/{path}/{id}"))
+            .acting_as(&user)
+            .json(input)
+            .await
+            .assert_redirect()
+            .assert_valid(&[]);
+
+        app.assert_database_has(
+            table,
+            json!({ "id": id, *field: changed, "lifecycle": "deprecated", "notes": "Dicek." }),
+        )
+        .await;
+
+        app.get(format!("/{path}"))
+            .acting_as(&user)
+            .await
+            .assert_ok()
+            .assert_inertia()
+            .component("Inventory/Index");
+
+        app.assert_database_has(
+            "field_meta",
+            json!({ "entity_id": id, "field_name": "owner", "state": "not_applicable" }),
+        )
+        .await;
+    }
+
+    app.assert_database_has(
+        "provider_accounts",
+        json!({ "kind": "cloud", "kinds": "cloud,isp", "manage_url": "https://panel.example.com" }),
+    )
+    .await;
+
+    for (path, table, ..) in entries.iter().rev() {
+        let id = ids[path];
+
+        app.delete(format!("/{path}/{id}?force=1"))
+            .acting_as(&user)
+            .await
+            .assert_redirect()
+            .assert_valid(&[]);
+
+        app.assert_database_missing(table, json!({ "id": id })).await;
+    }
+
+    app.assert_database_empty("field_meta").await;
+    app.assert_database_empty("relations").await;
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn saving_replaces_the_links_of_an_entity(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let [old, new] = [Provider::factory().create().await?, Provider::factory().create().await?];
+    let domain = create!(Domain::factory() { name: "example.com" }).await?;
+    relate(&domain, RelationType::RegisteredAt, &old).await?;
+    relate(&domain, RelationType::HostedAt, &old).await?;
+
+    app.put(format!("/domains/{}", domain.id))
+        .acting_as(&user)
+        .json(json!({
+            "name": "example.com",
+            "renewal": { "expires_on": "2027-06-30" },
+            "details": {
+                "lifecycle": "active",
+                "links": [
+                    { "rel_type": "registered_at", "targets": [{ "entity_type": "provider", "id": new.id }] },
+                    { "rel_type": "hosted_at", "targets": [] },
+                    { "rel_type": "dns_hosted_at", "targets": [
+                        { "entity_type": "provider", "id": new.id, "dns_url": "https://dns.example.com/zone/" },
+                    ] },
+                ],
+            },
+        }))
+        .await
+        .assert_valid(&[]);
+
+    let relations = Relation::query()
+        .filter(Relation::from_type.eq(EntityType::Domain))
+        .order_by(Relation::rel_type)
+        .get()
+        .await?;
+    let relations: Vec<_> = relations
+        .iter()
+        .map(|relation| (relation.rel_type, relation.to_id, relation.fields.clone()))
+        .collect();
+
+    assert_eq!(
+        relations,
+        [
+            (
+                RelationType::DnsHostedAt,
+                new.id,
+                json!({ "dns_url": "https://dns.example.com/zone" })
+            ),
+            (RelationType::RegisteredAt, new.id, json!({})),
+        ]
+    );
+
+    let subscription = Subscription::query().first_or_fail().await?;
+    assert_eq!(subscription.provider_id, Some(new.id));
+    assert_eq!(subscription.plan_name, "Domain example.com");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn wrong_input_is_rejected_with_a_message_on_its_field(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let deployment = Deployment::factory().create().await?;
+
+    for (path, input, field) in [
+        ("domains", json!({ "name": "app.example.com", "renewal": {} }), "name"),
+        ("networks", json!({ "name": "LAN", "cidr": "10.0.0.0/99" }), "cidr"),
+        ("ips", json!({ "address": "10.0.0" }), "address"),
+        (
+            "dns-records",
+            json!({ "subdomain_id": 1, "record_type": "A", "target": "example.com" }),
+            "target",
+        ),
+        (
+            "deployments",
+            json!({ "app_id": deployment.app_id, "environment_id": deployment.environment_id }),
+            "app_id",
+        ),
+        (
+            "subscriptions",
+            json!({ "service_kind": "vps", "plan_name": "VPS", "currency": "IDR", "billing_cycle": "multi_year" }),
+            "cycle_months",
+        ),
+        (
+            "subscriptions",
+            json!({
+                "service_kind": "vps", "plan_name": "VPS", "currency": "IDR",
+                "payment_method": "Kartu 4111 1111 1111 1111",
+            }),
+            "payment_method",
+        ),
+        (
+            "providers",
+            json!({ "name": "Cloud", "manage_url": "javascript:alert(1)" }),
+            "manage_url",
+        ),
+        (
+            "teams",
+            json!({ "name": "Platform", "details": { "lifecycle": "active", "notes": "password: hunter2" } }),
+            "details.notes",
+        ),
+    ] {
+        let mut input = input;
+
+        if input["details"].is_null() {
+            input["details"] = json!({ "lifecycle": "active" });
+        }
+
+        app.post(format!("/{path}"))
+            .acting_as(&user)
+            .json(input)
+            .await
+            .assert_invalid(&[field]);
+    }
+
+    Ok(())
+}
+
+#[test]
+fn hostnames_belong_to_the_domain_someone_registered() {
+    for (hostname, domain) in [
+        ("example.com", Some("example.com")),
+        ("a.b.example.com", Some("example.com")),
+        ("*.app.example.co.id", Some("example.co.id")),
+        ("someone.github.io", Some("github.io")),
+        ("printer.kantor.lan", Some("kantor.lan")),
+        ("co.id", None),
+        ("com", None),
+        ("@", None),
+    ] {
+        assert_eq!(registrable_domain(hostname), domain, "{hostname}");
+    }
+}
+
+#[test]
+fn panel_addresses_are_kept_without_credentials_or_sessions() {
+    for (address, cleaned) in [
+        ("panel.example.com/", Some("https://panel.example.com")),
+        ("http://user:pw@example.com/a/?b=1#c", Some("http://example.com/a?b=1")),
+        (
+            "https://example.com:2083/cpsess1234567890/frontend/index.html",
+            Some("https://example.com:2083"),
+        ),
+        ("example.com:2083", Some("https://example.com:2083")),
+        ("javascript:alert(1)", None),
+        ("ftp://example.com", None),
+        ("bukan alamat", None),
+    ] {
+        assert_eq!(urls::clean(address).as_deref(), cleaned, "{address}");
+    }
+}
+
+#[test]
+fn a_blank_field_is_unknown_unless_it_was_marked() {
+    assert_eq!(FieldState::of(None, Some("Contoh Registrar")), FieldState::Filled);
+    assert_eq!(FieldState::of(None, Some(" ")), FieldState::Unknown);
+    assert_eq!(FieldState::of(None, None), FieldState::Unknown);
+    assert_eq!(
+        FieldState::of(Some(FieldState::NotApplicable), None),
+        FieldState::NotApplicable
+    );
+}
+
+#[laravel::test]
+async fn marking_a_field_again_replaces_its_state(_app: Application) -> laravel::Result<()> {
+    let domain = Domain::factory().create().await?;
+    FieldMeta::mark(&domain, "care", "mail_at", FieldState::Unknown).await?;
+    FieldMeta::mark(&domain, "care", "mail_at", FieldState::NotApplicable).await?;
+
+    let states: Vec<FieldState> = FieldMeta::query().pluck(FieldMeta::state).await?;
+
+    assert_eq!(states, [FieldState::NotApplicable]);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn impossible_relations_are_rejected(app: Application) -> laravel::Result<()> {
+    let domain = Domain::factory().create().await?;
+    let provider = Provider::factory().create().await?;
+    let deployment = Deployment::factory().create().await?;
+    let team = create!(Team { name: "Platform" }).await?;
+
+    assert!(relate(&provider, RelationType::RegisteredAt, &domain).await.is_err());
+    assert!(relate(&deployment, RelationType::DependsOn, &deployment).await.is_err());
+
+    team.clone().delete().await?;
+    assert!(relate(&deployment, RelationType::OwnedBy, &team).await.is_err());
+
+    app.assert_database_empty("relations").await;
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_app_is_deployed_once_per_environment_and_location(_app: Application) -> laravel::Result<()> {
+    let service = App::factory().create().await?;
+    let environment = Environment::factory().create().await?;
+    let deployment = || create!(Deployment::factory() { app: &service, environment: &environment });
+
+    deployment().await?;
+    create!(Deployment::factory() { app: &service, environment: &environment, location: "Jakarta" }).await?;
+
+    assert!(deployment().await.is_err());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_environment_with_deployments_is_never_deleted(app: Application) -> laravel::Result<()> {
+    let environment = Environment::factory().create().await?;
+    create!(Deployment::factory() { environment: &environment }).await?;
+
+    assert!(delete_entity(&environment, true).await.is_err());
+    app.assert_model_exists(&environment).await;
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn deleting_an_app_records_everything_deleted_with_it(app: Application) -> laravel::Result<()> {
+    seeders::inventory().await?;
+    let service = App::query()
+        .filter(App::service_name.eq("api.example.com"))
+        .first_or_fail()
+        .await?;
+
+    delete_entity(&service, true).await?;
+
+    for (table, slug) in [
+        ("apps", "api-example-com"),
+        ("deployments", "api-example-com-production"),
+        ("workloads", "api-example-com-production-web"),
+    ] {
+        app.assert_database_missing(table, json!({ "slug": slug })).await;
+    }
+
+    app.assert_database_has(
+        "change_history",
+        json!({ "entity_type": "workload", "action": "delete" }),
+    )
+    .await;
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn deleting_a_domain_ends_only_the_subscription_of_its_own(app: Application) -> laravel::Result<()> {
+    seeders::inventory().await?;
+    let domain = Domain::query()
+        .filter(Domain::name.eq("example.net"))
+        .first_or_fail()
+        .await?;
+
+    delete_entity(&domain, true).await?;
+
+    app.assert_database_missing("subscriptions", json!({ "plan_name": "Domain example.net" }))
+        .await;
+    app.assert_database_has("subscriptions", json!({ "plan_name": "Domain example.com" }))
+        .await;
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_known_children_match_the_foreign_keys(_app: Application) -> laravel::Result<()> {
+    let mut expected: Vec<(String, String, String, String)> = db::query!(
+        "SELECT confrelid::regclass::text, conrelid::regclass::text, attname::text, confdeltype::text
+         FROM pg_constraint
+         JOIN pg_attribute ON attrelid = conrelid AND attnum = conkey[1]
+         WHERE contype = 'f' AND conrelid <> 'policy_attachments'::regclass"
+    )
+    .select_as()
+    .await?;
+
+    let mut known: Vec<_> = EntityType::VARIANTS
+        .iter()
+        .flat_map(|parent| {
+            parent.children().into_iter().map(|child| {
+                let on_delete = match child.on_delete {
+                    OnDelete::Cascade => "c",
+                    OnDelete::Detach => "n",
+                    OnDelete::Restrict => "a",
+                };
+
+                (
+                    parent.table().to_owned(),
+                    child.entity_type.table().to_owned(),
+                    child.foreign_key.to_owned(),
+                    on_delete.to_owned(),
+                )
+            })
+        })
+        .collect();
+
+    expected.sort();
+    known.sort();
+
+    assert_eq!(known, expected);
+
+    Ok(())
+}

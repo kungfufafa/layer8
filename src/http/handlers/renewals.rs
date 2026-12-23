@@ -1,0 +1,41 @@
+use laravel::inertia::{self, Page, props};
+use serde_json::{Value, json};
+
+use crate::graph::Graph;
+use crate::models::RelationType;
+
+pub async fn index() -> laravel::Result<Page> {
+    let graph = Graph::load().await?;
+
+    let subscriptions: Vec<Value> = graph
+        .subscriptions
+        .iter()
+        .filter(|subscription| graph.lifecycle((*subscription).into()) != Some("decommissioned"))
+        .map(|subscription| {
+            let covers: Vec<_> = graph.related(subscription, RelationType::Covers).collect();
+
+            json!({
+                "id": subscription.id,
+                "label": graph.label(subscription.into()),
+                "provider_id": subscription.provider_id,
+                "expires_on": subscription.expires_on,
+                "auto_renew": subscription.auto_renew,
+                "renewal_url": subscription.renewal_url,
+                "price": subscription.price,
+                "currency": subscription.currency,
+                "covers": covers,
+                "billing": graph.billing(subscription),
+            })
+        })
+        .collect();
+    let costs: Vec<Value> = graph
+        .projects
+        .iter()
+        .map(|project| json!({ "project_id": project.id, "cost": graph.project_cost(project.id) }))
+        .collect();
+
+    Ok(inertia::render(
+        "Renewals/Index",
+        props! { subscriptions, costs, "directory" => graph.directory() },
+    ))
+}

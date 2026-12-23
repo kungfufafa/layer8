@@ -1,0 +1,77 @@
+use laravel::model::{BelongsTo, HasMany, model};
+use laravel::time::civil::Date;
+use serde_json::Value;
+
+use crate::models::Lifecycle;
+use crate::models::entity::slug_from;
+
+#[model(hooks)]
+pub struct DataStore {
+    pub id: u64,
+    #[default]
+    pub slug: String,
+    pub name: String,
+    #[default]
+    pub category: String,
+    #[default]
+    pub kind: String,
+    pub backup_schedule: Option<String>,
+    pub backup_target: Option<String>,
+    pub last_restore_test: Option<Date>,
+    #[default]
+    pub lifecycle: Lifecycle,
+    #[default]
+    pub tags: String,
+    #[default]
+    pub notes: String,
+    #[default]
+    pub attributes: Value,
+
+    #[has_many(foreign_key = "store_id")]
+    pub resources: HasMany<DataResource>,
+}
+
+slug_from!(DataStore: name);
+
+#[model(hooks)]
+pub struct DataResource {
+    pub id: u64,
+    #[default]
+    pub slug: String,
+    pub store_id: u64,
+    pub name: String,
+    pub kind: String,
+    #[default]
+    pub lifecycle: Lifecycle,
+    #[default]
+    pub tags: String,
+    #[default]
+    pub notes: String,
+    #[default]
+    pub attributes: Value,
+
+    #[belongs_to]
+    pub store: BelongsTo<DataStore>,
+}
+
+slug_from!(DataResource: name);
+
+#[model(hooks)]
+pub struct ExternalService {
+    pub id: u64,
+    #[default]
+    pub slug: String,
+    pub name: String,
+    #[default]
+    pub kind: String,
+    #[default]
+    pub lifecycle: Lifecycle,
+    #[default]
+    pub tags: String,
+    #[default]
+    pub notes: String,
+    #[default]
+    pub attributes: Value,
+}
+
+slug_from!(ExternalService: name);

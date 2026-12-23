@@ -1,0 +1,61 @@
+use laravel::inertia::Page;
+use laravel::model::{create, update};
+use laravel::prelude::*;
+
+use crate::actions::Details;
+use crate::http::inventory::{self, DeleteOptions};
+use crate::models::{Deployment, EntityType, Workload};
+
+#[laravel::input(fills = Workload)]
+#[validate(authenticated)]
+pub struct WorkloadInput {
+    #[validate(exists(Deployment::id), label = "deployment")]
+    deployment_id: u64,
+    #[validate(max_length(50), alpha_dash)]
+    role: String,
+    #[fill(skip)]
+    #[validate(max_length(100), label = "runtime")]
+    runtime_kind: Option<String>,
+    #[validate(ip)]
+    listen_address: Option<String>,
+    #[validate(min_value(1))]
+    listen_port: Option<u16>,
+    #[validate(max_length(255))]
+    socket: Option<String>,
+    #[validate(max_value(100_000))]
+    instance_count: Option<u32>,
+    #[fill(skip)]
+    details: Details,
+}
+
+pub async fn index() -> laravel::Result<Page> {
+    inventory::page(EntityType::Workload).await
+}
+
+pub async fn store(Valid(input): Valid<WorkloadInput>) -> laravel::Result<Redirect> {
+    inventory::created(&input.details, async {
+        create!(Workload {
+            runtime_category: "runtime",
+            runtime_kind: input.runtime_kind.as_deref().unwrap_or_default(),
+            ..&input
+        })
+        .await
+    })
+    .await
+}
+
+pub async fn update(mut workload: Workload, Valid(input): Valid<WorkloadInput>) -> laravel::Result<Redirect> {
+    inventory::updated((&workload).into(), &input.details, async {
+        update!(workload {
+            runtime_category: "runtime",
+            runtime_kind: input.runtime_kind.as_deref().unwrap_or_default(),
+            ..&input
+        })
+        .await
+    })
+    .await
+}
+
+pub async fn destroy(workload: Workload, Query(options): Query<DeleteOptions>) -> laravel::Result<Redirect> {
+    inventory::deleted(&workload, options).await
+}

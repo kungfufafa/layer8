@@ -1,0 +1,253 @@
+//! The whole inventory in memory, which paths, inherited projects, costs, and problems are derived
+//! from.
+
+mod billing;
+mod facts;
+mod labels;
+mod paths;
+mod problems;
+mod projects;
+mod trace;
+
+use std::collections::HashMap;
+
+use laravel::time::civil::Date;
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::models::{
+    App, Certificate, Client, ComputeNode, DataResource, DataStore, Deployment, DnsRecord, Domain, EntityKey,
+    EntityType, Environment, ExternalService, FieldMeta, FieldState, GraphSetting, Hop, HopListener, HopRule, Ip,
+    Lifecycle, Network, Person, Policy, PolicyAttachment, Project, Provider, Relation, RelationType, Subdomain,
+    Subscription, Team, Workload, for_each_entity,
+};
+
+pub use billing::{Coverage, DomainCare, ExpiryBucket, ProjectCost, SubscriptionBilling};
+pub use facts::{Connection, Listing};
+pub use paths::{Path, PathStatus, Step, StepKind, StepNote, StepStatus};
+pub use problems::{Problem, ProblemCode, Severity};
+pub use projects::EffectiveProjects;
+pub use trace::Trace;
+
+pub trait Entity: Sized + 'static {
+    const TYPE: EntityType;
+
+    fn id(&self) -> u64;
+
+    fn all(graph: &Graph) -> &[Self];
+}
+
+/// One entity pointing at another, through a foreign key, a relation, or a matching address.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct Edge {
+    pub from: EntityKey,
+    pub to: EntityKey,
+    pub via: &'static str,
+}
+
+macro_rules! graph {
+    ($($model:ident: $list:ident),* $(,)?) => {
+        pub struct Graph {
+            $(pub $list: Vec<$model>,)*
+            pub relations: Vec<Relation>,
+            pub field_meta: Vec<FieldMeta>,
+            pub attachments: Vec<PolicyAttachment>,
+            pub today: Date,
+            pub expiry_warn_days: i64,
+            pub restore_test_max_days: i64,
+            rows: HashMap<EntityType, Vec<Value>>,
+            edges: Vec<Edge>,
+            outgoing: HashMap<EntityKey, Vec<usize>>,
+            incoming: HashMap<EntityKey, Vec<usize>>,
+        }
+
+        impl Graph {
+            pub async fn load() -> laravel::Result<Self> {
+                $(let $list = $model::query().order_by($model::id).get().await?;)*
+                let mut rows = HashMap::new();
+                $(rows.insert(EntityType::$model, $list.iter().map(serde_json::to_value).collect::<Result<_, _>>()?);)*
+
+                let relations = Relation::query()
+                    .filter(Relation::lifecycle.eq(Lifecycle::Active))
+                    .order_by(Relation::id)
+                    .get()
+                    .await?;
+
+                let mut graph = Self {
+                    $($list,)*
+                    relations,
+                    field_meta: FieldMeta::query().get().await?,
+                    attachments: PolicyAttachment::query().order_by(PolicyAttachment::id).get().await?,
+                    today: laravel::now().date(),
+                    expiry_warn_days: GraphSetting::days("domain_expiry_warn_days", 30).await?,
+                    restore_test_max_days: GraphSetting::days("restore_test_max_days", 90).await?,
+                    rows,
+                    edges: Vec::new(),
+                    outgoing: HashMap::new(),
+                    incoming: HashMap::new(),
+                };
+                graph.connect();
+
+                Ok(graph)
+            }
+        }
+
+        $(
+            impl Entity for $model {
+                const TYPE: EntityType = EntityType::$model;
+
+                fn id(&self) -> u64 {
+                    self.id
+                }
+
+                fn all(graph: &Graph) -> &[Self] {
+                    &graph.$list
+                }
+            }
+        )*
+    };
+}
+
+for_each_entity!(graph);
+
+impl Graph {
+    pub fn find<E: Entity>(&self, id: u64) -> Option<&E> {
+        let all = E::all(self);
+
+        all.binary_search_by_key(&id, E::id).ok().map(|index| &all[index])
+    }
+
+    pub fn keys(&self) -> impl Iterator<Item = EntityKey> + '_ {
+        EntityType::all().flat_map(|entity_type| {
+            self.rows(entity_type)
+                .iter()
+                .filter_map(move |row| Some(entity_type.key(row["id"].as_u64()?)))
+        })
+    }
+
+    pub fn rows(&self, entity_type: EntityType) -> &[Value] {
+        self.rows.get(&entity_type).map_or(&[], Vec::as_slice)
+    }
+
+    pub fn row(&self, key: EntityKey) -> Option<&Value> {
+        let rows = self.rows(key.entity_type);
+        let index = rows
+            .binary_search_by_key(&Some(key.id), |row| row["id"].as_u64())
+            .ok()?;
+
+        Some(&rows[index])
+    }
+
+    pub fn lifecycle(&self, key: EntityKey) -> Option<&str> {
+        self.row(key)?["lifecycle"].as_str()
+    }
+
+    pub fn edges_from(&self, key: EntityKey) -> impl Iterator<Item = &Edge> {
+        self.outgoing
+            .get(&key)
+            .into_iter()
+            .flatten()
+            .map(|&index| &self.edges[index])
+    }
+
+    pub fn edges_to(&self, key: EntityKey) -> impl Iterator<Item = &Edge> {
+        self.incoming
+            .get(&key)
+            .into_iter()
+            .flatten()
+            .map(|&index| &self.edges[index])
+    }
+
+    pub fn edges_of(&self, entity_type: EntityType) -> Vec<Edge> {
+        self.edges
+            .iter()
+            .filter(|edge| edge.from.entity_type == entity_type || edge.to.entity_type == entity_type)
+            .copied()
+            .collect()
+    }
+
+    /// The entities that `from` is related to.
+    pub fn related(&self, from: impl Into<EntityKey>, rel_type: RelationType) -> impl Iterator<Item = EntityKey> {
+        self.edges_from(from.into())
+            .filter(move |edge| edge.via == rel_type.name())
+            .map(|edge| edge.to)
+    }
+
+    /// The entities that are related to `to`.
+    pub fn relating(&self, to: impl Into<EntityKey>, rel_type: RelationType) -> impl Iterator<Item = EntityKey> {
+        self.edges_to(to.into())
+            .filter(move |edge| edge.via == rel_type.name())
+            .map(|edge| edge.from)
+    }
+
+    pub fn relation(&self, from: impl Into<EntityKey>, rel_type: RelationType, to: EntityKey) -> Option<&Relation> {
+        let from = from.into();
+
+        self.relations
+            .iter()
+            .find(|relation| relation.rel_type == rel_type && relation.from_key() == from && relation.to_key() == to)
+    }
+
+    /// The states that were recorded for an entity's fields, or that follow from its other fields.
+    pub fn field_states(&self, key: EntityKey) -> HashMap<&str, FieldState> {
+        let mut states: HashMap<&str, FieldState> = self
+            .field_meta
+            .iter()
+            .filter(|meta| meta.entity_type == key.entity_type && meta.entity_id == key.id)
+            .map(|meta| (meta.field_name.as_str(), meta.state))
+            .collect();
+
+        if key.entity_type == EntityType::Subscription
+            && self
+                .find::<Subscription>(key.id)
+                .is_some_and(Subscription::skips_expiry)
+        {
+            states.insert("expires_on", FieldState::NotApplicable);
+        }
+
+        states
+    }
+
+    fn connect(&mut self) {
+        for parent in EntityType::all() {
+            for child in parent.children() {
+                for row in self.rows.get(&child.entity_type).into_iter().flatten() {
+                    if let (Some(id), Some(parent_id)) = (row["id"].as_u64(), row[child.foreign_key].as_u64()) {
+                        self.edges.push(Edge {
+                            from: child.entity_type.key(id),
+                            to: parent.key(parent_id),
+                            via: child.foreign_key,
+                        });
+                    }
+                }
+            }
+        }
+
+        self.edges.extend(self.relations.iter().map(|relation| Edge {
+            from: relation.from_key(),
+            to: relation.to_key(),
+            via: relation.rel_type.name(),
+        }));
+
+        self.edges.extend(self.attachments.iter().map(|attachment| Edge {
+            from: attachment.policy_key(),
+            to: attachment.target_key(),
+            via: "protects",
+        }));
+
+        self.edges.extend(self.dns_records.iter().filter_map(|record| {
+            let ip = self.ips.iter().find(|ip| ip.address == record.target)?;
+
+            Some(Edge {
+                from: record.into(),
+                to: ip.into(),
+                via: "target",
+            })
+        }));
+
+        for (index, edge) in self.edges.iter().enumerate() {
+            self.outgoing.entry(edge.from).or_default().push(index);
+            self.incoming.entry(edge.to).or_default().push(index);
+        }
+    }
+}

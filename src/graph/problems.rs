@@ -1,0 +1,928 @@
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::hash::Hash;
+use std::net::IpAddr;
+
+use laravel::prelude::*;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+use crate::graph::billing::split_list;
+use crate::graph::paths::covers_host;
+use crate::graph::{Coverage, Graph, Path, StepNote};
+use crate::models::{
+    App, Certificate, DataResource, DataStore, Deployment, DnsRecord, EntityKey, EntityType, Environment,
+    EnvironmentClass, Exposure, FieldState, Hop, HopCategory, HopListener, Ip, Lifecycle, Network, Person,
+    RelationType, ServiceKind, Subdomain, TlsMode, Workload,
+};
+use crate::support::cidr::Cidr;
+
+/// An expiry that is this many days away is an error rather than a warning.
+const CRITICAL_DAYS: i64 = 7;
+
+const FREE_ISSUERS: [&str; 3] = ["let's encrypt", "letsencrypt", "zerossl"];
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Problem {
+    pub code: ProblemCode,
+    pub severity: Severity,
+    pub entity: EntityKey,
+    pub label: String,
+    pub host: Option<String>,
+    pub values: Map<String, Value>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum Severity {
+    Error,
+    Warning,
+    Info,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum ProblemCode {
+    SubscriptionExpiryPast,
+    SubscriptionExpiryCritical,
+    SubscriptionExpiry,
+    SubscriptionAutoRenew,
+    ProdSubscriptionExpiring,
+    PathLoop,
+    PathIncomplete,
+    PortMismatch,
+    DuplicateMatch,
+    ListenerConflict,
+    ListenConflict,
+    DnsMissing,
+    DnsDangling,
+    DnsWithoutZone,
+    SubdomainOrphan,
+    ProdDnsOtherEnv,
+    DomainNsMismatch,
+    TlsTerminationUnknown,
+    CertHostname,
+    HttpAfterTls,
+    IpOutsideCidr,
+    RefsDecommissioned,
+    SharedData,
+    SharedHost,
+    TierInversion,
+    SpofInstance,
+    SpofHost,
+    BackupPolicyMissing,
+    RestoreUntested,
+    RestoreStale,
+    PicInactive,
+    #[serde(rename = "tier1_single_pic")]
+    Tier1SinglePic,
+    ProdWorkloadUnused,
+    HopUnused,
+    DomainRegistrarUnknown,
+    DomainDnsHostUnknown,
+    PaidWithoutSubscription,
+    SubscriptionCoversNothing,
+    SubscriptionExpiryUnknown,
+    SubscriptionSplitMissing,
+    ProfileWorkload,
+    ProfileListen,
+    ProfileRunsOn,
+    ProfileOwner,
+    ProfilePic,
+    ProfileData,
+    ComputeTypeUnknown,
+    ComputePlacementUnknown,
+    ProjectMissing,
+}
+
+impl Graph {
+    /// Everything in the inventory that is wrong, risky, or still unknown, most severe first.
+    pub fn problems(&self, paths: &[Path]) -> Vec<Problem> {
+        let mut findings = Findings {
+            graph: self,
+            problems: Vec::new(),
+        };
+
+        findings.check_paths(paths);
+        findings.check_rules();
+        findings.check_dns(paths);
+        findings.check_tls(paths);
+        findings.check_addresses();
+        findings.check_references();
+        findings.check_sharing();
+        findings.check_resilience();
+        findings.check_data();
+        findings.check_people();
+        findings.check_domains();
+        findings.check_subscriptions(paths);
+        findings.check_coverage();
+        findings.check_profiles();
+
+        let mut problems = findings.problems;
+        problems.sort_by(|a, b| (a.severity, a.code, &a.label).cmp(&(b.severity, b.code, &b.label)));
+
+        problems
+    }
+}
+
+struct Findings<'a> {
+    graph: &'a Graph,
+    problems: Vec<Problem>,
+}
+
+/// A problem that was just added, to describe it further.
+struct Finding<'a>(Option<&'a mut Problem>);
+
+impl Finding<'_> {
+    fn on(mut self, host: &str) -> Self {
+        if let Some(problem) = &mut self.0 {
+            problem.host = Some(host.to_owned());
+        }
+
+        self
+    }
+
+    fn with(mut self, name: &str, value: impl Into<Value>) -> Self {
+        if let Some(problem) = &mut self.0 {
+            problem.values.insert(name.to_owned(), value.into());
+        }
+
+        self
+    }
+}
+
+impl Findings<'_> {
+    fn add(&mut self, severity: Severity, code: ProblemCode, entity: impl Into<EntityKey>) -> Finding<'_> {
+        let entity = entity.into();
+
+        if self.graph.is_decommissioned(entity) {
+            return Finding(None);
+        }
+
+        self.problems.push(Problem {
+            code,
+            severity,
+            entity,
+            label: self.graph.label(entity),
+            host: None,
+            values: Map::new(),
+        });
+
+        Finding(self.problems.last_mut())
+    }
+
+    /// Reports information that is missing, unless the field was marked as not applicable.
+    fn missing(&mut self, severity: Severity, code: ProblemCode, entity: impl Into<EntityKey>, field: &str) {
+        let entity = entity.into();
+
+        if self.graph.field_states(entity).get(field) != Some(&FieldState::NotApplicable) {
+            self.add(severity, code, entity).with("field", field);
+        }
+    }
+
+    fn check_paths(&mut self, paths: &[Path]) {
+        let used_workloads: HashSet<u64> = paths.iter().filter_map(|path| path.workload_id).collect();
+        let used_hops: HashSet<u64> = paths
+            .iter()
+            .flat_map(|path| &path.steps)
+            .filter_map(|step| step.entity)
+            .filter(|entity| entity.entity_type == EntityType::Hop)
+            .map(|entity| entity.id)
+            .collect();
+
+        for path in paths {
+            let subdomain = EntityType::Subdomain.key(path.subdomain_id);
+
+            if path.has(StepNote::HopLoop) || path.has(StepNote::CnameLoop) {
+                self.add(Severity::Error, ProblemCode::PathLoop, subdomain)
+                    .on(&path.host);
+            }
+
+            let dead_end = path.steps.iter().find(|step| {
+                matches!(
+                    step.note,
+                    Some(StepNote::NoListener | StepNote::NoMatchingRule | StepNote::RuleWithoutTarget)
+                )
+            });
+
+            if let Some(step) = dead_end {
+                let note = serde_json::to_value(step.note).unwrap_or_default();
+                self.add(Severity::Warning, ProblemCode::PathIncomplete, subdomain)
+                    .on(&path.host)
+                    .with("note", note)
+                    .with("at", step.label.clone());
+            }
+        }
+
+        for workload in &self.graph.workloads {
+            if self.graph.is_production(workload.id)
+                && workload.serves_requests()
+                && !used_workloads.contains(&workload.id)
+            {
+                self.add(Severity::Warning, ProblemCode::ProdWorkloadUnused, workload);
+            }
+        }
+
+        for hop in &self.graph.hops {
+            let is_public = self.graph.listeners.iter().any(|listener| {
+                listener.hop_id == hop.id
+                    && listener
+                        .ip_id
+                        .and_then(|id| self.graph.find::<Ip>(id))
+                        .is_some_and(|ip| ip.exposure == Some(Exposure::Public))
+            });
+
+            if !used_hops.contains(&hop.id) && (is_public || hop.category == HopCategory::Proxy) {
+                self.add(Severity::Info, ProblemCode::HopUnused, hop);
+            }
+        }
+    }
+
+    fn check_rules(&mut self) {
+        for rule in &self.graph.rules {
+            let target = rule.target_workload_id.and_then(|id| self.graph.find::<Workload>(id));
+
+            if let (Some(target_port), Some(listen_port)) =
+                (rule.target_port, target.and_then(|workload| workload.listen_port))
+                && target_port != listen_port
+            {
+                self.add(Severity::Error, ProblemCode::PortMismatch, rule)
+                    .with("target_port", target_port)
+                    .with("listen_port", listen_port);
+            }
+        }
+
+        let active = |lifecycle| lifecycle == Lifecycle::Active;
+
+        for rules in duplicates(self.graph.rules.iter().filter(|rule| active(rule.lifecycle)), |rule| {
+            let host = rule.match_host.as_ref().map(|host| host.to_lowercase());
+            Some((rule.listener_id, host, rule.match_path.clone()))
+        }) {
+            self.add(Severity::Error, ProblemCode::DuplicateMatch, rules[0])
+                .with("count", rules.len());
+        }
+
+        for listeners in duplicates(
+            self.graph
+                .listeners
+                .iter()
+                .filter(|listener| active(listener.lifecycle)),
+            |listener| Some((listener.ip_id?, listener.port?, listener.protocol.to_lowercase())),
+        ) {
+            let address = listeners[0]
+                .ip_id
+                .map(|id| self.graph.label(EntityType::Ip.key(id)))
+                .unwrap_or_default();
+
+            self.add(Severity::Error, ProblemCode::ListenerConflict, listeners[0])
+                .with(
+                    "address",
+                    format!("{address}:{}", listeners[0].port.unwrap_or_default()),
+                )
+                .with("count", listeners.len());
+        }
+
+        for workloads in duplicates(
+            self.graph
+                .workloads
+                .iter()
+                .filter(|workload| active(workload.lifecycle)),
+            |workload| {
+                // The same loopback address on two servers is not the same address...
+                let server = self.graph.servers_of(workload).first().map(|server| server.id);
+                Some((server, workload.listen_address.clone()?, workload.listen_port?))
+            },
+        ) {
+            let address = workloads[0].listen_address.clone().unwrap_or_default();
+
+            self.add(Severity::Warning, ProblemCode::ListenConflict, workloads[0])
+                .with(
+                    "address",
+                    format!("{address}:{}", workloads[0].listen_port.unwrap_or_default()),
+                )
+                .with("count", workloads.len());
+        }
+    }
+
+    fn check_dns(&mut self, paths: &[Path]) {
+        for subdomain in &self.graph.subdomains {
+            if subdomain.domain_id.is_none() {
+                self.add(Severity::Error, ProblemCode::SubdomainOrphan, subdomain)
+                    .on(&subdomain.hostname);
+            }
+
+            let has_dns = self
+                .graph
+                .dns_records
+                .iter()
+                .any(|record| record.subdomain_id == subdomain.id);
+            let has_app = self
+                .graph
+                .apps
+                .iter()
+                .any(|app| app.service_name.eq_ignore_ascii_case(&subdomain.hostname));
+
+            if !has_dns && has_app && subdomain.lifecycle != Lifecycle::Planned {
+                self.add(Severity::Error, ProblemCode::DnsMissing, subdomain)
+                    .on(&subdomain.hostname);
+            }
+        }
+
+        for record in &self.graph.dns_records {
+            self.check_target(record);
+
+            let subdomain = self.graph.find::<Subdomain>(record.subdomain_id);
+
+            if subdomain.is_none_or(|subdomain| subdomain.domain_id.is_none()) {
+                self.add(Severity::Error, ProblemCode::DnsWithoutZone, record);
+            }
+        }
+
+        for path in paths {
+            let Some(address) = &path.address else { continue };
+            let is_production = path.workload_id.is_some_and(|id| self.graph.is_production(id));
+
+            if !is_production || !path.listeners.is_empty() {
+                continue;
+            }
+
+            let owner = self.graph.compute_nodes.iter().find(|server| {
+                server.recorded_public_ip() == Some(address)
+                    && server
+                        .environment_id
+                        .and_then(|id| self.graph.find::<Environment>(id))
+                        .is_some_and(|environment| environment.class == EnvironmentClass::Nonprod)
+            });
+
+            if let Some(server) = owner {
+                self.add(
+                    Severity::Warning,
+                    ProblemCode::ProdDnsOtherEnv,
+                    EntityType::Subdomain.key(path.subdomain_id),
+                )
+                .on(&path.host)
+                .with("target", address.as_str())
+                .with("server", server.name.as_str());
+            }
+        }
+    }
+
+    fn check_target(&mut self, record: &DnsRecord) {
+        let host = self.graph.label(EntityType::Subdomain.key(record.subdomain_id));
+        let target = record.target.trim_end_matches('.');
+
+        let (severity, reason) = match record.record_type.as_str() {
+            "A" | "AAAA" => match self.graph.ips.iter().find(|ip| ip.address == target) {
+                Some(ip) if ip.lifecycle == Lifecycle::Decommissioned => (Severity::Error, "ip_decommissioned"),
+                Some(_) => return,
+                None => (Severity::Error, "ip_unknown"),
+            },
+            "CNAME" => match self.graph.subdomain_named(target) {
+                Some(subdomain) if subdomain.lifecycle == Lifecycle::Decommissioned => {
+                    (Severity::Error, "subdomain_decommissioned")
+                }
+                Some(_) => return,
+                None => (Severity::Warning, "outside_inventory"),
+            },
+            _ => return,
+        };
+
+        self.add(severity, ProblemCode::DnsDangling, record)
+            .on(&host)
+            .with("target", target)
+            .with("reason", reason);
+    }
+
+    fn check_tls(&mut self, paths: &[Path]) {
+        for path in paths {
+            let listeners: Vec<_> = path
+                .listeners
+                .iter()
+                .filter_map(|&id| self.graph.find::<HopListener>(id))
+                .collect();
+
+            if !listeners.iter().any(|listener| listener.port == Some(443)) {
+                continue;
+            }
+
+            let subdomain = EntityType::Subdomain.key(path.subdomain_id);
+            let certificates_of = |listener: &HopListener| -> Vec<&Certificate> {
+                self.graph
+                    .certificates
+                    .iter()
+                    .filter(|certificate| {
+                        certificate.listener_id == listener.id && certificate.lifecycle != Lifecycle::Decommissioned
+                    })
+                    .collect()
+            };
+
+            let is_terminated = listeners.iter().any(|listener| {
+                let mode = self.graph.find::<Hop>(listener.hop_id).and_then(|hop| hop.tls_mode);
+
+                matches!(mode, Some(TlsMode::Terminate | TlsMode::Reencrypt)) || !certificates_of(listener).is_empty()
+            });
+
+            let uncovered = listeners.iter().find_map(|listener| {
+                let hostnames: Vec<_> = certificates_of(listener)
+                    .iter()
+                    .flat_map(|certificate| split_list(&certificate.hostnames))
+                    .collect();
+
+                (!hostnames.is_empty() && !hostnames.iter().any(|name| covers_host(name, &path.host)))
+                    .then(|| hostnames.join(", "))
+            });
+
+            if !is_terminated {
+                self.add(Severity::Warning, ProblemCode::TlsTerminationUnknown, subdomain)
+                    .on(&path.host);
+            }
+
+            if let Some(hostnames) = uncovered {
+                self.add(Severity::Error, ProblemCode::CertHostname, subdomain)
+                    .on(&path.host)
+                    .with("hostnames", hostnames);
+            }
+        }
+
+        for hop in &self.graph.hops {
+            let forwards_http = self.graph.rules.iter().any(|rule| {
+                rule.target_port == Some(80)
+                    && self
+                        .graph
+                        .find::<HopListener>(rule.listener_id)
+                        .is_some_and(|listener| listener.hop_id == hop.id && listener.port != Some(80))
+            });
+
+            if hop.tls_mode == Some(TlsMode::Terminate) && forwards_http {
+                self.add(Severity::Warning, ProblemCode::HttpAfterTls, hop);
+            }
+        }
+    }
+
+    fn check_addresses(&mut self) {
+        for ip in &self.graph.ips {
+            let cidr = ip
+                .network_id
+                .and_then(|id| self.graph.find::<Network>(id))
+                .and_then(|network| network.cidr.as_deref());
+
+            let (Some(cidr), Ok(address)) = (cidr, ip.address.parse::<IpAddr>()) else {
+                continue;
+            };
+
+            if cidr.parse::<Cidr>().is_ok_and(|range| !range.contains(address)) {
+                self.add(Severity::Error, ProblemCode::IpOutsideCidr, ip)
+                    .with("cidr", cidr);
+            }
+        }
+    }
+
+    fn check_references(&mut self) {
+        // A DNS record that points at a decommissioned IP is reported as dangling instead...
+        for edge in self.graph.edges.iter().filter(|edge| edge.via != "target") {
+            if self.graph.is_decommissioned(edge.to) {
+                let target = self.graph.label(edge.to);
+
+                self.add(Severity::Error, ProblemCode::RefsDecommissioned, edge.from)
+                    .with("target", target)
+                    .with("target_type", edge.to.entity_type.name());
+            }
+        }
+    }
+
+    fn check_sharing(&mut self) {
+        let uses_in = |users: Vec<EntityKey>| -> BTreeSet<bool> {
+            users
+                .into_iter()
+                .filter(|&user| !self.graph.is_decommissioned(user))
+                .filter_map(|user| self.graph.class_of(user))
+                .map(|class| class == EnvironmentClass::Prod)
+                .collect()
+        };
+        let shared_resources: Vec<_> = self
+            .graph
+            .data_resources
+            .iter()
+            .filter(|resource| uses_in(self.graph.relating(*resource, RelationType::BindsTo).collect()).len() > 1)
+            .collect();
+        let shared_servers: Vec<_> = self
+            .graph
+            .compute_nodes
+            .iter()
+            .filter(|server| uses_in(self.graph.relating(*server, RelationType::RunsOn).collect()).len() > 1)
+            .collect();
+
+        for resource in shared_resources {
+            self.add(Severity::Error, ProblemCode::SharedData, resource);
+        }
+
+        for server in shared_servers {
+            self.add(Severity::Warning, ProblemCode::SharedHost, server);
+        }
+    }
+
+    fn check_resilience(&mut self) {
+        for deployment in self.graph.deployments.iter().filter(|it| self.graph.is_tier_1(it)) {
+            for target in self.graph.related(deployment, RelationType::DependsOn) {
+                let is_hard = self
+                    .graph
+                    .relation(deployment, RelationType::DependsOn, target)
+                    .is_some_and(|relation| relation.fields["strength"] == "hard");
+
+                if let Some(target) = self.graph.find::<Deployment>(target.id).filter(|_| is_hard)
+                    && let Some(reason) = self.weaker(deployment, target)
+                {
+                    let label = self.graph.label(target.into());
+
+                    self.add(Severity::Error, ProblemCode::TierInversion, deployment)
+                        .with("target", label)
+                        .with("reason", reason);
+                }
+            }
+
+            for workload in self.graph.workloads_of(deployment) {
+                if workload.instance_count == Some(1) {
+                    self.add(Severity::Warning, ProblemCode::SpofInstance, workload);
+                }
+
+                if workload.instance_count.unwrap_or(1) <= 1 && self.graph.servers_of(workload).len() <= 1 {
+                    self.add(Severity::Info, ProblemCode::SpofHost, workload);
+                }
+            }
+        }
+    }
+
+    /// Why a tier-1 deployment shouldn't rely on another one, if there is a reason.
+    fn weaker(&self, deployment: &Deployment, target: &Deployment) -> Option<&'static str> {
+        let is_production =
+            |deployment: &Deployment| self.graph.class_of(EntityKey::from(deployment)) == Some(EnvironmentClass::Prod);
+        let tier = self.graph.find::<App>(target.app_id).and_then(|app| app.tier);
+
+        if tier.is_some_and(|tier| tier > 1) {
+            Some("tier")
+        } else if is_production(deployment) && !is_production(target) {
+            Some("environment")
+        } else if target.lifecycle == Lifecycle::Deprecated {
+            Some("deprecated")
+        } else if self.graph.related(target, RelationType::OwnedBy).next().is_none() {
+            Some("owner")
+        } else {
+            None
+        }
+    }
+
+    fn check_data(&mut self) {
+        for store in &self.graph.data_stores {
+            if store.backup_schedule.is_none() {
+                if self.graph.is_used_in_production(store) {
+                    self.missing(
+                        Severity::Warning,
+                        ProblemCode::BackupPolicyMissing,
+                        store,
+                        "backup_schedule",
+                    );
+                }
+
+                continue;
+            }
+
+            let Some(tested_on) = store.last_restore_test else {
+                self.missing(
+                    Severity::Warning,
+                    ProblemCode::RestoreUntested,
+                    store,
+                    "last_restore_test",
+                );
+                continue;
+            };
+
+            let age = -self.graph.days_left(tested_on);
+            let max = self.graph.restore_test_max_days;
+
+            if age > max {
+                self.add(Severity::Warning, ProblemCode::RestoreStale, store)
+                    .with("days", age)
+                    .with("max", max);
+            }
+        }
+    }
+
+    fn check_people(&mut self) {
+        for deployment in &self.graph.deployments {
+            let people: Vec<_> = self
+                .graph
+                .related(deployment, RelationType::AssignedTo)
+                .filter_map(|key| self.graph.find::<Person>(key.id))
+                .collect();
+
+            for person in people.iter().filter(|person| !person.active) {
+                self.add(Severity::Warning, ProblemCode::PicInactive, deployment)
+                    .with("person", person.name.as_str());
+            }
+
+            if self.graph.is_tier_1(deployment) && people.len() == 1 {
+                self.add(Severity::Warning, ProblemCode::Tier1SinglePic, deployment)
+                    .with("person", people[0].name.as_str());
+            }
+        }
+    }
+
+    fn check_domains(&mut self) {
+        for domain in &self.graph.domains {
+            let care = self.graph.domain_care(domain);
+
+            if care.registrar.is_none() {
+                self.missing(
+                    Severity::Warning,
+                    ProblemCode::DomainRegistrarUnknown,
+                    domain,
+                    "registered_at",
+                );
+            }
+
+            if care.dns_host.is_none() {
+                self.missing(
+                    Severity::Warning,
+                    ProblemCode::DomainDnsHostUnknown,
+                    domain,
+                    "dns_hosted_at",
+                );
+            }
+
+            if care.nameservers_match == Some(false) {
+                self.add(Severity::Error, ProblemCode::DomainNsMismatch, domain)
+                    .with("dns_host", care.dns_host)
+                    .with("nameservers", domain.nameservers.clone());
+            }
+        }
+    }
+
+    fn check_subscriptions(&mut self, paths: &[Path]) {
+        let severity_at = |days: i64| {
+            if days <= CRITICAL_DAYS {
+                Severity::Error
+            } else {
+                Severity::Warning
+            }
+        };
+
+        for subscription in &self.graph.subscriptions {
+            let billing = self.graph.billing(subscription);
+
+            if self.graph.related(subscription, RelationType::Covers).next().is_none() {
+                self.missing(
+                    Severity::Warning,
+                    ProblemCode::SubscriptionCoversNothing,
+                    subscription,
+                    "covers",
+                );
+            }
+
+            if billing.needs_split {
+                self.add(Severity::Info, ProblemCode::SubscriptionSplitMissing, subscription)
+                    .with("projects", billing.shares.len());
+            }
+
+            if subscription.skips_expiry() {
+                continue;
+            }
+
+            let Some(days) = billing.days_left else {
+                self.missing(
+                    Severity::Warning,
+                    ProblemCode::SubscriptionExpiryUnknown,
+                    subscription,
+                    "expires_on",
+                );
+                continue;
+            };
+
+            if days > self.graph.expiry_warn_days {
+                continue;
+            }
+
+            let code = match days {
+                ..0 => ProblemCode::SubscriptionExpiryPast,
+                0..=CRITICAL_DAYS => ProblemCode::SubscriptionExpiryCritical,
+                _ => ProblemCode::SubscriptionExpiry,
+            };
+            self.add(severity_at(days), code, subscription).with("days", days);
+
+            if subscription.auto_renew != Some(true) {
+                self.add(severity_at(days), ProblemCode::SubscriptionAutoRenew, subscription)
+                    .with("days", days)
+                    .with("auto_renew", subscription.auto_renew);
+            }
+        }
+
+        for path in paths {
+            if !path.workload_id.is_some_and(|id| self.graph.is_production(id)) {
+                continue;
+            }
+
+            for subscription in self.graph.subscriptions_of(path) {
+                let days = subscription
+                    .expires_on
+                    .filter(|_| !subscription.skips_expiry())
+                    .map(|date| self.graph.days_left(date))
+                    .filter(|&days| days <= self.graph.expiry_warn_days);
+
+                if let Some(days) = days {
+                    let label = self.graph.label(subscription.into());
+
+                    self.add(
+                        severity_at(days),
+                        ProblemCode::ProdSubscriptionExpiring,
+                        EntityType::Subdomain.key(path.subdomain_id),
+                    )
+                    .on(&path.host)
+                    .with("subscription", label)
+                    .with("days", days);
+                }
+            }
+        }
+    }
+
+    fn check_coverage(&mut self) {
+        let covers = "covers";
+
+        for domain in &self.graph.domains {
+            if self.graph.domain_subscription(domain).is_none() {
+                self.missing(Severity::Warning, ProblemCode::PaidWithoutSubscription, domain, covers);
+            }
+        }
+
+        for server in &self.graph.compute_nodes {
+            if self.graph.coverage(server) == Coverage::Unknown {
+                self.missing(Severity::Warning, ProblemCode::PaidWithoutSubscription, server, covers);
+            }
+        }
+
+        for certificate in &self.graph.certificates {
+            let is_free = certificate.issuer.as_deref().is_some_and(|issuer| {
+                let issuer = issuer.to_lowercase();
+                FREE_ISSUERS.iter().any(|free| issuer.contains(free))
+            });
+
+            if !is_free && self.graph.subscriptions_covering(certificate).next().is_none() {
+                self.missing(
+                    Severity::Warning,
+                    ProblemCode::PaidWithoutSubscription,
+                    certificate,
+                    covers,
+                );
+            }
+        }
+
+        for provider in &self.graph.providers {
+            let has_internet_line = self.graph.subscriptions.iter().any(|subscription| {
+                subscription.provider_id == Some(provider.id) && subscription.service_kind == ServiceKind::IspLink
+            });
+
+            if provider.is_isp() && !has_internet_line {
+                self.missing(
+                    Severity::Warning,
+                    ProblemCode::PaidWithoutSubscription,
+                    provider,
+                    covers,
+                );
+            }
+        }
+    }
+
+    fn check_profiles(&mut self) {
+        for deployment in &self.graph.deployments {
+            let workloads: Vec<_> = self.graph.workloads_of(deployment).collect();
+
+            if workloads.is_empty() {
+                self.missing(Severity::Warning, ProblemCode::ProfileWorkload, deployment, "workloads");
+            }
+
+            if self.graph.class_of(EntityKey::from(deployment)) != Some(EnvironmentClass::Prod) {
+                continue;
+            }
+
+            for (rel_type, code) in [
+                (RelationType::OwnedBy, ProblemCode::ProfileOwner),
+                (RelationType::AssignedTo, ProblemCode::ProfilePic),
+            ] {
+                if self.graph.related(deployment, rel_type).next().is_none() {
+                    self.missing(Severity::Warning, code, deployment, rel_type.name());
+                }
+            }
+
+            let has_data = self.graph.related(deployment, RelationType::BindsTo).next().is_some()
+                || workloads
+                    .iter()
+                    .any(|workload| !self.graph.data_of(workload).is_empty());
+
+            if self.graph.is_tier_1(deployment) && !has_data {
+                self.missing(
+                    Severity::Info,
+                    ProblemCode::ProfileData,
+                    deployment,
+                    RelationType::BindsTo.name(),
+                );
+            }
+        }
+
+        for workload in &self.graph.workloads {
+            if workload.serves_requests() && workload.listen_port.is_none() && workload.socket.is_none() {
+                self.missing(Severity::Warning, ProblemCode::ProfileListen, workload, "listen_port");
+            }
+
+            if self.graph.related(workload, RelationType::RunsOn).next().is_none() {
+                self.missing(Severity::Warning, ProblemCode::ProfileRunsOn, workload, "runs_on");
+            }
+        }
+
+        for server in &self.graph.compute_nodes {
+            if server.host_type.is_none() {
+                self.missing(Severity::Info, ProblemCode::ComputeTypeUnknown, server, "host_type");
+            }
+
+            if server.site.is_none() && server.location.is_none() && server.provider_id.is_none() {
+                self.missing(Severity::Info, ProblemCode::ComputePlacementUnknown, server, "site");
+            }
+        }
+
+        for key in self.graph.keys().filter(|key| needs_project(key.entity_type)) {
+            // An item that gets its projects from another one is fixed there...
+            let is_fixed_elsewhere = self
+                .graph
+                .project_parents(key)
+                .iter()
+                .any(|parent| needs_project(parent.entity_type));
+
+            if !is_fixed_elsewhere && self.graph.effective_projects(key).ids.is_empty() {
+                self.missing(
+                    Severity::Info,
+                    ProblemCode::ProjectMissing,
+                    key,
+                    RelationType::BelongsToProject.name(),
+                );
+            }
+        }
+    }
+}
+
+impl Graph {
+    fn is_decommissioned(&self, key: EntityKey) -> bool {
+        self.lifecycle(key) == Some("decommissioned")
+    }
+
+    fn is_tier_1(&self, deployment: &Deployment) -> bool {
+        self.find::<App>(deployment.app_id).and_then(|app| app.tier) == Some(1)
+    }
+
+    fn class_of(&self, key: EntityKey) -> Option<EnvironmentClass> {
+        let environment = match key.entity_type {
+            EntityType::Workload => self.environment_of(key.id),
+            EntityType::Deployment => self.find(self.find::<Deployment>(key.id)?.environment_id),
+            _ => None,
+        };
+
+        environment.map(|environment: &Environment| environment.class)
+    }
+
+    fn is_used_in_production(&self, store: &DataStore) -> bool {
+        self.data_resources
+            .iter()
+            .filter(|resource: &&DataResource| resource.store_id == store.id)
+            .flat_map(|resource| self.relating(resource, RelationType::BindsTo))
+            .any(|user| self.class_of(user) == Some(EnvironmentClass::Prod))
+    }
+}
+
+fn needs_project(entity_type: EntityType) -> bool {
+    matches!(
+        entity_type,
+        EntityType::Domain
+            | EntityType::Subdomain
+            | EntityType::ComputeNode
+            | EntityType::App
+            | EntityType::Deployment
+            | EntityType::Workload
+            | EntityType::Subscription
+            | EntityType::Provider
+            | EntityType::DataStore
+            | EntityType::Certificate
+            | EntityType::Network
+            | EntityType::ExternalService
+    )
+}
+
+/// Groups the items that have the same key, leaving out the ones without a duplicate.
+fn duplicates<'a, T, K: Eq + Hash + Ord>(
+    items: impl Iterator<Item = &'a T>,
+    key: impl Fn(&'a T) -> Option<K>,
+) -> Vec<Vec<&'a T>> {
+    let mut groups: BTreeMap<K, Vec<&T>> = BTreeMap::new();
+
+    for item in items {
+        if let Some(key) = key(item) {
+            groups.entry(key).or_default().push(item);
+        }
+    }
+
+    groups.into_values().filter(|group| group.len() > 1).collect()
+}

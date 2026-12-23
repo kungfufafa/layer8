@@ -1,0 +1,113 @@
+use laravel::model::{BelongsTo, Faker, HasMany, IntoCreate, create, factory, model};
+use laravel::prelude::*;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::models::entity::slug_from;
+use crate::models::{Deployment, Lifecycle, Provider};
+
+#[model(hooks)]
+pub struct Environment {
+    pub id: u64,
+    #[default]
+    pub slug: String,
+    pub name: String,
+    pub class: EnvironmentClass,
+    #[default]
+    pub lifecycle: Lifecycle,
+    #[default]
+    pub tags: String,
+    #[default]
+    pub notes: String,
+    #[default]
+    pub attributes: Value,
+
+    #[has_many]
+    pub deployments: HasMany<Deployment>,
+    #[has_many]
+    pub compute_nodes: HasMany<ComputeNode>,
+}
+
+slug_from!(Environment: name);
+
+#[model(hooks)]
+pub struct ComputeNode {
+    pub id: u64,
+    #[default]
+    pub slug: String,
+    pub name: String,
+    pub category: ComputeCategory,
+    #[default]
+    pub kind: String,
+    pub environment_id: Option<u64>,
+    pub host_type: Option<HostType>,
+    pub provider_id: Option<u64>,
+    pub location: Option<String>,
+    pub site: Option<String>,
+    pub ownership: Option<Ownership>,
+    #[default]
+    pub lifecycle: Lifecycle,
+    #[default]
+    pub tags: String,
+    #[default]
+    pub notes: String,
+    #[default]
+    pub attributes: Value,
+
+    #[belongs_to]
+    pub environment: BelongsTo<Option<Environment>>,
+    #[belongs_to]
+    pub provider: BelongsTo<Option<Provider>>,
+}
+
+slug_from!(ComputeNode: name);
+
+impl ComputeNode {
+    pub fn recorded_public_ip(&self) -> Option<&str> {
+        self.attributes["recorded_public_ip"].as_str()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum EnvironmentClass {
+    Prod,
+    Nonprod,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum ComputeCategory {
+    Host,
+    Cluster,
+    ManagedPlatform,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum HostType {
+    Vps,
+    Vm,
+    BareMetal,
+    CloudInstance,
+    ContainerHost,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum Ownership {
+    Paid,
+    SelfOwned,
+}
+
+#[factory(Environment)]
+pub struct EnvironmentFactory;
+
+impl EnvironmentFactory {
+    fn definition(fake: &mut Faker) -> impl IntoCreate<Environment> {
+        create!(Environment {
+            name: fake.unique().slug(),
+            class: EnvironmentClass::Prod,
+        })
+    }
+}

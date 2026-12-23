@@ -1,0 +1,183 @@
+import { router } from '@inertiajs/react';
+import { IconPlus, IconSelector, IconX } from '@tabler/icons-react';
+import { cn } from 'cn';
+import { type ReactElement, type ReactNode, useState } from 'react';
+import { toast } from 'sonner';
+
+import { Button } from '@/components/ui/button';
+import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from '@/components/ui/command';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { useDirectory } from '@/hooks/use-directory';
+import { entities } from '@/lib/entities';
+import { keyOf } from '@/lib/inventory';
+import { blankItem, toPayload } from '@/lib/items';
+import type { EntityKey, EntityType, Listing } from '@/types/inventory';
+
+interface PickerProps {
+    types: EntityType[];
+    selected: EntityKey[];
+    exclude?: EntityKey;
+    trigger: ReactElement;
+    closeOnPick?: boolean;
+    onPick: (key: EntityKey) => void;
+    children: ReactNode;
+}
+
+/** A searchable list of items. Kinds that only need a name can be added from here as well. */
+export function PickerPopover({
+    types,
+    selected,
+    exclude,
+    trigger,
+    closeOnPick = true,
+    onPick,
+    children,
+}: PickerProps) {
+    const { listings } = useDirectory();
+    const [isOpen, setIsOpen] = useState(false);
+    const [search, setSearch] = useState('');
+    const [isAdding, setIsAdding] = useState(false);
+
+    const picked = new Set(selected.map(keyOf));
+    const excluded = exclude && keyOf(exclude);
+    const isOffered = (listing: Listing) =>
+        keyOf(listing) !== excluded && (listing.lifecycle !== 'decommissioned' || picked.has(keyOf(listing)));
+
+    const text = search.trim();
+    const addable = types.length === 1 && entities[types[0]].quickAdd;
+    const isListed = listings.some(
+        ({ entity_type, label }) => entity_type === types[0] && label.toLowerCase() === text.toLowerCase(),
+    );
+
+    const pick = (key: EntityKey) => {
+        onPick(key);
+        setSearch('');
+
+        if (closeOnPick) {
+            setIsOpen(false);
+        }
+    };
+
+    const add = (type: EntityType, field: string) => {
+        const data = blankItem(type);
+        data.values[field] = text;
+
+        router.post(entities[type].path, toPayload(type, data), {
+            preserveScroll: true,
+            onStart: () => setIsAdding(true),
+            onFinish: () => setIsAdding(false),
+            onError: (errors) => toast.error(Object.values(errors).join(' ')),
+            onSuccess: ({ props }) => {
+                const ids = (props.directory as Listing[])
+                    .filter(({ entity_type }) => entity_type === type)
+                    .map(({ id }) => id);
+
+                pick({ entity_type: type, id: Math.max(...ids) });
+            },
+        });
+    };
+
+    return (
+        <Popover open={isOpen} onOpenChange={setIsOpen}>
+            <PopoverTrigger render={trigger}>{children}</PopoverTrigger>
+            <PopoverContent align="start" className="w-80 max-w-[90vw]">
+                <Command className="rounded-none!">
+                    <CommandInput placeholder="Cari..." value={search} onValueChange={setSearch} />
+                    <CommandList>
+                        {!addable && <CommandEmpty>Tidak ada yang cocok.</CommandEmpty>}
+                        {types.map((type) => {
+                            const { label, icon: Icon } = entities[type];
+                            const options = listings.filter(
+                                (listing) => listing.entity_type === type && isOffered(listing),
+                            );
+
+                            return (
+                                options.length > 0 && (
+                                    <CommandGroup key={type} heading={types.length > 1 ? label : undefined}>
+                                        {options.map((option) => (
+                                            <CommandItem
+                                                key={option.id}
+                                                value={`${option.label} ${keyOf(option)}`}
+                                                data-checked={picked.has(keyOf(option))}
+                                                onSelect={() => pick({ entity_type: type, id: option.id })}
+                                            >
+                                                <Icon /> <span className="truncate">{option.label}</span>
+                                            </CommandItem>
+                                        ))}
+                                    </CommandGroup>
+                                )
+                            );
+                        })}
+                        {addable && (
+                            <CommandGroup forceMount>
+                                <CommandItem
+                                    forceMount
+                                    value={`tambah ${types[0]}`}
+                                    disabled={!text || isListed || isAdding}
+                                    onSelect={() => add(types[0], addable)}
+                                >
+                                    <IconPlus />
+                                    <span className="truncate">
+                                        {text && !isListed
+                                            ? `Tambah “${text}”`
+                                            : `Ketik nama untuk menambah ${entities[types[0]].label.toLowerCase()}`}
+                                    </span>
+                                </CommandItem>
+                            </CommandGroup>
+                        )}
+                    </CommandList>
+                </Command>
+            </PopoverContent>
+        </Popover>
+    );
+}
+
+interface EntitySelectProps {
+    id: string;
+    type: EntityType;
+    value: number | null;
+    exclude?: EntityKey;
+    isInvalid: boolean;
+    onChange: (value: number | null) => void;
+}
+
+export function EntitySelect({ id, type, value, exclude, isInvalid, onChange }: EntitySelectProps) {
+    const { find } = useDirectory();
+    const { icon: Icon, label } = entities[type];
+    const selected = value ? [{ entity_type: type, id: value }] : [];
+
+    return (
+        <div className="flex items-center gap-1">
+            <PickerPopover
+                types={[type]}
+                selected={selected}
+                exclude={exclude}
+                onPick={(key) => onChange(key.id)}
+                trigger={
+                    <Button
+                        id={id}
+                        variant="outline"
+                        aria-invalid={isInvalid}
+                        className={cn(
+                            'min-w-0 flex-1 justify-start border-input font-normal',
+                            value ? 'text-foreground' : 'text-foreground-light',
+                        )}
+                    />
+                }
+            >
+                <Icon className="text-foreground-secondary" />
+                <span className="truncate">
+                    {selected.length > 0
+                        ? (find(selected[0])?.label ?? `#${value}`)
+                        : `Pilih ${label.charAt(0).toLowerCase()}${label.slice(1)}`}
+                </span>
+                <IconSelector className="ml-auto text-muted-foreground" />
+            </PickerPopover>
+            {value && (
+                <Button variant="ghost" size="icon-sm" aria-label="Kosongkan" onClick={() => onChange(null)}>
+                    <IconX />
+                </Button>
+            )}
+        </div>
+    );
+}

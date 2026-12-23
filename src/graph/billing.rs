@@ -1,0 +1,273 @@
+use std::collections::BTreeMap;
+
+use laravel::numeric::Decimal;
+use laravel::prelude::*;
+use laravel::time::civil::Date;
+use serde::{Deserialize, Serialize};
+
+use crate::graph::Graph;
+use crate::models::{
+    ComputeNode, Domain, EntityKey, EntityType, Ownership, Provider, RelationType, ServiceKind, Subscription,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum ExpiryBucket {
+    Expired,
+    Week,
+    Month,
+    Quarter,
+    Later,
+    Unknown,
+    NotApplicable,
+}
+
+/// How a server is paid for.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum Coverage {
+    SelfOwned,
+    Covered,
+    Inherited,
+    Unknown,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct SubscriptionBilling {
+    pub monthly: Option<Decimal>,
+    pub days_left: Option<i64>,
+    pub bucket: ExpiryBucket,
+    pub shares: Vec<Share>,
+    pub needs_split: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Share {
+    pub project_id: u64,
+    pub percent: Decimal,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct ProjectCost {
+    pub monthly: BTreeMap<String, Decimal>,
+    pub nearest_expiry: Option<Date>,
+}
+
+/// Who looks after a domain, and where to renew it or change its DNS.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct DomainCare {
+    pub registrar: Option<String>,
+    pub dns_host: Option<String>,
+    pub hosting: Option<String>,
+    pub mail: Option<String>,
+    pub expires_on: Option<Date>,
+    pub auto_renew: Option<bool>,
+    pub renewal_url: Option<String>,
+    pub dns_url: Option<String>,
+    pub nameservers_match: Option<bool>,
+}
+
+impl Graph {
+    pub fn days_left(&self, date: Date) -> i64 {
+        self.today
+            .until(date)
+            .map_or(0, |difference| i64::from(difference.get_days()))
+    }
+
+    pub fn subscriptions_covering(&self, entity: impl Into<EntityKey>) -> impl Iterator<Item = &Subscription> {
+        self.relating(entity, RelationType::Covers)
+            .filter_map(|key| self.find::<Subscription>(key.id))
+    }
+
+    pub fn domain_subscription(&self, domain: &Domain) -> Option<&Subscription> {
+        self.subscriptions_covering(domain)
+            .min_by_key(|subscription| subscription.service_kind != ServiceKind::Domain)
+    }
+
+    /// The internet line of the network that an address belongs to.
+    pub fn internet_subscription(&self, address: &str) -> Option<&Subscription> {
+        let ip = self.ips.iter().find(|ip| ip.address == address)?;
+        let network = EntityType::Network.key(ip.network_id?);
+
+        self.subscriptions_covering(network)
+            .find(|subscription| subscription.service_kind == ServiceKind::IspLink)
+    }
+
+    pub fn coverage(&self, server: &ComputeNode) -> Coverage {
+        let is_covered = |server: &ComputeNode| self.subscriptions_covering(server).next().is_some();
+
+        if server.ownership == Some(Ownership::SelfOwned) {
+            Coverage::SelfOwned
+        } else if is_covered(server) {
+            Coverage::Covered
+        } else if self
+            .servers_of(server)
+            .into_iter()
+            .any(|parent| parent.ownership == Some(Ownership::SelfOwned) || is_covered(parent))
+        {
+            Coverage::Inherited
+        } else {
+            Coverage::Unknown
+        }
+    }
+
+    pub fn billing(&self, subscription: &Subscription) -> SubscriptionBilling {
+        let days_left = subscription.expires_on.map(|date| self.days_left(date));
+
+        let bucket = if subscription.skips_expiry() {
+            ExpiryBucket::NotApplicable
+        } else {
+            match days_left {
+                None => ExpiryBucket::Unknown,
+                Some(..0) => ExpiryBucket::Expired,
+                Some(0..=7) => ExpiryBucket::Week,
+                Some(8..=30) => ExpiryBucket::Month,
+                Some(31..=90) => ExpiryBucket::Quarter,
+                Some(_) => ExpiryBucket::Later,
+            }
+        };
+
+        SubscriptionBilling {
+            monthly: subscription.monthly_price().map(|price| price.round(2)),
+            days_left,
+            bucket,
+            shares: self.shares(subscription),
+            needs_split: self.needs_split(subscription),
+        }
+    }
+
+    /// The part of a subscription each project pays: its own percentage, or an equal part.
+    pub fn shares(&self, subscription: &Subscription) -> Vec<Share> {
+        let projects = self.effective_projects(subscription).ids;
+        let equal = || Decimal::from(100) / Decimal::from(projects.len());
+
+        projects
+            .iter()
+            .map(|&project_id| Share {
+                project_id,
+                percent: self
+                    .agreed_share(subscription, project_id)
+                    .unwrap_or_else(equal)
+                    .round(2),
+            })
+            .collect()
+    }
+
+    fn agreed_share(&self, subscription: &Subscription, project_id: u64) -> Option<Decimal> {
+        let project = EntityType::Project.key(project_id);
+        let relation = self.relation(subscription, RelationType::BelongsToProject, project)?;
+
+        relation.fields["share_pct"].as_str()?.parse().ok()
+    }
+
+    fn needs_split(&self, subscription: &Subscription) -> bool {
+        let projects = self.effective_projects(subscription).ids;
+
+        projects.len() > 1
+            && projects
+                .iter()
+                .any(|&project_id| self.agreed_share(subscription, project_id).is_none())
+    }
+
+    pub fn project_cost(&self, project_id: u64) -> ProjectCost {
+        let mut cost = ProjectCost::default();
+
+        for subscription in &self.subscriptions {
+            let shares = self.shares(subscription);
+
+            let Some(share) = shares.iter().find(|share| share.project_id == project_id) else {
+                continue;
+            };
+
+            if let Some(price) = subscription.monthly_price() {
+                let total = cost.monthly.entry(subscription.currency.clone()).or_default();
+                *total += price * &share.percent / Decimal::from(100);
+            }
+
+            if !subscription.skips_expiry() && subscription.expires_on.is_some() {
+                cost.nearest_expiry = cost.nearest_expiry.into_iter().chain(subscription.expires_on).min();
+            }
+        }
+
+        for total in cost.monthly.values_mut() {
+            *total = total.round(2);
+        }
+
+        cost
+    }
+
+    pub fn domain_care(&self, domain: &Domain) -> DomainCare {
+        let subscription = self.domain_subscription(domain);
+        let provider = |role| self.related(domain, role).find_map(|key| self.find::<Provider>(key.id));
+        let url = |role, field: &str| {
+            let relation = self.relation(domain, role, provider(role)?.into())?;
+            relation.fields[field].as_str().map(str::to_owned)
+        };
+        let name = |provider: Option<&Provider>| provider.map(|provider| provider.name.clone());
+
+        let billed_by = subscription
+            .and_then(|subscription| subscription.provider_id)
+            .and_then(|id| self.find::<Provider>(id));
+        let dns_host = provider(RelationType::DnsHostedAt);
+
+        DomainCare {
+            registrar: name(provider(RelationType::RegisteredAt).or(billed_by)),
+            dns_host: name(dns_host),
+            hosting: name(provider(RelationType::HostedAt)),
+            mail: name(provider(RelationType::MailAt)),
+            expires_on: subscription.and_then(|subscription| subscription.expires_on),
+            auto_renew: subscription.and_then(|subscription| subscription.auto_renew),
+            renewal_url: subscription
+                .and_then(|subscription| subscription.renewal_url.clone())
+                .or_else(|| url(RelationType::RegisteredAt, "renewal_url")),
+            dns_url: url(RelationType::DnsHostedAt, "dns_url")
+                .or_else(|| dns_host.and_then(|provider| provider.manage_url.clone())),
+            nameservers_match: dns_host.and_then(|provider| nameservers_match(domain, provider)),
+        }
+    }
+}
+
+/// Whether a domain's nameservers are the ones its DNS host uses, or `None` when that isn't known.
+fn nameservers_match(domain: &Domain, provider: &Provider) -> Option<bool> {
+    let nameservers = split_list(domain.nameservers.as_deref()?);
+
+    if nameservers.is_empty() {
+        return None;
+    }
+
+    let all_end_with = |suffix: &str| nameservers.iter().all(|nameserver| nameserver.ends_with(suffix));
+    let mentions = |text: &str, word: &str| text.to_lowercase().contains(word);
+
+    if let Some(hint) = provider.ns_hint.as_deref().filter(|hint| !hint.is_empty()) {
+        return Some(all_end_with(&hint.trim_matches('.').to_lowercase()));
+    }
+
+    if [&provider.name, &provider.kinds, &provider.kind]
+        .iter()
+        .any(|text| mentions(text, "cloudflare"))
+    {
+        return Some(all_end_with(".ns.cloudflare.com"));
+    }
+
+    let is_cpanel = provider.manage_url.as_deref().is_some_and(|url| url.contains(":2083"))
+        || mentions(&provider.name, "cpanel")
+        || mentions(&provider.notes, "cpanel");
+
+    if is_cpanel
+        && nameservers
+            .iter()
+            .any(|nameserver| nameserver.ends_with(".ns.cloudflare.com"))
+    {
+        return Some(false);
+    }
+
+    None
+}
+
+/// Splits text such as `ns1.example.com, ns2.example.com` into lowercase names.
+pub fn split_list(text: &str) -> Vec<String> {
+    text.split(|separator: char| separator == ',' || separator.is_whitespace())
+        .map(|item| item.trim_end_matches('.').to_lowercase())
+        .filter(|item| !item.is_empty())
+        .collect()
+}
