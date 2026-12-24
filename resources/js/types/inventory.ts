@@ -1,3 +1,4 @@
+import type { MailRoute } from '@/types/mail';
 import type { Monitor } from '@/types/monitors';
 
 export type Lifecycle = 'planned' | 'active' | 'deprecated' | 'decommissioned';
@@ -95,6 +96,7 @@ export interface Facts {
     specs?: KnownSpecs | null;
     connection?: ServerConnection | null;
     monitor?: Monitor | null;
+    mail?: MailRoute | null;
 }
 
 /** What a server has, as far as it's known, with sizes in bytes. */
@@ -174,6 +176,7 @@ export interface DomainCare {
     dns_host: string | null;
     hosting: string | null;
     mail: string | null;
+    registered_on: string | null;
     expires_on: string | null;
     auto_renew: boolean | null;
     renewal_url: string | null;

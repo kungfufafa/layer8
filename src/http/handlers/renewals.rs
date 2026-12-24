@@ -8,9 +8,7 @@ pub async fn index() -> laravel::Result<Page> {
     let graph = Graph::load().await?;
 
     let subscriptions: Vec<Value> = graph
-        .subscriptions
-        .iter()
-        .filter(|subscription| graph.lifecycle((*subscription).into()) != Some("decommissioned"))
+        .running_subscriptions()
         .map(|subscription| {
             let covers: Vec<_> = graph.related(subscription, RelationType::Covers).collect();
 

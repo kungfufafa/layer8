@@ -4,8 +4,14 @@ use regex::Regex;
 use serde_json::Value;
 
 static SECRET: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)(password|passwd|secret|api[_-]?key|token|private[_-]?key)\s*[:=]\s*\S+|BEGIN [A-Z ]*PRIVATE KEY")
-        .expect("the pattern is valid")
+    let name = r"(password|passwd|sandi|secret|api[\s_-]?key|token|private[\s_-]?key)";
+    // With words in between, it's only a secret when it looks like one, and not a place such as "1Password"...
+    let sentence = r"\w*(\s+\w+){0,3}\s*[:=]\s*[^\s/]*[a-z][^\s/]*\d";
+
+    Regex::new(&format!(
+        r"(?i){name}\s*[:=]\s*\S+|{name}{sentence}|BEGIN [A-Z ]*PRIVATE KEY"
+    ))
+    .expect("the pattern is valid")
 });
 
 /// The path of the first text that looks like a password, token, or private key.

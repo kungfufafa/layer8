@@ -9,7 +9,10 @@ Layer8 mencatat semua infrastruktur Anda di satu tempat: domain, DNS, server, ap
 - **Sinkronisasi:** domain, DNS, server, dan langganan dibaca tiap jam dari Hostinger dan Cloudflare. DNS-nya bisa diubah langsung dari Layer8. Satu penyedia boleh lebih dari satu akun.
 - **Spesifikasi server:** CPU, memori, disk, dan alamat dibaca lewat SSH, atau dari Proxmox.
 - **Status:** semua subdomain dicek tiap menit, juga server dan database yang bisa dijangkau. Kabar mati, nyala lagi, dan SSL hampir habis dikirim ke Telegram, dengan isi pesan yang bisa diubah.
+- **Email:** rute email tiap domain, dari tempat mengatur DNS sampai ke kotak suratnya, dibaca tiap jam dari DNS publik. Kelihatan kalau email mampir dulu di tempat lain, atau SPF, DKIM, dan DMARC-nya bermasalah. Email yang lambat bisa dilacak tertahan di server mana.
 - **Backup database:** PostgreSQL, MySQL, dan MariaDB disalin terjadwal ke Google Drive, S3, R2, SFTP, FTP, atau tempat lain yang didukung rclone. Hasilnya dicoba dipulihkan supaya ketahuan kalau rusak.
+- **Tanya AI:** ngobrol dengan AI dari halaman mana saja. Jawabannya dicari di inventaris, atau langsung ke sumbernya: registry domain dan IP, DNS publik, situsnya, dan akun provider serta server yang terhubung. Langkah mencarinya bisa dilihat. AI juga bisa menyiapkan perubahan atau data baru, yang baru disimpan setelah Anda setujui.
+- **Evaluasi AI:** Claude, Gemini, atau layanan lain yang cocok dengan OpenAI membaca seluruh inventaris, lalu menunjukkan data yang salah, basi, atau belum terhubung, dan saran untuk susunannya. Usulan perbaikannya baru disimpan setelah Anda menekan **Terapkan**.
 - **Masalah dan biaya:** daftar hal yang perlu dibereskan, perpanjangan yang dekat, dan biaya bulanan per proyek.
 
 ## Yang dibutuhkan
@@ -55,7 +58,7 @@ npm run dev
 
 Kunjungan pertama membuka halaman penyiapan. Buat akun pertama di sana. Setelah akun itu ada, halaman penyiapan tidak bisa dibuka lagi, dan masuk memakai email serta password tadi.
 
-Akun Hostinger, Cloudflare, dan Proxmox dihubungkan dari halaman **Sinkronisasi**, tempat backup dari halaman **Backup**, dan bot Telegram dari halaman **Status**.
+Akun Hostinger, Cloudflare, dan Proxmox dihubungkan dari halaman **Sinkronisasi**, tempat backup dari halaman **Backup**, bot Telegram dari halaman **Status**, dan AI dari halaman **Evaluasi AI**. Semua token dan kuncinya diisi di sana, bukan di `.env`.
 
 ## Memasang di server
 
@@ -88,8 +91,8 @@ Lalu jalankan tiga proses ini terus-menerus, misalnya dengan systemd:
 | Perintah | Tugasnya |
 | --- | --- |
 | `./layer8` | Halaman web, di `127.0.0.1:8000` |
-| `./layer8 queue:work` | Backup dan pekerjaan lain di belakang layar |
-| `./layer8 schedule:work` | Pengecekan tiap menit, sinkronisasi, dan jadwal backup |
+| `./layer8 queue:work` | Backup, evaluasi AI, dan pekerjaan lain di belakang layar |
+| `./layer8 schedule:work` | Pengecekan tiap menit, sinkronisasi, serta jadwal backup dan evaluasi |
 
 Layer8 sendiri tidak mengurus HTTPS. Taruh Nginx, Caddy, atau cloudflared di depannya, di server yang sama atau di jaringan privatnya. Caddy dan cloudflared langsung cocok. Di Nginx, teruskan alamat aslinya, supaya sesudah menyimpan Anda kembali ke halaman yang tadi:
 

@@ -42,13 +42,16 @@ export const differenceKinds = {
     gone: { label: 'Hanya di Layer8', color: 'red' },
 } as const satisfies Record<DifferenceKind, unknown>;
 
+/** What can be recorded about every kind of item. */
+const commonFields: Record<string, string> = { lifecycle: 'Status', notes: 'Catatan', tags: 'Tag' };
+
 export function labelOfField(type: EntityType, field: string) {
     const { fields, links } = entities[type];
     const found =
         fields.find(({ name }) => name === field || name.endsWith(`.${field}`)) ??
         links.find(({ rel }) => rel === field);
 
-    return found?.label ?? field;
+    return found?.label ?? commonFields[field] ?? field;
 }
 
 export function describeValue(field: string, value: Value) {

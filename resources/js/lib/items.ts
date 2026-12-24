@@ -1,5 +1,5 @@
 import { entities, type Field, type LinkField } from '@/lib/entities';
-import { splitTags } from '@/lib/inventory';
+import { lifecycleKeys, splitTags } from '@/lib/inventory';
 import type { EntityKey, EntityType, Item, Lifecycle, LinkTarget, RelationType } from '@/types/inventory';
 
 export type FormValue = string | boolean | number | null | string[] | EntityKey[];
@@ -89,22 +89,37 @@ export function prefilledItem(type: EntityType, query: URLSearchParams): ItemDat
     const data = blankItem(type);
 
     for (const { name, type: fieldType } of entities[type].fields) {
-        if (fieldType === 'entity' && query.has(name)) {
+        if (!query.has(name)) {
+            continue;
+        }
+
+        if (fieldType === 'entity') {
             data.values[name] = Number(query.get(name));
-        } else if (query.has(name)) {
+        } else if (fieldType === 'yes_no' || fieldType === 'active') {
+            data.values[name] = query.get(name) === 'true';
+        } else {
             data.values[name] = query.get(name);
         }
     }
 
     for (const { rel } of entities[type].links) {
-        const [entity_type, id] = query.get(rel)?.split(':') ?? [];
+        const targets = query.getAll(rel).map((key) => key.split(':'));
 
-        if (id) {
-            data.links[rel] = [linkTo({ entity_type: entity_type as EntityType, id: Number(id) })];
+        if (targets.length > 0) {
+            data.links[rel] = targets.map(([entity_type, id]) =>
+                linkTo({ entity_type: entity_type as EntityType, id: Number(id) }),
+            );
         }
     }
 
-    return data;
+    const lifecycle = lifecycleKeys.find((key) => key === query.get('lifecycle'));
+
+    return {
+        ...data,
+        lifecycle: lifecycle ?? data.lifecycle,
+        tags: query.get('tags') ?? '',
+        notes: query.get('notes') ?? '',
+    };
 }
 
 export function linkTo({ entity_type, id }: EntityKey): LinkTarget {

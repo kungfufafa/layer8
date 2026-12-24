@@ -12,6 +12,8 @@ use crate::support::urls;
 #[laravel::input]
 #[derive(Default)]
 pub struct Renewal {
+    /// When the domain was registered.
+    starts_on: Option<Date>,
     expires_on: Option<Date>,
     auto_renew: Option<bool>,
     #[validate(max_length(2000), WebAddress, label = "renewal link")]
@@ -22,7 +24,11 @@ pub struct Renewal {
 
 impl Renewal {
     fn is_blank(&self) -> bool {
-        self.expires_on.is_none() && self.auto_renew.is_none() && self.renewal_url.is_none() && self.price.is_none()
+        self.starts_on.is_none()
+            && self.expires_on.is_none()
+            && self.auto_renew.is_none()
+            && self.renewal_url.is_none()
+            && self.price.is_none()
     }
 }
 
@@ -33,6 +39,7 @@ pub async fn renew_domain(domain: &Domain, renewal: &Renewal, registrar: Option<
     if let Some(mut subscription) = subscription_of(domain).await? {
         return update!(subscription {
             provider_id: provider_id.or(subscription.provider_id),
+            starts_on: renewal.starts_on,
             expires_on: renewal.expires_on,
             auto_renew: renewal.auto_renew,
             renewal_url,
@@ -50,6 +57,7 @@ pub async fn renew_domain(domain: &Domain, renewal: &Renewal, registrar: Option<
         service_kind: ServiceKind::Domain,
         plan_name: lang::get!("Domain :name", name = domain.name),
         billing_cycle: BillingCycle::Yearly,
+        starts_on: renewal.starts_on,
         expires_on: renewal.expires_on,
         auto_renew: renewal.auto_renew,
         renewal_url,

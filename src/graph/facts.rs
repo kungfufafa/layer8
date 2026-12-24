@@ -7,8 +7,8 @@ use serde_json::{Value, json};
 
 use crate::graph::{Graph, Path, Problem, ProjectCost};
 use crate::models::{
-    ComputeNode, Domain, EntityKey, EntityType, FieldState, Lifecycle, Project, ServerConnection, ServiceKind,
-    Subdomain, Subscription,
+    ComputeNode, Domain, EntityKey, EntityType, FieldState, Lifecycle, Project, ServerConnection, Subdomain,
+    Subscription,
 };
 use crate::sources::Specs;
 
@@ -98,12 +98,11 @@ impl Graph {
                 })
             }
             EntityType::Domain => self.find::<Domain>(key.id).map_or(Value::Null, |domain| {
-                let price = self
-                    .domain_subscription(domain)
-                    .filter(|subscription| subscription.service_kind == ServiceKind::Domain)
-                    .and_then(|subscription| subscription.price.clone());
-
-                json!({ "care": self.domain_care(domain), "price": price })
+                json!({
+                    "care": self.domain_care(domain),
+                    "price": self.domain_price(domain),
+                    "mail": self.mail_route(domain),
+                })
             }),
             EntityType::Subscription => self.find::<Subscription>(key.id).map_or(
                 Value::Null,

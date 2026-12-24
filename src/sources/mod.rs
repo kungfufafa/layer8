@@ -4,10 +4,13 @@
 mod cloudflare;
 mod databases;
 mod discovery;
+mod dns;
 mod health;
 mod hostinger;
+mod mail;
 mod proxmox;
 mod publish;
+mod registry;
 mod server;
 
 use std::net::IpAddr;
@@ -25,8 +28,11 @@ pub use databases::{FoundDatabase, FoundStore, Place, dump_script, find_database
 pub use discovery::{
     ObservedProxy, ObservedResource, ObservedRule, ObservedStore, ObservedWorkload, ServerDiscovery, parse_discovery,
 };
+pub use dns::{DnsError, read_records};
 pub use health::{Answer, Finding, Probe, Prober, explain_status};
+pub use mail::{MailRecords, MailServer, Spf, SpfFault, greet, read_mail_records, read_mail_server};
 pub use publish::{PublishError, RecordChange};
+pub use registry::{Lookup, Registration, Registries, RegistryError, ask_whois, look_up_address, parse_whois};
 pub use server::{Disk, Reading, Specs, read_server};
 
 /// The types of records that lead visitors to a server.

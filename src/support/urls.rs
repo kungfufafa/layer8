@@ -1,7 +1,7 @@
 use std::sync::LazyLock;
 
 use regex::Regex;
-use url::Url;
+use url::{Host, Url};
 
 static SESSION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)cpsess\d+").expect("the pattern is valid"));
 static SCHEME: LazyLock<Regex> =
@@ -67,4 +67,39 @@ pub fn secure_origin(text: &str, usual_port: u16) -> Option<String> {
     }
 
     Some(url.origin().ascii_serialization())
+}
+
+/// Turns the address of an AI service into the one that its endpoints start with. Returns `None`
+/// when it isn't an address, or when what is sent there could be read along the way.
+pub fn api_base(text: &str) -> Option<String> {
+    let text = text.trim();
+    let url = Url::parse(&if text.contains("://") {
+        text.to_owned()
+    } else {
+        format!("https://{text}")
+    })
+    .ok()?;
+
+    let is_safe = match url.scheme() {
+        "https" => true,
+        "http" => is_nearby(&url.host()?),
+        _ => false,
+    };
+
+    if !is_safe || url.host_str().is_none() || !url.username().is_empty() || url.password().is_some() {
+        return None;
+    }
+
+    let path = url.path().trim_end_matches('/').trim_end_matches("/chat/completions");
+
+    Some(format!("{}{path}", url.origin().ascii_serialization()))
+}
+
+/// Whether a host is this machine, or on a private network.
+fn is_nearby(host: &Host<&str>) -> bool {
+    match host {
+        Host::Ipv4(address) => address.is_loopback() || address.is_private(),
+        Host::Ipv6(address) => address.is_loopback() || address.is_unique_local(),
+        Host::Domain(name) => !name.contains('.') || name.ends_with(".local") || name.ends_with(".internal"),
+    }
 }

@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::hash::Hash;
 use std::net::IpAddr;
 
+use laravel::ai::Schema;
 use laravel::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -10,14 +11,19 @@ use crate::graph::billing::split_list;
 use crate::graph::paths::covers_host;
 use crate::graph::{Coverage, Graph, Path, StepNote, Target};
 use crate::models::{
-    App, Backup, Certificate, DataResource, DataStore, Deployment, DnsRecord, EntityKey, EntityType, Environment,
-    EnvironmentClass, Exposure, FieldState, Hop, HopCategory, HopListener, HopRule, Ip, Lifecycle, MonitorStatus,
-    Network, Person, RelationType, ServiceKind, Subdomain, TlsMode, Workload,
+    App, Backup, Certificate, DataResource, DataStore, Deployment, DnsRecord, Domain, EntityKey, EntityType,
+    Environment, EnvironmentClass, Exposure, FieldState, Hop, HopCategory, HopListener, HopRule, Ip, Lifecycle,
+    MonitorStatus, Network, Person, RelationType, ServiceKind, Subdomain, TlsMode, Workload,
 };
+use crate::sources::{MailRecords, SpfFault};
 use crate::support::cidr::Cidr;
+use crate::support::mail_services::MailService;
 
 /// An expiry that is this many days away is an error rather than a warning.
 const CRITICAL_DAYS: i64 = 7;
+
+/// Other mail servers wait this long for every email before they can even begin.
+const SLOW_GREETING_MS: i32 = 5_000;
 
 const FREE_ISSUERS: [&str; 3] = ["let's encrypt", "letsencrypt", "zerossl"];
 
@@ -31,7 +37,7 @@ pub struct Problem {
     pub values: Map<String, Value>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Enum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Enum, Schema)]
 #[serde(rename_all = "snake_case")]
 pub enum Severity {
     Error,
@@ -60,6 +66,16 @@ pub enum ProblemCode {
     SubdomainOrphan,
     ProdDnsOtherEnv,
     DomainNsMismatch,
+    NameserversSilent,
+    MailUndeliverable,
+    SpfBroken,
+    MailDetour,
+    MailSplit,
+    MailServerSlow,
+    SpfMissing,
+    SpfIncomplete,
+    DkimMissing,
+    DmarcMissing,
     TlsTerminationUnknown,
     CertHostname,
     HttpAfterTls,
@@ -120,6 +136,7 @@ impl Graph {
         findings.check_monitors();
         findings.check_people();
         findings.check_domains();
+        findings.check_mail();
         findings.check_subscriptions(paths);
         findings.check_coverage();
         findings.check_profiles();
@@ -755,6 +772,108 @@ impl Findings<'_> {
                     .with("dns_host", care.dns_host)
                     .with("nameservers", domain.nameservers.clone());
             }
+        }
+    }
+
+    fn check_mail(&mut self) {
+        for domain in &self.graph.domains {
+            let Some(route) = self.graph.mail_route(domain) else {
+                continue;
+            };
+            let records = route.records;
+
+            if records.is_broken {
+                self.add(Severity::Error, ProblemCode::NameserversSilent, domain)
+                    .with("nameservers", domain.nameservers.clone());
+                continue;
+            }
+
+            let Some(arrival) = route.arrivals.first() else {
+                if route.mailbox.is_some() {
+                    self.add(Severity::Error, ProblemCode::MailUndeliverable, domain)
+                        .with("mailbox", route.mailbox);
+                }
+                continue;
+            };
+
+            if let Some(server) = records.servers.iter().find(|server| server.addresses.is_empty()) {
+                self.add(Severity::Error, ProblemCode::MailUndeliverable, domain)
+                    .with("host", server.host.clone());
+            }
+
+            if route.is_detour {
+                self.add(Severity::Warning, ProblemCode::MailDetour, domain)
+                    .with("arrival", arrival.clone())
+                    .with("mailbox", route.mailbox.clone());
+            }
+
+            // A spare server elsewhere is fine, unless that's a service with mailboxes of its own...
+            if route.arrivals.len() > 1
+                && records
+                    .servers
+                    .iter()
+                    .any(|server| MailService::of_host(&server.host).is_some())
+            {
+                self.add(Severity::Warning, ProblemCode::MailSplit, domain)
+                    .with("places", route.arrivals.join(", "));
+            }
+
+            let slowest = records.servers.iter().max_by_key(|server| server.greeting_ms);
+
+            if let Some((server, greeting_ms)) = slowest.and_then(|server| Some((server, server.greeting_ms?)))
+                && greeting_ms >= SLOW_GREETING_MS
+            {
+                self.add(Severity::Warning, ProblemCode::MailServerSlow, domain)
+                    .with("host", server.host.clone())
+                    .with("seconds", greeting_ms / 1000);
+            }
+
+            self.check_senders(domain, records, route.sender);
+        }
+    }
+
+    /// Checks whether other mail servers can tell that email is really from the domain, without which
+    /// they hold it back, refuse it, or put it with the spam.
+    fn check_senders(&mut self, domain: &Domain, records: &MailRecords, sender: Option<&MailService>) {
+        let include = sender.map(|service| service.spf);
+
+        match &records.spf {
+            None => {
+                self.add(Severity::Warning, ProblemCode::SpfMissing, domain)
+                    .with("include", include);
+            }
+            Some(spf) => {
+                if let Some(fault) = &spf.fault {
+                    let (reason, detail) = match fault {
+                        SpfFault::Repeated => ("repeated", None),
+                        SpfFault::InvalidTerm(term) => ("invalid_term", Some(term.clone())),
+                        SpfFault::EmptyInclude(name) => ("empty_include", Some(name.clone())),
+                        SpfFault::TooManyLookups => ("too_many_lookups", None),
+                    };
+
+                    self.add(Severity::Error, ProblemCode::SpfBroken, domain)
+                        .with("reason", reason)
+                        .with("detail", detail);
+                }
+
+                if let Some(service) = sender.filter(|service| !spf.includes.iter().any(|name| service.owns(name))) {
+                    self.add(Severity::Warning, ProblemCode::SpfIncomplete, domain)
+                        .with("service", service.name)
+                        .with("include", service.spf);
+                }
+            }
+        }
+
+        if let Some((service, key)) = sender.and_then(|service| Some((service, service.dkim?)))
+            && !records.dkim.iter().any(|found| found == key)
+        {
+            self.add(Severity::Info, ProblemCode::DkimMissing, domain)
+                .with("service", service.name)
+                .with("key", key);
+        }
+
+        if records.dmarc.is_none() {
+            self.add(Severity::Info, ProblemCode::DmarcMissing, domain);
         }
     }
 

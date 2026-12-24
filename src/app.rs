@@ -1,6 +1,8 @@
 use laravel::foundation::ApplicationBuilder;
+use laravel::http::client::Client;
 use laravel::{Application, inertia, model};
 
+use crate::ai::wait_for_thinking;
 use crate::http::middleware::{HandleInertiaRequests, require_setup};
 use crate::models::User;
 use crate::routes;
@@ -21,6 +23,9 @@ pub fn configure() -> ApplicationBuilder {
     Application::configure()
         .with_migrations(migrations())
         .with_schema(laravel::db::schema!("database/schema"))
+        .with_services(|app| {
+            app.instance(Client::new().before_sending(wait_for_thinking));
+        })
         .with_auth(|auth, _| {
             auth.session::<model::Users<User>>();
         })
@@ -39,7 +44,7 @@ pub fn configure() -> ApplicationBuilder {
             });
         })
         .with_errors(|errors, _| {
-            errors.dont_flash(["token", "secret_access_key", "client_secret", "config"]);
+            errors.dont_flash(["token", "api_key", "secret_access_key", "client_secret", "config"]);
         })
 }
 

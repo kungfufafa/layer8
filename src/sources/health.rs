@@ -15,7 +15,7 @@ use url::Url;
 use crate::models::SyncFailure;
 use crate::sources::Place;
 use crate::sources::databases::check_script;
-use crate::support::certificates::Trust;
+use crate::support::certificates::{ShownCertificate, Trust};
 use crate::support::ssh::{self, Login};
 
 /// Tiny pages that only fail to load when this computer has no internet.
@@ -83,7 +83,7 @@ impl Prober {
             Probe::Site(url) => self.check_site(url).await,
             Probe::Host { name, is_secure } => {
                 let finding = self.check_site(&format!("https://{name}")).await;
-                let is_secure = *is_secure || self.trust.expiry(name).is_some();
+                let is_secure = *is_secure || self.trust.certificate(name).is_some();
 
                 if is_secure || matches!(finding, Finding::Answered(_)) {
                     return finding;
@@ -103,9 +103,14 @@ impl Prober {
     pub fn certificate_expiry(&self, probe: &Probe) -> Option<Timestamp> {
         match probe {
             Probe::Site(url) => self.expiry_at(url),
-            Probe::Host { name, .. } => self.trust.expiry(name),
+            Probe::Host { name, .. } => Some(self.certificate(name)?.expires_at),
             Probe::Port(_) | Probe::Database(..) => None,
         }
+    }
+
+    /// The certificate that a host showed during a check.
+    pub fn certificate(&self, host: &str) -> Option<ShownCertificate> {
+        self.trust.certificate(host)
     }
 
     /// Whether this computer has internet, without which everything seems to be down.
@@ -140,7 +145,7 @@ impl Prober {
     }
 
     fn expiry_at(&self, url: &str) -> Option<Timestamp> {
-        self.trust.expiry(Url::parse(url).ok()?.host_str()?)
+        Some(self.trust.certificate(Url::parse(url).ok()?.host_str()?)?.expires_at)
     }
 
     async fn check_database(&self, login: &Login, place: &Place) -> Finding {

@@ -23,6 +23,14 @@ const weakReasons: Record<string, string> = {
     owner: 'belum punya tim pemilik',
 };
 
+const spfFaults: Record<string, (detail: string) => string> = {
+    repeated: () => 'Ada lebih dari satu, jadi semuanya diabaikan penerima. Gabungkan jadi satu.',
+    invalid_term: (detail) =>
+        `Bagian “${detail}” membuatnya diabaikan penerima. Kalau itu kode verifikasi, pindahkan ke TXT sendiri.`,
+    empty_include: (detail) => `${detail} tidak punya daftar pengirim. Hapus include itu.`,
+    too_many_lookups: () => 'Terlalu banyak include. Penerima berhenti membaca setelah 10 pencarian DNS.',
+};
+
 const late = (days: Problem['values'][string]) =>
     Number(days) < 0 ? `sudah lewat ${-Number(days)} hari` : `habis dalam ${days} hari`;
 
@@ -164,6 +172,50 @@ const describers: Record<string, Describe> = {
     domain_ns_mismatch: (label, { dns_host, nameservers }) => ({
         title: `${label}: nameserver tidak cocok dengan ${dns_host}`,
         hint: `Nameserver yang tercatat: ${nameservers}.`,
+    }),
+    nameservers_silent: (label, { nameservers }) => ({
+        title: `${label}: nameserver-nya tidak menjawab`,
+        hint: `Website dan email domain ini tidak bisa ditemukan. Cek nameserver-nya di registrar${nameservers ? `. Yang tercatat: ${nameservers}` : ''}.`,
+    }),
+    mail_undeliverable: (label, { host, mailbox }) => ({
+        title: `${label}: email tidak bisa masuk`,
+        hint: host
+            ? `MX-nya mengarah ke ${host}, tapi nama itu tidak punya alamat.`
+            : `Belum ada MX, padahal kotak suratnya di ${mailbox}.`,
+    }),
+    mail_detour: (label, { arrival, mailbox }) => ({
+        title: `${label}: email mampir dulu di ${arrival}`,
+        hint: mailbox
+            ? `Kotak suratnya di ${mailbox}. Arahkan MX langsung ke sana supaya email tidak menunggu diteruskan.`
+            : 'Layanan itu hanya meneruskan email. Kalau bisa, arahkan MX langsung ke tempat kotak suratnya.',
+    }),
+    mail_split: (label, { places }) => ({
+        title: `${label}: email masuk ke beberapa tempat`,
+        hint: `MX-nya mengarah ke ${places}. Hapus MX yang sudah tidak dipakai supaya tidak ada email yang nyasar.`,
+    }),
+    mail_server_slow: (label, { host, seconds }) => ({
+        title: `${label}: server emailnya lambat menjawab`,
+        hint: `Dari Layer8, ${host} butuh ${seconds} detik sebelum mau menerima email. Pengirim lain bisa ikut menunggu.`,
+    }),
+    spf_broken: (label, { reason, detail }) => ({
+        title: `${label}: catatan SPF-nya rusak`,
+        hint: spfFaults[String(reason)](String(detail)),
+    }),
+    spf_missing: (label, { include }) => ({
+        title: `${label}: belum punya catatan SPF`,
+        hint: `Email keluar mudah dicurigai. Tambahkan TXT “v=spf1 ${include ? `include:${include}` : 'a mx'} ~all”.`,
+    }),
+    spf_incomplete: (label, { service, include }) => ({
+        title: `${label}: SPF belum mengizinkan ${service}`,
+        hint: `Email yang dikirim lewat ${service} mudah dicurigai. Tambahkan include:${include} di SPF-nya.`,
+    }),
+    dkim_missing: (label, { service, key }) => ({
+        title: `${label}: DKIM ${service} tidak ditemukan`,
+        hint: `Nyalakan DKIM di ${service}. Abaikan kalau nama kuncinya memang bukan “${key}”.`,
+    }),
+    dmarc_missing: (label) => ({
+        title: `${label}: belum punya catatan DMARC`,
+        hint: `Tambahkan TXT “v=DMARC1; p=none” di _dmarc.${label}.`,
     }),
     paid_without_subscription: (label) => ({
         title: `${label}: belum ada langganannya`,

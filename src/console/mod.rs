@@ -2,9 +2,12 @@ mod create_user;
 mod inspire;
 
 use laravel::prelude::*;
-use laravel::schedule::{self, Schedule};
+use laravel::schedule::{self, Schedule, Weekday};
 
-use crate::actions::{check_monitors, forget_old_checks, refresh_inventory, send_alerts, start_due_backups};
+use crate::actions::{
+    check_mail, check_monitors, forget_old_checks, refresh_inventory, send_alerts, start_due_backups,
+    start_weekly_evaluations,
+};
 
 #[schedule::tasks]
 fn schedule(schedule: &mut Schedule) {
@@ -25,6 +28,16 @@ fn schedule(schedule: &mut Schedule) {
         .name("watch")
         .every_minute()
         .without_overlapping_for(5.minutes());
+    schedule
+        .call(async || check_mail().await.map(drop))
+        .name("check-mail")
+        .hourly()
+        .without_overlapping();
+    // Early on Monday in Indonesia, before the week starts...
+    schedule
+        .call(start_weekly_evaluations)
+        .name("evaluate-inventory")
+        .weekly_on(Weekday::Monday, "00:00");
     schedule.call(forget_old_checks).name("forget-old-checks").hourly();
 }
 

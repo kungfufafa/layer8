@@ -158,6 +158,7 @@ export const entities: Record<EntityType, EntityConfig> = {
                 placeholder: 'example.co.id',
                 hint: 'Domain utamanya saja, tanpa subdomain.',
             },
+            { name: 'renewal.starts_on', from: 'care.registered_on', label: 'Terdaftar sejak', type: 'date' },
             { name: 'renewal.expires_on', from: 'care.expires_on', label: 'Habis pada', type: 'date', tracked: true },
             {
                 name: 'renewal.auto_renew',
@@ -196,7 +197,13 @@ export const entities: Record<EntityType, EntityConfig> = {
                 extra: 'dns_url',
             },
             { rel: 'hosted_at', label: 'Hosting', to: ['provider'], single: true },
-            { rel: 'mail_at', label: 'Email', to: ['provider'], single: true },
+            {
+                rel: 'mail_at',
+                label: 'Kotak surat di',
+                to: ['provider'],
+                single: true,
+                hint: 'Tempat email dibaca, misalnya Google Workspace. Rutenya ada di halaman Email.',
+            },
             project,
         ],
         gaps: covers,

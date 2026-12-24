@@ -1,3 +1,4 @@
+mod ai_connection;
 mod alert;
 mod app;
 mod backup;
@@ -5,12 +6,15 @@ mod catalog;
 mod change;
 mod client;
 mod compute;
+mod conversation;
 mod data;
 mod dns;
 mod entity;
+mod evaluation;
 mod field_meta;
 mod hop;
 mod linked_account;
+mod mail_check;
 mod monitor;
 mod network;
 mod notification_channel;
@@ -21,6 +25,7 @@ mod server_connection;
 mod team;
 mod user;
 
+pub use ai_connection::{AiConnection, AiProvider};
 pub use alert::{Alert, AlertKind, format_time};
 pub use app::{App, AppFactory, Deployment, DeploymentFactory, Workload};
 pub use backup::{
@@ -32,13 +37,18 @@ pub use client::{Client, ClientFactory, Project, ProjectFactory};
 pub use compute::{
     ComputeCategory, ComputeNode, Environment, EnvironmentClass, EnvironmentFactory, HostType, Ownership,
 };
+pub use conversation::{Conversation, ConversationMessage};
 pub use data::{DataResource, DataStore, ExternalService};
 pub use dns::{DnsRecord, Domain, DomainFactory, Subdomain, SubdomainFactory};
 pub(crate) use entity::for_each_entity;
 pub use entity::{Child, EntityKey, EntityType, Lifecycle, OnDelete};
+pub use evaluation::{
+    EntityKeys, Evaluation, EvaluationStatus, Finding, FindingCategory, SuggestedAction, Suggestion, Suggestions,
+};
 pub use field_meta::{FieldMeta, FieldState};
 pub use hop::{Certificate, Hop, HopCategory, HopListener, HopRule, TlsMode};
 pub use linked_account::{IgnoredDifference, LinkedAccount, Source, SyncFailure};
+pub use mail_check::MailCheck;
 pub use monitor::{Monitor, MonitorHour, MonitorStatus, Outage, start_of_hour};
 pub use network::{Exposure, Ip, Network};
 pub use notification_channel::NotificationChannel;

@@ -60,6 +60,7 @@ pub struct DomainCare {
     pub dns_host: Option<String>,
     pub hosting: Option<String>,
     pub mail: Option<String>,
+    pub registered_on: Option<Date>,
     pub expires_on: Option<Date>,
     pub auto_renew: Option<bool>,
     pub renewal_url: Option<String>,
@@ -82,6 +83,13 @@ impl Graph {
     pub fn domain_subscription(&self, domain: &Domain) -> Option<&Subscription> {
         self.subscriptions_covering(domain)
             .min_by_key(|subscription| subscription.service_kind != ServiceKind::Domain)
+    }
+
+    /// What the registration of a domain costs, unless it's paid together with something else.
+    pub fn domain_price(&self, domain: &Domain) -> Option<Decimal> {
+        self.domain_subscription(domain)
+            .filter(|subscription| subscription.service_kind == ServiceKind::Domain)
+            .and_then(|subscription| subscription.price.clone())
     }
 
     /// The internet line of the network that an address belongs to.
@@ -169,10 +177,17 @@ impl Graph {
                 .any(|&project_id| self.agreed_share(subscription, project_id).is_none())
     }
 
+    /// The subscriptions that weren't stopped.
+    pub fn running_subscriptions(&self) -> impl Iterator<Item = &Subscription> {
+        self.subscriptions
+            .iter()
+            .filter(|&subscription| !self.is_decommissioned(subscription.into()))
+    }
+
     pub fn project_cost(&self, project_id: u64) -> ProjectCost {
         let mut cost = ProjectCost::default();
 
-        for subscription in &self.subscriptions {
+        for subscription in self.running_subscriptions() {
             let shares = self.shares(subscription);
 
             let Some(share) = shares.iter().find(|share| share.project_id == project_id) else {
@@ -215,6 +230,7 @@ impl Graph {
             dns_host: name(dns_host),
             hosting: name(provider(RelationType::HostedAt)),
             mail: name(provider(RelationType::MailAt)),
+            registered_on: subscription.and_then(|subscription| subscription.starts_on),
             expires_on: subscription.and_then(|subscription| subscription.expires_on),
             auto_renew: subscription.and_then(|subscription| subscription.auto_renew),
             renewal_url: subscription

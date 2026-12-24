@@ -1,4 +1,7 @@
+use std::collections::HashMap;
+
 use laravel::context;
+use laravel::db::{self, col};
 use laravel::model::{create, model};
 use laravel::prelude::*;
 use laravel::time::Timestamp;
@@ -34,6 +37,13 @@ pub enum ChangeAction {
     ApplyTemplate,
 }
 
+#[derive(db::FromRow)]
+struct LastChange {
+    entity_type: EntityType,
+    entity_id: u64,
+    changed_at: Timestamp,
+}
+
 impl Change {
     pub fn is_restorable(&self) -> bool {
         self.snapshot.is_some() && self.restored_at.is_none()
@@ -47,6 +57,21 @@ impl Change {
         let EntityKey { entity_type, id } = entity.into();
 
         Self::add(entity_type, Some(id), action, summary.into()).await
+    }
+
+    /// When every entity was changed for the last time.
+    pub async fn latest() -> laravel::Result<HashMap<EntityKey, Timestamp>> {
+        let changes: Vec<LastChange> = db::table("change_history")
+            .filter(col("entity_id").is_not_null())
+            .select(("entity_type", "entity_id", col("changed_at").max().alias("changed_at")))
+            .group_by(["entity_type", "entity_id"])
+            .get()
+            .await?;
+
+        Ok(changes
+            .into_iter()
+            .map(|change| (change.entity_type.key(change.entity_id), change.changed_at))
+            .collect())
     }
 
     /// Records what happened to several entities of one kind at once.

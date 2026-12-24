@@ -1,3 +1,6 @@
+use std::fmt::{self, Display, Formatter};
+
+use laravel::ai::Schema;
 use laravel::db::{self, col};
 use laravel::lang;
 use laravel::model::Model;
@@ -49,7 +52,7 @@ const SLUG_LENGTH: usize = 240;
 
 macro_rules! entity_types {
     ($($model:ident: $list:ident),* $(,)?) => {
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, Enum)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, Enum, Schema)]
         #[serde(rename_all = "snake_case")]
         pub enum EntityType {
             $($model),*
@@ -211,6 +214,12 @@ impl EntityKey {
             .filter(col("id").eq(self.id))
             .exists()
             .await
+    }
+}
+
+impl Display for EntityKey {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}:{}", self.entity_type.name(), self.id)
     }
 }
 

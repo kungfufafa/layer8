@@ -12,13 +12,17 @@ static HOST_NAME: LazyLock<Regex> = LazyLock::new(|| {
         .expect("the pattern is valid")
 });
 
+pub fn is_host_name(text: &str) -> bool {
+    HOST_NAME.is_match(text)
+}
+
 /// Accepts a full hostname, optionally with a wildcard, such as `*.example.com`.
 pub struct HostName;
 
 impl ValidationRule for HostName {
     async fn validate(&self, field: &Field<'_>) -> Result<(), RuleError> {
         match text(field) {
-            Some(hostname) if !HOST_NAME.is_match(hostname) => {
+            Some(hostname) if !is_host_name(hostname) => {
                 Err(field.reject("Enter a full domain, such as app.example.com."))
             }
             _ => Ok(()),

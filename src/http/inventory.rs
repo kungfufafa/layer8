@@ -1,16 +1,18 @@
 //! What the pages of every kind of entity share: listing, saving, and deleting.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
 use laravel::{db, lang};
 use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::actions::{Details, delete_entities, describe};
-use crate::graph::Graph;
-use crate::models::{Change, ChangeAction, EntityKey, EntityType, GraphKind, LinkedAccount, RelationType, SshKey};
+use crate::graph::{Graph, Path, Problem};
+use crate::models::{
+    Change, ChangeAction, EntityKey, EntityType, GraphKind, LinkedAccount, RelationType, SshKey, Suggestion,
+};
 
 #[laravel::query]
 pub struct DeleteOptions {
@@ -29,27 +31,8 @@ pub async fn page(entity_type: EntityType) -> laravel::Result<Page> {
     let graph = Graph::load().await?;
     let paths = graph.paths();
     let problems = graph.problems(&paths);
-    let confirmed = graph.compare().confirmed;
-
-    let items: Vec<Value> = graph
-        .rows(entity_type)
-        .iter()
-        .map(|row| {
-            let key = entity_type.key(row["id"].as_u64().unwrap_or_default());
-
-            json!({
-                "id": key.id,
-                "label": graph.label(key),
-                "values": row,
-                "links": links(&graph, key),
-                "not_applicable": graph.not_applicable(key),
-                "related": graph.connections(key),
-                "projects": graph.effective_projects(key),
-                "facts": graph.facts(key, &paths, &problems),
-                "confirmed": confirmed.get(&key),
-            })
-        })
-        .collect();
+    let keys = graph.keys().filter(|key| key.entity_type == entity_type);
+    let items = items(&graph, keys, &paths, &problems);
 
     let problems: Vec<_> = problems
         .into_iter()
@@ -79,6 +62,42 @@ pub async fn page(entity_type: EntityType) -> laravel::Result<Page> {
             }
         },
     ))
+}
+
+/// Everything that is shown about entities, which is also what their forms start with.
+pub fn items(graph: &Graph, keys: impl Iterator<Item = EntityKey>, paths: &[Path], problems: &[Problem]) -> Vec<Value> {
+    let confirmed = graph.compare().confirmed;
+
+    keys.map(|key| {
+        json!({
+            "id": key.id,
+            "label": graph.label(key),
+            "values": graph.row(key),
+            "links": links(graph, key),
+            "not_applicable": graph.not_applicable(key),
+            "related": graph.connections(key),
+            "projects": graph.effective_projects(key),
+            "facts": graph.facts(key, paths, problems),
+            "confirmed": confirmed.get(&key),
+        })
+    })
+    .collect()
+}
+
+/// The items that a suggestion would still change, by key, for the forms that make those changes.
+pub fn changeable<'a>(graph: &Graph, suggestions: impl Iterator<Item = &'a Suggestion>) -> Map<String, Value> {
+    let paths = graph.paths();
+    let problems = graph.problems(&paths);
+    let keys: BTreeSet<EntityKey> = suggestions
+        .filter_map(|suggestion| graph.check(suggestion))
+        .filter(|checked| !checked.is_done)
+        .map(|checked| checked.suggestion.entity)
+        .collect();
+
+    keys.iter()
+        .map(EntityKey::to_string)
+        .zip(items(graph, keys.iter().copied(), &paths, &problems))
+        .collect()
 }
 
 /// Saves a new entity with its details, and records it in the history.

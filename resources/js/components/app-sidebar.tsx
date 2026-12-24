@@ -1,5 +1,13 @@
 import { Link, router, usePage } from '@inertiajs/react';
-import { IconChevronDown, IconKey, IconLogout, IconSearch, IconSelector, IconUserCircle } from '@tabler/icons-react';
+import {
+    IconChevronDown,
+    IconKey,
+    IconLogout,
+    IconSearch,
+    IconSelector,
+    IconSparkles,
+    IconUserCircle,
+} from '@tabler/icons-react';
 import { useTheme } from 'next-themes';
 
 import { LogoMark } from '@/components/logo';
@@ -27,6 +35,7 @@ import {
     SidebarMenuItem,
     useSidebar,
 } from '@/components/ui/sidebar';
+import { useChatPanel } from '@/hooks/use-chat-panel';
 import { useSearch } from '@/hooks/use-search';
 import { pageGroups } from '@/lib/navigation';
 
@@ -35,6 +44,7 @@ export function AppSidebar() {
     const { url, props } = usePage();
     const { setOpenMobile } = useSidebar();
     const { setIsSearching } = useSearch();
+    const { setIsChatting } = useChatPanel();
     const path = url.split('?')[0];
 
     return (
@@ -71,6 +81,17 @@ export function AppSidebar() {
                                 <IconSearch />
                                 Cari
                                 <Kbd className="ml-auto">⌘K</Kbd>
+                            </SidebarMenuButton>
+                        </SidebarMenuItem>
+                        <SidebarMenuItem>
+                            <SidebarMenuButton
+                                onClick={() => {
+                                    setOpenMobile(false);
+                                    setIsChatting(true);
+                                }}
+                            >
+                                <IconSparkles />
+                                Tanya AI
                             </SidebarMenuButton>
                         </SidebarMenuItem>
                         <SidebarMenuItem>

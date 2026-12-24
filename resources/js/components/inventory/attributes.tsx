@@ -55,7 +55,7 @@ export function useKinds(category: string) {
     return kinds.filter((kind) => kind.category === category);
 }
 
-function KindName({ category, kind }: { category: string; kind: string }) {
+export function KindName({ category, kind }: { category: string; kind: string }) {
     return useKinds(category).find((option) => option.kind === kind)?.label ?? kind;
 }
 

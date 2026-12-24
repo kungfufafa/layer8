@@ -4,15 +4,17 @@ import {
     IconDatabaseExport,
     IconHeartbeat,
     IconHistory,
+    IconMail,
     IconRefresh,
     IconSettings,
     IconSitemap,
+    IconSparkles,
     IconTemplate,
     type Icon as TablerIcon,
 } from '@tabler/icons-react';
 
 import { entities } from '@/lib/entities';
-import type { EntityType } from '@/types/inventory';
+import type { EntityKey, EntityType } from '@/types/inventory';
 
 export interface PageLink {
     label: string;
@@ -29,7 +31,9 @@ export const pageGroups: { label: string; pages: PageLink[] }[] = [
         pages: [
             { label: 'Status', href: '/monitors', icon: IconHeartbeat },
             { label: 'Topologi', href: '/topology', icon: IconSitemap },
+            { label: 'Email', href: '/mail-checks', icon: IconMail },
             { label: 'Masalah', href: '/problems', icon: IconAlertTriangle },
+            { label: 'Evaluasi AI', href: '/evaluations', icon: IconSparkles },
             { label: 'Sinkronisasi', href: '/syncs', icon: IconRefresh },
             { label: 'Backup', href: '/backups', icon: IconDatabaseExport },
             { label: 'Segera habis', href: '/renewals', icon: IconCalendarDue },
@@ -64,6 +68,18 @@ export const pageGroups: { label: string; pages: PageLink[] }[] = [
 ];
 
 export const pages = pageGroups.flatMap((group) => group.pages);
+
+/** The name of the page that someone is on, and the entity whose panel is open there. */
+export function whereIs(url: string): { page: string; item: EntityKey | null } {
+    const [path, query] = url.split('?');
+    const id = Number(new URLSearchParams(query).get('item'));
+    const type = (Object.keys(entities) as EntityType[]).find((type) => entities[type].path === path);
+
+    return {
+        page: pages.find(({ href }) => href === path)?.label ?? path,
+        item: type && id ? { entity_type: type, id } : null,
+    };
+}
 
 /** Links to an entity with its panel open. */
 export function hrefOf({ entity_type, id }: { entity_type: EntityType; id: number }) {

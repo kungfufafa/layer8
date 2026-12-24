@@ -1,5 +1,5 @@
 import { Head, Link } from '@inertiajs/react';
-import { IconSearch, type Icon as TablerIcon } from '@tabler/icons-react';
+import { IconSearch, IconSparkles, type Icon as TablerIcon } from '@tabler/icons-react';
 import { cn } from 'cn';
 import { type ReactNode, useEffect } from 'react';
 
@@ -7,6 +7,7 @@ import { SearchPanel } from '@/components/search-panel';
 import { Button } from '@/components/ui/button';
 import { Kbd } from '@/components/ui/kbd';
 import { SidebarTrigger } from '@/components/ui/sidebar';
+import { useChatPanel } from '@/hooks/use-chat-panel';
 import { useSearch } from '@/hooks/use-search';
 
 interface Props {
@@ -22,6 +23,7 @@ interface Props {
 
 export function Page({ icon: Icon, title, parents = [], actions, panel, onClosePanel, children }: Props) {
     const { isSearching, setIsSearching } = useSearch();
+    const { isChatting, setIsChatting } = useChatPanel();
 
     useEffect(() => {
         const onKeyDown = (event: KeyboardEvent) => {
@@ -68,6 +70,11 @@ export function Page({ icon: Icon, title, parents = [], actions, panel, onCloseP
                     <Button variant="outline" size="sm" onClick={() => setIsSearching(!isSearching)}>
                         <IconSearch /> Cari <Kbd className="max-md:hidden">⌘K</Kbd>
                     </Button>
+                    {!isChatting && (
+                        <Button variant="outline" size="sm" onClick={() => setIsChatting(true)}>
+                            <IconSparkles /> <span className="max-md:sr-only">Tanya AI</span>
+                        </Button>
+                    )}
                 </div>
             </header>
             <div className="relative flex min-h-0 flex-1 gap-2">

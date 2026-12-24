@@ -535,6 +535,7 @@ async fn a_message_that_did_not_arrive_is_sent_again(app: Application) -> larave
 #[laravel::test]
 async fn addresses_can_be_watched_and_paused(app: Application) -> laravel::Result<()> {
     let user = User::factory().create().await?;
+    app.travel_to(at("2026-12-24T03:00:00Z"));
 
     for (address, message) in [
         ("", "Alamat wajib diisi."),

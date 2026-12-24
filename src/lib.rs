@@ -1,4 +1,5 @@
 pub mod actions;
+pub mod ai;
 mod app;
 pub mod config;
 mod console;

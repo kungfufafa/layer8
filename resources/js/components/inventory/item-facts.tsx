@@ -9,6 +9,7 @@ import { Badge } from '@/components/ui/badge';
 import { coverages, expiryBuckets, formatDate, formatDateTime, formatDaysLeft, formatMoney } from '@/lib/inventory';
 import { formatResponse } from '@/lib/monitors';
 import type { Billing, DomainCare, Item } from '@/types/inventory';
+import type { MailRoute } from '@/types/mail';
 import type { Monitor } from '@/types/monitors';
 
 export function ExpiryBadge({ billing }: { billing: Billing }) {
@@ -28,6 +29,7 @@ function CareFacts({ care }: { care: DomainCare }) {
         <Facts title="Domain induk">
             <Row label="Registrar">{care.registrar ?? <Unknown />}</Row>
             <Row label="DNS diatur di">{care.dns_host ?? <Unknown />}</Row>
+            <Row label="Terdaftar sejak">{care.registered_on ? formatDate(care.registered_on) : <Unknown />}</Row>
             <Row label="Habis pada">{care.expires_on ? formatDate(care.expires_on) : <Unknown />}</Row>
             <Row label="Perpanjang otomatis">
                 {care.auto_renew === null ? <Unknown /> : care.auto_renew ? 'Ya' : 'Tidak'}
@@ -82,14 +84,31 @@ function MonitorFacts({ monitor }: { monitor: Monitor }) {
     );
 }
 
+function MailFacts({ id, route }: { id: number; route: MailRoute }) {
+    const { arrivals, mailbox } = route;
+
+    return (
+        <Facts title="Email">
+            <Row label="Masuk ke">{arrivals.length > 0 ? arrivals.join(', ') : 'Tidak menerima email'}</Row>
+            {arrivals.length > 0 && <Row label="Dibaca di">{mailbox ?? <Unknown />}</Row>}
+            <Row label="Rute">
+                <Link href={`/mail-checks?domain=${id}`} className="text-primary hover:underline">
+                    Lihat rute email
+                </Link>
+            </Row>
+        </Facts>
+    );
+}
+
 /** What is worked out for an item from everything around it. */
 export function ItemFacts({ item, isDomain }: { item: Item; isDomain: boolean }) {
-    const { care, billing, coverage, subscriptions, cost, monitor } = item.facts ?? {};
+    const { care, billing, coverage, subscriptions, cost, monitor, mail } = item.facts ?? {};
 
     return (
         <>
             {monitor && <MonitorFacts monitor={monitor} />}
             {care && !isDomain && <CareFacts care={care} />}
+            {mail && <MailFacts id={item.id} route={mail} />}
             {billing && <BillingFacts billing={billing} currency={String(item.values.currency)} />}
             {coverage && <ConnectionSection item={item} />}
             {coverage && (

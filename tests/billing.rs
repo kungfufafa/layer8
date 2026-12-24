@@ -124,7 +124,12 @@ async fn a_domain_knows_where_it_is_renewed(app: Application) -> laravel::Result
     app.post("/domains")
         .json(json!({
             "name": "example.com",
-            "renewal": { "expires_on": "2027-06-30", "renewal_url": "panel.example.com/domains", "price": "250000" },
+            "renewal": {
+                "starts_on": "2019-06-30",
+                "expires_on": "2027-06-30",
+                "renewal_url": "panel.example.com/domains",
+                "price": "250000",
+            },
             "details": { "lifecycle": "active" },
         }))
         .acting_as(&user)
@@ -136,6 +141,10 @@ async fn a_domain_knows_where_it_is_renewed(app: Application) -> laravel::Result
     let care = graph.domain_care(&domain);
 
     assert_eq!(care.renewal_url.as_deref(), Some("https://panel.example.com/domains"));
+    assert_eq!(
+        care.registered_on.map(|date| date.to_string()).as_deref(),
+        Some("2019-06-30")
+    );
     assert_eq!(
         care.expires_on.map(|date| date.to_string()).as_deref(),
         Some("2027-06-30")

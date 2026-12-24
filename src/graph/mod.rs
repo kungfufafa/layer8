@@ -5,10 +5,12 @@ mod billing;
 mod differences;
 mod facts;
 mod labels;
+mod mail;
 mod monitoring;
 mod paths;
 mod problems;
 mod projects;
+mod suggestions;
 mod trace;
 
 use std::collections::HashMap;
@@ -20,7 +22,7 @@ use serde_json::Value;
 use crate::models::{
     App, Backup, BackupPlan, Certificate, Child, Client, ComputeNode, DataResource, DataStore, Deployment, DnsRecord,
     Domain, EntityKey, EntityType, Environment, ExternalService, FieldMeta, FieldState, GraphKind, GraphSetting, Hop,
-    HopListener, HopRule, IgnoredDifference, Ip, Lifecycle, LinkedAccount, Monitor, Network, Person, Policy,
+    HopListener, HopRule, IgnoredDifference, Ip, Lifecycle, LinkedAccount, MailCheck, Monitor, Network, Person, Policy,
     PolicyAttachment, Project, Provider, Relation, RelationType, ServerConnection, Subdomain, Subscription, Team,
     Workload, for_each_entity,
 };
@@ -28,10 +30,12 @@ use crate::models::{
 pub use billing::{Coverage, DomainCare, ExpiryBucket, ProjectCost, SubscriptionBilling};
 pub use differences::{Comparison, Confirmation, Difference, DifferenceKind, DifferenceOrigin, Fix};
 pub use facts::{Connection, Listing};
+pub use mail::MailRoute;
 pub use monitoring::Target;
 pub use paths::{Path, PathStatus, Step, StepKind, StepNote, StepStatus};
 pub use problems::{Problem, ProblemCode, Severity};
 pub use projects::EffectiveProjects;
+pub use suggestions::{CheckedSuggestion, Draft, FieldKind};
 pub use trace::Trace;
 
 pub trait Entity: Sized + 'static {
@@ -73,6 +77,7 @@ macro_rules! graph {
             /// The latest backup of every plan that was tried out.
             pub tested_backups: Vec<Backup>,
             pub monitors: Vec<Monitor>,
+            pub mail_checks: Vec<MailCheck>,
             pub ignored: HashMap<String, u64>,
             pub today: Date,
             pub expiry_warn_days: i64,
@@ -107,6 +112,7 @@ macro_rules! graph {
                     finished_backups: Backup::latest_finished().await?,
                     tested_backups: Backup::latest_tested().await?,
                     monitors: Monitor::query().order_by(Monitor::id).get().await?,
+                    mail_checks: MailCheck::query().get().await?,
                     ignored: IgnoredDifference::query()
                         .get()
                         .await?

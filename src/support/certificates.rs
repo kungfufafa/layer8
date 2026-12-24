@@ -11,6 +11,7 @@ use rustls_platform_verifier::Verifier;
 use sha2::{Digest, Sha256};
 use x509_cert::Certificate;
 use x509_cert::der::Decode;
+use x509_cert::time::Time;
 
 /// Trusts what this computer trusts, and one certificate that someone compared by hand. Nothing is
 /// sent to a server whose certificate was refused.
@@ -18,8 +19,16 @@ use x509_cert::der::Decode;
 pub struct Trust {
     fingerprint: Option<String>,
     refused: Arc<Mutex<Option<String>>>,
-    /// When the certificate of every server that was asked expires, by its name.
-    expiries: Arc<Mutex<HashMap<String, Timestamp>>>,
+    /// The certificate of every server that was asked, by its name.
+    shown: Arc<Mutex<HashMap<String, ShownCertificate>>>,
+}
+
+/// A certificate that a server showed, whether it was trusted or not.
+#[derive(Clone, Debug)]
+pub struct ShownCertificate {
+    pub issuer: String,
+    pub issued_at: Timestamp,
+    pub expires_at: Timestamp,
 }
 
 #[derive(Debug)]
@@ -33,7 +42,7 @@ impl Trust {
         Self {
             fingerprint,
             refused: Arc::default(),
-            expiries: Arc::default(),
+            shown: Arc::default(),
         }
     }
 
@@ -42,11 +51,10 @@ impl Trust {
         self.refused.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
-    /// When the certificate expires that a server showed, whether it was trusted or not.
-    pub fn expiry(&self, host: &str) -> Option<Timestamp> {
-        let expiries = self.expiries.lock().unwrap_or_else(PoisonError::into_inner);
+    pub fn certificate(&self, host: &str) -> Option<ShownCertificate> {
+        let shown = self.shown.lock().unwrap_or_else(PoisonError::into_inner);
 
-        expiries.get(&host.to_lowercase()).copied()
+        shown.get(&host.to_lowercase()).cloned()
     }
 
     pub fn configure(&self, transport: ClientBuilder) -> ClientBuilder {
@@ -87,9 +95,9 @@ impl ServerCertVerifier for TrustVerifier {
     ) -> Result<ServerCertVerified, Error> {
         let fingerprint = fingerprint(end_entity);
 
-        if let Some(expiry) = expiry(end_entity) {
-            let mut expiries = self.trust.expiries.lock().unwrap_or_else(PoisonError::into_inner);
-            expiries.insert(server_name.to_str().to_lowercase(), expiry);
+        if let Some(certificate) = ShownCertificate::read(end_entity) {
+            let mut shown = self.trust.shown.lock().unwrap_or_else(PoisonError::into_inner);
+            shown.insert(server_name.to_str().to_lowercase(), certificate);
         }
 
         if self.trust.fingerprint.as_ref() == Some(&fingerprint) {
@@ -126,11 +134,17 @@ impl ServerCertVerifier for TrustVerifier {
     }
 }
 
-fn expiry(certificate: &CertificateDer<'_>) -> Option<Timestamp> {
-    let certificate = Certificate::from_der(certificate).ok()?;
-    let expiry = certificate.tbs_certificate.validity.not_after.to_unix_duration();
+impl ShownCertificate {
+    fn read(certificate: &CertificateDer<'_>) -> Option<Self> {
+        let certificate = Certificate::from_der(certificate).ok()?.tbs_certificate;
+        let time = |time: Time| Timestamp::from_second(i64::try_from(time.to_unix_duration().as_secs()).ok()?).ok();
 
-    Timestamp::from_second(i64::try_from(expiry.as_secs()).ok()?).ok()
+        Some(Self {
+            issuer: certificate.issuer.to_string(),
+            issued_at: time(certificate.validity.not_before)?,
+            expires_at: time(certificate.validity.not_after)?,
+        })
+    }
 }
 
 /// Writes a fingerprint the way that control panels show it, such as `AB:CD:...`.

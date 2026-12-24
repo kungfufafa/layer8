@@ -1,7 +1,7 @@
 use laravel::queue::{Queueable, job};
 
-use crate::actions::{back_up, fail_backup, fail_test, test_backup};
-use crate::models::Backup;
+use crate::actions::{back_up, evaluate, fail_backup, fail_evaluation, fail_test, test_backup};
+use crate::models::{Backup, Evaluation};
 
 /// Copies every database of a plan.
 #[derive(Queueable)]
@@ -34,5 +34,22 @@ impl TestBackup {
 
     async fn failed(self, error: &laravel::Error) -> laravel::Result<()> {
         fail_test(self.backup, error).await
+    }
+}
+
+/// Lets an AI look at the whole inventory, which can take minutes.
+#[derive(Queueable)]
+pub struct EvaluateInventory {
+    pub evaluation: Evaluation,
+}
+
+#[job(timeout = 40.minutes())]
+impl EvaluateInventory {
+    async fn handle(self) -> laravel::Result<()> {
+        evaluate(self.evaluation).await
+    }
+
+    async fn failed(self, error: &laravel::Error) -> laravel::Result<()> {
+        fail_evaluation(self.evaluation, error).await
     }
 }
