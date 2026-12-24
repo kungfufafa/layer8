@@ -1,4 +1,4 @@
-use laravel::db;
+use laravel::db::{self, col};
 use laravel::model::{model, update};
 use laravel::prelude::*;
 use laravel::time::Timestamp;
@@ -128,17 +128,30 @@ impl MonitorHour {
         let failures = i32::from(response_ms.is_none());
         let response_ms = i64::from(response_ms.unwrap_or_default());
 
-        db::query!(
-            "INSERT INTO monitor_hours (monitor_id, hour, checks, failures, response_ms)
-             VALUES ({monitor_id}, date_trunc('hour', {now}::timestamptz), 1, {failures}, {response_ms})
-             ON CONFLICT (monitor_id, hour) DO UPDATE SET
-                 checks = monitor_hours.checks + 1,
-                 failures = monitor_hours.failures + excluded.failures,
-                 response_ms = monitor_hours.response_ms + excluded.response_ms"
-        )
-        .statement()
-        .await?;
+        db::table("monitor_hours")
+            .upsert(
+                db::values! {
+                    monitor_id: monitor_id,
+                    hour: start_of_hour(now)?,
+                    checks: 1,
+                    failures: failures,
+                    response_ms: response_ms,
+                },
+                ["monitor_id", "hour"],
+                db::values! {
+                    checks: col("monitor_hours.checks") + 1,
+                    failures: col("monitor_hours.failures") + db::excluded("failures"),
+                    response_ms: col("monitor_hours.response_ms") + db::excluded("response_ms"),
+                },
+            )
+            .await?;
 
         Ok(())
     }
+}
+
+pub fn start_of_hour(moment: Timestamp) -> laravel::Result<Timestamp> {
+    let second = moment.as_second();
+
+    Ok(Timestamp::from_second(second - second.rem_euclid(3600))?)
 }

@@ -58,7 +58,7 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
 
 fn entity(table: &mut Blueprint) {
     table.id();
-    table.text("slug").unique();
+    table.string("slug").unique();
     table
         .enumeration("lifecycle", ["planned", "active", "deprecated", "decommissioned"])
         .default("active");

@@ -221,8 +221,10 @@ impl Backup {
     /// The latest backup of every plan that is over.
     pub async fn latest_finished() -> laravel::Result<Vec<Self>> {
         db::query!(
-            "SELECT DISTINCT ON (backup_plan_id) * FROM backups WHERE status <> 'running'
-             ORDER BY backup_plan_id, started_at DESC"
+            "SELECT * FROM (
+                 SELECT backups.*, row_number() OVER (PARTITION BY backup_plan_id ORDER BY started_at DESC) AS nth
+                 FROM backups WHERE status <> 'running'
+             ) AS finished WHERE nth = 1"
         )
         .select_as()
         .await
@@ -231,8 +233,10 @@ impl Backup {
     /// The latest backup of every plan that was tried out.
     pub async fn latest_tested() -> laravel::Result<Vec<Self>> {
         db::query!(
-            "SELECT DISTINCT ON (backup_plan_id) * FROM backups WHERE tested_at IS NOT NULL
-             ORDER BY backup_plan_id, tested_at DESC"
+            "SELECT * FROM (
+                 SELECT backups.*, row_number() OVER (PARTITION BY backup_plan_id ORDER BY tested_at DESC) AS nth
+                 FROM backups WHERE tested_at IS NOT NULL
+             ) AS tested WHERE nth = 1"
         )
         .select_as()
         .await

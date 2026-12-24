@@ -23,7 +23,7 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     tx.schema()
         .create("ssh_keys", |table| {
             table.id();
-            table.text("name").unique();
+            table.string("name").unique();
             table.text("public_key");
             table.text("private_key");
         })

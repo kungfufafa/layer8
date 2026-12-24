@@ -9,7 +9,7 @@ use app::models::{
 use app::seeders;
 use app::support::urls;
 use app::support::zones::registrable_domain;
-use laravel::db;
+use laravel::db::{self, schema::ReferentialAction};
 use laravel::model::create;
 use laravel::testing::prelude::*;
 use serde_json::Value;
@@ -291,7 +291,7 @@ async fn saving_replaces_the_links_of_an_entity(app: Application) -> laravel::Re
 
     let relations = Relation::query()
         .filter(Relation::from_type.eq(EntityType::Domain))
-        .order_by(Relation::rel_type)
+        .order_by(Relation::id)
         .get()
         .await?;
     let relations: Vec<_> = relations
@@ -302,18 +302,32 @@ async fn saving_replaces_the_links_of_an_entity(app: Application) -> laravel::Re
     assert_eq!(
         relations,
         [
+            (RelationType::RegisteredAt, new.id, json!({})),
             (
                 RelationType::DnsHostedAt,
                 new.id,
                 json!({ "dns_url": "https://dns.example.com/zone" })
             ),
-            (RelationType::RegisteredAt, new.id, json!({})),
         ]
     );
 
     let subscription = Subscription::query().first_or_fail().await?;
     assert_eq!(subscription.provider_id, Some(new.id));
     assert_eq!(subscription.plan_name, "Domain example.com");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn two_apps_can_share_the_longest_name(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let input = json!({ "service_name": "a".repeat(255), "details": { "lifecycle": "active" } });
+
+    for _ in 0..2 {
+        app.post("/apps").json(&input).acting_as(&user).await.assert_valid(&[]);
+    }
+
+    app.assert_database_count("apps", 2).await;
 
     Ok(())
 }
@@ -601,34 +615,37 @@ async fn deleting_a_domain_ends_only_the_subscription_of_its_own(app: Applicatio
 
 #[laravel::test]
 async fn the_known_children_match_the_foreign_keys(_app: Application) -> laravel::Result<()> {
-    let mut expected: Vec<(String, String, String, String)> = db::query!(
-        "SELECT confrelid::regclass::text, conrelid::regclass::text, attname::text, confdeltype::text
-         FROM pg_constraint
-         JOIN pg_attribute ON attrelid = conrelid AND attnum = conkey[1]
-         WHERE contype = 'f'
-             AND conrelid NOT IN ('policy_attachments'::regclass, 'linked_accounts'::regclass, 'server_connections'::regclass,
-                 'backup_plans'::regclass, 'backups'::regclass, 'monitors'::regclass, 'monitor_hours'::regclass, 'outages'::regclass)"
-    )
-    .select_as()
-    .await?;
+    let connection = db::default_connection()?;
+    let mut expected = Vec::new();
 
-    let mut known: Vec<_> = EntityType::VARIANTS
-        .iter()
-        .flat_map(|parent| {
-            parent.children().into_iter().map(|child| {
-                let on_delete = match child.on_delete {
-                    OnDelete::Cascade => "c",
-                    OnDelete::Detach => "n",
-                    OnDelete::Restrict => "a",
-                };
+    for child in EntityType::all() {
+        for key in connection.schema().foreign_keys(child.table()).await? {
+            let on_delete = match key.on_delete {
+                ReferentialAction::Cascade => OnDelete::Cascade,
+                ReferentialAction::SetNull => OnDelete::Detach,
+                _ => OnDelete::Restrict,
+            };
 
-                (
-                    parent.table().to_owned(),
-                    child.entity_type.table().to_owned(),
-                    child.foreign_key.to_owned(),
-                    on_delete.to_owned(),
-                )
-            })
+            expected.push(format!(
+                "{}.{} -> {} {on_delete:?}",
+                child.table(),
+                key.columns[0],
+                key.foreign_table
+            ));
+        }
+    }
+
+    let mut known: Vec<_> = EntityType::all()
+        .flat_map(|parent| parent.children().into_iter().map(move |child| (parent, child)))
+        .map(|(parent, child)| {
+            let table = child.entity_type.table();
+
+            format!(
+                "{table}.{} -> {} {:?}",
+                child.foreign_key,
+                parent.table(),
+                child.on_delete
+            )
         })
         .collect();
 

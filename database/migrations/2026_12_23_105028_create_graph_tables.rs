@@ -1,4 +1,4 @@
-use laravel::db::{self, Transaction};
+use laravel::db::{self, Driver, Transaction};
 use serde_json::json;
 
 pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
@@ -42,8 +42,8 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
             table.id();
             table.enumeration("entity_type", ENTITY_TYPES);
             table.big_integer("entity_id");
-            table.text("field_group");
-            table.text("field_name");
+            table.string("field_group");
+            table.string("field_name");
             table.enumeration("state", ["filled", "not_applicable", "unknown"]);
             table.text("source").default("");
             table.date("last_verified").nullable();
@@ -81,8 +81,8 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     tx.schema()
         .create("graph_kinds", |table| {
             table.id();
-            table.text("category");
-            table.text("kind");
+            table.string("category");
+            table.string("kind");
             table.text("label");
 
             table.unique(["category", "kind"]);
@@ -92,7 +92,7 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     tx.schema()
         .create("stack_templates", |table| {
             table.id();
-            table.text("slug").unique();
+            table.string("slug").unique();
             table.text("name");
             table.text("description").default("");
             table.jsonb("definition").default("{}");
@@ -101,18 +101,40 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
 
     tx.schema()
         .create("graph_settings", |table| {
-            table.text("key").primary();
+            table.string("key").primary();
             table.text("value");
         })
         .await?;
 
-    tx.query(
-        "CREATE UNIQUE INDEX relations_one_provider_per_role_unique
-         ON relations (rel_type, from_type, from_id)
-         WHERE rel_type IN ('registered_at', 'dns_hosted_at', 'hosted_at', 'mail_at')",
-    )
-    .statement()
-    .await?;
+    match tx.driver() {
+        Driver::Postgres | Driver::Sqlite => {
+            tx.query(
+                "CREATE UNIQUE INDEX relations_one_provider_per_role_unique
+                 ON relations (rel_type, from_type, from_id)
+                 WHERE rel_type IN ('registered_at', 'dns_hosted_at', 'hosted_at', 'mail_at')",
+            )
+            .statement()
+            .await?;
+        }
+        // MySQL and MariaDB have no partial indexes, but they let any number of rows be empty...
+        Driver::MySql | Driver::MariaDb => {
+            tx.schema()
+                .alter("relations", |table| {
+                    table
+                        .string("provider_role")
+                        .length(20)
+                        .nullable()
+                        .virtual_as(db::raw!(
+                            "case when rel_type in ('registered_at', 'dns_hosted_at', 'hosted_at', 'mail_at') then rel_type end"
+                        ))
+                        .invisible();
+                    table
+                        .unique(["provider_role", "from_type", "from_id"])
+                        .name("relations_one_provider_per_role_unique");
+                })
+                .await?;
+        }
+    }
 
     db::table("graph_settings")
         .insert([

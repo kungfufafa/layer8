@@ -7,6 +7,7 @@ use crate::models::entity::slug_from;
 use crate::models::{Deployment, Lifecycle, Provider};
 
 #[model(hooks)]
+#[derive(Deserialize)]
 pub struct Environment {
     pub id: u64,
     #[default]
@@ -31,6 +32,7 @@ pub struct Environment {
 slug_from!(Environment: name);
 
 #[model(hooks)]
+#[derive(Deserialize)]
 pub struct ComputeNode {
     pub id: u64,
     #[default]

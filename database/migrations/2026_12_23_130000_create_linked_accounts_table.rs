@@ -5,7 +5,7 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
         .create("linked_accounts", |table| {
             table.id();
             table.enumeration("source", ["cloudflare", "hostinger"]);
-            table.text("name").unique();
+            table.string("name").unique();
             table.text("token");
             table
                 .foreign_id("provider_id")
@@ -23,7 +23,7 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     tx.schema()
         .create("ignored_differences", |table| {
             table.id();
-            table.text("key").unique();
+            table.string("key").unique();
         })
         .await
 }

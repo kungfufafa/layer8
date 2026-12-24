@@ -1,6 +1,6 @@
 pub mod pause;
 
-use laravel::db;
+use laravel::db::{self, AssertSqlSafe, Driver, col};
 use laravel::inertia::{self, Page, props};
 use laravel::lang;
 use laravel::model::{create, update};
@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use crate::graph::{Graph, Target};
 use crate::http::inventory::toast;
-use crate::models::{Monitor, NotificationChannel, Outage};
+use crate::models::{Monitor, NotificationChannel, Outage, start_of_hour};
 use crate::support::urls;
 
 const HOURS: i64 = 24;
@@ -50,8 +50,8 @@ struct Period {
 
 pub async fn index() -> laravel::Result<Page> {
     let graph = Graph::load().await?;
-    let hours = periods("hour", HOURS).await?;
-    let days = periods("day", DAYS).await?;
+    let hours = periods(3600, HOURS).await?;
+    let days = periods(86400, DAYS).await?;
     let outages = Outage::query().latest(Outage::started_at).get().await?;
     let monitors: Vec<Value> = graph
         .targets()
@@ -146,18 +146,32 @@ fn address(text: &str) -> laravel::Result<String> {
     }
 }
 
-async fn periods(unit: &str, count: i64) -> laravel::Result<Vec<Period>> {
-    let now = laravel::now().timestamp();
-    let seconds: i64 = if unit == "hour" { 3600 } else { 86400 };
-    let start = now - (seconds * count).seconds();
+async fn periods(seconds: i64, count: i64) -> laravel::Result<Vec<Period>> {
+    let latest = start_of_hour(laravel::now().timestamp())?;
+    let start = latest - (seconds * count).seconds();
+    let now = latest.as_second();
+    // Every database counts seconds and divides whole numbers in its own way...
+    let ago = match db::default_connection()?.driver() {
+        Driver::Postgres => format!("({now} - extract(epoch FROM hour)::bigint) / {seconds}"),
+        Driver::MySql | Driver::MariaDb => {
+            format!("({now} - timestampdiff(SECOND, '1970-01-01', hour)) DIV {seconds}")
+        }
+        Driver::Sqlite => format!("({now} - unixepoch(hour)) / {seconds}"),
+    };
+    let ago = db::raw!(AssertSqlSafe(ago));
 
-    db::query!(
-        "SELECT monitor_id, floor(extract(epoch FROM date_trunc('hour', {now}::timestamptz) - hour) / {seconds}::bigint)::bigint AS ago,
-             sum(checks)::bigint AS checks, sum(failures)::bigint AS failures, sum(response_ms)::bigint AS response_ms
-         FROM monitor_hours WHERE hour > {start} GROUP BY 1, 2"
-    )
-    .select_as()
-    .await
+    db::table("monitor_hours")
+        .select((
+            "monitor_id",
+            ago.clone().alias("ago"),
+            col("checks").sum().alias("checks"),
+            col("failures").sum().alias("failures"),
+            col("response_ms").sum().alias("response_ms"),
+        ))
+        .filter(col("hour").gt(start))
+        .group_by([db::raw!("monitor_id"), ago])
+        .get()
+        .await
 }
 
 /// The periods of a monitor from the oldest to the latest, with `None` for when it wasn't checked.

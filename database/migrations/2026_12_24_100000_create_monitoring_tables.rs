@@ -57,7 +57,7 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     tx.schema()
         .create("notification_channels", |table| {
             table.id();
-            table.text("name").unique();
+            table.string("name").unique();
             table.text("token");
             table.text("chat_id");
             table.text("chat_name");

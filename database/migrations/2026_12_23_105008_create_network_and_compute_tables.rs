@@ -15,7 +15,7 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     tx.schema()
         .create("ips", |table| {
             entity(table);
-            table.text("address").unique();
+            table.string("address").unique();
             table.foreign_id("network_id").nullable().constrained().null_on_delete();
             table.enumeration("exposure", ["public", "internal", "partner"]).nullable();
 
@@ -46,7 +46,7 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
 
 fn entity(table: &mut Blueprint) {
     table.id();
-    table.text("slug").unique();
+    table.string("slug").unique();
     table
         .enumeration("lifecycle", ["planned", "active", "deprecated", "decommissioned"])
         .default("active");

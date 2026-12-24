@@ -9,6 +9,7 @@ use crate::models::entity::slug_from;
 use crate::models::{ComputeNode, Lifecycle};
 
 #[model(table = "provider_accounts", hooks)]
+#[derive(Deserialize)]
 pub struct Provider {
     pub id: u64,
     #[default]
@@ -47,6 +48,7 @@ impl Provider {
 }
 
 #[model(hooks)]
+#[derive(Deserialize)]
 pub struct Subscription {
     pub id: u64,
     #[default]

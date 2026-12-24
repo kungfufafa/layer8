@@ -1,10 +1,12 @@
 use laravel::model::{BelongsTo, HasMany, model};
+use serde::Deserialize;
 use serde_json::Value;
 
 use crate::models::entity::slug_from;
 use crate::models::{EntityKey, EntityType, Lifecycle};
 
 #[model(hooks)]
+#[derive(Deserialize)]
 pub struct Policy {
     pub id: u64,
     #[default]
@@ -29,6 +31,7 @@ pub struct Policy {
 slug_from!(Policy: name);
 
 #[model]
+#[derive(Deserialize)]
 pub struct PolicyAttachment {
     pub id: u64,
     pub policy_id: u64,

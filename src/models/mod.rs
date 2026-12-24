@@ -39,7 +39,7 @@ pub use entity::{Child, EntityKey, EntityType, Lifecycle, OnDelete};
 pub use field_meta::{FieldMeta, FieldState};
 pub use hop::{Certificate, Hop, HopCategory, HopListener, HopRule, TlsMode};
 pub use linked_account::{IgnoredDifference, LinkedAccount, Source, SyncFailure};
-pub use monitor::{Monitor, MonitorHour, MonitorStatus, Outage};
+pub use monitor::{Monitor, MonitorHour, MonitorStatus, Outage, start_of_hour};
 pub use network::{Exposure, Ip, Network};
 pub use notification_channel::NotificationChannel;
 pub use policy::{Policy, PolicyAttachment};

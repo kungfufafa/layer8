@@ -4,7 +4,7 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     tx.schema()
         .create("backup_destinations", |table| {
             table.id();
-            table.text("name").unique();
+            table.string("name").unique();
             table.enumeration("kind", ["drive", "s3", "sftp", "ftp", "other"]);
             table.jsonb("settings").default("{}");
             table.text("config");

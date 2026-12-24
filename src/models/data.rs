@@ -1,11 +1,13 @@
 use laravel::model::{BelongsTo, HasMany, model};
 use laravel::time::civil::Date;
+use serde::Deserialize;
 use serde_json::Value;
 
 use crate::models::Lifecycle;
 use crate::models::entity::slug_from;
 
 #[model(hooks)]
+#[derive(Deserialize)]
 pub struct DataStore {
     pub id: u64,
     #[default]
@@ -34,6 +36,7 @@ pub struct DataStore {
 slug_from!(DataStore: name);
 
 #[model(hooks)]
+#[derive(Deserialize)]
 pub struct DataResource {
     pub id: u64,
     #[default]
@@ -57,6 +60,7 @@ pub struct DataResource {
 slug_from!(DataResource: name);
 
 #[model(hooks)]
+#[derive(Deserialize)]
 pub struct ExternalService {
     pub id: u64,
     #[default]

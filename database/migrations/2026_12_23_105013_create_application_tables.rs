@@ -1,4 +1,4 @@
-use laravel::db::Transaction;
+use laravel::db::{self, Driver, Transaction};
 use laravel::db::schema::Blueprint;
 
 pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
@@ -41,19 +41,45 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
         .await?;
 
     // A plain unique index lets two deployments without a location through, because NULLs differ...
-    tx.query(
-        "CREATE UNIQUE INDEX deployments_app_id_environment_id_location_unique
-         ON deployments (app_id, environment_id, location) NULLS NOT DISTINCT",
-    )
-    .statement()
-    .await?;
+    // A deployment without a location counts as one place too...
+    match tx.driver() {
+        Driver::Postgres => {
+            tx.query(
+                "CREATE UNIQUE INDEX deployments_app_id_environment_id_location_unique
+                 ON deployments (app_id, environment_id, location) NULLS NOT DISTINCT",
+            )
+            .statement()
+            .await?;
+        }
+        Driver::Sqlite => {
+            tx.query(
+                "CREATE UNIQUE INDEX deployments_app_id_environment_id_location_unique
+                 ON deployments (app_id, environment_id, coalesce(location, ''))",
+            )
+            .statement()
+            .await?;
+        }
+        Driver::MySql | Driver::MariaDb => {
+            tx.schema()
+                .alter("deployments", |table| {
+                    table
+                        .string("place")
+                        .virtual_as(db::raw!("left(coalesce(location, ''), 255)"))
+                        .invisible();
+                    table
+                        .unique(["app_id", "environment_id", "place"])
+                        .name("deployments_app_id_environment_id_location_unique");
+                })
+                .await?;
+        }
+    }
 
     Ok(())
 }
 
 fn entity(table: &mut Blueprint) {
     table.id();
-    table.text("slug").unique();
+    table.string("slug").unique();
     table
         .enumeration("lifecycle", ["planned", "active", "deprecated", "decommissioned"])
         .default("active");

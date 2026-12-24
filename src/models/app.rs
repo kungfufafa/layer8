@@ -1,10 +1,12 @@
 use laravel::model::{BelongsTo, Faker, HasMany, IntoCreate, create, factory, model};
+use serde::Deserialize;
 use serde_json::Value;
 
 use crate::models::entity::slug_from;
 use crate::models::{Environment, Lifecycle};
 
 #[model(hooks)]
+#[derive(Deserialize)]
 pub struct App {
     pub id: u64,
     #[default]
@@ -29,6 +31,7 @@ pub struct App {
 slug_from!(App: service_name);
 
 #[model(hooks)]
+#[derive(Deserialize)]
 pub struct Deployment {
     pub id: u64,
     #[default]
@@ -57,6 +60,7 @@ pub struct Deployment {
 slug_from!(Deployment: app_id -> App, environment_id -> Environment, location);
 
 #[model(hooks)]
+#[derive(Deserialize)]
 pub struct Workload {
     pub id: u64,
     #[default]

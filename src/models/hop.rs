@@ -7,6 +7,7 @@ use crate::models::entity::slug_from;
 use crate::models::{Ip, Lifecycle, Workload};
 
 #[model(hooks)]
+#[derive(Deserialize)]
 pub struct Hop {
     pub id: u64,
     #[default]
@@ -34,6 +35,7 @@ pub struct Hop {
 slug_from!(Hop: name);
 
 #[model(hooks)]
+#[derive(Deserialize)]
 pub struct HopListener {
     pub id: u64,
     #[default]
@@ -65,6 +67,7 @@ pub struct HopListener {
 slug_from!(HopListener: hop_id -> Hop, port);
 
 #[model(hooks)]
+#[derive(Deserialize)]
 pub struct HopRule {
     pub id: u64,
     #[default]
@@ -95,6 +98,7 @@ pub struct HopRule {
 slug_from!(HopRule: listener_id -> HopListener, match_host, match_path);
 
 #[model(hooks)]
+#[derive(Deserialize)]
 pub struct Certificate {
     pub id: u64,
     #[default]

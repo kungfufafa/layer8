@@ -1,10 +1,12 @@
 use laravel::model::model;
+use serde::Deserialize;
 use serde_json::Value;
 
 use crate::models::Lifecycle;
 use crate::models::entity::slug_from;
 
 #[model(hooks)]
+#[derive(Deserialize)]
 pub struct Team {
     pub id: u64,
     #[default]
@@ -23,6 +25,7 @@ pub struct Team {
 slug_from!(Team: name);
 
 #[model(hooks)]
+#[derive(Deserialize)]
 pub struct Person {
     pub id: u64,
     #[default]

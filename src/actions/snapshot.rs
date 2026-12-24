@@ -1,11 +1,13 @@
-use laravel::db::{AssertSqlSafe, Transaction};
+use laravel::db::{self, Values, col};
 use laravel::lang;
+use laravel::model::Model;
 use laravel::validation::invalid;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::graph::Graph;
-use crate::models::{EntityKey, EntityType, OnDelete};
+use crate::models::*;
 
 /// Everything that is lost when entities are deleted, so that the deletion can be undone.
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -76,35 +78,35 @@ impl Snapshot {
         self.entities.iter().filter(|(other, _)| *other == entity_type).count()
     }
 
-    pub async fn restore(self, tx: &mut Transaction<'_>) -> laravel::Result<()> {
+    pub async fn restore(self) -> laravel::Result<()> {
         for (entity_type, mut row) in self.entities {
             find_parents(entity_type, &mut row).await?;
 
-            if !insert(tx, entity_type.table(), &row).await? {
+            if !insert_entity(entity_type, row).await? {
                 invalid!(restoration => lang::get!("Something else already uses this name, so it can't be restored."));
             }
         }
 
-        for relation in &self.relations {
-            if exists(relation, "from_type", "from_id").await? && exists(relation, "to_type", "to_id").await? {
-                insert(tx, "relations", relation).await?;
+        for relation in self.relations {
+            if exists(&relation, "from_type", "from_id").await? && exists(&relation, "to_type", "to_id").await? {
+                insert::<Relation>(relation).await?;
             }
         }
 
-        for meta in &self.field_meta {
-            insert(tx, "field_meta", meta).await?;
+        for meta in self.field_meta {
+            insert::<FieldMeta>(meta).await?;
         }
 
-        for attachment in &self.policy_attachments {
+        for attachment in self.policy_attachments {
             let policy = EntityType::Policy.key(attachment["policy_id"].as_u64().unwrap_or_default());
 
-            if policy.exists().await? && exists(attachment, "target_type", "target_id").await? {
-                insert(tx, "policy_attachments", attachment).await?;
+            if policy.exists().await? && exists(&attachment, "target_type", "target_id").await? {
+                insert::<PolicyAttachment>(attachment).await?;
             }
         }
 
         for detached in &self.detached {
-            detached.attach(tx).await?;
+            detached.attach().await?;
         }
 
         Ok(())
@@ -112,7 +114,7 @@ impl Snapshot {
 }
 
 impl Detached {
-    async fn attach(&self, tx: &mut Transaction<'_>) -> laravel::Result<()> {
+    async fn attach(&self) -> laravel::Result<()> {
         let children = self.parent.0.children();
 
         let Some(child) = children
@@ -122,15 +124,11 @@ impl Detached {
             return Ok(());
         };
 
-        let (table, column) = (child.entity_type.table(), child.foreign_key);
-
-        tx.query(AssertSqlSafe(format!(
-            "UPDATE {table} SET {column} = $1 WHERE id = $2 AND {column} IS NULL"
-        )))
-        .bind(self.parent.1)
-        .bind(self.child.1)
-        .update()
-        .await?;
+        db::table(child.entity_type.table())
+            .filter(col("id").eq(self.child.1))
+            .filter(col(child.foreign_key).is_null())
+            .update(Values::new().set(child.foreign_key, self.parent.1))
+            .await?;
 
         Ok(())
     }
@@ -173,15 +171,24 @@ async fn exists(row: &Value, entity_type: &str, id: &str) -> laravel::Result<boo
     entity_type.key(row[id].as_u64().unwrap_or_default()).exists().await
 }
 
-/// Inserts a row as it was, including its ID, and tells whether nothing was in the way.
-async fn insert(tx: &mut Transaction<'_>, table: &'static str, row: &Value) -> laravel::Result<bool> {
-    let inserted = tx
-        .query(AssertSqlSafe(format!(
-            "INSERT INTO {table} SELECT * FROM jsonb_populate_record(NULL::{table}, $1) ON CONFLICT DO NOTHING"
-        )))
-        .bind(row)
-        .insert()
-        .await?;
+macro_rules! insert_entity {
+    ($($model:ident: $list:ident),* $(,)?) => {
+        async fn insert_entity(entity_type: EntityType, row: Value) -> laravel::Result<bool> {
+            match entity_type {
+                $(EntityType::$model => insert::<$model>(row).await),*
+            }
+        }
+    };
+}
 
-    Ok(inserted.rows_affected() > 0)
+for_each_entity!(insert_entity);
+
+/// Inserts a row as it was, including its ID, and tells whether nothing was in the way.
+async fn insert<M: Model + DeserializeOwned>(row: Value) -> laravel::Result<bool> {
+    let model: M = serde_json::from_value(row)?;
+    let values = M::META.columns.iter().fold(Values::new(), |values, column| {
+        values.set(column.name, (column.value)(&model))
+    });
+
+    Ok(db::table(M::META.table).insert_or_ignore(values).await? > 0)
 }

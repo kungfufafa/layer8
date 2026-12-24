@@ -7,6 +7,7 @@ use serde_json::Value;
 use crate::models::{EntityKey, EntityType, Lifecycle};
 
 #[model]
+#[derive(Deserialize)]
 pub struct Relation {
     pub id: u64,
     pub rel_type: RelationType,

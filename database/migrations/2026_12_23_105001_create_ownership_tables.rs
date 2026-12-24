@@ -5,7 +5,7 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     tx.schema()
         .create("environments", |table| {
             entity(table);
-            table.text("name").unique();
+            table.string("name").unique();
             table.enumeration("class", ["prod", "nonprod"]);
         })
         .await?;
@@ -89,7 +89,7 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
 
 fn entity(table: &mut Blueprint) {
     table.id();
-    table.text("slug").unique();
+    table.string("slug").unique();
     table
         .enumeration("lifecycle", ["planned", "active", "deprecated", "decommissioned"])
         .default("active");

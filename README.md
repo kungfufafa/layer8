@@ -16,7 +16,7 @@ Layer8 mencatat semua infrastruktur Anda di satu tempat: domain, DNS, server, ap
 
 - [Rust](https://rustup.rs) 1.99 atau lebih baru
 - [Node.js](https://nodejs.org) 24
-- PostgreSQL 17 atau 18
+- Salah satu database: PostgreSQL 17 ke atas, MySQL 8.4 ke atas, MariaDB 11.8 ke atas, atau SQLite yang tidak perlu dipasang
 - `ssh`, untuk membaca server dan mem-backup database
 - [rclone](https://rclone.org/install/), hanya untuk backup
 
@@ -26,11 +26,21 @@ Layer8 mencatat semua infrastruktur Anda di satu tempat: domain, DNS, server, ap
 git clone https://github.com/kungfufafa/layer8.git
 cd layer8
 npm install
-createdb layer8
 cargo run -- key:generate
 ```
 
-Perintah terakhir membuat file `.env`. Ubah `DATABASE_URL` di dalamnya supaya mengarah ke database tadi, misalnya `postgres://postgres@127.0.0.1/layer8`. Lalu siapkan tabel dan data master. Seeder tidak membuat akun:
+Perintah terakhir membuat file `.env`. Pilih database lewat `DATABASE_URL` di dalamnya:
+
+| Database | `DATABASE_URL` | Buat dulu database-nya |
+| --- | --- | --- |
+| PostgreSQL | `postgres://postgres@127.0.0.1/layer8` | `createdb layer8` |
+| MySQL | `mysql://root@127.0.0.1/layer8` | `mysql -u root -e "CREATE DATABASE layer8"` |
+| MariaDB | `mariadb://root@127.0.0.1/layer8` | `mariadb -u root -e "CREATE DATABASE layer8"` |
+| SQLite | `sqlite://storage/app/layer8.sqlite?mode=rwc` | Tidak perlu, file-nya dibuat sendiri |
+
+Password ditulis setelah nama pengguna, misalnya `mysql://layer8:password@127.0.0.1/layer8`. SQLite paling gampang dipasang dan cukup untuk satu server. Pilih dari awal, karena isi database tidak ikut pindah kalau alamatnya diganti.
+
+Lalu siapkan tabel dan data master. Seeder tidak membuat akun:
 
 ```shell
 cargo run -- migrate
@@ -88,7 +98,7 @@ Lalu jalankan tiga proses ini terus-menerus, misalnya dengan systemd:
 
 | Perintah | Gunanya |
 | --- | --- |
-| `cargo test` | Menjalankan semua tes, di database terpisah |
+| `cargo test` | Menjalankan semua tes, di database terpisah. Tambahkan `DATABASE_URL=sqlite::memory:` di depannya untuk memakai SQLite |
 | `cargo clippy --all-targets` | Memeriksa kode Rust |
 | `cargo fmt` | Merapikan kode Rust |
 | `npm run types:check` | Memeriksa tipe TypeScript |

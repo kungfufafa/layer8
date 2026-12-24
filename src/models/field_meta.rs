@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::models::{EntityKey, EntityType};
 
 #[model(table = "field_meta")]
+#[derive(Deserialize)]
 pub struct FieldMeta {
     pub id: u64,
     pub entity_type: EntityType,

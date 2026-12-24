@@ -7,6 +7,7 @@ use crate::models::entity::slug_from;
 use crate::models::{HopListener, Lifecycle};
 
 #[model(hooks)]
+#[derive(Deserialize)]
 pub struct Network {
     pub id: u64,
     #[default]
@@ -31,6 +32,7 @@ pub struct Network {
 slug_from!(Network: name);
 
 #[model(hooks)]
+#[derive(Deserialize)]
 pub struct Ip {
     pub id: u64,
     #[default]

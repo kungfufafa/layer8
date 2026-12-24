@@ -5,7 +5,7 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     tx.schema()
         .create("domains", |table| {
             entity(table);
-            table.text("name").unique();
+            table.string("name").unique();
             table.text("auto_renew_method").nullable();
             table.text("nameservers").nullable();
             table.text("owner").nullable();
@@ -15,7 +15,7 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     tx.schema()
         .create("subdomains", |table| {
             entity(table);
-            table.text("hostname").unique();
+            table.string("hostname").unique();
             table.foreign_id("domain_id").nullable().constrained().null_on_delete();
 
             table.index("domain_id");
@@ -39,7 +39,7 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
 
 fn entity(table: &mut Blueprint) {
     table.id();
-    table.text("slug").unique();
+    table.string("slug").unique();
     table
         .enumeration("lifecycle", ["planned", "active", "deprecated", "decommissioned"])
         .default("active");

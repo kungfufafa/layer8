@@ -1,10 +1,12 @@
 use laravel::model::{BelongsTo, Faker, HasMany, IntoCreate, create, factory, model};
+use serde::Deserialize;
 use serde_json::Value;
 
 use crate::models::Lifecycle;
 use crate::models::entity::slug_from;
 
 #[model(hooks)]
+#[derive(Deserialize)]
 pub struct Client {
     pub id: u64,
     #[default]
@@ -27,6 +29,7 @@ pub struct Client {
 slug_from!(Client: name);
 
 #[model(hooks)]
+#[derive(Deserialize)]
 pub struct Project {
     pub id: u64,
     #[default]

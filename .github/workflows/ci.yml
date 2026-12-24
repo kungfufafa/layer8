@@ -29,12 +29,35 @@ jobs:
                     --health-interval 5s
                     --health-timeout 5s
                     --health-retries 10
+            mysql:
+                image: mysql:8.4
+                env:
+                    MYSQL_ROOT_PASSWORD: password
+                    MYSQL_DATABASE: laravel
+                ports:
+                    - 3306:3306
+                options: >-
+                    --health-cmd "mysqladmin ping -h 127.0.0.1 -ppassword"
+                    --health-interval 5s
+                    --health-timeout 5s
+                    --health-retries 20
+            mariadb:
+                image: mariadb:11.8
+                env:
+                    MARIADB_ROOT_PASSWORD: password
+                    MARIADB_DATABASE: laravel
+                ports:
+                    - 3307:3306
+                options: >-
+                    --health-cmd "healthcheck.sh --connect --innodb_initialized"
+                    --health-interval 5s
+                    --health-timeout 5s
+                    --health-retries 20
         env:
             CARGO_TERM_COLOR: always
             CARGO_INCREMENTAL: 0
             # Override .cargo/config.toml's shared local build-dir for rust-cache...
             CARGO_BUILD_BUILD_DIR: '{workspace-root}/target'
-            DATABASE_URL: postgres://postgres:password@127.0.0.1:5432/laravel
         steps:
             - uses: actions/checkout@v7
 
@@ -52,8 +75,25 @@ jobs:
             - name: Lint
               run: cargo clippy --all-targets -- -D warnings
 
-            - name: Test
+            - name: Test on PostgreSQL
               run: cargo test
+              env:
+                  DATABASE_URL: postgres://postgres:password@127.0.0.1:5432/laravel
+
+            - name: Test on MySQL
+              run: cargo test
+              env:
+                  DATABASE_URL: mysql://root:password@127.0.0.1:3306/laravel
+
+            - name: Test on MariaDB
+              run: cargo test
+              env:
+                  DATABASE_URL: mariadb://root:password@127.0.0.1:3307/laravel
+
+            - name: Test on SQLite
+              run: cargo test
+              env:
+                  DATABASE_URL: 'sqlite::memory:'
 
     frontend:
         name: Frontend

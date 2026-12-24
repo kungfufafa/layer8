@@ -44,6 +44,9 @@ macro_rules! for_each_entity {
 
 pub(crate) use for_each_entity;
 
+/// Leaves room for a number in a column of 255 characters.
+const SLUG_LENGTH: usize = 240;
+
 macro_rules! entity_types {
     ($($model:ident: $list:ident),* $(,)?) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, Enum)]
@@ -174,6 +177,7 @@ impl EntityType {
     pub async fn unique_slug(self, text: &str) -> laravel::Result<String> {
         let slug = text.replace('*', "wildcard").replace('.', "-").slug();
         let slug = if slug.is_empty() { self.name().slug() } else { slug };
+        let slug: String = slug.chars().take(SLUG_LENGTH).collect();
 
         let taken: Vec<String> = db::table(self.table())
             .filter(col("slug").eq(&slug) | col("slug").like(format!("{slug}-%")))

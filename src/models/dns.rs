@@ -1,10 +1,12 @@
 use laravel::model::{BelongsTo, Faker, HasMany, IntoCreate, create, factory, model};
+use serde::Deserialize;
 use serde_json::Value;
 
 use crate::models::Lifecycle;
 use crate::models::entity::slug_from;
 
 #[model(hooks)]
+#[derive(Deserialize)]
 pub struct Domain {
     pub id: u64,
     #[default]
@@ -29,6 +31,7 @@ pub struct Domain {
 slug_from!(Domain: name);
 
 #[model(hooks)]
+#[derive(Deserialize)]
 pub struct Subdomain {
     pub id: u64,
     #[default]
@@ -53,6 +56,7 @@ pub struct Subdomain {
 slug_from!(Subdomain: hostname);
 
 #[model(hooks)]
+#[derive(Deserialize)]
 pub struct DnsRecord {
     pub id: u64,
     #[default]
