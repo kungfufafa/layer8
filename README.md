@@ -30,11 +30,11 @@ createdb layer8
 cargo run -- key:generate
 ```
 
-Perintah terakhir membuat file `.env`. Ubah `DATABASE_URL` di dalamnya supaya mengarah ke database tadi, misalnya `postgres://postgres@127.0.0.1/layer8`. Lalu siapkan tabel dan akun untuk masuk:
+Perintah terakhir membuat file `.env`. Ubah `DATABASE_URL` di dalamnya supaya mengarah ke database tadi, misalnya `postgres://postgres@127.0.0.1/layer8`. Lalu siapkan tabel dan data master. Seeder tidak membuat akun:
 
 ```shell
 cargo run -- migrate
-cargo run -- user:create
+cargo run -- db:seed
 ```
 
 Setelah itu, jalankan semuanya dengan satu perintah dan buka http://localhost:8000:
@@ -42,6 +42,8 @@ Setelah itu, jalankan semuanya dengan satu perintah dan buka http://localhost:80
 ```shell
 npm run dev
 ```
+
+Kunjungan pertama membuka halaman penyiapan. Buat akun pertama di sana. Setelah akun itu ada, halaman penyiapan tidak bisa dibuka lagi, dan masuk memakai email serta password tadi.
 
 Akun Hostinger, Cloudflare, dan Proxmox dihubungkan dari halaman **Sinkronisasi**, tempat backup dari halaman **Backup**, dan bot Telegram dari halaman **Status**.
 
@@ -63,12 +65,12 @@ APP_URL=https://layer8.example.com
 DATABASE_URL=postgres://layer8:password@127.0.0.1/layer8
 ```
 
-Siapkan kunci, tabel, dan akun untuk masuk:
+Siapkan kunci, tabel, dan data master. Akun pertama dibuat dari halaman penyiapan saat Layer8 pertama kali dibuka:
 
 ```shell
 ./layer8 key:generate
 ./layer8 migrate --force
-./layer8 user:create
+./layer8 db:seed --force
 ```
 
 Lalu jalankan tiga proses ini terus-menerus, misalnya dengan systemd:

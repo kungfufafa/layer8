@@ -1,4 +1,5 @@
 mod handle_inertia_requests;
+mod setup;
 
 use std::collections::HashMap;
 
@@ -12,6 +13,7 @@ use crate::models::User;
 use crate::support::secrets;
 
 pub use handle_inertia_requests::HandleInertiaRequests;
+pub use setup::require_setup;
 
 /// Lets the change history tell who made a change.
 #[middleware]

@@ -3,7 +3,9 @@ use laravel::model::create;
 use laravel::testing::prelude::*;
 
 #[laravel::test]
-async fn every_page_needs_a_login(app: Application) {
+async fn every_page_needs_a_login(app: Application) -> laravel::Result<()> {
+    User::factory().create().await?;
+
     for path in [
         "/subdomains",
         "/problems",
@@ -16,6 +18,8 @@ async fn every_page_needs_a_login(app: Application) {
     }
 
     app.get("/login").await.assert_ok().assert_inertia().component("Login");
+
+    Ok(())
 }
 
 #[laravel::test]
