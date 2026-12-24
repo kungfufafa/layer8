@@ -1,38 +1,98 @@
-<p align="center"><a href="https://laravel.com" target="_blank"><img src="https://raw.githubusercontent.com/laravel/art/master/logo-lockup/5%20SVG/2%20CMYK/1%20Full%20Color/laravel-logolockup-cmyk-red.svg" width="400" alt="Laravel Logo"></a></p>
+<h1><img src="public/favicon.svg" width="32" align="center" alt=""> Layer8</h1>
 
-## About Laravel
+Layer8 mencatat semua infrastruktur Anda di satu tempat: domain, DNS, server, aplikasi, database, langganan, sampai klien pemiliknya. Semuanya saling terhubung, jadi kelihatan sebuah subdomain mengarah ke server mana, dan apa saja yang ikut mati kalau server itu bermasalah.
 
-Laravel for Rust is a full-stack web framework built for ambitious applications. We believe building software should be a productive, rewarding experience from day one. Laravel gives you everything you need out of the box by handling the foundational pieces of modern web development, such as:
+## Yang bisa dilakukan
 
-- [Simple, fast routing engine](https://laravel.com/rust/docs/routing).
-- Modern frontends in React or Vue with [Inertia](https://laravel.com/rust/docs/inertia).
-- Expressive [request validation](https://laravel.com/rust/docs/validation).
-- Multiple back-ends for [session](https://laravel.com/rust/docs/session) and [cache](https://laravel.com/rust/docs/cache) storage.
-- Expressive, intuitive [database ORM](https://laravel.com/rust/docs/models).
-- Database agnostic [schema migrations](https://laravel.com/rust/docs/migrations).
-- [Robust background job processing](https://laravel.com/rust/docs/queues).
-- [Concurrent task management](https://laravel.com/rust/docs/tasks).
-- [Durable, fault-tolerant workflows](https://laravel.com/rust/docs/workflows).
-- [Real-time event broadcasting](https://laravel.com/rust/docs/broadcasting).
+- **Inventaris:** 24 jenis data yang saling terhubung, dengan pencarian, riwayat perubahan, dan pengembalian data yang terhapus.
+- **Sinkronisasi:** domain, DNS, server, dan langganan dibaca tiap jam dari Hostinger dan Cloudflare. DNS-nya bisa diubah langsung dari Layer8. Satu penyedia boleh lebih dari satu akun.
+- **Spesifikasi server:** CPU, memori, disk, dan alamat dibaca lewat SSH, atau dari Proxmox.
+- **Status:** semua subdomain dicek tiap menit, juga server dan database yang bisa dijangkau. Kabar mati, nyala lagi, dan SSL hampir habis dikirim ke Telegram, dengan isi pesan yang bisa diubah.
+- **Backup database:** PostgreSQL, MySQL, dan MariaDB disalin terjadwal ke Google Drive, S3, R2, SFTP, FTP, atau tempat lain yang didukung rclone. Hasilnya dicoba dipulihkan supaya ketahuan kalau rusak.
+- **Masalah dan biaya:** daftar hal yang perlu dibereskan, perpanjangan yang dekat, dan biaya bulanan per proyek.
 
-Laravel is accessible, powerful, and provides tools required for large, robust applications.
+## Yang dibutuhkan
 
-## Learning Laravel
+- [Rust](https://rustup.rs) 1.99 atau lebih baru
+- [Node.js](https://nodejs.org) 24
+- PostgreSQL 17 atau 18
+- `ssh`, untuk membaca server dan mem-backup database
+- [rclone](https://rclone.org/install/), hanya untuk backup
 
-Laravel for Rust has extensive and thorough [documentation](https://laravel.com/rust/docs), making it a breeze to get started with the framework. If you're new to Laravel for Rust, start with the [installation guide](https://laravel.com/rust/docs/installation).
+## Memasang di komputer sendiri
 
-## Contributing
+```shell
+git clone https://github.com/kungfufafa/layer8.git
+cd layer8
+npm install
+createdb layer8
+cargo run -- key:generate
+```
 
-We welcome bug reports and feature ideas as [issues](https://github.com/laravel/rust/issues). This repository doesn't accept pull requests from outside contributors. Instead, once the Laravel team approves an issue, an agent makes the change and opens the pull request. To learn what makes a good issue and what happens after you open one, check out the [contribution guide](CONTRIBUTING.md).
+Perintah terakhir membuat file `.env`. Ubah `DATABASE_URL` di dalamnya supaya mengarah ke database tadi, misalnya `postgres://postgres@127.0.0.1/layer8`. Lalu siapkan tabel dan akun untuk masuk:
 
-## Code of Conduct
+```shell
+cargo run -- migrate
+cargo run -- user:create
+```
 
-In order to ensure that the Laravel community is welcoming to all, please review and abide by the [Code of Conduct](https://laravel.com/docs/contributions#code-of-conduct).
+Setelah itu, jalankan semuanya dengan satu perintah dan buka http://localhost:8000:
 
-## Security Vulnerabilities
+```shell
+npm run dev
+```
 
-Please review [our security policy](https://github.com/laravel/rust/security/policy) on how to report security vulnerabilities.
+Akun Hostinger, Cloudflare, dan Proxmox dihubungkan dari halaman **Sinkronisasi**, tempat backup dari halaman **Backup**, dan bot Telegram dari halaman **Status**.
 
-## License
+## Memasang di server
 
-Laravel for Rust is open-sourced software licensed under the [MIT license](https://opensource.org/licenses/MIT).
+Sinkronisasi, backup, dan pemantauan hanya jalan selama Layer8 menyala, jadi pasang di server yang menyala terus.
+
+```shell
+npm ci && npm run build
+cargo build --release
+```
+
+Taruh `target/release/layer8` di satu folder dengan `public/`, `resources/views/`, `lang/`, dan `storage/`. Salin juga `.env.example` ke sana sebagai `.env`, lalu ubah nilai ini:
+
+```ini
+APP_ENV=production
+APP_DEBUG=false
+APP_URL=https://layer8.example.com
+DATABASE_URL=postgres://layer8:password@127.0.0.1/layer8
+```
+
+Siapkan kunci, tabel, dan akun untuk masuk:
+
+```shell
+./layer8 key:generate
+./layer8 migrate --force
+./layer8 user:create
+```
+
+Lalu jalankan tiga proses ini terus-menerus, misalnya dengan systemd:
+
+| Perintah | Tugasnya |
+| --- | --- |
+| `./layer8` | Halaman web, di `127.0.0.1:8000` |
+| `./layer8 queue:work` | Backup dan pekerjaan lain di belakang layar |
+| `./layer8 schedule:work` | Pengecekan tiap menit, sinkronisasi, dan jadwal backup |
+
+> [!IMPORTANT]
+> Simpan salinan `APP_KEY` di tempat aman. Semua token dan kunci dienkripsi dengannya, jadi kalau hilang semuanya harus diisi ulang.
+
+## Mengembangkan
+
+| Perintah | Gunanya |
+| --- | --- |
+| `cargo test` | Menjalankan semua tes, di database terpisah |
+| `cargo clippy --all-targets` | Memeriksa kode Rust |
+| `cargo fmt` | Merapikan kode Rust |
+| `npm run types:check` | Memeriksa tipe TypeScript |
+| `npm run check:fix` | Memeriksa dan merapikan kode frontend |
+
+Layer8 dibuat dengan [Laravel for Rust](https://laravel.com/rust/docs), [Inertia](https://inertiajs.com), React, dan Tailwind CSS. Susunan folder dan aturan penulisan kodenya ada di [AGENTS.md](AGENTS.md).
+
+## Lisensi
+
+Kerangka awalnya dari Laravel, dengan [lisensi MIT](LICENSE.md). Ukuran dan warna tampilannya dari `twenty-ui`, juga dengan [lisensi MIT](licenses/twenty-ui.txt).

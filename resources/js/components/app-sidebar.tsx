@@ -2,6 +2,7 @@ import { Link, router, usePage } from '@inertiajs/react';
 import { IconChevronDown, IconKey, IconLogout, IconSearch, IconSelector, IconUserCircle } from '@tabler/icons-react';
 import { useTheme } from 'next-themes';
 
+import { LogoMark } from '@/components/logo';
 import { ScopePicker } from '@/components/scope-picker';
 import {
     DropdownMenu,
@@ -41,9 +42,7 @@ export function AppSidebar() {
             <SidebarHeader className="h-12 justify-center">
                 <DropdownMenu>
                     <DropdownMenuTrigger render={<SidebarMenuButton className="w-fit text-foreground" />}>
-                        <span className="flex size-4 items-center justify-center rounded-xs bg-foreground text-2xs font-semibold text-background">
-                            8
-                        </span>
+                        <LogoMark />
                         Layer8
                         <IconChevronDown className="text-muted-foreground" />
                     </DropdownMenuTrigger>
