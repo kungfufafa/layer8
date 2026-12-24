@@ -6,6 +6,7 @@ import {
     IconHistory,
     IconRefresh,
     IconSettings,
+    IconSitemap,
     IconTemplate,
     type Icon as TablerIcon,
 } from '@tabler/icons-react';
@@ -27,6 +28,7 @@ export const pageGroups: { label: string; pages: PageLink[] }[] = [
         label: 'Ringkasan',
         pages: [
             { label: 'Status', href: '/monitors', icon: IconHeartbeat },
+            { label: 'Topologi', href: '/topology', icon: IconSitemap },
             { label: 'Masalah', href: '/problems', icon: IconAlertTriangle },
             { label: 'Sinkronisasi', href: '/syncs', icon: IconRefresh },
             { label: 'Backup', href: '/backups', icon: IconDatabaseExport },

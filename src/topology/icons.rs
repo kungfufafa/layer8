@@ -1,0 +1,59 @@
+use crate::topology::TopologyKind;
+
+/// The words in a name or a kind that have an icon of their own, the most telling ones first.
+const HINTS: [(&str, &str); 23] = [
+    ("nginx", "simple-icons:nginx"),
+    ("apache", "simple-icons:apache"),
+    ("proxmox", "simple-icons:proxmox"),
+    ("laravel", "simple-icons:laravel"),
+    ("mariadb", "simple-icons:mariadb"),
+    ("mysql", "simple-icons:mysql"),
+    ("postgres", "simple-icons:postgresql"),
+    ("redis", "simple-icons:redis"),
+    ("ubuntu", "simple-icons:ubuntu"),
+    ("debian", "simple-icons:debian"),
+    ("cloudflare", "simple-icons:cloudflare"),
+    ("hostinger", "simple-icons:hostinger"),
+    ("digitalocean", "simple-icons:digitalocean"),
+    ("digital ocean", "simple-icons:digitalocean"),
+    ("amazon", "simple-icons:amazonwebservices"),
+    ("aws", "simple-icons:amazonwebservices"),
+    ("google cloud", "simple-icons:googlecloud"),
+    ("gcp", "simple-icons:googlecloud"),
+    ("azure", "simple-icons:microsoftazure"),
+    ("php", "simple-icons:php"),
+    ("load_balancer", "lucide:workflow"),
+    ("firewall", "lucide:shield"),
+    ("cdn", "lucide:cloud"),
+];
+
+/// The icon of a brand that the hint mentions, or else the one of the kind.
+pub fn icon_for(kind: TopologyKind, hint: &str) -> &'static str {
+    let hint = hint.to_lowercase();
+    let is_mentioned = |word: &str| {
+        hint.match_indices(word)
+            .any(|(at, _)| !hint[..at].ends_with(char::is_alphanumeric))
+    };
+
+    if let Some((_, icon)) = HINTS.iter().find(|(word, _)| is_mentioned(word)) {
+        return icon;
+    }
+
+    match kind {
+        TopologyKind::Internet => "lucide:globe",
+        TopologyKind::Dns => "lucide:waypoints",
+        TopologyKind::Ip => "lucide:ethernet-port",
+        TopologyKind::Isp | TopologyKind::External => "lucide:cloud",
+        TopologyKind::Nat => "lucide:router",
+        TopologyKind::Proxy => "lucide:split",
+        TopologyKind::Certificate => "lucide:lock",
+        TopologyKind::Lan => "lucide:network",
+        TopologyKind::Hypervisor => "lucide:layers",
+        TopologyKind::Vm | TopologyKind::Host => "lucide:server",
+        TopologyKind::Container => "lucide:container",
+        TopologyKind::App => "lucide:app-window",
+        TopologyKind::Database => "lucide:database",
+        TopologyKind::Cache => "lucide:database-zap",
+        TopologyKind::Storage => "lucide:hard-drive",
+    }
+}

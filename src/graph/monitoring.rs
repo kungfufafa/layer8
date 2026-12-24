@@ -136,7 +136,8 @@ impl Graph {
             })
     }
 
-    fn server_at(&self, address: &str) -> Option<&ComputeNode> {
+    /// The server that is known to have an address, by what was recorded or by what it reported.
+    pub fn server_at(&self, address: &str) -> Option<&ComputeNode> {
         self.compute_nodes.iter().find(|server| {
             server.recorded_public_ip() == Some(address)
                 || self.connection(server).is_some_and(|connection| {

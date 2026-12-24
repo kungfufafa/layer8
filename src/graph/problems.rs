@@ -936,7 +936,7 @@ impl Findings<'_> {
 }
 
 impl Graph {
-    fn is_decommissioned(&self, key: EntityKey) -> bool {
+    pub fn is_decommissioned(&self, key: EntityKey) -> bool {
         self.lifecycle(key) == Some("decommissioned")
     }
 

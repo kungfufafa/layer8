@@ -5,6 +5,7 @@ Layer8 mencatat semua infrastruktur Anda di satu tempat: domain, DNS, server, ap
 ## Yang bisa dilakukan
 
 - **Inventaris:** 24 jenis data yang saling terhubung, dengan pencarian, riwayat perubahan, dan pengembalian data yang terhapus.
+- **Topologi:** peta jalur request dari internet sampai ke aplikasi dan database, tersusun sendiri dari data inventaris. Bisa diunduh sebagai PNG, SVG, atau Mermaid.
 - **Sinkronisasi:** domain, DNS, server, dan langganan dibaca tiap jam dari Hostinger dan Cloudflare. DNS-nya bisa diubah langsung dari Layer8. Satu penyedia boleh lebih dari satu akun.
 - **Spesifikasi server:** CPU, memori, disk, dan alamat dibaca lewat SSH, atau dari Proxmox.
 - **Status:** semua subdomain dicek tiap menit, juga server dan database yang bisa dijangkau. Kabar mati, nyala lagi, dan SSL hampir habis dikirim ke Telegram, dengan isi pesan yang bisa diubah.

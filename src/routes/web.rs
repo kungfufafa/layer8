@@ -8,7 +8,7 @@ use crate::http::handlers::{
     hop_listeners, hop_rules, hops, ignored_differences, ips, kinds, linked_accounts, login, monitors, networks,
     notification_channels, password, people, policies, problems, project_assignments, projects, providers,
     published_differences, renewals, server_connections, settings, subdomains, subscriptions, syncs, teams,
-    telegram_chats, telegram_messages, templates, workloads,
+    telegram_chats, telegram_messages, templates, topology, workloads,
 };
 use crate::http::middleware::{reject_secrets, remember_author};
 
@@ -92,6 +92,11 @@ pub fn routes(route: &mut Router) {
             resource!(templates::applications);
             resource!(settings).single();
             resource!(kinds);
+
+            route.get("/topology", topology::index);
+            route.get("/api/topology", topology::model::show);
+            route.get("/api/topology/view", topology::view::show);
+            route.get("/api/topology/mermaid", topology::mermaid::show);
         });
 
     route.fallback(async || laravel::abort(404));

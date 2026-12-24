@@ -43,4 +43,5 @@ pub mod teams;
 pub mod telegram_chats;
 pub mod telegram_messages;
 pub mod templates;
+pub mod topology;
 pub mod workloads;

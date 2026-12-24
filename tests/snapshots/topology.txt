@@ -1,0 +1,49 @@
+Internet | Pengunjung | internet/internet | lucide:globe | —
+DNS (5) | 5 record | dns/dns | lucide:waypoints | —
+  api.example.com | A 192.0.2.10 | dns/dns | lucide:waypoints | Portal
+  docs.example.net | CNAME www.example.com | dns/dns | lucide:waypoints | Portal !
+  old.example.net | A 198.51.100.24 | dns/dns | lucide:waypoints | Portal !
+  staging.example.com | A 203.0.113.8 | dns/dns | lucide:waypoints | Portal
+  www.example.com | A 192.0.2.10 | dns/dns | lucide:waypoints | Portal
+Contoh ISP (2) | Provider / ISP | nat/isp | lucide:cloud | —
+  192.0.2.10 | IP publik | ip/ip | lucide:ethernet-port | Portal
+  fw-edge | NAT 443 | nat/nat | lucide:router | —
+203.0.113.8 | IP publik | ip/ip | lucide:ethernet-port | —
+LAN server (1) | 10.0.0.0/24 | compute/lan | lucide:network | —
+  hypervisor-1 (1) | Hypervisor | compute/hypervisor | lucide:layers | Portal
+    vm-app-1 (3) | VM | compute/vm | lucide:server | Portal
+      proxy-production | 10.0.0.11:443 | proxy/proxy | simple-icons:nginx | Portal
+      example.com, *.example.com, *.example.net, *.example.org | Let's Encrypt | proxy/certificate | lucide:lock | Portal
+      www.example.com | 127.0.0.1:8080 | app/app | simple-icons:laravel | Portal
+      api.example.com | 127.0.0.1:9000 | app/app | simple-icons:laravel | Portal !
+      shop.example.org | 127.0.0.1:8090 | app/app | simple-icons:laravel | Toko
+Cloud / VPS (1) | 1 server | compute/external | lucide:cloud | —
+  vps-staging (1) | VPS | compute/vm | lucide:server | Portal
+    proxy-staging | 203.0.113.8:443 | proxy/proxy | lucide:split | Portal
+    staging.example.com | Let's Encrypt | proxy/certificate | lucide:lock | Portal
+    staging.example.com | 127.0.0.1:8080 | app/app | simple-icons:laravel | Portal
+portal | postgres-main | data/database | simple-icons:postgresql | Portal !
+api | postgres-main | data/database | simple-icons:postgresql | Portal !
+toko | postgres-main | data/database | simple-icons:postgresql | Portal !
+portal_staging | postgres-main | data/database | simple-icons:postgresql | Portal !
+
+Internet -> api.example.com
+Internet -> docs.example.net
+Internet -> old.example.net
+Internet -> staging.example.com
+Internet -> www.example.com
+www.example.com ..> portal [binds_to]
+api.example.com ..> api [binds_to]
+shop.example.org ..> toko [binds_to]
+staging.example.com ..> portal_staging [binds_to]
+www.example.com -> 192.0.2.10 [A]
+api.example.com -> 192.0.2.10 [A]
+staging.example.com -> 203.0.113.8 [A]
+docs.example.net -> 192.0.2.10 [CNAME]
+192.0.2.10 -> fw-edge
+203.0.113.8 -> proxy-staging
+fw-edge -> proxy-production [443]
+proxy-production -> www.example.com [10.0.0.11:443 → 8080]
+proxy-production -> api.example.com [10.0.0.11:443 → 9000]
+proxy-production -> shop.example.org [10.0.0.11:443 → 8090]
+proxy-staging -> staging.example.com [203.0.113.8:443 → 8080]
