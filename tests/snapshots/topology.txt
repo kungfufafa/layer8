@@ -9,33 +9,33 @@ Contoh ISP (2) | Provider / ISP | nat/isp | lucide:cloud | —
   192.0.2.10 | IP publik | ip/ip | lucide:ethernet-port | Portal
   fw-edge | NAT 443 | nat/nat | lucide:router | —
 203.0.113.8 | IP publik | ip/ip | lucide:ethernet-port | —
-LAN server (1) | 10.0.0.0/24 | compute/lan | lucide:network | —
+Ruang server (1) | 10.0.0.0/24 | compute/site | lucide:building | —
   hypervisor-1 (1) | Hypervisor | compute/hypervisor | lucide:layers | Portal
     vm-app-1 (3) | VM | compute/vm | lucide:server | Portal
       proxy-production | 10.0.0.11:443 | proxy/proxy | simple-icons:nginx | Portal
       example.com, *.example.com, *.example.net, *.example.org | Let's Encrypt | proxy/certificate | lucide:lock | Portal
-      www.example.com | 127.0.0.1:8080 | app/app | simple-icons:laravel | Portal
-      api.example.com | 127.0.0.1:9000 | app/app | simple-icons:laravel | Portal !
-      shop.example.org | 127.0.0.1:8090 | app/app | simple-icons:laravel | Toko
-Cloud / VPS (1) | 1 server | compute/external | lucide:cloud | —
+      www.example.com ×2 | 127.0.0.1:8080 | app/app | simple-icons:laravel | Portal
+      api.example.com ×2 | 127.0.0.1:9000 | app/app | simple-icons:laravel | Portal !
+      shop.example.org ×2 | 127.0.0.1:8090 | app/app | simple-icons:laravel | Toko
+Contoh Cloud (1) | 1 server | compute/cloud | lucide:cloud | —
   vps-staging (1) | VPS | compute/vm | lucide:server | Portal
     proxy-staging | 203.0.113.8:443 | proxy/proxy | lucide:split | Portal
     staging.example.com | Let's Encrypt | proxy/certificate | lucide:lock | Portal
-    staging.example.com | 127.0.0.1:8080 | app/app | simple-icons:laravel | Portal
-portal | postgres-main | data/database | simple-icons:postgresql | Portal !
-api | postgres-main | data/database | simple-icons:postgresql | Portal !
-toko | postgres-main | data/database | simple-icons:postgresql | Portal !
-portal_staging | postgres-main | data/database | simple-icons:postgresql | Portal !
+    staging.example.com ×2 | 127.0.0.1:8080 | app/app | simple-icons:laravel | Portal
+Data (1) | 1 penyimpanan | data/database | lucide:database | —
+  postgres-main (4) | PostgreSQL | data/database | simple-icons:postgresql | Portal !
+    portal | Database | data/database | simple-icons:postgresql | Portal !
+    api | Database | data/database | simple-icons:postgresql | Portal !
+    toko | Database | data/database | simple-icons:postgresql | Portal !
+    portal_staging | Database | data/database | simple-icons:postgresql | Portal !
+Layanan luar (1) | 1 layanan | external/external | lucide:plug | —
+  Contoh Pay | Pembayaran | external/external | lucide:plug | Toko
 
 Internet -> api.example.com
 Internet -> docs.example.net
 Internet -> old.example.net
 Internet -> staging.example.com
 Internet -> www.example.com
-www.example.com ..> portal [memakai data]
-api.example.com ..> api [memakai data]
-shop.example.org ..> toko [memakai data]
-staging.example.com ..> portal_staging [memakai data]
 www.example.com -> 192.0.2.10 [A]
 api.example.com -> 192.0.2.10 [A]
 staging.example.com -> 203.0.113.8 [A]
@@ -47,3 +47,8 @@ proxy-production -> www.example.com [10.0.0.11:443 → 8080]
 proxy-production -> api.example.com [10.0.0.11:443 → 9000]
 proxy-production -> shop.example.org [10.0.0.11:443 → 8090]
 proxy-staging -> staging.example.com [203.0.113.8:443 → 8080]
+www.example.com ..> portal [memakai data]
+api.example.com ..> api [memakai data]
+shop.example.org ..> toko [memakai data]
+staging.example.com ..> portal_staging [memakai data]
+shop.example.org ..> Contoh Pay [memakai layanan]

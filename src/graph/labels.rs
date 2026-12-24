@@ -6,6 +6,14 @@ use crate::models::{
 };
 
 impl Graph {
+    /// What a kind is called on the lists that people pick from.
+    pub fn name_of_kind(&self, category: &str, kind: &str) -> String {
+        self.kinds
+            .iter()
+            .find(|known| known.category == category && known.kind == kind)
+            .map_or_else(|| kind.replace('_', " "), |known| known.label.clone())
+    }
+
     /// The name people know an entity by, built from its parents when it has no name of its own.
     pub fn label(&self, key: EntityKey) -> String {
         self.known_label(key).unwrap_or_else(|| format!("#{}", key.id))

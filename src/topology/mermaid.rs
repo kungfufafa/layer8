@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use crate::topology::{TopologyItem, TopologyKind, TopologyModel};
+use crate::topology::{Items, TopologyItem, TopologyKind, TopologyModel};
 
 /// Writes a map down as a Mermaid architecture diagram.
 pub fn to_mermaid(model: &TopologyModel) -> String {
@@ -11,8 +11,9 @@ pub fn to_mermaid(model: &TopologyModel) -> String {
         .collect();
     let is_filled = |item: &TopologyItem| filled.contains(item.id.as_str());
 
+    let known = Items::of(model);
     let mut groups: Vec<_> = model.items.iter().filter(|item| is_filled(item)).collect();
-    groups.sort_by_key(|group| model.ancestors(&group.id).count());
+    groups.sort_by_key(|group| known.ancestors(&group.id).count());
 
     // Lines can only be drawn between services, so a group that shows nothing inside is one too...
     let services = model.items.iter().filter(|item| !is_filled(item));
@@ -76,7 +77,11 @@ fn icon(kind: TopologyKind) -> &'static str {
         TopologyKind::Internet | TopologyKind::Dns => "internet",
         TopologyKind::Database | TopologyKind::Cache => "database",
         TopologyKind::Storage => "disk",
-        TopologyKind::Isp | TopologyKind::Lan | TopologyKind::External => "cloud",
+        TopologyKind::Isp
+        | TopologyKind::Lan
+        | TopologyKind::Cloud
+        | TopologyKind::Platform
+        | TopologyKind::External => "cloud",
         _ => "server",
     }
 }

@@ -471,6 +471,7 @@ async fn add_data_store(server_id: u64, name: &str, kind: &str, container: Optio
         attributes["container"] = json!(container);
     }
     let store = create!(DataStore { name, kind, attributes }).await?;
+    relate(&store, RelationType::RunsOn, EntityType::ComputeNode.key(server_id)).await?;
 
     Ok((&store).into())
 }

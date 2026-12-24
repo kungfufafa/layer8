@@ -19,10 +19,10 @@ use serde_json::Value;
 
 use crate::models::{
     App, Backup, BackupPlan, Certificate, Child, Client, ComputeNode, DataResource, DataStore, Deployment, DnsRecord,
-    Domain, EntityKey, EntityType, Environment, ExternalService, FieldMeta, FieldState, GraphSetting, Hop, HopListener,
-    HopRule, IgnoredDifference, Ip, Lifecycle, LinkedAccount, Monitor, Network, Person, Policy, PolicyAttachment,
-    Project, Provider, Relation, RelationType, ServerConnection, Subdomain, Subscription, Team, Workload,
-    for_each_entity,
+    Domain, EntityKey, EntityType, Environment, ExternalService, FieldMeta, FieldState, GraphKind, GraphSetting, Hop,
+    HopListener, HopRule, IgnoredDifference, Ip, Lifecycle, LinkedAccount, Monitor, Network, Person, Policy,
+    PolicyAttachment, Project, Provider, Relation, RelationType, ServerConnection, Subdomain, Subscription, Team,
+    Workload, for_each_entity,
 };
 
 pub use billing::{Coverage, DomainCare, ExpiryBucket, ProjectCost, SubscriptionBilling};
@@ -62,6 +62,7 @@ macro_rules! graph {
         pub struct Graph {
             $(pub $list: Vec<$model>,)*
             pub relations: Vec<Relation>,
+            pub kinds: Vec<GraphKind>,
             pub field_meta: Vec<FieldMeta>,
             pub attachments: Vec<PolicyAttachment>,
             pub accounts: Vec<LinkedAccount>,
@@ -97,6 +98,7 @@ macro_rules! graph {
                 let mut graph = Self {
                     $($list,)*
                     relations,
+                    kinds: GraphKind::query().get().await?,
                     field_meta: FieldMeta::query().get().await?,
                     attachments: PolicyAttachment::query().order_by(PolicyAttachment::id).get().await?,
                     accounts: LinkedAccount::query().order_by(LinkedAccount::id).get().await?,

@@ -147,6 +147,14 @@ async fn ssh_discovery_builds_a_complete_trace_from_nginx_apps_and_databases(app
     assert_eq!(DataStore::query().count().await?, 3);
     assert_eq!(DataResource::query().count().await?, 4);
 
+    let server = ComputeNode::query().first_or_fail().await?;
+    let graph = Graph::load().await?;
+    assert!(graph.data_stores.iter().all(|store| {
+        graph
+            .related(store, RelationType::RunsOn)
+            .eq([EntityKey::from(&server)])
+    }));
+
     let portal_app = App::query()
         .filter(App::service_name.eq("portal.example.com"))
         .first_or_fail()

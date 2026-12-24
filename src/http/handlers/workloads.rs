@@ -1,13 +1,14 @@
 use laravel::inertia::Page;
 use laravel::model::{create, update};
 use laravel::prelude::*;
+use laravel::validation::{Rule, Rules};
 
 use crate::actions::Details;
 use crate::http::inventory::{self, DeleteOptions};
 use crate::models::{Deployment, EntityType, Workload};
 
 #[laravel::input(fills = Workload)]
-#[validate(authenticated)]
+#[validate(authenticated, rules = Self::rules)]
 pub struct WorkloadInput {
     #[validate(exists(Deployment::id), label = "deployment")]
     deployment_id: u64,
@@ -24,8 +25,21 @@ pub struct WorkloadInput {
     socket: Option<String>,
     #[validate(max_value(100_000))]
     instance_count: Option<u32>,
+    #[validate(max_value(100_000), label = "lowest instance count")]
+    min_instances: Option<u32>,
+    #[validate(max_value(100_000), label = "highest instance count")]
+    max_instances: Option<u32>,
     #[fill(skip)]
     details: Details,
+}
+
+impl WorkloadInput {
+    async fn rules(&self, _request: &Request, rules: Rules) -> laravel::Result<Rules> {
+        Ok(match self.min_instances {
+            Some(fewest) => rules.field("max_instances", [Rule::min_value(fewest)]),
+            None => rules,
+        })
+    }
 }
 
 pub async fn index() -> laravel::Result<Page> {

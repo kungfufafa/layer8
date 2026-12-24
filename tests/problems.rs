@@ -2,8 +2,8 @@ use app::actions::relate;
 use app::graph::{Coverage, Graph, ProblemCode, Severity};
 use app::models::{
     App, ComputeCategory, ComputeNode, DataResource, DataStore, Deployment, DnsRecord, Domain, Environment,
-    EnvironmentClass, FieldMeta, FieldState, Ip, Lifecycle, Network, Person, Provider, Relation, RelationType,
-    Subdomain, Subscription, Team, User, Workload,
+    EnvironmentClass, FieldMeta, FieldState, Hop, HopCategory, HopListener, HopRule, HostType, Ip, Lifecycle, Network,
+    Person, Provider, Relation, RelationType, Subdomain, Subscription, Team, User, Workload,
 };
 use app::seeders;
 use laravel::db;
@@ -22,6 +22,10 @@ async fn problems() -> laravel::Result<Vec<(ProblemCode, String)>> {
 
 async fn has(code: ProblemCode, label: &str) -> laravel::Result<bool> {
     Ok(problems().await?.contains(&(code, label.to_owned())))
+}
+
+async fn count(code: ProblemCode) -> laravel::Result<usize> {
+    Ok(problems().await?.iter().filter(|(found, _)| *found == code).count())
 }
 
 #[laravel::test]
@@ -311,7 +315,7 @@ async fn a_server_on_a_covered_machine_is_covered_too(_app: Application) -> lara
 
 #[laravel::test]
 async fn adaptive_rules_avoid_false_warnings_when_details_are_incomplete(_app: Application) -> laravel::Result<()> {
-    use app::models::{Hop, HopCategory, HopListener, Project};
+    use app::models::Project;
 
     let project = Project::factory().create().await?;
     let domain = create!(Domain::factory() { name: "example.com" }).await?;
@@ -428,6 +432,165 @@ async fn adaptive_rules_avoid_false_warnings_when_details_are_incomplete(_app: A
     // Project inheritance from Domain -> App and ComputeNode -> DataStore...
     assert!(graph.effective_projects(&app_model).ids.contains(&project.id));
     assert!(graph.effective_projects(&store).ids.contains(&project.id));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn spreading_requests_is_not_a_contradiction(_app: Application) -> laravel::Result<()> {
+    let hop = create!(Hop {
+        name: "proxy",
+        category: HopCategory::Proxy
+    })
+    .await?;
+    let shop = create!(App { service_name: "shop" }).await?;
+    let blog = create!(App { service_name: "blog" }).await?;
+    let mut workloads = Vec::new();
+
+    for app in [&shop, &shop, &blog] {
+        let deployment = create!(Deployment::factory() { app }).await?;
+        workloads.push(
+            create!(Workload {
+                deployment: &deployment
+            })
+            .await?,
+        );
+    }
+
+    // Two copies of an app share requests, but two apps can't both answer them, and a rule doesn't count twice...
+    for (port, targets, duplicates) in [(443u16, [0, 1], 0), (8443, [0, 2], 1), (9443, [0, 0], 2)] {
+        let listener = create!(HopListener { hop: &hop, port }).await?;
+
+        for target in targets {
+            create!(HopRule {
+                listener: &listener,
+                match_host: "shop.example.com",
+                target_workload: &workloads[target],
+                target_port: 8080u16
+            })
+            .await?;
+        }
+
+        assert_eq!(count(ProblemCode::DuplicateMatch).await?, duplicates, "{port}");
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_app_that_another_one_calls_is_in_use(_app: Application) -> laravel::Result<()> {
+    let production = create!(Environment::factory() {
+        name: "Production",
+        class: EnvironmentClass::Prod
+    })
+    .await?;
+    let mut deployments = Vec::new();
+
+    for service_name in ["order", "payment"] {
+        let app = create!(App { service_name }).await?;
+        let deployment = create!(Deployment {
+            app: &app,
+            environment: &production
+        })
+        .await?;
+        create!(Workload {
+            deployment: &deployment,
+            role: "web"
+        })
+        .await?;
+        deployments.push(deployment);
+    }
+
+    assert_eq!(count(ProblemCode::ProdWorkloadUnused).await?, 2);
+
+    relate(&deployments[0], RelationType::DependsOn, &deployments[1]).await?;
+    assert_eq!(count(ProblemCode::ProdWorkloadUnused).await?, 1);
+    assert!(has(ProblemCode::ProdWorkloadUnused, "order (Production) web").await?);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_cluster_is_not_treated_as_a_single_machine(_app: Application) -> laravel::Result<()> {
+    let app = create!(App {
+        service_name: "api",
+        tier: 1
+    })
+    .await?;
+    let production = create!(Environment::factory() { class: EnvironmentClass::Prod }).await?;
+    let deployment = create!(Deployment {
+        app: &app,
+        environment: &production
+    })
+    .await?;
+
+    for (name, category, host_type, expected) in [
+        ("vm-1", ComputeCategory::Host, Some(HostType::Vm), [1, 2, 0]),
+        ("vm-2", ComputeCategory::Host, None, [2, 4, 1]),
+        ("k8s", ComputeCategory::Cluster, None, [2, 4, 1]),
+    ] {
+        let server = create!(ComputeNode {
+            name,
+            category,
+            host_type
+        })
+        .await?;
+
+        for role in ["web", "admin"] {
+            let workload = create!(Workload {
+                deployment: &deployment,
+                role,
+                listen_address: "127.0.0.1",
+                listen_port: 8080u16
+            })
+            .await?;
+            relate(&workload, RelationType::RunsOn, &server).await?;
+        }
+
+        let found = [
+            count(ProblemCode::ListenConflict).await?,
+            count(ProblemCode::SpofHost).await?,
+            count(ProblemCode::ComputeTypeUnknown).await?,
+        ];
+        assert_eq!(found, expected, "{name}");
+    }
+
+    let mut workload = Workload::query().first_or_fail().await?;
+    update!(workload {
+        instance_count: 1,
+        max_instances: 10
+    })
+    .await?;
+    assert_eq!(count(ProblemCode::SpofInstance).await?, 1);
+
+    update!(workload { min_instances: 2 }).await?;
+    assert_eq!(count(ProblemCode::SpofInstance).await?, 0);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_replica_needs_no_backup_of_its_own(_app: Application) -> laravel::Result<()> {
+    let production = create!(Environment::factory() { class: EnvironmentClass::Prod }).await?;
+    let deployment = create!(Deployment::factory() { environment: &production }).await?;
+    let mut stores = Vec::new();
+
+    for name in ["primary", "replica"] {
+        let store = create!(DataStore { name }).await?;
+        let resource = create!(DataResource {
+            store: &store,
+            name: "shop",
+            kind: "database"
+        })
+        .await?;
+        relate(&deployment, RelationType::BindsTo, &resource).await?;
+        stores.push(store);
+    }
+
+    relate(&stores[1], RelationType::ReplicaOf, &stores[0]).await?;
+
+    assert!(has(ProblemCode::BackupPolicyMissing, "primary").await?);
+    assert!(!has(ProblemCode::BackupPolicyMissing, "replica").await?);
 
     Ok(())
 }

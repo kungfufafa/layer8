@@ -1,9 +1,11 @@
 use std::collections::BTreeSet;
 
+use app::actions::relate;
 use app::graph::Graph;
 use app::models::{
-    ComputeCategory, ComputeNode, Deployment, DnsRecord, EntityType, HopRule, HostType, Ip, Lifecycle, Project,
-    Subdomain, User, Workload,
+    App, Certificate, ComputeCategory, ComputeNode, DataStore, Deployment, DnsRecord, EntityType, ExternalService, Hop,
+    HopCategory, HopListener, HopRule, HostType, Ip, Lifecycle, Network, Project, Provider, RelationType, Subdomain,
+    User, Workload,
 };
 use app::seeders;
 use app::topology::{
@@ -49,6 +51,20 @@ fn titles(model: &TopologyModel) -> Vec<&str> {
     model.items.iter().map(|item| item.title.as_str()).collect()
 }
 
+/// The titles of the items that are directly inside a group, by its ID or title.
+fn inside<'a>(model: &'a TopologyModel, group: &str) -> Vec<&'a str> {
+    model
+        .items
+        .iter()
+        .filter(|item| {
+            item.parent_id
+                .as_deref()
+                .is_some_and(|parent| parent == group || title(model, parent) == group)
+        })
+        .map(|item| item.title.as_str())
+        .collect()
+}
+
 fn title<'a>(model: &'a TopologyModel, id: &'a str) -> &'a str {
     model.item(id).map_or(id, |item| &item.title)
 }
@@ -82,16 +98,49 @@ fn lines(model: &TopologyModel) -> Vec<String> {
     model.edges.iter().map(|edge| describe(model, edge)).collect()
 }
 
+async fn host(name: &str) -> laravel::Result<ComputeNode> {
+    create!(ComputeNode {
+        name,
+        category: ComputeCategory::Host
+    })
+    .await
+}
+
+async fn cluster(name: &str) -> laravel::Result<ComputeNode> {
+    create!(ComputeNode {
+        name,
+        category: ComputeCategory::Cluster
+    })
+    .await
+}
+
+/// An app that runs on some servers, or somewhere unknown.
+async fn service(service_name: &str, servers: &[&ComputeNode]) -> laravel::Result<(Deployment, Workload)> {
+    let app = create!(App { service_name }).await?;
+    let deployment = create!(Deployment::factory() { app: &app }).await?;
+    let workload = create!(Workload {
+        deployment: &deployment
+    })
+    .await?;
+
+    for server in servers {
+        relate(&workload, RelationType::RunsOn, *server).await?;
+    }
+
+    Ok((deployment, workload))
+}
+
 /// Writes a map down by its titles, because IDs differ from one test run to the next.
 fn outline(model: &TopologyModel) -> String {
     fn add(model: &TopologyModel, parent: Option<&str>, depth: usize, outline: &mut Vec<String>) {
         for item in model.items.iter().filter(|item| item.parent_id.as_deref() == parent) {
             let count = item.count.map(|count| format!(" ({count})")).unwrap_or_default();
             let problem = if item.problem { " !" } else { "" };
+            let scale = item.scale.as_ref().map(|scale| format!(" {scale}")).unwrap_or_default();
             let names = json!([item.layer, item.kind]);
 
             outline.push(format!(
-                "{}{}{count} | {} | {}/{} | {} | {}{problem}",
+                "{}{}{count}{scale} | {} | {}/{} | {} | {}{problem}",
                 "  ".repeat(depth),
                 item.title,
                 item.subtitle,
@@ -135,34 +184,33 @@ async fn closed_groups_take_over_the_lines_of_what_is_inside(_app: Application) 
             "DNS",
             "Contoh ISP",
             "203.0.113.8",
-            "LAN server",
-            "Cloud / VPS"
+            "Ruang server",
+            "Contoh Cloud"
         ]
     );
     assert_eq!(
         lines(&closed)[..5],
         [
             "Internet -> DNS",
-            "LAN server ..> portal [memakai data]",
-            "LAN server ..> api [memakai data]",
-            "LAN server ..> toko [memakai data]",
-            "Cloud / VPS ..> portal_staging [memakai data]",
+            "DNS -> Contoh ISP [A]",
+            "DNS -> 203.0.113.8 [A]",
+            "DNS -> Contoh ISP [CNAME]",
+            "203.0.113.8 -> Contoh Cloud",
         ]
     );
     // Lines that start and end inside the same group are gone...
     assert_eq!(
         lines(&closed)[5..],
         [
-            "DNS -> Contoh ISP [A]",
-            "DNS -> 203.0.113.8 [A]",
-            "DNS -> Contoh ISP [CNAME]",
-            "203.0.113.8 -> Cloud / VPS",
-            "Contoh ISP -> LAN server [443]",
+            "Contoh ISP -> Ruang server [443]",
+            "Ruang server ..> Data [memakai data]",
+            "Contoh Cloud ..> Data [memakai data]",
+            "Ruang server ..> Layanan luar [memakai layanan]",
         ]
     );
 
     let open = BTreeSet::from([
-        "group-lan".to_owned(),
+        id_of(&model, TopologyLayer::Compute, "Ruang server"),
         id_of(&model, TopologyLayer::Compute, "hypervisor-1"),
     ]);
     let opened = collapse_model(&model, &open, &BTreeSet::new());
@@ -218,19 +266,22 @@ async fn a_hostname_in_focus_opens_only_the_groups_on_its_way(_app: Application)
             "Contoh ISP",
             "192.0.2.10",
             "fw-edge",
-            "LAN server",
+            "Ruang server",
             "hypervisor-1",
             "vm-app-1",
             "proxy-production",
             "api.example.com",
+            "Data",
+            "postgres-main",
+            "api",
         ]
     );
     // What else is in those groups is left out, while the rest of the map stays...
     assert!(!titles(&model).contains(&"www.example.com"));
-    assert!(titles(&model).contains(&"Cloud / VPS"));
+    assert!(titles(&model).contains(&"Contoh Cloud"));
     assert!(!titles(&model).contains(&"vps-staging"));
     assert!(titles(&model).contains(&"203.0.113.8"));
-    assert_eq!(open.len(), 5);
+    assert_eq!(open.len(), 7);
 
     Ok(())
 }
@@ -255,10 +306,13 @@ async fn a_node_is_followed_both_ways(_app: Application) -> laravel::Result<()> 
             "DNS",
             "staging.example.com",
             "203.0.113.8",
-            "Cloud / VPS",
+            "Contoh Cloud",
             "vps-staging",
             "proxy-staging",
             "staging.example.com",
+            "Data",
+            "postgres-main",
+            "portal_staging",
         ]
     );
     assert!(path_through(&model, "nothing").is_empty());
@@ -277,7 +331,10 @@ async fn a_project_shows_what_its_requests_pass(_app: Application) -> laravel::R
     assert_eq!(portal.subdomains.len(), 5);
 
     let toko = look_at(project("Toko").await?).await?;
-    assert_eq!(titles(&toko.model), ["Internet", "LAN", "toko"]);
+    assert_eq!(
+        titles(&toko.model),
+        ["Internet", "Ruang server", "Data", "Layanan luar"]
+    );
     assert_eq!(toko.subdomains.len(), 1);
 
     let mut shop = Subdomain::query()
@@ -356,19 +413,264 @@ async fn a_server_is_reached_without_any_hop(_app: Application) -> laravel::Resu
 }
 
 #[laravel::test]
-async fn servers_that_host_each_other_stay_on_the_map(_app: Application) -> laravel::Result<()> {
-    use app::actions::relate;
-    use app::models::RelationType;
+async fn servers_are_grouped_by_where_they_are(_app: Application) -> laravel::Result<()> {
+    let provider = create!(Provider::factory() { name: "Contoh Cloud" }).await?;
 
+    for (name, location) in [
+        ("node-1", "ap-southeast-1a"),
+        ("node-2", "ap-southeast-1b"),
+        ("node-3", "ap-southeast-3a"),
+    ] {
+        create!(ComputeNode {
+            name,
+            category: ComputeCategory::Host,
+            host_type: HostType::CloudInstance,
+            provider: &provider,
+            location,
+        })
+        .await?;
+    }
+
+    for (name, site) in [("rack-1", "DC 1"), ("rack-2", "dc-1"), ("rack-3", "DC 2")] {
+        create!(ComputeNode {
+            name,
+            category: ComputeCategory::Host,
+            host_type: HostType::BareMetal,
+            site,
+        })
+        .await?;
+    }
+
+    for (name, cidr, address) in [
+        ("Gudang", "10.0.1.0/24", "10.0.1.5"),
+        ("Toko", "10.0.2.0/24", "10.0.2.5"),
+    ] {
+        create!(Network { name, cidr }).await?;
+        let (_, mut workload) = service(name, &[&host(&format!("mini-{name}")).await?]).await?;
+        update!(workload {
+            listen_address: address
+        })
+        .await?;
+    }
+
+    let model = map().await?;
+    let places: Vec<_> = model
+        .items
+        .iter()
+        .filter(|item| item.parent_id.is_none() && item.layer == TopologyLayer::Compute)
+        .map(|item| (item.title.as_str(), item.subtitle.as_str(), inside(&model, &item.id)))
+        .collect();
+
+    assert_eq!(
+        places,
+        [
+            ("DC 1", "2 server", vec!["rack-1", "rack-2"]),
+            ("DC 2", "1 server", vec!["rack-3"]),
+            ("Gudang", "10.0.1.0/24", vec!["mini-Gudang"]),
+            ("Toko", "10.0.2.0/24", vec!["mini-Toko"]),
+            ("Contoh Cloud", "ap-southeast-1", vec!["node-1", "node-2"]),
+            ("Contoh Cloud", "ap-southeast-3", vec!["node-3"]),
+        ]
+    );
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_app_is_shown_on_every_server_it_runs_on(_app: Application) -> laravel::Result<()> {
+    let [jakarta, surabaya] = [cluster("k8s-jakarta").await?, cluster("k8s-surabaya").await?];
+    let edge = host("edge-1").await?;
+    let proxy = create!(Hop {
+        name: "proxy",
+        category: HopCategory::Proxy
+    })
+    .await?;
+    relate(&proxy, RelationType::RunsOn, &edge).await?;
+    let listener = create!(HopListener {
+        hop: &proxy,
+        port: 443u16
+    })
+    .await?;
+    let (_, mut dispatch) = service("dispatch", &[&jakarta, &surabaya]).await?;
+    update!(dispatch {
+        instance_count: 60,
+        min_instances: 20,
+        max_instances: 200
+    })
+    .await?;
+    create!(HopRule {
+        listener: &listener,
+        match_host: "dispatch.example.com",
+        target_workload: &dispatch,
+        target_port: 8080u16
+    })
+    .await?;
+
+    let model = map().await?;
+
+    assert_eq!(inside(&model, "k8s-jakarta"), ["dispatch"]);
+    assert_eq!(inside(&model, "k8s-surabaya"), ["dispatch"]);
+    assert_eq!(
+        lines(&model),
+        ["proxy -> dispatch [:443 → 8080]", "proxy -> dispatch [:443 → 8080]"]
+    );
+    assert!(
+        model
+            .items
+            .iter()
+            .filter(|item| item.title == "dispatch")
+            .all(|item| item.scale.as_deref() == Some("×60 (20–200) di 2 cluster"))
+    );
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn apps_are_connected_to_the_apps_and_services_they_call(_app: Application) -> laravel::Result<()> {
+    let [first, second] = [host("vm-1").await?, host("vm-2").await?];
+    let (order, _) = service("order", &[&first, &second]).await?;
+    let (payment, _) = service("payment", &[&second]).await?;
+    let (search, _) = service("search", &[&first]).await?;
+    let gateway = create!(ExternalService {
+        name: "Contoh Pay",
+        kind: "payment"
+    })
+    .await?;
+    relate(&order, RelationType::DependsOn, &payment).await?;
+    relate(&payment, RelationType::DependsOn, &gateway).await?;
+
+    let model = map().await?;
+    let node = |deployment: &Deployment| format!("deploy-{}", deployment.id);
+
+    assert_eq!(
+        lines(&model),
+        [
+            "order -> payment [memanggil]",
+            "order -> payment [memanggil]",
+            "payment ..> Contoh Pay [memakai layanan]",
+        ]
+    );
+    assert_eq!(inside(&model, "Layanan luar"), ["Contoh Pay"]);
+
+    // Everything that an app needs is in focus with it, also what it needs only through another app...
+    let path = path_through(&model, &node(&order));
+    assert!(path.contains(&node(&payment)));
+    assert!(path.contains("group-external"));
+    assert!(!path.contains(&node(&search)));
+
+    let project = Project::factory().create().await?;
+    relate(&order, RelationType::BelongsToProject, &project).await?;
+    let scoped = look_at(Selection {
+        scope: Some((&project).into()),
+        open: model.items.iter().map(|item| item.id.clone()).collect(),
+        ..Selection::default()
+    })
+    .await?;
+
+    assert!(titles(&scoped.model).contains(&"payment"));
+    assert!(!titles(&scoped.model).contains(&"search"));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn data_is_on_the_server_that_holds_it(_app: Application) -> laravel::Result<()> {
+    let mut stores = Vec::new();
+
+    for name in ["primary", "replica"] {
+        let store = create!(DataStore {
+            name,
+            category: "database",
+            kind: "postgres"
+        })
+        .await?;
+        relate(&store, RelationType::RunsOn, &host(&format!("db-{name}")).await?).await?;
+        stores.push(store);
+    }
+
+    relate(&stores[1], RelationType::ReplicaOf, &stores[0]).await?;
+    create!(DataStore { name: "warehouse" }).await?;
+
+    let model = map().await?;
+
+    assert_eq!(inside(&model, "db-primary"), ["primary"]);
+    assert_eq!(inside(&model, "db-replica"), ["replica"]);
+    assert_eq!(inside(&model, "Data"), ["warehouse"]);
+    assert_eq!(lines(&model), ["primary ..> replica [replikasi]"]);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_name_with_several_addresses_leads_to_all_of_them(_app: Application) -> laravel::Result<()> {
+    for (hostname, record_type, target) in [
+        ("lb.example.com", "A", "192.0.2.1"),
+        ("lb.example.com", "A", "192.0.2.2"),
+        ("www.example.com", "CNAME", "lb.example.com"),
+    ] {
+        let subdomain = Subdomain::query()
+            .filter(Subdomain::hostname.eq(hostname))
+            .first()
+            .await?;
+        let subdomain = match subdomain {
+            Some(subdomain) => subdomain,
+            None => create!(Subdomain { hostname }).await?,
+        };
+        create!(DnsRecord {
+            subdomain: &subdomain,
+            record_type,
+            target
+        })
+        .await?;
+    }
+    for address in ["192.0.2.1", "192.0.2.2"] {
+        create!(Ip { address }).await?;
+    }
+
+    let lines = lines(&map().await?);
+
+    assert!(lines.contains(&"www.example.com -> 192.0.2.1 [CNAME]".to_owned()));
+    assert!(lines.contains(&"www.example.com -> 192.0.2.2 [CNAME]".to_owned()));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_certificate_is_shown_once_for_every_hop(_app: Application) -> laravel::Result<()> {
+    for name in ["proxy-1", "proxy-2"] {
+        let hop = create!(Hop {
+            name,
+            category: HopCategory::Proxy
+        })
+        .await?;
+
+        for port in [443u16, 8443] {
+            let listener = create!(HopListener { hop: &hop, port }).await?;
+            create!(Certificate {
+                listener: &listener,
+                hostnames: "*.example.com"
+            })
+            .await?;
+        }
+    }
+
+    let model = map().await?;
+
+    assert_eq!(
+        titles(&model).iter().filter(|title| **title == "*.example.com").count(),
+        2
+    );
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn servers_that_host_each_other_stay_on_the_map(_app: Application) -> laravel::Result<()> {
     let deployment = Deployment::factory().create().await?;
     let mut servers = Vec::new();
 
     for name in ["a", "b", "c"] {
-        let server = create!(ComputeNode {
-            name,
-            category: ComputeCategory::Host
-        })
-        .await?;
+        let server = host(name).await?;
         let workload = create!(Workload {
             deployment: &deployment
         })
@@ -419,7 +721,7 @@ async fn a_map_is_written_down_for_mermaid(_app: Application) -> laravel::Result
     let isp = isp.replace('-', "_");
     let nat = id(TopologyLayer::Nat, "fw-edge");
     let ip = id(TopologyLayer::Ip, "192.0.2.10");
-    let database = id(TopologyLayer::Data, "portal");
+    let site = id(TopologyLayer::Compute, "Ruang server");
 
     for line in [
         "architecture-beta".to_owned(),
@@ -427,11 +729,13 @@ async fn a_map_is_written_down_for_mermaid(_app: Application) -> laravel::Result
         "    service internet(internet)[Internet]".to_owned(),
         "    service group_dns(internet)[DNS]".to_owned(),
         format!("    service {nat}(server)[fw-edge] in {isp}"),
-        format!("    service {database}(database)[portal]"),
+        format!("    service {site}(server)[Ruang server]"),
+        "    service group_data(database)[Data]".to_owned(),
+        "    service group_external(cloud)[Layanan luar]".to_owned(),
         "    internet:R --> L:group_dns".to_owned(),
         format!("    {ip}:R --> L:{nat}"),
-        format!("    {nat}:R --> L:group_lan"),
-        format!("    group_lan:R -- L:{database}"),
+        format!("    {nat}:R --> L:{site}"),
+        format!("    {site}:R -- L:group_data"),
     ] {
         assert!(
             mermaid.lines().any(|other| other == line),
@@ -468,12 +772,12 @@ async fn only_people_who_are_logged_in_see_the_map(app: Application) -> laravel:
     app.get(format!("/api/topology?project=project:{}", project.id))
         .acting_as(&user)
         .await
-        .assert_json_count_at("items", 6);
+        .assert_json_count_at("items", 10);
     app.get("/api/topology/view?open[]=group-dns&hidden[]=data")
         .acting_as(&user)
         .await
         .assert_json_path("open", json!(["group-dns"]))
-        .assert_json_count_at("items", 11)
+        .assert_json_count_at("items", 12)
         .assert_json_count_at("subdomains", 6);
     app.get("/api/topology/mermaid")
         .acting_as(&user)

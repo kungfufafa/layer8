@@ -72,6 +72,9 @@ pub struct Workload {
     pub listen_port: Option<u16>,
     pub socket: Option<String>,
     pub instance_count: Option<u32>,
+    /// The fewest instances that autoscaling leaves running.
+    pub min_instances: Option<u32>,
+    pub max_instances: Option<u32>,
     #[default]
     pub lifecycle: Lifecycle,
     #[default]
@@ -91,6 +94,11 @@ impl Workload {
     /// Whether requests reach the workload, unlike a worker that only takes jobs from a queue.
     pub fn serves_requests(&self) -> bool {
         !matches!(self.role.as_str(), "worker" | "scheduler")
+    }
+
+    /// How many instances run at the quietest moment, if known.
+    pub fn fewest_instances(&self) -> Option<u32> {
+        self.min_instances.or(self.instance_count)
     }
 }
 

@@ -1,11 +1,13 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use serde::Serialize;
 
-use crate::graph::{Graph, Path, Problem, StepKind};
-use crate::models::{EntityKey, Workload};
-use crate::topology::build::{deploy_id, deploy_id_on, dns_id, entities_of, hop_id, host_id, ip_id, paths_in};
-use crate::topology::{DNS_GROUP, INTERNET, TopologyLayer, TopologyModel, build_topology};
+use crate::graph::{Graph, Path, Problem};
+use crate::models::{EntityKey, EntityType, Workload};
+use crate::topology::build::host_id;
+use crate::topology::draft::Draft;
+use crate::topology::scope::paths_in;
+use crate::topology::{DNS_GROUP, INTERNET, Items, TopologyEdge, TopologyLayer, TopologyModel, build_topology};
 
 /// What someone is looking at on the map.
 #[derive(Clone, Debug, Default)]
@@ -79,18 +81,25 @@ pub fn view(graph: &Graph, paths: &[Path], problems: &[Problem], selection: &Sel
     }
 }
 
-/// Everything a request for a hostname passes, from the internet to the app and the servers it runs on.
+/// Everything a request for a hostname can pass, from the internet to the apps and servers it ends up
+/// at, with the apps, data, and services that those need in turn.
 pub fn focus_ids(model: &TopologyModel, graph: &Graph, path: &Path) -> BTreeSet<String> {
-    let deployment = path
-        .workload_id
-        .and_then(|id| graph.find::<Workload>(id))
-        .map(|workload| workload.deployment_id);
-    let app = deployment.map(|deployment| {
-        path.servers
-            .first()
-            .map(|&server| deploy_id_on(deployment, server))
-            .filter(|id| model.item(id).is_some())
-            .unwrap_or_else(|| deploy_id(deployment))
+    let apps: Vec<_> = path
+        .reached
+        .iter()
+        .filter(|key| key.entity_type == EntityType::Workload)
+        .filter_map(|key| graph.find::<Workload>(key.id))
+        .flat_map(|workload| nodes_of(model, graph, workload))
+        .collect();
+    let needed = follow(model, &apps, |edge| (&edge.source, &edge.target));
+    let on_the_way = model.items.iter().filter_map(|item| {
+        let key = item.entity_type?.key(item.entity_id?);
+        let is_passed = matches!(
+            key.entity_type,
+            EntityType::DnsRecord | EntityType::Ip | EntityType::Hop
+        );
+
+        (is_passed && path.reached.contains(&key)).then_some(item.id.as_str())
     });
     let server_at_address = path
         .address
@@ -98,42 +107,59 @@ pub fn focus_ids(model: &TopologyModel, graph: &Graph, path: &Path) -> BTreeSet<
         .filter(|_| path.servers.is_empty())
         .and_then(|address| graph.server_at(address))
         .map(|server| server.id);
+    let servers = path.servers.iter().copied().chain(server_at_address).map(host_id);
 
-    let ids = [INTERNET, DNS_GROUP]
-        .into_iter()
-        .map(str::to_owned)
-        .chain(entities_of(path, StepKind::Dns).map(dns_id))
-        .chain(entities_of(path, StepKind::Ip).map(ip_id))
-        .chain(entities_of(path, StepKind::Hop).map(hop_id))
-        .chain(app)
-        .chain(path.servers.iter().copied().chain(server_at_address).map(host_id));
-
-    model.with_ancestors(ids)
+    Items::of(model).with_ancestors(
+        [INTERNET, DNS_GROUP]
+            .into_iter()
+            .chain(needed)
+            .chain(on_the_way)
+            .map(str::to_owned)
+            .chain(servers),
+    )
 }
 
-/// Everything that requests pass before and after they reach a node.
+/// The nodes that stand for a workload, one on every server it runs on.
+fn nodes_of<'a>(model: &'a TopologyModel, graph: &Graph, workload: &Workload) -> Vec<&'a str> {
+    let hosts: Vec<_> = graph.hosts_of(workload).iter().map(|host| host_id(host.id)).collect();
+
+    model
+        .items
+        .iter()
+        .filter(|item| {
+            item.entity_type == Some(EntityType::Deployment) && item.entity_id == Some(workload.deployment_id)
+        })
+        .filter(|item| item.parent_id.as_ref().is_none_or(|parent| hosts.contains(parent)))
+        .map(|item| item.id.as_str())
+        .collect()
+}
+
+/// Everything that leads to a node, and everything that it needs in turn.
 pub fn path_through(model: &TopologyModel, id: &str) -> BTreeSet<String> {
-    let before = reachable(model, id, |source, target| (target, source));
-    let after = reachable(model, id, |source, target| (source, target));
+    let before = follow(model, &[id], |edge| (&edge.target, &edge.source));
+    let after = follow(model, &[id], |edge| (&edge.source, &edge.target));
 
-    model.with_ancestors(before.into_iter().chain(after).map(str::to_owned))
+    Items::of(model).with_ancestors(before.into_iter().chain(after).map(str::to_owned))
 }
 
-fn reachable<'a>(
+fn follow<'a>(
     model: &'a TopologyModel,
-    id: &'a str,
-    direct: impl Fn(&'a str, &'a str) -> (&'a str, &'a str),
+    ids: &[&'a str],
+    direct: impl Fn(&'a TopologyEdge) -> (&'a String, &'a String),
 ) -> BTreeSet<&'a str> {
-    let mut reached = BTreeSet::from([id]);
-    let mut waiting = vec![id];
+    let mut next: HashMap<&str, Vec<&str>> = HashMap::new();
+
+    for edge in &model.edges {
+        let (from, to) = direct(edge);
+        next.entry(from).or_default().push(to);
+    }
+
+    let mut reached = BTreeSet::new();
+    let mut waiting = ids.to_vec();
 
     while let Some(current) = waiting.pop() {
-        for edge in model.edges.iter().filter(|edge| edge.is_request()) {
-            let (from, to) = direct(&edge.source, &edge.target);
-
-            if from == current && reached.insert(to) {
-                waiting.push(to);
-            }
+        if reached.insert(current) {
+            waiting.extend(next.get(current).into_iter().flatten());
         }
     }
 
@@ -147,9 +173,10 @@ pub fn collapse_model(
     open: &BTreeSet<String>,
     hidden: &BTreeSet<TopologyLayer>,
 ) -> TopologyModel {
+    let items = Items::of(model);
     let stand_in = |id: &str| -> Option<&str> {
-        let item = model.item(id)?;
-        let mut around: Vec<_> = model.ancestors(id).collect();
+        let item = items.get(id)?;
+        let mut around: Vec<_> = items.ancestors(id).collect();
         around.reverse();
         around.push(item);
         around.retain(|item| !hidden.contains(&item.layer));
@@ -162,31 +189,33 @@ pub fn collapse_model(
             .map_or_else(|| around.last(), |index| around.get(index))
             .map(|item| item.id.as_str())
     };
-    let mut visible = TopologyModel::default();
+    let is_inside = |id: &str, group: &str| items.ancestors(id).any(|around| around.id == group);
+    let mut visible = Draft::default();
 
     for item in model.items.iter().filter(|item| stand_in(&item.id) == Some(&item.id)) {
         let mut item = item.clone();
         item.parent_id = item.parent_id.as_deref().and_then(stand_in).map(str::to_owned);
-        visible.items.push(item);
+        visible.add(item);
     }
 
     for edge in &model.edges {
         if let (Some(source), Some(target)) = (stand_in(&edge.source), stand_in(&edge.target))
             && source != target
-            && model.ancestors(source).all(|group| group.id != target)
-            && model.ancestors(target).all(|group| group.id != source)
+            && !is_inside(source, target)
+            && !is_inside(target, source)
         {
             visible.connect(source, target, &edge.label, edge.kind, edge.problem);
         }
     }
 
-    visible
+    visible.model
 }
 
 /// Leaves out what shares a group with the focus, but isn't part of it.
 pub fn focus_visible(model: &TopologyModel, focus: &BTreeSet<String>) -> TopologyModel {
     let on_the_way = groups_on_the_way(model, focus);
-    let is_beside = |id: &str| !focus.contains(id) && model.ancestors(id).any(|group| on_the_way.contains(&group.id));
+    let items = Items::of(model);
+    let is_beside = |id: &str| !focus.contains(id) && items.ancestors(id).any(|group| on_the_way.contains(&group.id));
 
     TopologyModel {
         items: model

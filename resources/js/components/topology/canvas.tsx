@@ -1,26 +1,13 @@
 import '@xyflow/react/dist/base.css';
-import {
-    BaseEdge,
-    Controls,
-    type Edge,
-    type EdgeProps,
-    type EdgeTypes,
-    MarkerType,
-    MiniMap,
-    type NodeTypes,
-    ReactFlow,
-    useReactFlow,
-} from '@xyflow/react';
+import { Controls, MiniMap, type NodeTypes, ReactFlow, useReactFlow } from '@xyflow/react';
 import { type CSSProperties, useEffect, useMemo } from 'react';
 
+import { edgesOf, edgeTypes } from '@/components/topology/lines';
 import { GroupNode, ItemNode, type TopologyNode } from '@/components/topology/nodes';
-import type { Layout, Route } from '@/lib/topology-layout';
-import type { TopologyEdge, TopologyItem, TopologyView } from '@/types/topology';
-
-type RoutedEdge = Edge<{ route: Route }, 'routed'>;
+import type { Layout } from '@/lib/topology-layout';
+import type { TopologyItem, TopologyView } from '@/types/topology';
 
 const nodeTypes: NodeTypes = { item: ItemNode, box: GroupNode };
-const edgeTypes: EdgeTypes = { routed: RoutedLine };
 
 const colors = {
     '--xy-controls-button-background-color': 'var(--background)',
@@ -88,29 +75,6 @@ export function TopologyCanvas({ view, layout, onToggle, onFocus, onClear }: Pro
     );
 }
 
-function RoutedLine({
-    data,
-    label,
-    labelStyle,
-    labelBgStyle,
-    labelBgPadding,
-    labelBgBorderRadius,
-    style,
-    markerEnd,
-}: EdgeProps<RoutedEdge>) {
-    const { points = [], label: at } = data?.route ?? {};
-
-    return (
-        <BaseEdge
-            path={points.map(({ x, y }, index) => `${index === 0 ? 'M' : 'L'}${x} ${y}`).join('')}
-            label={label}
-            labelX={at?.x}
-            labelY={at?.y}
-            {...{ labelStyle, labelBgStyle, labelBgPadding, labelBgBorderRadius, style, markerEnd }}
-        />
-    );
-}
-
 function flowOf(view: TopologyView, { placed, routes }: Layout) {
     const focus = view.focus && new Set(view.focus);
 
@@ -123,50 +87,7 @@ function flowOf(view: TopologyView, { placed, routes }: Layout) {
         parentId: item.parentId ?? undefined,
         data: { item, isOpen, isDimmed: focus !== null && !focus.has(item.id) },
     }));
-    const edges = view.edges.map((edge): Edge => {
-        const route = routes.get(edge.id);
-        const isFocused = focus !== null && focus.has(edge.source) && focus.has(edge.target);
-        const line = edgeOf(edge, focus && (isFocused ? 'focused' : 'dimmed'));
-
-        if (!route) {
-            return line;
-        }
-
-        // Many lines run side by side between the items of a grid, which leaves no room for their texts...
-        const isCrowded = route.isShared && !isFocused && !edge.problem;
-
-        return { ...line, type: 'routed', data: { route }, label: isCrowded ? undefined : line.label };
-    });
     const focused = nodes.filter(({ data }) => !data.isDimmed).map(({ id }) => ({ id }));
 
-    return { nodes, edges, focused };
-}
-
-function edgeOf({ id, source, target, label, kind, problem }: TopologyEdge, state: 'focused' | 'dimmed' | null): Edge {
-    const color = problem ? 'var(--destructive)' : state === 'focused' ? 'var(--primary)' : 'var(--muted-foreground)';
-    const width = state ? { focused: 1.75, dimmed: 0.75 }[state] : 1.25;
-    const opacity = state === 'dimmed' ? 0.28 : 1;
-
-    return {
-        id,
-        source,
-        target,
-        type: 'step',
-        label: label || (problem ? '!' : undefined),
-        style: {
-            stroke: color,
-            strokeWidth: width,
-            strokeDasharray: kind === 'dependency' ? '4 3' : undefined,
-            opacity,
-        },
-        markerEnd: kind === 'request' ? { type: MarkerType.ArrowClosed, color, width: 14, height: 14 } : undefined,
-        labelStyle: {
-            fill: problem ? 'var(--tag-red-foreground)' : 'var(--foreground-secondary)',
-            fontSize: 10,
-            opacity,
-        },
-        labelBgStyle: { fill: 'var(--background)', opacity },
-        labelBgPadding: [4, 2],
-        labelBgBorderRadius: 3,
-    };
+    return { nodes, edges: edgesOf(view, routes, focus), focused };
 }

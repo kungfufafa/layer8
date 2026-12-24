@@ -2,11 +2,14 @@
 //! it is stored: every node and line is worked out from the inventory.
 
 mod build;
+mod draft;
 mod icons;
 mod mermaid;
+mod places;
+mod scope;
 mod view;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use laravel::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -21,6 +24,8 @@ pub(crate) const INTERNET: &str = "internet";
 pub(crate) const DNS_GROUP: &str = "group-dns";
 pub(crate) const LAN_GROUP: &str = "group-lan";
 pub(crate) const CLOUD_GROUP: &str = "group-cloud";
+pub(crate) const DATA_GROUP: &str = "group-data";
+pub(crate) const SERVICES_GROUP: &str = "group-external";
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct TopologyModel {
@@ -41,6 +46,8 @@ pub struct TopologyItem {
     pub icon: &'static str,
     /// Whether the subtitle is an address or a port.
     pub mono: bool,
+    /// How many instances of an app run, and on how many servers.
+    pub scale: Option<String>,
     /// How many items a group holds.
     pub count: Option<usize>,
     pub problem: bool,
@@ -71,6 +78,7 @@ pub enum TopologyLayer {
     Compute,
     App,
     Data,
+    External,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Enum)]
@@ -84,6 +92,10 @@ pub enum TopologyKind {
     Proxy,
     Certificate,
     Lan,
+    Site,
+    Cloud,
+    Cluster,
+    Platform,
     Hypervisor,
     Vm,
     Host,
@@ -112,46 +124,36 @@ impl TopologyModel {
     pub fn item(&self, id: &str) -> Option<&TopologyItem> {
         self.items.iter().find(|item| item.id == id)
     }
+}
+
+/// The items of a map by their ID.
+struct Items<'a>(HashMap<&'a str, &'a TopologyItem>);
+
+impl<'a> Items<'a> {
+    fn of(model: &'a TopologyModel) -> Self {
+        Self(model.items.iter().map(|item| (item.id.as_str(), item)).collect())
+    }
+
+    fn get(&self, id: &str) -> Option<&'a TopologyItem> {
+        self.0.get(id).copied()
+    }
 
     /// The groups an item is in, from the nearest one outwards.
-    pub fn ancestors<'a>(&'a self, id: &str) -> impl Iterator<Item = &'a TopologyItem> {
-        let parent = |item: &TopologyItem| self.item(item.parent_id.as_deref()?);
+    fn ancestors(&self, id: &str) -> impl Iterator<Item = &'a TopologyItem> {
+        let parent = |item: &'a TopologyItem| self.get(item.parent_id.as_deref()?);
 
-        std::iter::successors(self.item(id).and_then(parent), move |item| parent(item))
+        std::iter::successors(self.get(id).and_then(parent), move |item| parent(item))
     }
 
     /// The given items that exist, together with the groups they are in.
     fn with_ancestors(&self, ids: impl IntoIterator<Item = String>) -> BTreeSet<String> {
         ids.into_iter()
-            .filter(|id| self.item(id).is_some())
+            .filter(|id| self.get(id).is_some())
             .flat_map(|id| {
                 let ancestors: Vec<_> = self.ancestors(&id).map(|item| item.id.clone()).collect();
 
                 ancestors.into_iter().chain([id])
             })
             .collect()
-    }
-
-    /// Adds a line, or marks the same line that is already there as a problem too.
-    fn connect(&mut self, source: &str, target: &str, label: &str, kind: TopologyEdgeKind, problem: bool) {
-        let name = match kind {
-            TopologyEdgeKind::Request => "request",
-            TopologyEdgeKind::Dependency => "dependency",
-        };
-        let id = format!("{source}->{target}:{name}:{label}");
-
-        if let Some(edge) = self.edges.iter_mut().find(|edge| edge.id == id) {
-            edge.problem |= problem;
-            return;
-        }
-
-        self.edges.push(TopologyEdge {
-            id,
-            source: source.to_owned(),
-            target: target.to_owned(),
-            label: label.to_owned(),
-            kind,
-            problem,
-        });
     }
 }

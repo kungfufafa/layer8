@@ -957,23 +957,23 @@ impl<'a> ComparingServer<'a> {
             }
         }
 
-        // Also include stores already linked to this server through backup plans or attributes...
+        // Also include stores that were already recorded on this server...
         for store in &self.graph.data_stores {
             if store.lifecycle == Lifecycle::Decommissioned || server_store_ids.contains(&store.id) {
                 continue;
             }
-            let by_attr = store.attributes["server_id"].as_u64() == Some(self.server.id);
-            let by_plan = self
-                .graph
-                .backup_plans
-                .iter()
-                .any(|plan| plan.compute_node_id == self.server.id && plan.data_store_id == store.id);
-            if by_attr || by_plan {
+            if self.is_on_server(store) {
                 server_store_ids.push(store.id);
             }
         }
 
         server_store_ids
+    }
+
+    fn is_on_server(&self, store: &DataStore) -> bool {
+        let hosts = self.graph.hosts_of_store(store);
+
+        hosts.iter().any(|host| host.id == self.server.id)
     }
 
     fn find_store(&self, observed: &ObservedStore, expected_name: &str) -> Option<&'a DataStore> {
@@ -993,7 +993,7 @@ impl<'a> ComparingServer<'a> {
             .or_else(|| {
                 self.graph.data_stores.iter().find(|store| {
                     store.lifecycle != Lifecycle::Decommissioned
-                        && store.attributes["server_id"].as_u64() == Some(self.server.id)
+                        && self.is_on_server(store)
                         && store.attributes["container"].as_str() == observed.container.as_deref()
                         && store.kind == observed.kind
                 })

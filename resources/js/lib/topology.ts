@@ -9,6 +9,7 @@ export const layers = {
     compute: 'Compute',
     app: 'App',
     data: 'Data',
+    external: 'Layanan luar',
 } as const satisfies Record<TopologyLayer, string>;
 
 export const layerKeys = Object.keys(layers) as TopologyLayer[];

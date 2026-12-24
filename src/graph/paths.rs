@@ -1,12 +1,12 @@
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 use laravel::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::graph::Graph;
 use crate::models::{
-    ComputeNode, DnsRecord, EntityKey, EntityType, Environment, EnvironmentClass, Hop, HopListener, HopRule, Lifecycle,
-    RelationType, Subdomain, Workload,
+    ComputeNode, DataStore, DnsRecord, EntityKey, EntityType, Environment, EnvironmentClass, Hop, HopListener, HopRule,
+    Lifecycle, RelationType, Subdomain, Workload,
 };
 
 const MAX_CNAMES: usize = 8;
@@ -25,6 +25,10 @@ pub struct Path {
     pub address: Option<String>,
     #[serde(skip)]
     pub servers: Vec<u64>,
+    /// Everything that requests can pass and end up at. The steps only follow the first address and
+    /// target, while this has all the ones that requests are spread over.
+    #[serde(skip)]
+    pub reached: BTreeSet<EntityKey>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Enum)]
@@ -145,6 +149,7 @@ impl Graph {
             listeners: Vec::new(),
             address: None,
             servers: Vec::new(),
+            reached: self.reached_from(subdomain),
         };
 
         self.follow_dns(subdomain, &mut path);
@@ -157,6 +162,7 @@ impl Graph {
             && let Some(workload) = self.recorded_workload(&path.host)
         {
             path.workload_id = Some(workload.id);
+            path.reached.insert(workload.into());
             path.found(
                 StepKind::Workload,
                 workload.into(),
@@ -196,6 +202,34 @@ impl Graph {
         servers
     }
 
+    /// The servers an entity runs on itself, without the machines that host those.
+    pub fn hosts_of(&self, entity: impl Into<EntityKey>) -> Vec<&ComputeNode> {
+        self.related(entity, RelationType::RunsOn)
+            .filter_map(|key| self.find::<ComputeNode>(key.id))
+            .collect()
+    }
+
+    /// The servers a data store runs on, or else the one that it was found on or is backed up from.
+    pub fn hosts_of_store(&self, store: &DataStore) -> Vec<&ComputeNode> {
+        let hosts = self.hosts_of(store);
+
+        if !hosts.is_empty() {
+            return hosts;
+        }
+
+        let backed_up_from = self
+            .backup_plans
+            .iter()
+            .find(|plan| plan.data_store_id == store.id)
+            .map(|plan| plan.compute_node_id);
+
+        backed_up_from
+            .or_else(|| store.attributes["server_id"].as_u64())
+            .and_then(|id| self.find(id))
+            .into_iter()
+            .collect()
+    }
+
     pub fn environment_of(&self, workload_id: u64) -> Option<&Environment> {
         let workload = self.find::<Workload>(workload_id)?;
         let deployment = self.find::<crate::models::Deployment>(workload.deployment_id)?;
@@ -208,12 +242,108 @@ impl Graph {
             .is_some_and(|environment| environment.class == EnvironmentClass::Prod)
     }
 
-    fn address_record(&self, subdomain_id: u64) -> Option<&DnsRecord> {
-        self.dns_records.iter().find(|record| {
-            record.subdomain_id == subdomain_id
-                && record.lifecycle != Lifecycle::Decommissioned
-                && matches!(record.record_type.as_str(), "A" | "AAAA" | "CNAME")
-        })
+    fn reached_from(&self, subdomain: &Subdomain) -> BTreeSet<EntityKey> {
+        let mut reached = BTreeSet::new();
+        let mut waiting = vec![EntityKey::from(subdomain)];
+
+        while let Some(key) = waiting.pop() {
+            if reached.insert(key) {
+                waiting.extend(self.next_after(key, &subdomain.hostname));
+            }
+        }
+
+        reached
+    }
+
+    fn next_after(&self, key: EntityKey, host: &str) -> Vec<EntityKey> {
+        match key.entity_type {
+            EntityType::Subdomain => self.address_records(key.id).map(EntityKey::from).collect(),
+            EntityType::DnsRecord => {
+                let alias = self
+                    .find::<DnsRecord>(key.id)
+                    .filter(|record| record.record_type == "CNAME")
+                    .and_then(|record| self.subdomain_named(record.target.trim_end_matches('.')));
+                let addresses = self.edges_from(key).filter(|edge| edge.via == "target");
+
+                addresses
+                    .map(|edge| edge.to)
+                    .chain(alias.map(EntityKey::from))
+                    .collect()
+            }
+            EntityType::Ip => entry_points(self.active_listeners_of(key))
+                .into_iter()
+                .map(EntityKey::from)
+                .collect(),
+            EntityType::HopListener => self
+                .rules_for(key, host)
+                .into_iter()
+                .flat_map(|rule| self.targets_of(rule))
+                .chain(
+                    self.edges_from(key)
+                        .filter(|edge| edge.via == "hop_id")
+                        .map(|edge| edge.to),
+                )
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The rules that take the requests for a host. Every path has its own, which is the one that
+    /// names the host most closely, or several that share the requests.
+    fn rules_for(&self, listener: EntityKey, host: &str) -> Vec<&HopRule> {
+        let ranked: Vec<_> = self
+            .edges_to(listener)
+            .filter_map(|edge| {
+                self.find::<HopRule>(edge.from.id)
+                    .filter(|rule| edge.from == (*rule).into())
+            })
+            .filter(|rule| rule.lifecycle == Lifecycle::Active)
+            .filter_map(|rule| Some((specificity(rule, host)?, rule)))
+            .collect();
+        let is_overruled = |rank, rule: &HopRule| {
+            ranked
+                .iter()
+                .any(|(other_rank, other)| *other_rank < rank && other.match_path == rule.match_path)
+        };
+
+        ranked
+            .iter()
+            .filter(|(rank, rule)| !is_overruled(*rank, rule))
+            .map(|(_, rule)| *rule)
+            .collect()
+    }
+
+    fn targets_of(&self, rule: &HopRule) -> Vec<EntityKey> {
+        let workload = rule.target_workload_id.map(|id| EntityType::Workload.key(id));
+        let hop = rule.target_hop_id.map(|id| EntityType::Hop.key(id));
+        let mut listeners: Vec<_> = hop.into_iter().flat_map(|hop| self.active_listeners_of(hop)).collect();
+
+        if listeners.iter().any(|listener| listener.port == rule.target_port) {
+            listeners.retain(|listener| listener.port == rule.target_port);
+        }
+
+        let listeners = listeners.into_iter().map(EntityKey::from);
+
+        workload.into_iter().chain(hop).chain(listeners).collect()
+    }
+
+    /// The active listeners at an IP or of a hop.
+    fn active_listeners_of(&self, key: EntityKey) -> Vec<&HopListener> {
+        self.edges_to(key)
+            .filter(|edge| edge.from.entity_type == EntityType::HopListener)
+            .filter_map(|edge| self.find::<HopListener>(edge.from.id))
+            .filter(|listener| listener.lifecycle == Lifecycle::Active)
+            .collect()
+    }
+
+    fn address_records(&self, subdomain_id: u64) -> impl Iterator<Item = &DnsRecord> {
+        self.edges_to(EntityType::Subdomain.key(subdomain_id))
+            .filter(|edge| edge.from.entity_type == EntityType::DnsRecord)
+            .filter_map(|edge| self.find::<DnsRecord>(edge.from.id))
+            .filter(|record| {
+                record.lifecycle != Lifecycle::Decommissioned
+                    && matches!(record.record_type.as_str(), "A" | "AAAA" | "CNAME")
+            })
     }
 
     fn follow_dns(&self, subdomain: &Subdomain, path: &mut Path) {
@@ -221,7 +351,7 @@ impl Graph {
         let mut seen = HashSet::from([subdomain.id]);
 
         for _ in 0..MAX_CNAMES {
-            let Some(record) = self.address_record(subdomain.id) else {
+            let Some(record) = self.address_records(subdomain.id).next() else {
                 let note = if path.steps.is_empty() {
                     StepNote::DnsUnknown
                 } else {
@@ -283,11 +413,7 @@ impl Graph {
         let network = ip.network_id.map(|id| self.label(EntityType::Network.key(id)));
         path.found(StepKind::Ip, ip.into(), ip.address.clone(), network);
 
-        let mut listeners = self.active_listeners(|listener| listener.ip_id == Some(ip.id));
-
-        if listeners.iter().any(|listener| is_web(listener)) {
-            listeners.retain(|listener| is_web(listener));
-        }
+        let mut listeners = entry_points(self.active_listeners_of(ip.into()));
 
         // HTTPS is what visitors end up on when a hop also listens on port 80...
         listeners.sort_by_key(|listener| listener.port != Some(443));
@@ -360,7 +486,7 @@ impl Graph {
                 return path.stuck(StepKind::Hop, StepStatus::Unknown, StepNote::RuleWithoutTarget, label);
             };
 
-            let mut listeners = self.active_listeners(|listener| listener.hop_id == target.id);
+            let mut listeners = self.active_listeners_of(target.into());
 
             if listeners.iter().any(|listener| listener.port == rule.target_port) {
                 listeners.retain(|listener| listener.port == rule.target_port);
@@ -370,13 +496,6 @@ impl Graph {
         }
     }
 
-    fn active_listeners(&self, matches: impl Fn(&HopListener) -> bool) -> Vec<&HopListener> {
-        self.listeners
-            .iter()
-            .filter(|listener| listener.lifecycle == Lifecycle::Active && matches(listener))
-            .collect()
-    }
-
     /// The most specific active rule for a host: its own name, then a wildcard, then any host.
     fn matching_rule(&self, listeners: &[&HopListener], host: &str) -> Option<&HopRule> {
         self.rules
@@ -384,16 +503,7 @@ impl Graph {
             .filter(|rule| {
                 rule.lifecycle == Lifecycle::Active && listeners.iter().any(|listener| listener.id == rule.listener_id)
             })
-            .filter_map(|rule| {
-                let specificity = match rule.match_host.as_deref() {
-                    Some(pattern) if pattern.eq_ignore_ascii_case(host) => 0,
-                    Some(pattern) if covers_host(pattern, host) => 1,
-                    Some(_) => return None,
-                    None => 2,
-                };
-
-                Some(((specificity, rule.match_path.is_some(), rule.id), rule))
-            })
+            .filter_map(|rule| Some(((specificity(rule, host)?, rule.match_path.is_some(), rule.id), rule)))
             .min_by_key(|(rank, _)| *rank)
             .map(|(_, rule)| rule)
     }
@@ -448,8 +558,25 @@ pub fn covers_host(pattern: &str, host: &str) -> bool {
     suffix.eq_ignore_ascii_case(parent)
 }
 
-fn is_web(listener: &HopListener) -> bool {
-    matches!(listener.port, Some(80 | 443))
+/// How closely a rule names a host, if it's for that host at all. The lowest number is the closest.
+fn specificity(rule: &HopRule, host: &str) -> Option<u8> {
+    match rule.match_host.as_deref() {
+        Some(pattern) if pattern.eq_ignore_ascii_case(host) => Some(0),
+        Some(pattern) if covers_host(pattern, host) => Some(1),
+        Some(_) => None,
+        None => Some(2),
+    }
+}
+
+/// The listeners at an address that visitors of a website end up at.
+fn entry_points(mut listeners: Vec<&HopListener>) -> Vec<&HopListener> {
+    let is_web = |listener: &&HopListener| matches!(listener.port, Some(80 | 443));
+
+    if listeners.iter().any(is_web) {
+        listeners.retain(is_web);
+    }
+
+    listeners
 }
 
 fn workload_detail(workload: &Workload) -> Option<String> {

@@ -1,5 +1,7 @@
 use app::graph::{Graph, Path, PathStatus, StepKind, StepNote};
-use app::models::{DnsRecord, Hop, HopCategory, HopListener, HopRule, Ip, Subdomain};
+use app::models::{
+    Deployment, DnsRecord, EntityKey, EntityType, Hop, HopCategory, HopListener, HopRule, Ip, Subdomain, Workload,
+};
 use app::seeders;
 use laravel::model::create;
 use laravel::testing::prelude::*;
@@ -183,7 +185,7 @@ async fn the_most_specific_rule_wins(_app: Application) -> laravel::Result<()> {
 #[laravel::test]
 async fn a_subdomain_on_a_known_server_reaches_it_without_a_hop(_app: Application) -> laravel::Result<()> {
     use app::actions::relate;
-    use app::models::{ComputeCategory, ComputeNode, EntityKey, RelationType, ServiceKind, Subscription};
+    use app::models::{ComputeCategory, ComputeNode, RelationType, ServiceKind, Subscription};
 
     let server = create!(ComputeNode {
         name: "vps-1",
@@ -219,6 +221,65 @@ async fn a_subdomain_on_a_known_server_reaches_it_without_a_hop(_app: Applicatio
     assert_eq!(kinds(&path), [StepKind::Dns, StepKind::Ip, StepKind::Server]);
     assert_eq!(path.servers, [server.id]);
     assert_eq!(trace.subscriptions, [EntityKey::from(&subscription)]);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn requests_are_followed_to_everything_they_are_spread_over(_app: Application) -> laravel::Result<()> {
+    let subdomain = create!(Subdomain::factory() { hostname: "www.example.com" }).await?;
+    let mut workloads = Vec::new();
+
+    for address in ["192.0.2.1", "192.0.2.2"] {
+        create!(DnsRecord {
+            subdomain: &subdomain,
+            record_type: "A",
+            target: address
+        })
+        .await?;
+        let ip = create!(Ip { address }).await?;
+        let proxy = create!(Hop {
+            name: address,
+            category: HopCategory::Proxy
+        })
+        .await?;
+        let listener = create!(HopListener {
+            hop: &proxy,
+            ip: &ip,
+            port: 443u16
+        })
+        .await?;
+        let deployment = Deployment::factory().create().await?;
+
+        for (role, match_host) in [("web", Some("www.example.com")), ("fallback", None)] {
+            let workload = create!(Workload {
+                deployment: &deployment,
+                role
+            })
+            .await?;
+            create!(HopRule {
+                listener: &listener,
+                match_host,
+                target_workload: &workload,
+                target_port: 8080u16
+            })
+            .await?;
+            workloads.push(EntityKey::from(&workload));
+        }
+    }
+
+    let graph = Graph::load().await?;
+    let path = graph.path(graph.find::<Subdomain>(subdomain.id).expect("the subdomain exists"));
+    let reached: Vec<_> = path
+        .reached
+        .iter()
+        .filter(|key| key.entity_type == EntityType::Workload)
+        .copied()
+        .collect();
+
+    // Requests for a hostname with a rule of its own never get to the fallback...
+    assert_eq!(reached, [workloads[0], workloads[2]]);
+    assert_eq!(graph.trace(path, &[]).others, [workloads[2]]);
 
     Ok(())
 }

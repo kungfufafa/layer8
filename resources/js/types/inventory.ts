@@ -30,6 +30,7 @@ export type EntityType =
 
 export type RelationType =
     | 'runs_on'
+    | 'replica_of'
     | 'binds_to'
     | 'depends_on'
     | 'assigned_to'
@@ -161,6 +162,8 @@ export interface Trace {
     status: PathStatus;
     steps: Step[];
     environment: string | null;
+    /** The other workloads that requests are spread over. */
+    others: EntityKey[];
     data: EntityKey[];
     subscriptions: EntityKey[];
     findings: Problem[];

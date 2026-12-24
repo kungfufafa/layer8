@@ -5,8 +5,16 @@ import { Button } from '@/components/ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 
 const lines = [
-    { label: 'Jalur request', color: 'var(--muted-foreground)', isDashed: false },
-    { label: 'Ketergantungan, atau rute yang belum diketahui', color: 'var(--muted-foreground)', isDashed: true },
+    {
+        label: 'Jalur request, atau aplikasi yang memanggil aplikasi lain',
+        color: 'var(--muted-foreground)',
+        isDashed: false,
+    },
+    {
+        label: 'Memakai data atau layanan, replikasi, atau rute yang belum diketahui',
+        color: 'var(--muted-foreground)',
+        isDashed: true,
+    },
     { label: 'Ada masalah', color: 'var(--destructive)', isDashed: false },
     { label: 'Jalur yang sedang difokuskan', color: 'var(--primary)', isDashed: false },
 ];

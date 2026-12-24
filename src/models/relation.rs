@@ -27,6 +27,7 @@ pub struct Relation {
 #[serde(rename_all = "snake_case")]
 pub enum RelationType {
     RunsOn,
+    ReplicaOf,
     BindsTo,
     DependsOn,
     AssignedTo,
@@ -53,6 +54,7 @@ impl RelationType {
     pub fn name(self) -> &'static str {
         match self {
             Self::RunsOn => "runs_on",
+            Self::ReplicaOf => "replica_of",
             Self::BindsTo => "binds_to",
             Self::DependsOn => "depends_on",
             Self::AssignedTo => "assigned_to",
@@ -68,12 +70,13 @@ impl RelationType {
 
     pub fn allows(self, from: EntityType, to: EntityType) -> bool {
         use EntityType::{
-            Certificate, Client, ComputeNode, DataResource, Deployment, Domain, Environment, ExternalService, Hop,
-            Network, Person, Project, Provider, Subscription, Team, Workload,
+            Certificate, Client, ComputeNode, DataResource, DataStore, Deployment, Domain, Environment,
+            ExternalService, Hop, Network, Person, Project, Provider, Subscription, Team, Workload,
         };
 
         match self {
-            Self::RunsOn => matches!(from, Workload | Hop | ComputeNode) && to == ComputeNode,
+            Self::RunsOn => matches!(from, Workload | Hop | ComputeNode | DataStore) && to == ComputeNode,
+            Self::ReplicaOf => from == DataStore && to == DataStore,
             Self::BindsTo => matches!(from, Workload | Deployment) && to == DataResource,
             Self::DependsOn => from == Deployment && matches!(to, Deployment | ExternalService),
             Self::AssignedTo => from == Deployment && to == Person,
@@ -94,7 +97,7 @@ impl RelationType {
     pub fn is_exclusive(self) -> bool {
         matches!(
             self,
-            Self::RegisteredAt | Self::DnsHostedAt | Self::HostedAt | Self::MailAt
+            Self::ReplicaOf | Self::RegisteredAt | Self::DnsHostedAt | Self::HostedAt | Self::MailAt
         )
     }
 }

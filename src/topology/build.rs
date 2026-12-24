@@ -1,18 +1,22 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::net::Ipv4Addr;
 
 use crate::graph::{Graph, Path, Problem, ProblemCode, Severity, StepKind, StepNote};
 use crate::models::{
-    App, ComputeNode, DataResource, DataStore, Deployment, EntityKey, EntityType, Exposure, Hop, HopCategory,
-    HopListener, HopRule, HostType, Ip, Lifecycle, Network, Provider, RelationType, Subdomain, Workload,
+    App, ComputeCategory, ComputeNode, DataStore, Deployment, EntityKey, EntityType, Exposure, Hop, HopCategory,
+    HopListener, HopRule, HostType, Ip, Lifecycle, Provider, RelationType, Subdomain, Workload,
 };
+use crate::topology::draft::Draft;
 use crate::topology::icons::icon_for;
+use crate::topology::places::{Place, Places};
+use crate::topology::scope::{Shown, paths_in};
 use crate::topology::{
-    CLOUD_GROUP, DNS_GROUP, INTERNET, LAN_GROUP, TopologyEdgeKind, TopologyItem, TopologyKind, TopologyLayer,
-    TopologyModel,
+    DATA_GROUP, DNS_GROUP, INTERNET, SERVICES_GROUP, TopologyEdge, TopologyEdgeKind, TopologyItem, TopologyKind,
+    TopologyLayer, TopologyModel,
 };
 
 const NO_PROJECT: &str = "—";
+
+const ISP_GROUP: &str = "group-isp-";
 
 /// How many addresses of a proxy are named.
 const SHOWN_LISTENERS: usize = 2;
@@ -29,25 +33,15 @@ pub fn build_topology(graph: &Graph, paths: &[Path], problems: &[Problem], scope
     builder.add_hops();
     builder.add_certificates();
     builder.add_apps();
+    builder.add_stores();
+    builder.add_services();
     builder.add_requests();
     builder.add_routes();
     builder.add_unknown_routes();
+    builder.add_calls();
+    builder.add_replication();
 
     builder.finish()
-}
-
-/// The paths of the hostnames that belong to a client or project.
-pub fn paths_in<'a>(graph: &Graph, paths: &'a [Path], scope: Option<EntityKey>) -> Vec<&'a Path> {
-    let is_in_scope = scope_of(graph, scope);
-
-    paths
-        .iter()
-        .filter(|path| {
-            let subdomain = EntityType::Subdomain.key(path.subdomain_id);
-
-            !graph.is_decommissioned(subdomain) && is_in_scope(subdomain)
-        })
-        .collect()
 }
 
 pub fn dns_id(record: u64) -> String {
@@ -70,45 +64,50 @@ pub fn deploy_id(deployment: u64) -> String {
     format!("deploy-{deployment}")
 }
 
-/// A deployment that runs on several servers has a node on each.
-pub fn deploy_id_on(deployment: u64, server: u64) -> String {
-    format!("deploy-{deployment}-{server}")
+pub fn store_id(store: u64) -> String {
+    format!("data-store-{store}")
 }
 
 fn isp_id(provider: u64) -> String {
-    format!("group-isp-{provider}")
+    format!("{ISP_GROUP}{provider}")
 }
 
-fn scope_of(graph: &Graph, scope: Option<EntityKey>) -> impl Fn(EntityKey) -> bool {
-    let projects = scope.map(|scope| graph.effective_projects(scope).ids);
+/// A rule that sends requests to a workload, with the hop and listener it's at.
+type Route<'a> = (&'a Hop, &'a HopListener, &'a HopRule);
 
-    move |key| {
-        projects
-            .as_ref()
-            .is_none_or(|projects| !graph.effective_projects(key).ids.is_disjoint(projects))
-    }
+/// One of the nodes that stand for something, which has a node on every server that it runs on.
+#[derive(Clone, Debug, PartialEq)]
+struct Spot {
+    node: String,
+    server: Option<u64>,
+    place: Option<String>,
 }
 
 struct Builder<'a> {
     graph: &'a Graph,
     paths: Vec<&'a Path>,
-    /// Where the DNS records of each subdomain lead in the end.
-    addresses: HashMap<u64, &'a str>,
-    shown: HashSet<EntityKey>,
+    /// The IPs that the DNS records of each subdomain lead to in the end.
+    addresses: HashMap<u64, Vec<u64>>,
+    shown: Shown,
     troubled: HashSet<EntityKey>,
     troubled_hosts: HashSet<&'a str>,
     /// The hops that a hostname gets stuck at.
     dead_ends: HashSet<u64>,
-    /// The node that stands for each workload.
-    workload_nodes: HashMap<u64, String>,
-    model: TopologyModel,
+    /// The group of the place that each server is at.
+    places: HashMap<u64, String>,
+    spots: HashMap<EntityKey, Vec<Spot>>,
+    draft: Draft,
 }
 
 impl<'a> Builder<'a> {
     fn new(graph: &'a Graph, paths: &'a [Path], problems: &'a [Problem], scope: Option<EntityKey>) -> Self {
         let addresses = paths
             .iter()
-            .filter_map(|path| Some((path.subdomain_id, path.address.as_deref()?)))
+            .map(|path| {
+                let ips = path.reached.iter().filter(|key| key.entity_type == EntityType::Ip);
+
+                (path.subdomain_id, ips.map(|ip| ip.id).collect())
+            })
             .collect();
         let paths = paths_in(graph, paths, scope);
         let serious = || problems.iter().filter(|problem| problem.severity != Severity::Info);
@@ -119,7 +118,7 @@ impl<'a> Builder<'a> {
 
         Self {
             graph,
-            shown: shown(graph, &paths, scope),
+            shown: Shown::new(graph, &paths, scope),
             troubled: serious().map(|problem| problem.entity).collect(),
             troubled_hosts: serious().filter_map(|problem| problem.host.as_deref()).collect(),
             dead_ends: paths
@@ -129,13 +128,14 @@ impl<'a> Builder<'a> {
                 .collect(),
             paths,
             addresses,
-            workload_nodes: HashMap::new(),
-            model: TopologyModel::default(),
+            places: HashMap::new(),
+            spots: HashMap::new(),
+            draft: Draft::default(),
         }
     }
 
     fn shows(&self, key: impl Into<EntityKey>) -> bool {
-        self.shown.contains(&key.into())
+        self.shown.entities.contains(&key.into())
     }
 
     fn has_problem(&self, key: impl Into<EntityKey>) -> bool {
@@ -170,19 +170,26 @@ impl<'a> Builder<'a> {
         }
     }
 
-    fn add(&mut self, item: TopologyItem) {
-        if self.model.item(&item.id).is_none() {
-            self.model.items.push(item);
-        }
-    }
-
     fn request(&mut self, source: &str, target: &str, label: &str, problem: bool) {
-        self.model
+        self.draft
             .connect(source, target, label, TopologyEdgeKind::Request, problem);
     }
 
+    /// Draws a line between two things, from and to the nodes of each that belong together.
+    fn connect(&mut self, source: EntityKey, target: EntityKey, label: &str, kind: TopologyEdgeKind, problem: bool) {
+        let (sources, targets) = (self.spots_of(source).to_vec(), self.spots_of(target).to_vec());
+
+        for (source, target) in pairs(&sources, &targets) {
+            self.draft.connect(&source.node, &target.node, label, kind, problem);
+        }
+    }
+
+    fn spots_of(&self, key: impl Into<EntityKey>) -> &[Spot] {
+        self.spots.get(&key.into()).map_or(&[], Vec::as_slice)
+    }
+
     fn add_dns(&mut self) {
-        self.add(TopologyItem {
+        self.draft.add(TopologyItem {
             title: "Internet".to_owned(),
             subtitle: "Pengunjung".to_owned(),
             ..plain(INTERNET.to_owned(), TopologyLayer::Internet, TopologyKind::Internet)
@@ -201,7 +208,7 @@ impl<'a> Builder<'a> {
             return;
         }
 
-        self.add(TopologyItem {
+        self.draft.add(TopologyItem {
             group: true,
             title: "DNS".to_owned(),
             subtitle: format!("{} record", records.len()),
@@ -212,7 +219,7 @@ impl<'a> Builder<'a> {
             let id = dns_id(record.id);
             let node = self.node(id.clone(), TopologyLayer::Dns, TopologyKind::Dns, record.into());
 
-            self.add(TopologyItem {
+            self.draft.add(TopologyItem {
                 parent_id: Some(DNS_GROUP.to_owned()),
                 title: subdomain.hostname.clone(),
                 subtitle: format!("{} {}", record.record_type, record.target),
@@ -244,7 +251,7 @@ impl<'a> Builder<'a> {
             let id = isp_id(provider.id);
             let node = self.node(id.clone(), TopologyLayer::Nat, TopologyKind::Isp, provider.into());
 
-            self.add(TopologyItem {
+            self.draft.add(TopologyItem {
                 group: true,
                 title: provider.name.clone(),
                 subtitle: "Provider / ISP".to_owned(),
@@ -257,7 +264,7 @@ impl<'a> Builder<'a> {
             }
 
             for hop in hops {
-                self.add_hop(hop, Some(id.clone()));
+                self.add_hop(hop, hop_id(hop.id), Some(id.clone()));
             }
         }
     }
@@ -340,7 +347,7 @@ impl<'a> Builder<'a> {
     fn add_ip(&mut self, ip: &Ip, parent_id: Option<String>) {
         let node = self.node(ip_id(ip.id), TopologyLayer::Ip, TopologyKind::Ip, ip.into());
 
-        self.add(TopologyItem {
+        self.draft.add(TopologyItem {
             parent_id,
             title: ip.address.clone(),
             subtitle: match ip.exposure {
@@ -355,98 +362,96 @@ impl<'a> Builder<'a> {
     }
 
     fn add_servers(&mut self) {
-        let servers: Vec<_> = self
-            .graph
+        let graph = self.graph;
+        let places = Places::new(graph);
+        let servers: Vec<_> = graph
             .compute_nodes
             .iter()
             .filter(|server| self.shows(*server))
-            .map(|server| (server, self.place_of(server)))
             .collect();
-        let servers_in = |group: &str| servers.iter().filter(|(_, place)| place == group).count();
+        let mut groups: BTreeMap<String, (Place, Vec<&ComputeNode>)> = BTreeMap::new();
 
-        self.add_lan(servers_in(LAN_GROUP));
-        self.add_cloud(servers_in(CLOUD_GROUP));
+        for server in &servers {
+            let outermost = self.outermost(server);
+            let place = places.place_of(outermost);
+            self.places.insert(server.id, place.id.clone());
 
-        for (server, place) in servers {
-            let guests = self
-                .graph
-                .relating(server, RelationType::RunsOn)
-                .filter(|key| self.shows(*key));
-            let (guests, tenants): (Vec<_>, Vec<_>) =
-                guests.partition(|key| key.entity_type == EntityType::ComputeNode);
-            let apps: HashSet<_> = tenants
-                .iter()
-                .filter_map(|key| self.graph.find::<Workload>(key.id).filter(|_| is_workload(key)))
-                .map(|workload| workload.deployment_id)
-                .collect();
-            let kind = kind_of(server, !guests.is_empty(), !apps.is_empty());
-            let node = self.node(host_id(server.id), TopologyLayer::Compute, kind, server.into());
+            if outermost.id == server.id {
+                let (_, members) = groups.entry(place.id.clone()).or_insert_with(|| (place, Vec::new()));
+                members.push(server);
+            }
+        }
 
-            self.add(TopologyItem {
-                parent_id: Some(place),
-                group: true,
-                title: server.name.clone(),
-                subtitle: name_of(kind, server).to_owned(),
-                icon: icon_for(kind, &self.hint_of(server)),
-                count: Some(guests.len() + apps.len()),
-                ..node
-            });
+        let mut groups: Vec<_> = groups.into_values().collect();
+        groups.sort_by(|(a, _), (b, _)| {
+            (a.kind == TopologyKind::Cloud, &a.title, &a.detail).cmp(&(
+                b.kind == TopologyKind::Cloud,
+                &b.title,
+                &b.detail,
+            ))
+        });
+
+        for (place, members) in groups {
+            let range = match place.kind {
+                TopologyKind::Site => places.range_of(&members),
+                _ => None,
+            };
+            self.add_place(place, range, members.len());
+        }
+
+        for server in servers {
+            self.add_server(server);
         }
     }
 
-    fn add_lan(&mut self, servers: usize) {
-        if servers == 0 {
-            return;
-        }
-
-        let graph = self.graph;
-        let ips_in = |network: &Network| {
-            let id = network.id;
-            graph.ips.iter().filter(move |ip| ip.network_id == Some(id))
+    fn add_place(&mut self, place: Place, range: Option<String>, servers: usize) {
+        let item = match place.entity {
+            Some(entity) => self.node(place.id, TopologyLayer::Compute, place.kind, entity),
+            None => plain(place.id, TopologyLayer::Compute, place.kind),
         };
-        let network = graph.networks.iter().find(|network| {
-            let mut ips = ips_in(network).peekable();
-            let is_public = ips.peek().is_some() && ips.all(|ip| ip.exposure == Some(Exposure::Public));
 
-            self.shows(*network) && !is_public
-        });
-        let range = network
-            .and_then(|network| network.cidr.clone())
-            .or_else(|| internal_range(graph));
-        let lan = plain(LAN_GROUP.to_owned(), TopologyLayer::Compute, TopologyKind::Lan);
-
-        self.add(TopologyItem {
+        self.draft.add(TopologyItem {
             group: true,
-            title: network.map_or("LAN", |network| &network.name).to_owned(),
-            mono: range.is_some(),
-            subtitle: range.unwrap_or_else(|| format!("{servers} server")),
-            problem: network.is_some_and(|network| self.has_problem(network)),
-            entity_type: network.map(|_| EntityType::Network),
-            entity_id: network.map(|network| network.id),
-            ..lan
+            icon: icon_for(place.kind, &place.title),
+            title: place.title,
+            mono: range.is_some() || (place.is_range && place.detail.is_some()),
+            subtitle: range.or(place.detail).unwrap_or_else(|| format!("{servers} server")),
+            ..item
         });
     }
 
-    fn add_cloud(&mut self, servers: usize) {
-        if servers == 0 {
-            return;
-        }
+    fn add_server(&mut self, server: &ComputeNode) {
+        let host = self.host_of(server).filter(|host| self.shows(*host));
+        let mut tenants = self
+            .graph
+            .relating(server, RelationType::RunsOn)
+            .filter(|key| self.shows(*key))
+            .map(|key| key.entity_type)
+            .collect::<Vec<_>>()
+            .into_iter();
+        let has_guests = tenants.clone().any(|tenant| tenant == EntityType::ComputeNode);
+        let kind = kind_of(server, has_guests, tenants.any(|tenant| tenant == EntityType::Workload));
+        let node = self.node(host_id(server.id), TopologyLayer::Compute, kind, server.into());
 
-        self.add(TopologyItem {
+        self.draft.add(TopologyItem {
+            parent_id: host
+                .map(|host| host_id(host.id))
+                .or_else(|| self.places.get(&server.id).cloned()),
             group: true,
-            title: "Cloud / VPS".to_owned(),
-            subtitle: format!("{servers} server"),
-            ..plain(CLOUD_GROUP.to_owned(), TopologyLayer::Compute, TopologyKind::External)
+            title: server.name.clone(),
+            subtitle: name_of(kind, server).to_owned(),
+            icon: icon_for(kind, &self.hint_of(server)),
+            ..node
         });
     }
 
-    /// The group a server is in: the machine that hosts it, or else the cloud or the own network.
-    fn place_of(&self, server: &ComputeNode) -> String {
-        match (self.host_of(server), server.host_type) {
-            (Some(host), _) if self.shows(host) => host_id(host.id),
-            (_, Some(HostType::Vps | HostType::CloudInstance)) => CLOUD_GROUP.to_owned(),
-            _ => LAN_GROUP.to_owned(),
-        }
+    /// The machine that a server is on in the end, as far as it's on the map.
+    fn outermost(&self, server: &'a ComputeNode) -> &'a ComputeNode {
+        let hosts = std::iter::successors(Some(server), |server| {
+            self.host_of(server).filter(|host| self.shows(*host))
+        });
+
+        hosts.last().unwrap_or(server)
     }
 
     /// The machine that hosts a server, unless they were recorded as hosting each other.
@@ -479,12 +484,24 @@ impl<'a> Builder<'a> {
             .filter(|hop| self.shows(*hop))
             .collect::<Vec<_>>()
         {
-            let host = self.graph.servers_of(hop).first().map(|server| host_id(server.id));
-            self.add_hop(hop, host);
+            let mut servers: Vec<_> = self
+                .shown_hosts(self.graph.hosts_of(hop))
+                .into_iter()
+                .map(Some)
+                .collect();
+
+            if servers.is_empty() {
+                servers.push(None);
+            }
+
+            for server in servers {
+                let spot = self.add_spot(hop.into(), &hop_id(hop.id), server);
+                self.add_hop(hop, spot.node, server.map(|server| host_id(server.id)));
+            }
         }
     }
 
-    fn add_hop(&mut self, hop: &Hop, parent_id: Option<String>) {
+    fn add_hop(&mut self, hop: &Hop, id: String, parent_id: Option<String>) {
         let (layer, kind) = match hop.category {
             HopCategory::Forwarding => (TopologyLayer::Nat, TopologyKind::Nat),
             HopCategory::Proxy => (TopologyLayer::Proxy, TopologyKind::Proxy),
@@ -500,9 +517,9 @@ impl<'a> Builder<'a> {
             &hop.kind,
         ]
         .join(" ");
-        let node = self.node(hop_id(hop.id), layer, kind, hop.into());
+        let node = self.node(id, layer, kind, hop.into());
 
-        self.add(TopologyItem {
+        self.draft.add(TopologyItem {
             parent_id,
             title: hop.name.clone(),
             mono: subtitle.is_some(),
@@ -553,134 +570,259 @@ impl<'a> Builder<'a> {
     }
 
     fn add_certificates(&mut self) {
+        let mut drawn = BTreeSet::new();
+
         for certificate in &self.graph.certificates {
             let Some(hop) = self
                 .graph
                 .find::<HopListener>(certificate.listener_id)
-                .and_then(|listener| self.model.item(&hop_id(listener.hop_id)))
+                .and_then(|listener| self.draft.item(&hop_id(listener.hop_id)))
                 .filter(|_| certificate.lifecycle == Lifecycle::Active)
             else {
                 continue;
             };
-            let parent_id = hop.parent_id.clone();
+            let (hop, parent_id) = (hop.id.clone(), hop.parent_id.clone());
             let node = self.node(
                 format!("cert-{}", certificate.id),
                 TopologyLayer::Proxy,
                 TopologyKind::Certificate,
                 certificate.into(),
             );
+            let title = self.graph.label(certificate.into());
+            let subtitle = certificate.issuer.clone().unwrap_or_else(|| "Sertifikat".to_owned());
 
-            self.add(TopologyItem {
-                parent_id,
-                title: self.graph.label(certificate.into()),
-                subtitle: certificate.issuer.clone().unwrap_or_else(|| "Sertifikat".to_owned()),
-                ..node
-            });
+            // A hop often shows the same certificate at every address it listens on...
+            if drawn.insert((hop, title.clone(), subtitle.clone(), node.problem)) {
+                self.draft.add(TopologyItem {
+                    parent_id,
+                    title,
+                    subtitle,
+                    ..node
+                });
+            }
         }
     }
 
     fn add_apps(&mut self) {
-        let mut workloads: Vec<_> = self
-            .graph
-            .workloads
-            .iter()
-            .filter(|workload| self.shows(*workload))
-            .collect();
-        // The part that answers requests describes the app best...
-        workloads.sort_by_key(|workload| {
-            (
-                workload.deployment_id,
-                !workload.serves_requests(),
-                workload.listen_port.is_none(),
-                workload.id,
-            )
-        });
+        let graph = self.graph;
+        let deployments: Vec<_> = graph.deployments.iter().filter(|it| self.shows(*it)).collect();
 
-        for workload in workloads {
-            let Some((deployment, app)) = self
-                .graph
-                .find::<Deployment>(workload.deployment_id)
-                .and_then(|deployment| Some((deployment, self.graph.find::<App>(deployment.app_id)?)))
-            else {
+        for deployment in deployments {
+            let Some(app) = graph.find::<App>(deployment.app_id) else {
                 continue;
             };
-            let server = self.graph.servers_of(workload).first().map(|server| server.id);
-            let parent_id = server.map(host_id);
-            let mut id = deploy_id(deployment.id);
+            let mut workloads: Vec<_> = graph
+                .workloads_of(deployment)
+                .filter(|workload| self.shows(*workload))
+                .collect();
+            // The part that answers requests describes the app best...
+            workloads
+                .sort_by_key(|workload| (!workload.serves_requests(), workload.listen_port.is_none(), workload.id));
 
-            if let Some(server) = server
-                && self.model.item(&id).is_some_and(|item| item.parent_id != parent_id)
-            {
-                id = deploy_id_on(deployment.id, server);
+            if !workloads.is_empty() || self.has_calls(deployment) {
+                self.add_app(app, deployment, &workloads);
             }
-
-            self.workload_nodes.insert(workload.id, id.clone());
-            self.add_app(id.clone(), parent_id, workload, deployment, app);
-            self.add_data(&id, workload);
         }
     }
 
-    fn add_app(
-        &mut self,
-        id: String,
-        parent_id: Option<String>,
-        workload: &Workload,
-        deployment: &Deployment,
-        app: &App,
-    ) {
-        let address = address(workload.listen_address.as_deref(), workload.listen_port);
-        let hint = [
-            app.framework_kind.as_deref().unwrap_or_default(),
-            &workload.runtime_kind,
-        ]
-        .join(" ");
+    fn has_calls(&self, deployment: &Deployment) -> bool {
+        let mut calls = self
+            .graph
+            .related(deployment, RelationType::DependsOn)
+            .chain(self.graph.relating(deployment, RelationType::DependsOn));
+
+        calls.any(|key| self.shows(key) || self.shown.used.contains(&key))
+    }
+
+    /// Adds a node for a deployment on every server that a part of it runs on.
+    fn add_app(&mut self, app: &App, deployment: &Deployment, workloads: &[&Workload]) {
+        let mut parts: Vec<(Option<&ComputeNode>, &Workload)> = Vec::new();
+
+        for workload in workloads {
+            let hosts = self.shown_hosts(self.graph.hosts_of(*workload));
+
+            if hosts.is_empty() {
+                parts.push((None, workload));
+            }
+
+            parts.extend(hosts.into_iter().map(|host| (Some(host), *workload)));
+        }
+
+        let mut servers: Vec<_> = parts.iter().map(|(server, _)| *server).collect();
+        let mut seen = HashSet::new();
+        servers.retain(|server| seen.insert(server.map(|server| server.id)));
+
+        let key = EntityKey::from(deployment);
+        let scale = scale_of(workloads, &servers.iter().flatten().copied().collect::<Vec<_>>());
         let problem = self.has_problem(app)
             || self.troubled_hosts.contains(app.service_name.as_str())
             || self.graph.workloads_of(deployment).any(|part| self.has_problem(part));
-        let node = self.node(id, TopologyLayer::App, TopologyKind::App, deployment.into());
 
-        self.add(TopologyItem {
-            parent_id,
-            title: if app.service_name.is_empty() {
-                app.slug.clone()
-            } else {
-                app.service_name.clone()
-            },
-            mono: address.is_some(),
-            subtitle: address.unwrap_or_else(|| workload.runtime_kind.clone()),
-            icon: icon_for(TopologyKind::App, &hint),
-            problem: node.problem || problem,
-            ..node
-        });
+        if servers.is_empty() {
+            servers.push(None);
+        }
+
+        for server in servers {
+            let spot = self.add_spot(key, &deploy_id(deployment.id), server);
+            let is_here = |host: &Option<&ComputeNode>| host.map(|host| host.id) == server.map(|server| server.id);
+            let here: Vec<_> = parts
+                .iter()
+                .filter(|(host, _)| is_here(host))
+                .map(|(_, part)| *part)
+                .collect();
+
+            for workload in &here {
+                self.spots.entry((*workload).into()).or_default().push(spot.clone());
+            }
+
+            let item = self.node(spot.node, TopologyLayer::App, TopologyKind::App, key);
+            self.draft.add(TopologyItem {
+                parent_id: server.map(|server| host_id(server.id)),
+                scale: scale.clone(),
+                problem: item.problem || problem,
+                ..describe(app, here.first().copied(), item)
+            });
+        }
     }
 
-    fn add_data(&mut self, app: &str, workload: &Workload) {
-        for key in self.graph.data_of(workload) {
-            let Some((resource, store)) = self
-                .graph
-                .find::<DataResource>(key.id)
-                .filter(|_| !self.graph.is_decommissioned(key))
-                .and_then(|resource| Some((resource, self.graph.find::<DataStore>(resource.store_id)?)))
-            else {
-                continue;
-            };
-            let kind = match store.kind.as_str() {
-                "redis" => TopologyKind::Cache,
-                "object_storage" => TopologyKind::Storage,
-                _ => TopologyKind::Database,
-            };
-            let id = format!("data-{}-{}", key.entity_type.name(), key.id);
-            let node = self.node(id.clone(), TopologyLayer::Data, kind, key);
+    /// Registers another node of something. The first one has the plain ID, and others add their server to it.
+    fn add_spot(&mut self, key: EntityKey, id: &str, server: Option<&ComputeNode>) -> Spot {
+        let spots = self.spots.entry(key).or_default();
+        let server = server.map(|server| server.id);
+        let spot = Spot {
+            node: match server {
+                Some(server) if !spots.is_empty() => format!("{id}-{server}"),
+                _ => id.to_owned(),
+            },
+            place: server.and_then(|server| self.places.get(&server).cloned()),
+            server,
+        };
+        spots.push(spot.clone());
 
-            self.add(TopologyItem {
+        spot
+    }
+
+    fn shown_hosts(&self, mut hosts: Vec<&'a ComputeNode>) -> Vec<&'a ComputeNode> {
+        hosts.retain(|host| self.shows(*host));
+
+        hosts
+    }
+
+    /// The data stores on their servers, with what is in them. Those that no server is known of are
+    /// in a group of their own.
+    fn add_stores(&mut self) {
+        let graph = self.graph;
+        let stores: Vec<_> = graph
+            .data_stores
+            .iter()
+            .filter(|store| self.shown.used.contains(&(*store).into()))
+            .map(|store| (store, self.shown_hosts(graph.hosts_of_store(store))))
+            .collect();
+        let without_server = stores.iter().filter(|(_, hosts)| hosts.is_empty()).count();
+
+        if without_server > 0 {
+            self.draft.add(TopologyItem {
+                group: true,
+                title: "Data".to_owned(),
+                subtitle: format!("{without_server} penyimpanan"),
+                ..plain(DATA_GROUP.to_owned(), TopologyLayer::Data, TopologyKind::Database)
+            });
+        }
+
+        for (store, hosts) in stores {
+            if hosts.is_empty() {
+                self.add_store(store, None);
+            }
+
+            for host in hosts {
+                self.add_store(store, Some(host));
+            }
+        }
+    }
+
+    fn add_store(&mut self, store: &DataStore, server: Option<&ComputeNode>) {
+        let kind = match store.kind.as_str() {
+            "redis" | "memcached" => TopologyKind::Cache,
+            "object_storage" => TopologyKind::Storage,
+            _ => TopologyKind::Database,
+        };
+        let resources: Vec<_> = self
+            .graph
+            .data_resources
+            .iter()
+            .filter(|resource| resource.store_id == store.id && self.shown.used.contains(&(*resource).into()))
+            .collect();
+        let primary = self.graph.related(store, RelationType::ReplicaOf).next();
+        let key = EntityKey::from(store);
+        let spot = self.add_spot(key, &store_id(store.id), server);
+        let id = spot.node.clone();
+
+        self.draft.add(TopologyItem {
+            parent_id: Some(server.map_or_else(|| DATA_GROUP.to_owned(), |server| host_id(server.id))),
+            group: !resources.is_empty(),
+            title: store.name.clone(),
+            subtitle: primary.map_or_else(
+                || self.graph.name_of_kind("data_store", &store.kind),
+                |primary| format!("Replika {}", self.graph.label(primary)),
+            ),
+            icon: icon_for(kind, &store.kind),
+            ..self.node(id.clone(), TopologyLayer::Data, kind, key)
+        });
+
+        for resource in resources {
+            let key = EntityKey::from(resource);
+            let spot = self.add_spot(key, &format!("data-{}-{}", key.entity_type.name(), key.id), server);
+            let node = self.node(spot.node, TopologyLayer::Data, kind, key);
+
+            self.draft.add(TopologyItem {
+                parent_id: Some(id.clone()),
                 title: resource.name.clone(),
-                subtitle: store.name.clone(),
+                subtitle: self.graph.name_of_kind("data_resource", &resource.kind),
                 icon: icon_for(kind, &store.kind),
                 problem: node.problem || self.has_problem(store),
                 ..node
             });
-            self.model
-                .connect(app, &id, "memakai data", TopologyEdgeKind::Dependency, false);
+        }
+    }
+
+    fn add_services(&mut self) {
+        let services: Vec<_> = self
+            .graph
+            .external_services
+            .iter()
+            .filter(|service| self.shown.used.contains(&(*service).into()))
+            .collect();
+
+        if services.is_empty() {
+            return;
+        }
+
+        self.draft.add(TopologyItem {
+            group: true,
+            title: "Layanan luar".to_owned(),
+            subtitle: format!("{} layanan", services.len()),
+            ..plain(
+                SERVICES_GROUP.to_owned(),
+                TopologyLayer::External,
+                TopologyKind::External,
+            )
+        });
+
+        for service in services {
+            let spot = self.add_spot(service.into(), &format!("external-{}", service.id), None);
+
+            self.draft.add(TopologyItem {
+                parent_id: Some(SERVICES_GROUP.to_owned()),
+                title: service.name.clone(),
+                subtitle: self.graph.name_of_kind("external_service", &service.kind),
+                icon: icon_for(TopologyKind::External, &service.name),
+                ..self.node(
+                    spot.node,
+                    TopologyLayer::External,
+                    TopologyKind::External,
+                    service.into(),
+                )
+            });
         }
     }
 
@@ -693,13 +835,18 @@ impl<'a> Builder<'a> {
             .filter(|record| self.shows(*record))
             .collect::<Vec<_>>()
         {
-            let address = match record.record_type.as_str() {
-                "CNAME" => self.addresses.get(&record.subdomain_id).copied(),
-                _ => Some(record.target.as_str()),
+            let ips = match record.record_type.as_str() {
+                "CNAME" => self.addresses.get(&record.subdomain_id).cloned().unwrap_or_default(),
+                _ => self
+                    .graph
+                    .edges_from(record.into())
+                    .filter(|edge| edge.via == "target")
+                    .map(|edge| edge.to.id)
+                    .collect(),
             };
 
-            if let Some(ip) = self.graph.ips.iter().find(|ip| Some(ip.address.as_str()) == address) {
-                self.request(&dns_id(record.id), &ip_id(ip.id), &record.record_type, false);
+            for ip in ips {
+                self.request(&dns_id(record.id), &ip_id(ip), &record.record_type, false);
             }
         }
 
@@ -711,7 +858,9 @@ impl<'a> Builder<'a> {
 
         for listener in &self.graph.listeners {
             if let Some(ip) = listener.ip_id.filter(|_| listener.lifecycle == Lifecycle::Active) {
-                self.request(&ip_id(ip), &hop_id(listener.hop_id), "", false);
+                for spot in self.spots_of(EntityType::Hop.key(listener.hop_id)).to_vec() {
+                    self.request(&ip_id(ip), &spot.node, "", false);
+                }
             }
         }
     }
@@ -733,17 +882,19 @@ impl<'a> Builder<'a> {
         }
 
         for ((from, to), (ports, problem)) in forwards {
-            self.request(&hop_id(from), &hop_id(to), &list(ports), problem);
+            let (from, to) = (EntityType::Hop.key(from), EntityType::Hop.key(to));
+            self.connect(from, to, &list(ports), TopologyEdgeKind::Request, problem);
         }
 
-        for hop in &self.graph.hops {
-            for (listener, rule) in self.rules_of(hop).collect::<Vec<_>>() {
-                let Some(workload) = rule.target_workload_id.and_then(|id| self.graph.find::<Workload>(id)) else {
-                    continue;
-                };
-                let Some(target) = self.workload_nodes.get(&workload.id).cloned() else {
-                    continue;
-                };
+        for (workload, routes) in self.routes_to_workloads() {
+            let sources: Vec<_> = routes
+                .iter()
+                .flat_map(|(hop, ..)| self.spots_of(*hop).to_vec())
+                .collect();
+            let targets = self.spots_of(workload).to_vec();
+            let pairs = pairs(&sources, &targets);
+
+            for (hop, listener, rule) in routes {
                 let from = self.address_of(listener);
                 let to = rule
                     .target_port
@@ -754,48 +905,112 @@ impl<'a> Builder<'a> {
                 let is_wrong =
                     (rule.target_port.is_none() && workload.socket.is_none() && workload.runtime_kind != "static")
                         || self.has_problem(rule);
+                let own = self.spots_of(hop).to_vec();
 
-                self.request(&hop_id(hop.id), &target, &label.join(" → "), is_wrong);
+                for (source, target) in pairs.iter().filter(|(source, _)| own.contains(source)) {
+                    self.request(&source.node, &target.node, &label.join(" → "), is_wrong);
+                }
             }
         }
+    }
+
+    fn routes_to_workloads(&self) -> Vec<(&'a Workload, Vec<Route<'a>>)> {
+        let graph = self.graph;
+        let mut routes: BTreeMap<u64, Vec<_>> = BTreeMap::new();
+
+        for hop in &graph.hops {
+            for (listener, rule) in self.rules_of(hop) {
+                if let Some(workload) = rule.target_workload_id {
+                    routes.entry(workload).or_default().push((hop, listener, rule));
+                }
+            }
+        }
+
+        routes
+            .into_iter()
+            .filter_map(|(workload, routes)| Some((graph.find(workload)?, routes)))
+            .collect()
     }
 
     /// Dashed lines to the apps that a hostname should reach, although no rule leads there.
     fn add_unknown_routes(&mut self) {
         for path in self.paths.clone() {
-            let Some(target) = path
-                .workload_id
-                .filter(|_| path.has(StepNote::RouteUnknown))
-                .and_then(|id| self.workload_nodes.get(&id).cloned())
-            else {
+            let Some(workload) = path.workload_id.filter(|_| path.has(StepNote::RouteUnknown)) else {
                 continue;
             };
             let Some(hop) = entities_of(path, StepKind::Hop).last() else {
                 continue;
             };
-            let source = hop_id(hop);
+            let (hop, workload) = (EntityType::Hop.key(hop), EntityType::Workload.key(workload));
+            let is_between = |edge: &TopologyEdge, sources: &[Spot], targets: &[Spot]| {
+                sources.iter().any(|source| source.node == edge.source)
+                    && targets.iter().any(|target| target.node == edge.target)
+            };
             let is_known = self
+                .draft
                 .model
                 .edges
                 .iter()
-                .any(|edge| edge.source == source && edge.target == target);
+                .any(|edge| is_between(edge, self.spots_of(hop), self.spots_of(workload)));
 
             if !is_known {
-                self.model
-                    .connect(&source, &target, "rute ?", TopologyEdgeKind::Dependency, true);
+                self.connect(hop, workload, "rute ?", TopologyEdgeKind::Dependency, true);
+            }
+        }
+    }
+
+    /// The lines from the apps to the data they use, and to the apps and services they call.
+    fn add_calls(&mut self) {
+        let graph = self.graph;
+
+        for workload in graph
+            .workloads
+            .iter()
+            .filter(|workload| self.shows(*workload))
+            .collect::<Vec<_>>()
+        {
+            for data in graph.data_of(workload) {
+                self.connect(
+                    workload.into(),
+                    data,
+                    "memakai data",
+                    TopologyEdgeKind::Dependency,
+                    false,
+                );
+            }
+        }
+
+        for deployment in graph
+            .deployments
+            .iter()
+            .filter(|it| self.shows(*it))
+            .collect::<Vec<_>>()
+        {
+            for target in graph.related(deployment, RelationType::DependsOn) {
+                let (label, kind) = match target.entity_type {
+                    EntityType::ExternalService => ("memakai layanan", TopologyEdgeKind::Dependency),
+                    _ => ("memanggil", TopologyEdgeKind::Request),
+                };
+
+                self.connect(deployment.into(), target, label, kind, false);
+            }
+        }
+    }
+
+    fn add_replication(&mut self) {
+        for store in &self.graph.data_stores {
+            for primary in self.graph.related(store, RelationType::ReplicaOf) {
+                self.connect(primary, store.into(), "replikasi", TopologyEdgeKind::Dependency, false);
             }
         }
     }
 
     fn finish(self) -> TopologyModel {
-        let mut model = self.model;
+        let mut model = self.draft.model;
         let ids: HashSet<String> = model.items.iter().map(|item| item.id.clone()).collect();
-        let lan = ids.contains(LAN_GROUP).then(|| LAN_GROUP.to_owned());
 
         for item in &mut model.items {
-            if item.parent_id.as_ref().is_some_and(|parent| !ids.contains(parent)) {
-                item.parent_id.clone_from(&lan);
-            }
+            item.parent_id = item.parent_id.take().filter(|parent| ids.contains(parent));
         }
 
         model
@@ -803,17 +1018,128 @@ impl<'a> Builder<'a> {
             .retain(|edge| ids.contains(&edge.source) && ids.contains(&edge.target));
 
         let mut counts: HashMap<String, usize> = HashMap::new();
+        // What a server has to do with requests on their way isn't counted, only what it runs...
+        let is_counted = |item: &&TopologyItem| match item.kind {
+            TopologyKind::Proxy | TopologyKind::Certificate => false,
+            TopologyKind::Nat => item
+                .parent_id
+                .as_ref()
+                .is_some_and(|parent| parent.starts_with(ISP_GROUP)),
+            _ => true,
+        };
 
-        for parent in model.items.iter().filter_map(|item| item.parent_id.clone()) {
+        for parent in model
+            .items
+            .iter()
+            .filter(is_counted)
+            .filter_map(|item| item.parent_id.clone())
+        {
             *counts.entry(parent).or_default() += 1;
         }
 
-        for item in model.items.iter_mut().filter(|item| item.group && item.count.is_none()) {
+        for item in model.items.iter_mut().filter(|item| item.group) {
             item.count = Some(counts.get(&item.id).copied().unwrap_or_default());
         }
 
         model
     }
+}
+
+/// The nodes of two things to draw lines between. Copies on the same server belong together, then
+/// those at the same place. No copy is left without a line.
+fn pairs<'s>(sources: &'s [Spot], targets: &'s [Spot]) -> Vec<(&'s Spot, &'s Spot)> {
+    let distance = |source: &Spot, target: &Spot| {
+        if source.server.is_some() && source.server == target.server {
+            0
+        } else if source.place.is_some() && source.place == target.place {
+            1
+        } else {
+            2
+        }
+    };
+    let mut pairs: Vec<(&Spot, &Spot)> = Vec::new();
+
+    for source in sources {
+        let nearest = targets.iter().map(|target| distance(source, target)).min();
+        let around = targets
+            .iter()
+            .filter(|target| Some(distance(source, target)) == nearest);
+        pairs.extend(around.map(|target| (source, target)));
+    }
+
+    for target in targets {
+        if pairs.iter().all(|(_, other)| other != &target) {
+            let nearest = sources.iter().map(|source| distance(source, target)).min();
+            let around = sources
+                .iter()
+                .filter(|source| Some(distance(source, target)) == nearest);
+            pairs.extend(around.map(|source| (source, target)));
+        }
+    }
+
+    pairs
+}
+
+fn describe(app: &App, workload: Option<&Workload>, node: TopologyItem) -> TopologyItem {
+    let address = workload.and_then(|workload| address(workload.listen_address.as_deref(), workload.listen_port));
+    let runtime = workload.map_or("", |workload| &workload.runtime_kind);
+    let hint = [app.framework_kind.as_deref().unwrap_or_default(), runtime].join(" ");
+
+    TopologyItem {
+        title: if app.service_name.is_empty() {
+            app.slug.clone()
+        } else {
+            app.service_name.clone()
+        },
+        mono: address.is_some(),
+        subtitle: address.unwrap_or_else(|| runtime.to_owned()),
+        icon: icon_for(TopologyKind::App, &hint),
+        ..node
+    }
+}
+
+/// How many copies of an app run and where, such as `×60 (20–200) di 2 cluster`.
+fn scale_of(workloads: &[&Workload], hosts: &[&ComputeNode]) -> Option<String> {
+    let sum = |counts: Vec<u32>| (!counts.is_empty()).then(|| counts.iter().sum::<u32>());
+    let is_scaled = |workload: &&&Workload| workload.min_instances.is_some() || workload.max_instances.is_some();
+    let has_range = workloads.iter().any(|workload| is_scaled(&workload));
+
+    let count = sum(workloads
+        .iter()
+        .filter_map(|workload| workload.instance_count)
+        .collect());
+    let fewest = sum(workloads
+        .iter()
+        .filter_map(|workload| workload.fewest_instances())
+        .collect());
+    let most = sum(workloads
+        .iter()
+        .filter_map(|workload| workload.max_instances.or(workload.instance_count))
+        .collect());
+    let range = match (fewest, most) {
+        _ if !has_range => None,
+        (Some(fewest), Some(most)) => Some(format!("{fewest}–{most}")),
+        (Some(fewest), None) => Some(format!("min. {fewest}")),
+        (None, Some(most)) => Some(format!("maks. {most}")),
+        (None, None) => None,
+    };
+    let instances = match (count, range) {
+        (Some(count), Some(range)) => Some(format!("×{count} ({range})")),
+        (Some(count), None) => Some(format!("×{count}")),
+        (None, range) => range.map(|range| format!("×{range}")),
+    };
+    let spread = (hosts.len() > 1).then(|| {
+        let kind = match hosts.iter().filter(|host| host.is_machine()).count() {
+            0 => "cluster",
+            machines if machines == hosts.len() => "server",
+            _ => "tempat",
+        };
+
+        format!("di {} {kind}", hosts.len())
+    });
+
+    let parts: Vec<_> = instances.into_iter().chain(spread).collect();
+    (!parts.is_empty()).then(|| parts.join(" "))
 }
 
 fn plain(id: String, layer: TopologyLayer, kind: TopologyKind) -> TopologyItem {
@@ -827,46 +1153,13 @@ fn plain(id: String, layer: TopologyLayer, kind: TopologyKind) -> TopologyItem {
         subtitle: String::new(),
         icon: icon_for(kind, ""),
         mono: false,
+        scale: None,
         count: None,
         problem: false,
         project: NO_PROJECT.to_owned(),
         entity_type: None,
         entity_id: None,
     }
-}
-
-/// What is in scope, what the requests to it pass on their way, and the servers all of that runs on.
-fn shown(graph: &Graph, paths: &[&Path], scope: Option<EntityKey>) -> HashSet<EntityKey> {
-    let is_in_scope = scope_of(graph, scope);
-
-    let mut shown: HashSet<_> = graph.keys().filter(|key| is_in_scope(*key)).collect();
-
-    for path in paths {
-        shown.extend(path.steps.iter().filter_map(|step| step.entity));
-        shown.extend(
-            path.address
-                .as_deref()
-                .and_then(|address| graph.server_at(address))
-                .map(EntityKey::from),
-        );
-    }
-
-    let servers: Vec<_> = shown
-        .iter()
-        .filter(|key| {
-            matches!(
-                key.entity_type,
-                EntityType::Hop | EntityType::Workload | EntityType::ComputeNode
-            )
-        })
-        .flat_map(|key| graph.servers_of(*key))
-        .map(EntityKey::from)
-        .collect();
-
-    shown.extend(servers);
-    shown.retain(|key| !graph.is_decommissioned(*key));
-
-    shown
 }
 
 pub fn entities_of(path: &Path, kind: StepKind) -> impl Iterator<Item = u64> {
@@ -876,11 +1169,13 @@ pub fn entities_of(path: &Path, kind: StepKind) -> impl Iterator<Item = u64> {
         .filter_map(|step| Some(step.entity?.id))
 }
 
-fn is_workload(key: &EntityKey) -> bool {
-    key.entity_type == EntityType::Workload
-}
-
 fn kind_of(server: &ComputeNode, has_guests: bool, has_apps: bool) -> TopologyKind {
+    match server.category {
+        ComputeCategory::Cluster => return TopologyKind::Cluster,
+        ComputeCategory::ManagedPlatform => return TopologyKind::Platform,
+        ComputeCategory::Host => {}
+    }
+
     if server.kind == "hypervisor" || has_guests {
         TopologyKind::Hypervisor
     } else if has_apps || server.kind == "app" {
@@ -894,6 +1189,8 @@ fn kind_of(server: &ComputeNode, has_guests: bool, has_apps: bool) -> TopologyKi
 
 fn name_of(kind: TopologyKind, server: &ComputeNode) -> &'static str {
     match (kind, server.host_type) {
+        (TopologyKind::Cluster, _) => "Cluster",
+        (TopologyKind::Platform, _) => "Platform",
         (TopologyKind::Hypervisor, _) => "Hypervisor",
         (_, Some(HostType::ContainerHost)) => "Host container",
         (_, Some(HostType::Vps)) => "VPS",
@@ -902,22 +1199,6 @@ fn name_of(kind: TopologyKind, server: &ComputeNode) -> &'static str {
         (TopologyKind::Vm, _) | (_, Some(HostType::Vm)) => "VM",
         _ => "Host",
     }
-}
-
-/// The range that all internal addresses share, such as `10.0.0.0/24`.
-fn internal_range(graph: &Graph) -> Option<String> {
-    let mut ranges = graph
-        .ips
-        .iter()
-        .filter(|ip| ip.exposure == Some(Exposure::Internal))
-        .map(|ip| {
-            let [a, b, c, _] = ip.address.parse::<Ipv4Addr>().ok()?.octets();
-
-            Some(Ipv4Addr::new(a, b, c, 0))
-        });
-    let first = ranges.next()??;
-
-    ranges.all(|range| range == Some(first)).then(|| format!("{first}/24"))
 }
 
 fn address(ip: Option<&str>, port: Option<u16>) -> Option<String> {

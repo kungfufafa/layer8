@@ -1,6 +1,6 @@
 import type { EntityType } from '@/types/inventory';
 
-export type TopologyLayer = 'internet' | 'dns' | 'ip' | 'nat' | 'proxy' | 'compute' | 'app' | 'data';
+export type TopologyLayer = 'internet' | 'dns' | 'ip' | 'nat' | 'proxy' | 'compute' | 'app' | 'data' | 'external';
 
 export interface TopologyItem {
     id: string;
@@ -13,6 +13,8 @@ export interface TopologyItem {
     /** The Iconify name of its icon, such as `lucide:globe`. */
     icon: string;
     mono: boolean;
+    /** How many instances of an app run, and on how many servers. */
+    scale: string | null;
     count: number | null;
     problem: boolean;
     project: string;

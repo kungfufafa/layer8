@@ -68,6 +68,11 @@ impl ComputeNode {
     pub fn recorded_public_ip(&self) -> Option<&str> {
         self.attributes["recorded_public_ip"].as_str()
     }
+
+    /// Whether this is one machine, rather than a cluster or platform that is spread over several.
+    pub fn is_machine(&self) -> bool {
+        self.category == ComputeCategory::Host
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Enum)]

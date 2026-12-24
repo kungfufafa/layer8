@@ -11,8 +11,8 @@ use crate::graph::paths::covers_host;
 use crate::graph::{Coverage, Graph, Path, StepNote, Target};
 use crate::models::{
     App, Backup, Certificate, DataResource, DataStore, Deployment, DnsRecord, EntityKey, EntityType, Environment,
-    EnvironmentClass, Exposure, FieldState, Hop, HopCategory, HopListener, Ip, Lifecycle, MonitorStatus, Network,
-    Person, RelationType, ServiceKind, Subdomain, TlsMode, Workload,
+    EnvironmentClass, Exposure, FieldState, Hop, HopCategory, HopListener, HopRule, Ip, Lifecycle, MonitorStatus,
+    Network, Person, RelationType, ServiceKind, Subdomain, TlsMode, Workload,
 };
 use crate::support::cidr::Cidr;
 
@@ -203,14 +203,7 @@ impl Findings<'_> {
     }
 
     fn check_paths(&mut self, paths: &[Path]) {
-        let used_workloads: HashSet<u64> = paths.iter().filter_map(|path| path.workload_id).collect();
-        let used_hops: HashSet<u64> = paths
-            .iter()
-            .flat_map(|path| &path.steps)
-            .filter_map(|step| step.entity)
-            .filter(|entity| entity.entity_type == EntityType::Hop)
-            .map(|entity| entity.id)
-            .collect();
+        let used: HashSet<EntityKey> = paths.iter().flat_map(|path| &path.reached).copied().collect();
 
         for path in paths {
             let subdomain = EntityType::Subdomain.key(path.subdomain_id);
@@ -244,7 +237,8 @@ impl Findings<'_> {
         for workload in &self.graph.workloads {
             if self.graph.is_production(workload.id)
                 && workload.serves_requests()
-                && !used_workloads.contains(&workload.id)
+                && !used.contains(&workload.into())
+                && !self.graph.is_called(workload.deployment_id)
             {
                 self.add(Severity::Warning, ProblemCode::ProdWorkloadUnused, workload);
             }
@@ -259,7 +253,7 @@ impl Findings<'_> {
                         .is_some_and(|ip| ip.exposure == Some(Exposure::Public))
             });
 
-            if !used_hops.contains(&hop.id) && (is_public || hop.category == HopCategory::Proxy) {
+            if !used.contains(&hop.into()) && (is_public || hop.category == HopCategory::Proxy) {
                 self.add(Severity::Info, ProblemCode::HopUnused, hop);
             }
         }
@@ -285,6 +279,10 @@ impl Findings<'_> {
             let host = rule.match_host.as_ref().map(|host| host.to_lowercase());
             Some((rule.listener_id, host, rule.match_path.clone()))
         }) {
+            if self.graph.share_requests(&rules) {
+                continue;
+            }
+
             self.add(Severity::Error, ProblemCode::DuplicateMatch, rules[0])
                 .with("count", rules.len());
         }
@@ -315,9 +313,18 @@ impl Findings<'_> {
                 .iter()
                 .filter(|workload| active(workload.lifecycle)),
             |workload| {
-                // The same loopback address on two servers is not the same address...
-                let server = self.graph.servers_of(workload).first().map(|server| server.id);
-                Some((server, workload.listen_address.clone()?, workload.listen_port?))
+                let server = self.graph.hosts_of(workload).first().copied();
+
+                // The same loopback address on two servers, or in two containers of a cluster, is not the same address...
+                if server.is_some_and(|server| !server.is_machine()) {
+                    return None;
+                }
+
+                Some((
+                    server.map(|server| server.id),
+                    workload.listen_address.clone()?,
+                    workload.listen_port?,
+                ))
             },
         ) {
             let address = workloads[0].listen_address.clone().unwrap_or_default();
@@ -580,11 +587,17 @@ impl Findings<'_> {
             }
 
             for workload in self.graph.workloads_of(deployment) {
-                if workload.instance_count == Some(1) {
+                let hosts = self.graph.hosts_of(workload);
+                let is_spread = hosts.len() > 1 || hosts.iter().any(|host| !host.is_machine());
+
+                if workload.fewest_instances() == Some(1) {
                     self.add(Severity::Warning, ProblemCode::SpofInstance, workload);
                 }
 
-                if workload.instance_count.unwrap_or(1) <= 1 && self.graph.servers_of(workload).len() <= 1 {
+                if workload.fewest_instances().unwrap_or(1) <= 1
+                    && !is_spread
+                    && self.graph.servers_of(workload).len() <= 1
+                {
                     self.add(Severity::Info, ProblemCode::SpofHost, workload);
                 }
             }
@@ -613,7 +626,9 @@ impl Findings<'_> {
     fn check_data(&mut self) {
         for store in &self.graph.data_stores {
             if store.backup_schedule.is_none() {
-                if self.graph.is_used_in_production(store) {
+                let is_replica = self.graph.related(store, RelationType::ReplicaOf).next().is_some();
+
+                if self.graph.is_used_in_production(store) && !is_replica {
                     self.missing(
                         Severity::Warning,
                         ProblemCode::BackupPolicyMissing,
@@ -940,7 +955,7 @@ impl Findings<'_> {
         }
 
         for server in &self.graph.compute_nodes {
-            if server.host_type.is_none() {
+            if server.host_type.is_none() && server.is_machine() {
                 self.missing(Severity::Info, ProblemCode::ComputeTypeUnknown, server, "host_type");
             }
 
@@ -972,6 +987,31 @@ impl Findings<'_> {
 impl Graph {
     pub fn is_decommissioned(&self, key: EntityKey) -> bool {
         self.lifecycle(key) == Some("decommissioned")
+    }
+
+    /// Whether another deployment needs this one.
+    fn is_called(&self, deployment_id: u64) -> bool {
+        self.relating(EntityType::Deployment.key(deployment_id), RelationType::DependsOn)
+            .any(|caller| !self.is_decommissioned(caller))
+    }
+
+    /// Whether rules for the same requests spread them over several proxies or copies of one app,
+    /// rather than contradict each other.
+    fn share_requests(&self, rules: &[&HopRule]) -> bool {
+        let app_of = |rule: &&HopRule| {
+            let workload = self.find::<Workload>(rule.target_workload_id?)?;
+
+            Some(self.find::<Deployment>(workload.deployment_id)?.app_id)
+        };
+        let targets: HashSet<_> = rules
+            .iter()
+            .map(|rule| (rule.target_hop_id, rule.target_workload_id, rule.target_port))
+            .collect();
+        let app = app_of(&rules[0]);
+
+        targets.len() == rules.len()
+            && (rules.iter().all(|rule| rule.target_hop_id.is_some())
+                || app.is_some() && rules.iter().all(|rule| app_of(rule) == app))
     }
 
     fn is_tier_1(&self, deployment: &Deployment) -> bool {

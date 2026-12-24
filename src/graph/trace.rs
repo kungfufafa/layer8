@@ -11,6 +11,8 @@ pub struct Trace {
     #[serde(flatten)]
     pub path: Path,
     pub environment: Option<String>,
+    /// The other workloads that requests are spread over.
+    pub others: Vec<EntityKey>,
     pub data: Vec<EntityKey>,
     pub subscriptions: Vec<EntityKey>,
     pub findings: Vec<Problem>,
@@ -21,6 +23,12 @@ impl Graph {
         let workload = path.workload_id.and_then(|id| self.find::<Workload>(id));
 
         let data = workload.map_or_else(Vec::new, |workload| self.data_of(workload));
+        let others = path
+            .reached
+            .iter()
+            .filter(|key| key.entity_type == EntityType::Workload && Some(key.id) != path.workload_id)
+            .copied()
+            .collect();
         let subscriptions = self.subscriptions_of(&path).into_iter().map(EntityKey::from).collect();
         let findings = problems
             .iter()
@@ -33,6 +41,7 @@ impl Graph {
             environment: workload
                 .and_then(|workload| self.environment_of(workload.id))
                 .map(|environment| environment.name.clone()),
+            others,
             data,
             subscriptions,
             findings,

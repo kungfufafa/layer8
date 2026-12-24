@@ -128,20 +128,12 @@ impl Graph {
     }
 
     fn data_store_parents(&self, id: u64) -> Vec<EntityKey> {
-        let server_id = self
-            .backup_plans
-            .iter()
-            .find(|plan| plan.data_store_id == id)
-            .map(|plan| plan.compute_node_id)
-            .or_else(|| self.find::<DataStore>(id)?.attributes["server_id"].as_u64());
-        let Some(server) = server_id.map(|id| EntityType::ComputeNode.key(id)) else {
-            return Vec::new();
-        };
-
-        if self.direct_projects(server).is_empty() {
-            Vec::new()
-        } else {
-            vec![server]
-        }
+        self.find::<DataStore>(id)
+            .map(|store| self.hosts_of_store(store))
+            .unwrap_or_default()
+            .into_iter()
+            .map(EntityKey::from)
+            .filter(|server| !self.direct_projects(*server).is_empty())
+            .collect()
     }
 }

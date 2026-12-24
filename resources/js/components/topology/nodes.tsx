@@ -53,7 +53,7 @@ export function ItemNode({ data: { item, isDimmed } }: NodeProps<TopologyNode>) 
         <div className={cn('group/node relative size-full transition-opacity', isDimmed && dimmed)}>
             <button
                 type="button"
-                title={`${item.title}\n${item.subtitle}`}
+                title={[item.title, item.subtitle, item.scale].filter(Boolean).join('\n')}
                 className={cn(
                     'flex size-full cursor-pointer flex-col justify-center gap-1 rounded-md border border-border-strong bg-background px-2 text-left focus-visible:outline-2 focus-visible:outline-ring',
                     item.problem && 'border-destructive',
@@ -76,6 +76,7 @@ export function ItemNode({ data: { item, isDimmed } }: NodeProps<TopologyNode>) 
                 <span className={cn('w-full truncate text-2xs text-muted-foreground', item.mono && 'font-mono')}>
                     {item.subtitle}
                 </span>
+                {item.scale && <span className="w-full truncate text-2xs text-foreground-secondary">{item.scale}</span>}
             </button>
             <RecordLink item={item} />
             <Ends />

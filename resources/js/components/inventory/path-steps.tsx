@@ -65,6 +65,12 @@ export function PathSteps({ trace }: { trace: Trace }) {
                     );
                 })}
             </ol>
+            {trace.others.length > 0 && (
+                <div className="flex flex-col gap-1.5">
+                    <h3 className="text-xs text-muted-foreground">Request juga dibagi ke</h3>
+                    <EntityChips entities={trace.others} />
+                </div>
+            )}
             {trace.data.length > 0 && (
                 <div className="flex flex-col gap-1.5">
                     <h3 className="text-xs text-muted-foreground">Data yang dipakai</h3>

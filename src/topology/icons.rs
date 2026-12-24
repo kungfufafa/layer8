@@ -1,7 +1,9 @@
 use crate::topology::TopologyKind;
 
 /// The words in a name or a kind that have an icon of their own, the most telling ones first.
-const HINTS: [(&str, &str); 23] = [
+const HINTS: [(&str, &str); 32] = [
+    ("kubernetes", "simple-icons:kubernetes"),
+    ("kafka", "simple-icons:apachekafka"),
     ("nginx", "simple-icons:nginx"),
     ("apache", "simple-icons:apache"),
     ("proxmox", "simple-icons:proxmox"),
@@ -10,6 +12,11 @@ const HINTS: [(&str, &str); 23] = [
     ("mysql", "simple-icons:mysql"),
     ("postgres", "simple-icons:postgresql"),
     ("redis", "simple-icons:redis"),
+    ("mongodb", "simple-icons:mongodb"),
+    ("elasticsearch", "simple-icons:elasticsearch"),
+    ("rabbitmq", "simple-icons:rabbitmq"),
+    ("clickhouse", "simple-icons:clickhouse"),
+    ("sqlite", "simple-icons:sqlite"),
     ("ubuntu", "simple-icons:ubuntu"),
     ("debian", "simple-icons:debian"),
     ("cloudflare", "simple-icons:cloudflare"),
@@ -19,6 +26,8 @@ const HINTS: [(&str, &str); 23] = [
     ("amazon", "simple-icons:amazonwebservices"),
     ("aws", "simple-icons:amazonwebservices"),
     ("google cloud", "simple-icons:googlecloud"),
+    ("google maps", "simple-icons:googlemaps"),
+    ("whatsapp", "simple-icons:whatsapp"),
     ("gcp", "simple-icons:googlecloud"),
     ("azure", "simple-icons:microsoftazure"),
     ("php", "simple-icons:php"),
@@ -43,11 +52,14 @@ pub fn icon_for(kind: TopologyKind, hint: &str) -> &'static str {
         TopologyKind::Internet => "lucide:globe",
         TopologyKind::Dns => "lucide:waypoints",
         TopologyKind::Ip => "lucide:ethernet-port",
-        TopologyKind::Isp | TopologyKind::External => "lucide:cloud",
+        TopologyKind::Isp | TopologyKind::Cloud => "lucide:cloud",
         TopologyKind::Nat => "lucide:router",
         TopologyKind::Proxy => "lucide:split",
         TopologyKind::Certificate => "lucide:lock",
         TopologyKind::Lan => "lucide:network",
+        TopologyKind::Site => "lucide:building",
+        TopologyKind::Cluster => "lucide:boxes",
+        TopologyKind::Platform => "lucide:cloud-cog",
         TopologyKind::Hypervisor => "lucide:layers",
         TopologyKind::Vm | TopologyKind::Host => "lucide:server",
         TopologyKind::Container => "lucide:container",
@@ -55,5 +67,6 @@ pub fn icon_for(kind: TopologyKind, hint: &str) -> &'static str {
         TopologyKind::Database => "lucide:database",
         TopologyKind::Cache => "lucide:database-zap",
         TopologyKind::Storage => "lucide:hard-drive",
+        TopologyKind::External => "lucide:plug",
     }
 }

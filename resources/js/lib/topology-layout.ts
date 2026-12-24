@@ -1,31 +1,14 @@
 import type { ElkExtendedEdge, ElkNode, LayoutOptions } from 'elkjs/lib/elk-api';
 
 import { layerKeys } from '@/lib/topology';
+import { type Cell, type Frame, gap, padding, type Point, type Route, routesFor } from '@/lib/topology-routes';
 import type { TopologyEdge, TopologyItem, TopologyView } from '@/types/topology';
 
-interface Point {
-    x: number;
-    y: number;
-}
-
-interface Size {
-    width: number;
-    height: number;
-}
-
 /** An item with its place inside its group, and on the map as a whole. */
-export interface Placed extends Point, Size {
+export interface Placed extends Frame {
     item: TopologyItem;
     isOpen: boolean;
-    onMap: Point;
-}
-
-/** The way a line takes around everything that isn't on it. */
-export interface Route {
-    points: Point[];
-    label: Point;
-    /** Whether part of the way is the same for other lines, because it leads to an item in a grid. */
-    isShared: boolean;
+    onMap: Frame;
 }
 
 export interface Layout {
@@ -33,11 +16,31 @@ export interface Layout {
     routes: Map<string, Route>;
 }
 
-const padding = { side: 28, top: 48 };
-const gap = 12;
+type Size = Pick<Frame, 'width' | 'height'>;
 
-/** Groups with more items than this are packed in a grid, unless there are other groups inside. */
+/** What the layout has to work out, and where the items are that it knows nothing of. */
+interface Plan {
+    nodes: ElkNode[];
+    lines: Map<string, ElkExtendedEdge>;
+    /** Every packed item, inside the group that it's packed in. */
+    boxes: Map<string, Frame>;
+    cells: Map<string, Cell>;
+    lineOf: (edge: TopologyEdge) => string;
+}
+
+/** Groups with more items than this are packed in rows, unless there are lines or other groups inside. */
 const maxStacked = 4;
+
+/** Groups with more lines inside for every item than this are packed too, because no layout untangles them. */
+const maxLinesPerItem = 2;
+
+/** From how many items on a group is always packed. The next one is for maps with too many lines. */
+const packedFrom = [25, 5, 1];
+
+/** The layout takes about 6 ms for every line. */
+const maxLines = 100;
+
+const aspectRatio = 1.6;
 
 const label = { characterWidth: 6.2, height: 16 };
 
@@ -57,6 +60,45 @@ const groupOptions: LayoutOptions = {
     'elk.padding': `[top=${padding.top},left=${padding.side},bottom=${padding.side},right=${padding.side}]`,
 };
 
+/** Places the visible items from left to right, with the items of open groups inside them. */
+export async function arrange(view: TopologyView): Promise<Layout> {
+    const childrenOf = groupByParent(view.items);
+    const { nodes, lines, boxes, cells, lineOf } = planFor(view, childrenOf);
+
+    const { default: Elk } = await import('elkjs/lib/elk.bundled.js');
+    const layout = await new Elk().layout({ id: 'map', layoutOptions, children: nodes, edges: [...lines.values()] });
+
+    const collect = (nodes: ElkNode[] = []) =>
+        nodes.forEach(({ id, x = 0, y = 0, width = 0, height = 0, children }) => {
+            boxes.set(id, { x, y, width, height });
+            collect(children);
+        });
+
+    collect(layout.children);
+
+    const frames = new Map(boxes);
+
+    // Groups come before what is inside them, which is how they are drawn...
+    const inOrder = (parent: string | null, origin: Point): Placed[] =>
+        (childrenOf.get(parent) ?? []).flatMap((item) => {
+            const box = boxes.get(item.id) ?? { x: 0, y: 0, ...sizeOf(item) };
+            const rows = parent === null ? boxes.get(cells.get(item.id)?.grid ?? '') : undefined;
+            const place = { ...box, x: box.x + (rows?.x ?? 0), y: box.y + (rows?.y ?? 0) };
+            const onMap = { ...place, x: origin.x + place.x, y: origin.y + place.y };
+            frames.set(item.id, onMap);
+
+            return [
+                { item, isOpen: item.group && view.open.includes(item.id), onMap, ...place },
+                ...inOrder(item.id, onMap),
+            ];
+        });
+
+    return {
+        placed: inOrder(null, { x: 0, y: 0 }),
+        routes: routesFor(view.edges, { frames, cells, lines: layout.edges ?? [], lineOf }),
+    };
+}
+
 function sizeOf(item: TopologyItem): Size {
     if (item.group) {
         return { width: 176, height: 68 };
@@ -65,218 +107,198 @@ function sizeOf(item: TopologyItem): Size {
     return item.layer === 'dns' ? { width: 176, height: 78 } : { width: 148, height: 82 };
 }
 
+type ByParent = Map<string | null, TopologyItem[]>;
+
+function groupByParent(items: TopologyItem[]) {
+    const childrenOf: ByParent = new Map();
+
+    items.forEach((item) => {
+        const siblings = childrenOf.get(item.parentId);
+
+        if (siblings) {
+            siblings.push(item);
+        } else {
+            childrenOf.set(item.parentId, [item]);
+        }
+    });
+
+    return childrenOf;
+}
+
+function planFor(view: TopologyView, childrenOf: ByParent) {
+    const linesInside = countLinesInside(view);
+    let plan = planWith(packedFrom[0], view, childrenOf, linesInside);
+
+    packedFrom.slice(1).forEach((count) => {
+        if (plan.lines.size > maxLines) {
+            plan = planWith(count, view, childrenOf, linesInside);
+        }
+    });
+
+    return plan;
+}
+
+function planWith(
+    count: number,
+    { edges }: TopologyView,
+    childrenOf: ByParent,
+    linesInside: Map<string, number>,
+): Plan {
+    const boxes = new Map<string, Frame>();
+    const cells = new Map<string, Cell>();
+
+    /** Puts items next to each other in rows, and tells how much room they take. */
+    const pack = (grid: string, children: TopologyItem[], top: number): Size => {
+        const closed = children
+            .filter(({ id }) => !childrenOf.has(id))
+            .map((item) => ({ id: item.id, box: sizeOf(item) }));
+        const open = children.flatMap(({ id }) => {
+            const inside = childrenOf.get(id);
+
+            return inside ? [{ id, box: pack(id, inside, padding.top) }] : [];
+        });
+        const cell = {
+            width: Math.max(0, ...closed.map(({ box }) => box.width)),
+            height: Math.max(0, ...closed.map(({ box }) => box.height)),
+        };
+        // Open groups come last, because they would leave gaps between the smaller items...
+        const sized = [
+            ...closed.map((item) => ({ ...item, ...cell })),
+            ...open.map((item) => ({ ...item, ...item.box })),
+        ];
+        const isEven = open.length === 0;
+        const rows = inRows(sized, isEven ? columnsFor(sized.length) * (cell.width + gap) : widthFor(sized));
+
+        let y = top;
+
+        rows.forEach((row) => {
+            const height = Math.max(...row.map((item) => item.height));
+            let x = padding.side;
+
+            row.forEach(({ id, box, width }, index) => {
+                boxes.set(id, { x, y, ...box });
+                cells.set(id, {
+                    grid,
+                    isEven,
+                    right: x + width,
+                    top: y,
+                    bottom: y + height,
+                    isFirst: index === 0,
+                    isLast: index === row.length - 1,
+                });
+                x += width + gap;
+            });
+
+            y += height + gap;
+        });
+
+        return { width: padding.side * 2 + Math.max(...rows.map(lengthOf)), height: y - gap + padding.side };
+    };
+
+    const nodeFor = (item: TopologyItem): ElkNode => {
+        const children = childrenOf.get(item.id) ?? [];
+        const lines = linesInside.get(item.id) ?? 0;
+        const isPlain = lines === 0 && children.every((child) => !child.group);
+        const isTangled = lines > children.length * maxLinesPerItem;
+
+        if (children.length === 0) {
+            return { id: item.id, ...sizeOf(item) };
+        }
+
+        return children.length >= count || (children.length > maxStacked && (isPlain || isTangled))
+            ? { id: item.id, ...pack(item.id, children, padding.top) }
+            : { id: item.id, children: children.map(nodeFor), layoutOptions: groupOptions };
+    };
+
+    const roots = childrenOf.get(null) ?? [];
+    const nodes = layerKeys.flatMap((layer, index) => {
+        const inLayer = roots.filter((item) => item.layer === layer);
+        const loose = inLayer.filter(({ id }) => !childrenOf.has(id));
+        const isCrowded = loose.length >= Math.max(count, maxStacked + 1);
+        const grid = `loose-${layer}`;
+
+        return [
+            ...(isCrowded ? [{ id: grid, ...pack(grid, loose, gap) }] : []),
+            ...inLayer.filter((item) => !isCrowded || !loose.includes(item)).map(nodeFor),
+        ].map((node: ElkNode) => ({
+            ...node,
+            layoutOptions: { ...node.layoutOptions, 'elk.partitioning.partition': String(index) },
+        }));
+    });
+
+    const outermost = (id: string): string => {
+        const cell = cells.get(id);
+
+        return cell ? outermost(cell.grid) : id;
+    };
+    // All lines to packed items from the same place are one...
+    const isMerged = ({ source, target }: TopologyEdge) => count === 1 || cells.has(source) || cells.has(target);
+    const lineOf = (edge: TopologyEdge) =>
+        isMerged(edge) ? `${outermost(edge.source)}->${outermost(edge.target)}` : edge.id;
+    const lines = new Map<string, ElkExtendedEdge>();
+
+    edges.forEach((edge) => {
+        const [source, target] = [outermost(edge.source), outermost(edge.target)];
+
+        if (source !== target) {
+            const id = lineOf(edge);
+            const width = edge.label.length * label.characterWidth;
+            const labels = edge.label && !isMerged(edge) ? [{ text: edge.label, width, height: label.height }] : [];
+            lines.set(id, { id, sources: [source], targets: [target], labels });
+        }
+    });
+
+    return { nodes, lines, boxes, cells, lineOf };
+}
+
+/** How many of the items in each group have a line between them. */
+function countLinesInside({ items, edges }: TopologyView) {
+    const parents = new Map(items.map(({ id, parentId }) => [id, parentId]));
+    const around = (id: string | null | undefined): string[] => (id ? [id, ...around(parents.get(id))] : []);
+    const pairs = new Map<string, Set<string>>();
+
+    edges.forEach(({ source, target }) => {
+        const [from, to] = [around(source), around(target)];
+        const group = from.find((id, index) => index > 0 && to.indexOf(id) > 0);
+
+        if (group) {
+            const pair = `${from[from.indexOf(group) - 1]}->${to[to.indexOf(group) - 1]}`;
+            pairs.set(group, (pairs.get(group) ?? new Set()).add(pair));
+        }
+    });
+
+    return new Map([...pairs].map(([group, { size }]) => [group, size]));
+}
+
 function columnsFor(count: number) {
     if (count > 12) {
-        return 4;
+        return Math.max(4, Math.round(Math.sqrt(count)));
     }
 
     return count > 6 ? 3 : 2;
 }
 
-/** Places the visible items from left to right, with the items of open groups inside them. */
-export async function arrange({ items, edges, open }: TopologyView): Promise<Layout> {
-    const childrenOf = new Map<string | null, TopologyItem[]>();
-    items.forEach((item) => childrenOf.set(item.parentId, [...(childrenOf.get(item.parentId) ?? []), item]));
+/** The width that makes a group of items of different sizes a bit wider than high. */
+function widthFor(sizes: Size[]) {
+    const area = sizes.reduce((sum, { width, height }) => sum + (width + gap) * (height + gap), 0);
 
-    const boxes = new Map<string, Point & Size>();
-    /** The group that an item is packed in, which the layout knows nothing of. */
-    const gridOf = new Map<string, string>();
-
-    const pack = (group: TopologyItem, children: TopologyItem[]): Size => {
-        const columns = columnsFor(children.length);
-        const width = Math.max(...children.map((child) => sizeOf(child).width));
-        const height = Math.max(...children.map((child) => sizeOf(child).height));
-
-        children.forEach((child, index) => {
-            gridOf.set(child.id, group.id);
-            boxes.set(child.id, {
-                x: padding.side + (index % columns) * (width + gap),
-                y: padding.top + Math.floor(index / columns) * (height + gap),
-                ...sizeOf(child),
-            });
-        });
-
-        return {
-            width: padding.side * 2 + columns * (width + gap) - gap,
-            height: padding.top + padding.side + Math.ceil(children.length / columns) * (height + gap) - gap,
-        };
-    };
-
-    const nodeFor = (item: TopologyItem): ElkNode => {
-        const children = childrenOf.get(item.id) ?? [];
-
-        if (children.length > maxStacked && children.every((child) => !child.group)) {
-            return { id: item.id, ...pack(item, children) };
-        }
-
-        return children.length > 0
-            ? { id: item.id, children: children.map(nodeFor), layoutOptions: groupOptions }
-            : { id: item.id, ...sizeOf(item) };
-    };
-
-    const children = (childrenOf.get(null) ?? []).map(nodeFor).map((node, index) => ({
-        ...node,
-        layoutOptions: {
-            ...node.layoutOptions,
-            'elk.partitioning.partition': String(layerKeys.indexOf(childrenOf.get(null)![index].layer)),
-        },
-    }));
-
-    const { default: Elk } = await import('elkjs/lib/elk.bundled.js');
-    const layout = await new Elk().layout({ id: 'map', layoutOptions, children, edges: linesFor(edges, gridOf) });
-
-    const collect = (nodes: ElkNode[] = []) =>
-        nodes.forEach(({ id, x = 0, y = 0, width = 0, height = 0, children: inside }) => {
-            boxes.set(id, { x, y, width, height });
-            collect(inside);
-        });
-
-    collect(layout.children);
-
-    // Groups come before what is inside them, which is how they are drawn...
-    const inOrder = (parent: string | null, origin: Point): Placed[] =>
-        (childrenOf.get(parent) ?? []).flatMap((item) => {
-            const box = boxes.get(item.id) ?? { x: 0, y: 0, ...sizeOf(item) };
-            const onMap = { x: origin.x + box.x, y: origin.y + box.y };
-
-            return [{ item, isOpen: item.group && open.includes(item.id), onMap, ...box }, ...inOrder(item.id, onMap)];
-        });
-    const placed = inOrder(null, { x: 0, y: 0 });
-
-    return { placed, routes: routesFor(edges, gridOf, layout.edges ?? [], placed) };
+    return Math.max(...sizes.map(({ width }) => width + gap), Math.sqrt(area * aspectRatio));
 }
 
-/** The lines between what is laid out. All lines to the items of a grid from the same place are one. */
-function linesFor(edges: TopologyEdge[], gridOf: Map<string, string>): ElkExtendedEdge[] {
-    const lines = new Map<string, ElkExtendedEdge>();
+function inRows<Box extends Size>(boxes: Box[], width: number) {
+    const rows: Box[][] = [[]];
 
-    edges.forEach((edge) => {
-        const id = lineOf(edge, gridOf);
-        const source = gridOf.get(edge.source) ?? edge.source;
-        const target = gridOf.get(edge.target) ?? edge.target;
+    boxes.forEach((box) => {
+        const row = rows[rows.length - 1];
 
-        if (source !== target) {
-            lines.set(id, {
-                id,
-                sources: [source],
-                targets: [target],
-                labels: edge.label
-                    ? [{ text: edge.label, width: edge.label.length * label.characterWidth, height: label.height }]
-                    : [],
-            });
+        if (row.length > 0 && lengthOf(row) + gap + box.width > width) {
+            rows.push([box]);
+        } else {
+            row.push(box);
         }
     });
 
-    return [...lines.values()];
+    return rows;
 }
 
-function lineOf({ id, source, target }: TopologyEdge, gridOf: Map<string, string>) {
-    return gridOf.has(source) || gridOf.has(target)
-        ? `${gridOf.get(source) ?? source}->${gridOf.get(target) ?? target}`
-        : id;
-}
-
-function routesFor(edges: TopologyEdge[], gridOf: Map<string, string>, lines: ElkExtendedEdge[], placed: Placed[]) {
-    const linesById = new Map(lines.map((line) => [line.id, line]));
-    const places = new Map(placed.map((place) => [place.item.id, place]));
-    const routes = new Map<string, Route>();
-
-    edges.forEach((edge) => {
-        const line = linesById.get(lineOf(edge, gridOf));
-        const section = line?.sections?.[0];
-        const source = places.get(edge.source);
-        const target = places.get(edge.target);
-
-        if (!source || !target) {
-            return;
-        }
-
-        const sourceGrid = places.get(gridOf.get(edge.source) ?? '');
-        const targetGrid = places.get(gridOf.get(edge.target) ?? '');
-        let points: Point[] = [];
-
-        if (section) {
-            points = [
-                ...(sourceGrid ? wayOut(source, sourceGrid, section.startPoint) : []),
-                section.startPoint,
-                ...(section.bendPoints ?? []),
-                section.endPoint,
-                ...(targetGrid ? wayIn(target, targetGrid, section.endPoint) : []),
-            ];
-        } else if (sourceGrid && sourceGrid === targetGrid) {
-            points = wayAcross(source, target);
-        }
-
-        if (points.length > 0) {
-            const text = line?.labels?.[0];
-
-            routes.set(edge.id, {
-                points,
-                isShared: gridOf.has(edge.source) || gridOf.has(edge.target),
-                label: text
-                    ? { x: (text.x ?? 0) + (text.width ?? 0) / 2, y: (text.y ?? 0) + (text.height ?? 0) / 2 }
-                    : points[Math.floor(points.length / 2)],
-            });
-        }
-    });
-
-    return routes;
-}
-
-const middleOf = ({ onMap, height }: Placed) => onMap.y + height / 2;
-const rightOf = ({ onMap, width }: Placed) => onMap.x + width;
-
-// Lines run between the items of a grid rather than behind them. Those that leave an item keep to its
-// own side, so that they don't seem to go on to the item next to it...
-const lane = gap / 3;
-
-function wayOut(item: Placed, grid: Placed, exit: Point): Point[] {
-    const margin = rightOf(grid) - padding.side / 2;
-    const beside = rightOf(item) + lane;
-    const below = item.onMap.y + item.height + lane;
-    const isLast = beside > rightOf(grid) - padding.side;
-
-    return [
-        { x: rightOf(item), y: middleOf(item) },
-        ...(isLast
-            ? [{ x: margin, y: middleOf(item) }]
-            : [
-                  { x: beside, y: middleOf(item) },
-                  { x: beside, y: below },
-                  { x: margin, y: below },
-              ]),
-        { x: margin, y: exit.y },
-    ];
-}
-
-function wayIn(item: Placed, grid: Placed, entrance: Point): Point[] {
-    const margin = grid.onMap.x + padding.side / 2;
-    const isFirst = item.x === padding.side;
-
-    return [
-        { x: margin, y: entrance.y },
-        ...(isFirst ? [{ x: margin, y: middleOf(item) }] : wayInFrom(margin, item)),
-        { x: item.onMap.x, y: middleOf(item) },
-    ];
-}
-
-function wayAcross(source: Placed, target: Placed): Point[] {
-    const beside = rightOf(source) + lane;
-
-    return [
-        { x: rightOf(source), y: middleOf(source) },
-        { x: beside, y: middleOf(source) },
-        ...wayInFrom(beside, target),
-        { x: target.onMap.x, y: middleOf(target) },
-    ];
-}
-
-function wayInFrom(x: number, { onMap, height }: Placed): Point[] {
-    const [beside, above] = [onMap.x - lane, onMap.y - lane];
-
-    return [
-        { x, y: above },
-        { x: beside, y: above },
-        { x: beside, y: onMap.y + height / 2 },
-    ];
-}
+const lengthOf = (row: Size[]) => row.reduce((sum, { width }) => sum + width + gap, -gap);

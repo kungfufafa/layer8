@@ -1,9 +1,10 @@
 use std::collections::HashMap;
 
 use app::actions::{delete_entity, relate};
+use app::graph::Graph;
 use app::models::{
-    App, Deployment, Domain, EntityType, Environment, FieldMeta, FieldState, OnDelete, Provider, Relation,
-    RelationType, Subscription, Team, User,
+    App, ComputeCategory, ComputeNode, DataStore, Deployment, Domain, EntityType, Environment, FieldMeta, FieldState,
+    OnDelete, Provider, Relation, RelationType, Subscription, Team, User,
 };
 use app::seeders;
 use app::support::urls;
@@ -318,6 +319,65 @@ async fn saving_replaces_the_links_of_an_entity(app: Application) -> laravel::Re
 }
 
 #[laravel::test]
+async fn an_app_can_scale_and_a_database_can_follow_another_one(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let deployment = Deployment::factory().create().await?;
+    let primary = create!(DataStore { name: "primary" }).await?;
+    let server = create!(ComputeNode {
+        name: "db-1",
+        category: ComputeCategory::Host
+    })
+    .await?;
+
+    app.post("/workloads")
+        .acting_as(&user)
+        .json(json!({
+            "deployment_id": deployment.id,
+            "role": "web",
+            "instance_count": 60,
+            "min_instances": 20,
+            "max_instances": 200,
+            "details": { "lifecycle": "active", "links": [] },
+        }))
+        .await
+        .assert_valid(&[]);
+    app.assert_database_has("workloads", json!({ "min_instances": 20, "max_instances": 200 }))
+        .await;
+
+    app.post("/data-stores")
+        .acting_as(&user)
+        .json(json!({
+            "name": "replica",
+            "details": {
+                "lifecycle": "active",
+                "links": [
+                    { "rel_type": "runs_on", "targets": [{ "entity_type": "compute_node", "id": server.id }] },
+                    { "rel_type": "replica_of", "targets": [{ "entity_type": "data_store", "id": primary.id }] },
+                ],
+            },
+        }))
+        .await
+        .assert_valid(&[]);
+
+    let graph = Graph::load().await?;
+    let replica = DataStore::query()
+        .filter(DataStore::name.eq("replica"))
+        .first_or_fail()
+        .await?;
+
+    assert_eq!(
+        graph.related(&replica, RelationType::ReplicaOf).collect::<Vec<_>>(),
+        [(&primary).into()]
+    );
+    assert_eq!(
+        graph.related(&replica, RelationType::RunsOn).collect::<Vec<_>>(),
+        [(&server).into()]
+    );
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn wrong_input_is_rejected_with_a_message_on_its_field(app: Application) -> laravel::Result<()> {
     let user = User::factory().create().await?;
     let deployment = Deployment::factory().create().await?;
@@ -334,6 +394,11 @@ async fn wrong_input_is_rejected_with_a_message_on_its_field(app: Application) -
             "name",
         ),
         ("networks", json!({ "name": "LAN", "cidr": "10.0.0.0/99" }), "cidr"),
+        (
+            "workloads",
+            json!({ "deployment_id": deployment.id, "role": "web", "min_instances": 20, "max_instances": 5 }),
+            "max_instances",
+        ),
         ("ips", json!({ "address": "10.0.0" }), "address"),
         (
             "dns-records",
@@ -450,8 +515,10 @@ async fn impossible_relations_are_rejected(app: Application) -> laravel::Result<
     let provider = Provider::factory().create().await?;
     let deployment = Deployment::factory().create().await?;
     let team = create!(Team { name: "Platform" }).await?;
+    let store = create!(DataStore { name: "postgres" }).await?;
 
     assert!(relate(&provider, RelationType::RegisteredAt, &domain).await.is_err());
+    assert!(relate(&store, RelationType::ReplicaOf, &store).await.is_err());
     assert!(relate(&deployment, RelationType::DependsOn, &deployment).await.is_err());
 
     team.clone().delete().await?;
