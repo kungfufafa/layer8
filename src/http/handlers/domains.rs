@@ -6,13 +6,13 @@ use laravel::validation::{DatabaseRules, Rule, Rules};
 use crate::actions::{Details, Renewal, renew_domain};
 use crate::http::inventory::{self, DeleteOptions};
 use crate::models::{Domain, EntityType, RelationType};
-use crate::rules::RegistrableDomain;
+use crate::rules::{HostName, RegistrableDomain};
 
 #[laravel::input(fills = Domain)]
 #[validate(authenticated, rules = Self::rules)]
 pub struct DomainInput {
     #[transform(lowercase)]
-    #[validate(bail, required, max_length(253), RegistrableDomain, label = "domain")]
+    #[validate(bail, required, max_length(253), HostName, RegistrableDomain, label = "domain")]
     name: String,
     #[validate(max_length(255))]
     auto_renew_method: Option<String>,

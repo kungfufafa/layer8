@@ -324,6 +324,15 @@ async fn wrong_input_is_rejected_with_a_message_on_its_field(app: Application) -
 
     for (path, input, field) in [
         ("domains", json!({ "name": "app.example.com", "renewal": {} }), "name"),
+        ("domains", json!({ "name": "exa mple.com", "renewal": {} }), "name"),
+        ("domains", json!({ "name": "example.com.", "renewal": {} }), "name"),
+        ("domains", json!({ "name": "-example.com", "renewal": {} }), "name"),
+        ("domains", json!({ "name": "example.com/path", "renewal": {} }), "name"),
+        (
+            "domains",
+            json!({ "name": "contoh-ünicode.com", "renewal": {} }),
+            "name",
+        ),
         ("networks", json!({ "name": "LAN", "cidr": "10.0.0.0/99" }), "cidr"),
         ("ips", json!({ "address": "10.0.0" }), "address"),
         (
@@ -359,6 +368,7 @@ async fn wrong_input_is_rejected_with_a_message_on_its_field(app: Application) -
             json!({ "name": "Platform", "details": { "lifecycle": "active", "notes": "password: hunter2" } }),
             "details.notes",
         ),
+        ("kinds", json!({ "category": "compute", "label": "日本語" }), "label"),
     ] {
         let mut input = input;
 

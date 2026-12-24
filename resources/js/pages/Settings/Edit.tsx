@@ -34,7 +34,7 @@ const categories: Record<string, { label: string; icon: TablerIcon }> = {
     data_store: { label: 'Penyimpanan data', icon: entities.data_store.icon },
     data_resource: { label: 'Database', icon: entities.data_resource.icon },
     external_service: { label: 'Layanan luar', icon: entities.external_service.icon },
-    policy: { label: 'Policy', icon: entities.policy.icon },
+    policy: { label: 'Kebijakan', icon: entities.policy.icon },
     provider: { label: 'Provider', icon: entities.provider.icon },
 };
 

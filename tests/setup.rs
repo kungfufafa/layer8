@@ -54,7 +54,12 @@ async fn setup_is_locked_once_an_account_exists(app: Application) -> laravel::Re
 
     app.post("/logout").await.assert_redirect_to("/login");
 
-    app.get("/setup").await.assert_not_found();
+    app.get("/setup")
+        .await
+        .assert_not_found()
+        .assert_inertia()
+        .component("Error")
+        .equals("error.status", 404);
     app.post("/setup")
         .form([
             ("name", "Budi"),

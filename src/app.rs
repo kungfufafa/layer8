@@ -23,8 +23,8 @@ pub fn configure() -> ApplicationBuilder {
         })
         .with_middleware(|middleware, _| {
             middleware.web(|web| {
-                web.append(require_setup);
                 web.append(inertia::middleware(HandleInertiaRequests));
+                web.append(require_setup);
             });
         })
         .with_errors(|errors, _| {

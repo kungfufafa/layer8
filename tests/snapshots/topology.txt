@@ -32,10 +32,10 @@ Internet -> docs.example.net
 Internet -> old.example.net
 Internet -> staging.example.com
 Internet -> www.example.com
-www.example.com ..> portal [binds_to]
-api.example.com ..> api [binds_to]
-shop.example.org ..> toko [binds_to]
-staging.example.com ..> portal_staging [binds_to]
+www.example.com ..> portal [memakai data]
+api.example.com ..> api [memakai data]
+shop.example.org ..> toko [memakai data]
+staging.example.com ..> portal_staging [memakai data]
 www.example.com -> 192.0.2.10 [A]
 api.example.com -> 192.0.2.10 [A]
 staging.example.com -> 203.0.113.8 [A]

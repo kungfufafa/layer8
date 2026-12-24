@@ -680,7 +680,7 @@ impl<'a> Builder<'a> {
                 ..node
             });
             self.model
-                .connect(app, &id, "binds_to", TopologyEdgeKind::Dependency, false);
+                .connect(app, &id, "memakai data", TopologyEdgeKind::Dependency, false);
         }
     }
 

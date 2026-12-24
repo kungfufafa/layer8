@@ -1,4 +1,4 @@
-use app::models::{Environment, GraphKind, User};
+use app::models::{Domain, Environment, GraphKind, User};
 use app::seeders;
 use laravel::testing::prelude::*;
 
@@ -43,6 +43,23 @@ async fn seeding_twice_does_not_duplicate_master_data(app: Application) -> larav
     assert_eq!(Environment::query().count().await?, environments);
     app.assert_database_count("users", 0).await;
     app.assert_database_count("environments", 3).await;
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn inventory_example_data_can_run_on_master_data_and_is_safe_to_repeat(app: Application) -> laravel::Result<()> {
+    seeders::master().await?;
+    seeders::inventory().await?;
+
+    app.assert_database_has("domains", json!({ "name": "example.net" }))
+        .await;
+    let domains = Domain::query().count().await?;
+
+    seeders::inventory().await?;
+
+    assert_eq!(Domain::query().count().await?, domains);
+    app.assert_database_count("users", 0).await;
 
     Ok(())
 }

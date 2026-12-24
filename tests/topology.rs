@@ -143,10 +143,10 @@ async fn closed_groups_take_over_the_lines_of_what_is_inside(_app: Application) 
         lines(&closed)[..5],
         [
             "Internet -> DNS",
-            "LAN server ..> portal [binds_to]",
-            "LAN server ..> api [binds_to]",
-            "LAN server ..> toko [binds_to]",
-            "Cloud / VPS ..> portal_staging [binds_to]",
+            "LAN server ..> portal [memakai data]",
+            "LAN server ..> api [memakai data]",
+            "LAN server ..> toko [memakai data]",
+            "Cloud / VPS ..> portal_staging [memakai data]",
         ]
     );
     // Lines that start and end inside the same group are gone...

@@ -589,7 +589,7 @@ export const entities: Record<EntityType, EntityConfig> = {
         quickAdd: 'name',
     },
     policy: {
-        label: 'Policy',
+        label: 'Kebijakan',
         path: '/policies',
         icon: IconShieldCheck,
         description: 'Aturan keamanan atau backup yang dipasang di server, hop, atau network.',

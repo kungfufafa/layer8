@@ -8,15 +8,19 @@ use serde_json::json;
 use crate::actions::{parent_domain, relate};
 use crate::models::{
     App, BillingCycle, Certificate, Client, ComputeCategory, ComputeNode, DataResource, DataStore, Deployment,
-    DnsRecord, EntityType, Environment, EnvironmentClass, Exposure, ExternalService, FieldMeta, FieldState, Hop,
-    HopCategory, HopListener, HopRule, HostType, Ip, Lifecycle, Network, Ownership, Person, Policy, PolicyAttachment,
-    Project, Provider, RelationType, ServiceKind, Subdomain, Subscription, Team, TlsMode, Workload,
+    DnsRecord, Domain, EntityType, Environment, EnvironmentClass, Exposure, ExternalService, FieldMeta, FieldState,
+    Hop, HopCategory, HopListener, HopRule, HostType, Ip, Lifecycle, Network, Ownership, Person, Policy,
+    PolicyAttachment, Project, Provider, RelationType, ServiceKind, Subdomain, Subscription, Team, TlsMode, Workload,
 };
 
 // Only reserved example domains and documentation IP ranges belong here, because the repository
 // is public...
 #[seeder]
 pub async fn inventory() -> laravel::Result<()> {
+    if Domain::query().filter(Domain::name.eq("example.net")).exists().await? {
+        return Ok(());
+    }
+
     let production = Environment::first_or_create(
         Environment::name.eq("Production"),
         create!(Environment {
