@@ -27,7 +27,11 @@ pub async fn store(Valid(input): Valid<KindInput>) -> laravel::Result<Redirect> 
         .exists()
         .await?;
 
-    if is_taken || kind.is_empty() {
+    if kind.is_empty() || !kind.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_') {
+        invalid!(label => lang::get!("The :attribute field is invalid.", attribute = "name"));
+    }
+
+    if is_taken {
         invalid!(label => lang::get!("This kind is already on the list."));
     }
 
