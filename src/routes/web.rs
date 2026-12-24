@@ -7,13 +7,16 @@ use crate::http::handlers::{
     compute_nodes, data_resources, data_stores, deployments, dns_records, domains, environments, external_services,
     hop_listeners, hop_rules, hops, ignored_differences, ips, kinds, linked_accounts, login, monitors, networks,
     notification_channels, password, people, policies, problems, project_assignments, projects, providers,
-    published_differences, renewals, server_connections, settings, subdomains, subscriptions, syncs, teams,
+    published_differences, renewals, server_connections, settings, setup, subdomains, subscriptions, syncs, teams,
     telegram_chats, telegram_messages, templates, topology, workloads,
 };
 use crate::http::middleware::{reject_secrets, remember_author};
 
 pub fn routes(route: &mut Router) {
     route.redirect("/", "/subdomains");
+
+    route.get("/setup", setup::create);
+    route.post("/setup", setup::store);
 
     route.middleware(RedirectIfAuthenticated).group(|route| {
         route.get("/login", login::create);

@@ -17,15 +17,21 @@ use crate::models::{
 // is public...
 #[seeder]
 pub async fn inventory() -> laravel::Result<()> {
-    let production = create!(Environment {
-        name: "Production",
-        class: EnvironmentClass::Prod
-    })
+    let production = Environment::first_or_create(
+        Environment::name.eq("Production"),
+        create!(Environment {
+            class: EnvironmentClass::Prod,
+            ..
+        }),
+    )
     .await?;
-    let staging = create!(Environment {
-        name: "Staging",
-        class: EnvironmentClass::Nonprod
-    })
+    let staging = Environment::first_or_create(
+        Environment::name.eq("Staging"),
+        create!(Environment {
+            class: EnvironmentClass::Nonprod,
+            ..
+        }),
+    )
     .await?;
 
     let platform = create!(Team { name: "Platform" }).await?;

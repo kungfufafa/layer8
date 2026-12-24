@@ -7,7 +7,7 @@ import { Toaster } from '@/components/ui/sonner';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { AppLayout } from '@/layouts/app-layout';
 
-const pagesWithoutLayout = ['Login', 'Error'];
+const pagesWithoutLayout = ['Login', 'Setup', 'Error'];
 
 void createInertiaApp({
     serverHead: true,

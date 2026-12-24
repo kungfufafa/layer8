@@ -5,6 +5,7 @@ mod back_up;
 mod backup_plans;
 mod check_monitors;
 mod connect_server;
+mod create_first_user;
 mod delete_entity;
 mod describe;
 mod link_account;
@@ -26,6 +27,7 @@ pub use back_up::{back_up, fail_backup, fail_test, start_backup, start_due_backu
 pub use backup_plans::{Schedule, add_backup_plan, describe_plan, remove_backup_plan};
 pub use check_monitors::{check_monitors, forget_old_checks};
 pub use connect_server::{NewConnection, connect_server};
+pub use create_first_user::create_first_user;
 pub use delete_entity::delete_entity;
 pub use describe::{Details, LinkTarget, Links, describe};
 pub use link_account::{change_access, link_account};
