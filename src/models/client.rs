@@ -1,0 +1,70 @@
+use laravel::model::{BelongsTo, Faker, HasMany, IntoCreate, create, factory, model};
+use serde_json::Value;
+
+use crate::models::Lifecycle;
+use crate::models::entity::slug_from;
+
+#[model(hooks)]
+pub struct Client {
+    pub id: u64,
+    #[default]
+    pub slug: String,
+    pub name: String,
+    pub contact_pic: Option<String>,
+    #[default]
+    pub lifecycle: Lifecycle,
+    #[default]
+    pub tags: String,
+    #[default]
+    pub notes: String,
+    #[default]
+    pub attributes: Value,
+
+    #[has_many]
+    pub projects: HasMany<Project>,
+}
+
+slug_from!(Client: name);
+
+#[model(hooks)]
+pub struct Project {
+    pub id: u64,
+    #[default]
+    pub slug: String,
+    pub client_id: u64,
+    pub name: String,
+    #[default]
+    pub lifecycle: Lifecycle,
+    #[default]
+    pub tags: String,
+    #[default]
+    pub notes: String,
+    #[default]
+    pub attributes: Value,
+
+    #[belongs_to]
+    pub client: BelongsTo<Client>,
+}
+
+slug_from!(Project: name);
+
+#[factory(Client)]
+pub struct ClientFactory;
+
+impl ClientFactory {
+    fn definition(fake: &mut Faker) -> impl IntoCreate<Client> {
+        create!(Client { name: fake.company() })
+    }
+}
+
+#[factory(Project)]
+pub struct ProjectFactory;
+
+impl ProjectFactory {
+    fn definition(fake: &mut Faker) -> impl IntoCreate<Project> {
+        create!(Project {
+            client: Client::factory(),
+            name: fake.unique().slug(),
+        })
+    }
+}

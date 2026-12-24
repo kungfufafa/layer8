@@ -1,0 +1,310 @@
+use app::actions::relate;
+use app::graph::{Coverage, Graph, ProblemCode, Severity};
+use app::models::{
+    App, ComputeCategory, ComputeNode, DataResource, DataStore, Deployment, DnsRecord, Domain, Environment,
+    EnvironmentClass, FieldMeta, FieldState, Ip, Lifecycle, Network, Person, Provider, Relation, RelationType,
+    Subdomain, Subscription, Team, User, Workload,
+};
+use app::seeders;
+use laravel::db;
+use laravel::model::{create, update};
+use laravel::testing::prelude::*;
+
+async fn problems() -> laravel::Result<Vec<(ProblemCode, String)>> {
+    let graph = Graph::load().await?;
+
+    Ok(graph
+        .problems(&graph.paths())
+        .into_iter()
+        .map(|problem| (problem.code, problem.label))
+        .collect())
+}
+
+async fn has(code: ProblemCode, label: &str) -> laravel::Result<bool> {
+    Ok(problems().await?.contains(&(code, label.to_owned())))
+}
+
+#[laravel::test]
+async fn the_sample_inventory_shows_its_known_problems(app: Application) -> laravel::Result<()> {
+    seeders::inventory().await?;
+
+    let found = problems().await?;
+    let found: Vec<_> = found.iter().map(|(code, label)| (*code, label.as_str())).collect();
+
+    assert_eq!(
+        found,
+        [
+            (ProblemCode::SubscriptionExpiryCritical, "VPS 4 GB"),
+            (ProblemCode::DnsDangling, "old.example.net A"),
+            (ProblemCode::SubscriptionExpiry, "Domain example.net"),
+            (ProblemCode::SubscriptionAutoRenew, "Domain example.net"),
+            (ProblemCode::PathIncomplete, "docs.example.net"),
+            (ProblemCode::RestoreStale, "postgres-main"),
+            (ProblemCode::Tier1SinglePic, "api.example.com (Production)"),
+            (ProblemCode::SubscriptionSplitMissing, "Internet kantor 200 Mbps"),
+            (ProblemCode::ProjectMissing, "Contoh Cloud"),
+            (ProblemCode::ProjectMissing, "Contoh ISP"),
+            (ProblemCode::ProjectMissing, "Contoh Registrar"),
+        ]
+    );
+
+    let user = User::factory().create().await?;
+    app.get("/problems")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Problems/Index")
+        .equals("problems.0.severity", "error");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn dns_that_leads_nowhere_is_reported(_app: Application) -> laravel::Result<()> {
+    let subdomain = create!(Subdomain::factory() { hostname: "app.example.com" }).await?;
+    let mut record = create!(DnsRecord {
+        subdomain: &subdomain,
+        record_type: "A",
+        target: "192.0.2.10"
+    })
+    .await?;
+
+    assert!(has(ProblemCode::DnsDangling, "app.example.com A").await?);
+    assert!(has(ProblemCode::DnsWithoutZone, "app.example.com A").await?);
+    assert!(has(ProblemCode::SubdomainOrphan, "app.example.com").await?);
+
+    create!(Ip { address: "192.0.2.10" }).await?;
+    assert!(!has(ProblemCode::DnsDangling, "app.example.com A").await?);
+
+    update!(record {
+        record_type: "CNAME",
+        target: "gone.example.com"
+    })
+    .await?;
+    assert!(has(ProblemCode::DnsDangling, "app.example.com CNAME").await?);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_address_outside_its_network_is_reported(_app: Application) -> laravel::Result<()> {
+    for (address, cidr, is_outside) in [
+        ("10.0.1.5", "10.0.0.0/24", true),
+        ("10.0.0.5", "10.0.0.0/24", false),
+        ("2001:db8::5", "2001:db8::/32", false),
+        ("2001:db9::5", "2001:db8::/32", true),
+    ] {
+        let network = create!(Network { name: cidr, cidr }).await?;
+        create!(Ip {
+            address,
+            network: &network
+        })
+        .await?;
+
+        assert_eq!(has(ProblemCode::IpOutsideCidr, address).await?, is_outside, "{address}");
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn data_and_servers_shared_with_production_are_reported(_app: Application) -> laravel::Result<()> {
+    let store = create!(DataStore { name: "postgres" }).await?;
+    let resource = create!(DataResource {
+        store: &store,
+        name: "portal",
+        kind: "database"
+    })
+    .await?;
+    let server = create!(ComputeNode {
+        name: "vm-1",
+        category: ComputeCategory::Host
+    })
+    .await?;
+
+    for class in [EnvironmentClass::Prod, EnvironmentClass::Nonprod] {
+        assert!(!has(ProblemCode::SharedData, "postgres / portal").await?);
+        assert!(!has(ProblemCode::SharedHost, "vm-1").await?);
+
+        let environment = create!(Environment::factory() { class }).await?;
+        let deployment = create!(Deployment::factory() { environment: &environment }).await?;
+        let workload = create!(Workload {
+            deployment: &deployment
+        })
+        .await?;
+        relate(&deployment, RelationType::BindsTo, &resource).await?;
+        relate(&workload, RelationType::RunsOn, &server).await?;
+    }
+
+    assert!(has(ProblemCode::SharedData, "postgres / portal").await?);
+    assert!(has(ProblemCode::SharedHost, "vm-1").await?);
+    assert!(has(ProblemCode::BackupPolicyMissing, "postgres").await?);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_critical_app_depending_on_a_weaker_one_is_reported(_app: Application) -> laravel::Result<()> {
+    let team = create!(Team { name: "Platform" }).await?;
+    let production = create!(Environment::factory() { name: "Production" }).await?;
+    let mut deployments = Vec::new();
+
+    for (service_name, tier) in [("api", 1), ("report", 2)] {
+        let app = create!(App { service_name, tier }).await?;
+        let deployment = create!(Deployment {
+            app: &app,
+            environment: &production
+        })
+        .await?;
+        relate(&deployment, RelationType::OwnedBy, &team).await?;
+        deployments.push(deployment);
+    }
+
+    let mut relation: Relation = relate(&deployments[0], RelationType::DependsOn, &deployments[1]).await?;
+    assert!(!has(ProblemCode::TierInversion, "api (Production)").await?);
+
+    update!(relation {
+        fields: json!({ "strength": "hard" })
+    })
+    .await?;
+    assert!(has(ProblemCode::TierInversion, "api (Production)").await?);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn people_who_left_are_reported(_app: Application) -> laravel::Result<()> {
+    let app = create!(App { service_name: "api" }).await?;
+    let production = create!(Environment::factory() { name: "Production" }).await?;
+    let deployment = create!(Deployment {
+        app: &app,
+        environment: &production
+    })
+    .await?;
+    let person = create!(Person {
+        name: "Rani",
+        active: false
+    })
+    .await?;
+    relate(&deployment, RelationType::AssignedTo, &person).await?;
+
+    assert!(has(ProblemCode::PicInactive, "api (Production)").await?);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn using_something_that_is_gone_is_reported(_app: Application) -> laravel::Result<()> {
+    let provider = create!(Provider::factory() { name: "Registrar", lifecycle: Lifecycle::Decommissioned }).await?;
+    let mut domain = create!(Domain::factory() { name: "example.com" }).await?;
+    relate(&domain, RelationType::RegisteredAt, &provider).await?;
+
+    assert!(has(ProblemCode::RefsDecommissioned, "example.com").await?);
+
+    update!(domain {
+        lifecycle: Lifecycle::Decommissioned
+    })
+    .await?;
+    assert!(problems().await?.is_empty());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn nameservers_are_compared_with_the_dns_host(_app: Application) -> laravel::Result<()> {
+    let provider = create!(Provider::factory() { name: "Cloudflare" }).await?;
+    let mut domain = create!(Domain::factory() {
+        name: "example.com",
+        nameservers: "NS1.Hosting.example, ns2.hosting.example.",
+    })
+    .await?;
+    relate(&domain, RelationType::DnsHostedAt, &provider).await?;
+
+    assert!(has(ProblemCode::DomainNsMismatch, "example.com").await?);
+
+    update!(domain {
+        nameservers: "ada.ns.cloudflare.com ben.ns.cloudflare.com"
+    })
+    .await?;
+    assert!(!has(ProblemCode::DomainNsMismatch, "example.com").await?);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_field_that_does_not_apply_is_not_missing(_app: Application) -> laravel::Result<()> {
+    let domain = create!(Domain::factory() { name: "example.com" }).await?;
+    assert!(has(ProblemCode::DomainRegistrarUnknown, "example.com").await?);
+
+    FieldMeta::mark(&domain, "general", "registered_at", FieldState::NotApplicable).await?;
+    assert!(!has(ProblemCode::DomainRegistrarUnknown, "example.com").await?);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn expiring_subscriptions_get_more_urgent(app: Application) -> laravel::Result<()> {
+    let mut subscription = create!(Subscription {
+        service_kind: app::models::ServiceKind::Vps,
+        plan_name: "VPS"
+    })
+    .await?;
+    let user = User::factory().create().await?;
+
+    for (days, code, severity) in [
+        (-1, ProblemCode::SubscriptionExpiryPast, Severity::Error),
+        (7, ProblemCode::SubscriptionExpiryCritical, Severity::Error),
+        (30, ProblemCode::SubscriptionExpiry, Severity::Warning),
+    ] {
+        let expires_on = laravel::now().date().checked_add(laravel::time::ToSpan::days(days))?;
+        update!(subscription { expires_on }).await?;
+
+        let graph = Graph::load().await?;
+        let problems = graph.problems(&graph.paths());
+        let problem = problems.iter().find(|problem| problem.code == code);
+
+        assert_eq!(problem.map(|problem| problem.severity), Some(severity), "{days}");
+    }
+
+    app.put("/settings")
+        .json(json!({ "domain_expiry_warn_days": 14, "restore_test_max_days": 90 }))
+        .acting_as(&user)
+        .await
+        .assert_valid(&[]);
+    assert!(!has(ProblemCode::SubscriptionExpiry, "VPS").await?);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_server_on_a_covered_machine_is_covered_too(_app: Application) -> laravel::Result<()> {
+    let [host, guest] = [
+        create!(ComputeNode {
+            name: "host",
+            category: ComputeCategory::Host
+        })
+        .await?,
+        create!(ComputeNode {
+            name: "guest",
+            category: ComputeCategory::Host
+        })
+        .await?,
+    ];
+    relate(&guest, RelationType::RunsOn, &host).await?;
+    assert_eq!(Graph::load().await?.coverage(&guest), Coverage::Unknown);
+
+    let subscription = create!(Subscription {
+        service_kind: app::models::ServiceKind::Dedicated,
+        plan_name: "Server"
+    })
+    .await?;
+    relate(&subscription, RelationType::Covers, &host).await?;
+
+    let graph = Graph::load().await?;
+    assert_eq!(graph.coverage(&host), Coverage::Covered);
+    assert_eq!(graph.coverage(&guest), Coverage::Inherited);
+    assert_eq!(db::table("relations").count().await?, 2);
+
+    Ok(())
+}

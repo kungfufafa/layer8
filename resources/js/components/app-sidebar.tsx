@@ -1,20 +1,13 @@
-import { Link, usePage } from '@inertiajs/react';
-import {
-    IconAlertTriangle,
-    IconChevronDown,
-    IconFlask,
-    IconList,
-    IconSearch,
-    IconServer,
-    type Icon as TablerIcon,
-} from '@tabler/icons-react';
+import { Link, router, usePage } from '@inertiajs/react';
+import { IconChevronDown, IconKey, IconLogout, IconSearch, IconSelector, IconUserCircle } from '@tabler/icons-react';
 import { useTheme } from 'next-themes';
 
-import { viewFromUrl, views, type ViewKey } from '@/components/subdomains/meta';
+import { ScopePicker } from '@/components/scope-picker';
 import {
     DropdownMenu,
     DropdownMenuContent,
     DropdownMenuGroup,
+    DropdownMenuItem,
     DropdownMenuLabel,
     DropdownMenuRadioGroup,
     DropdownMenuRadioItem,
@@ -24,24 +17,24 @@ import { Kbd } from '@/components/ui/kbd';
 import {
     Sidebar,
     SidebarContent,
+    SidebarFooter,
     SidebarGroup,
     SidebarGroupLabel,
     SidebarHeader,
     SidebarMenu,
     SidebarMenuButton,
     SidebarMenuItem,
+    useSidebar,
 } from '@/components/ui/sidebar';
+import { useSearch } from '@/hooks/use-search';
+import { pageGroups } from '@/lib/navigation';
 
-const viewIcons: Record<ViewKey, TablerIcon> = {
-    all: IconList,
-    production: IconServer,
-    staging: IconFlask,
-    issues: IconAlertTriangle,
-};
-
-export function AppSidebar({ onSearch }: { onSearch: () => void }) {
+export function AppSidebar() {
     const { theme, setTheme } = useTheme();
-    const activeView = viewFromUrl(usePage().url);
+    const { url, props } = usePage();
+    const { setOpenMobile } = useSidebar();
+    const { setIsSearching } = useSearch();
+    const path = url.split('?')[0];
 
     return (
         <Sidebar>
@@ -70,35 +63,61 @@ export function AppSidebar({ onSearch }: { onSearch: () => void }) {
                 <SidebarGroup>
                     <SidebarMenu>
                         <SidebarMenuItem>
-                            <SidebarMenuButton onClick={onSearch}>
+                            <SidebarMenuButton
+                                onClick={() => {
+                                    setOpenMobile(false);
+                                    setIsSearching(true);
+                                }}
+                            >
                                 <IconSearch />
                                 Cari
                                 <Kbd className="ml-auto">⌘K</Kbd>
                             </SidebarMenuButton>
                         </SidebarMenuItem>
+                        <SidebarMenuItem>
+                            <ScopePicker />
+                        </SidebarMenuItem>
                     </SidebarMenu>
                 </SidebarGroup>
-                <SidebarGroup>
-                    <SidebarGroupLabel>Subdomain</SidebarGroupLabel>
-                    <SidebarMenu>
-                        {(Object.keys(views) as ViewKey[]).map((key) => {
-                            const Icon = viewIcons[key];
-
-                            return (
-                                <SidebarMenuItem key={key}>
+                {pageGroups.map((group) => (
+                    <SidebarGroup key={group.label}>
+                        <SidebarGroupLabel>{group.label}</SidebarGroupLabel>
+                        <SidebarMenu>
+                            {group.pages.map(({ label, href, icon: Icon }) => (
+                                <SidebarMenuItem key={href}>
                                     <SidebarMenuButton
-                                        isActive={key === activeView}
-                                        render={<Link href={views[key].href} />}
+                                        isActive={path === href}
+                                        render={<Link href={href} onClick={() => setOpenMobile(false)} />}
                                     >
                                         <Icon />
-                                        {views[key].label}
+                                        {label}
                                     </SidebarMenuButton>
                                 </SidebarMenuItem>
-                            );
-                        })}
-                    </SidebarMenu>
-                </SidebarGroup>
+                            ))}
+                        </SidebarMenu>
+                    </SidebarGroup>
+                ))}
             </SidebarContent>
+            <SidebarFooter>
+                <DropdownMenu>
+                    <DropdownMenuTrigger render={<SidebarMenuButton />}>
+                        <IconUserCircle />
+                        <span className="truncate">{props.user?.name}</span>
+                        <IconSelector className="ml-auto text-muted-foreground" />
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent side="top" className="w-52">
+                        <DropdownMenuGroup>
+                            <DropdownMenuLabel className="truncate">{props.user?.email}</DropdownMenuLabel>
+                            <DropdownMenuItem onClick={() => router.visit('/password/edit')}>
+                                <IconKey /> Ganti password
+                            </DropdownMenuItem>
+                            <DropdownMenuItem onClick={() => router.post('/logout')}>
+                                <IconLogout /> Keluar
+                            </DropdownMenuItem>
+                        </DropdownMenuGroup>
+                    </DropdownMenuContent>
+                </DropdownMenu>
+            </SidebarFooter>
         </Sidebar>
     );
 }

@@ -1,0 +1,41 @@
+import { IconCheck, IconCopy } from '@tabler/icons-react';
+import { useState } from 'react';
+import { toast } from 'sonner';
+
+import { Button } from '@/components/ui/button';
+
+/** Text to paste somewhere else, such as a command for a terminal. */
+export function CopyBlock({ label, text }: { label: string; text?: string }) {
+    const [isCopied, setIsCopied] = useState(false);
+
+    const copy = async () => {
+        try {
+            await navigator.clipboard.writeText(text ?? '');
+            setIsCopied(true);
+            setTimeout(() => setIsCopied(false), 2000);
+        } catch {
+            toast.error('Tidak bisa menyalin otomatis. Blok teksnya, lalu salin sendiri.');
+        }
+    };
+
+    return (
+        <div className="flex items-start gap-1 rounded-md border bg-background-secondary p-1 pl-2.5">
+            <code
+                aria-label={label}
+                className="max-h-40 min-h-6 min-w-0 flex-1 overflow-y-auto py-1 font-mono text-xs wrap-anywhere whitespace-pre-wrap"
+            >
+                {text ?? 'Menyiapkan...'}
+            </code>
+            <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                aria-label={isCopied ? 'Tersalin' : 'Salin'}
+                disabled={!text}
+                onClick={copy}
+            >
+                {isCopied ? <IconCheck className="text-tag-green-foreground" /> : <IconCopy />}
+            </Button>
+        </div>
+    );
+}

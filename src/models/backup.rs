@@ -1,0 +1,250 @@
+use laravel::model::{create, model, update};
+use laravel::prelude::*;
+use laravel::time::{Timestamp, ZonedDateTime};
+use laravel::{crypt, db, lang};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::sources::Place;
+use crate::support::rclone::Storage;
+
+/// How long after a failure a backup is tried again, unless the next one is due sooner.
+const RETRY_AFTER_HOURS: i64 = 1;
+
+/// A place that `rclone` can keep backups at.
+#[model]
+pub struct BackupDestination {
+    pub id: u64,
+    pub name: String,
+    pub kind: DestinationKind,
+    /// What may be shown of the settings in `config`.
+    #[default]
+    pub settings: Value,
+    /// Settings for `rclone`. Encrypted, and only decrypted when they're used.
+    #[serde(skip)]
+    pub config: String,
+    #[default]
+    pub folder: String,
+    /// When something could last be kept there, or `None` when that was never tried.
+    pub checked_at: Option<Timestamp>,
+    pub failure: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum DestinationKind {
+    Drive,
+    S3,
+    Sftp,
+    Ftp,
+    /// Anything else that `rclone` knows, with settings in its own format.
+    Other,
+}
+
+/// Which databases are backed up, where they run, and when it happens.
+#[model]
+pub struct BackupPlan {
+    pub id: u64,
+    pub data_store_id: u64,
+    /// The server that the databases are read through.
+    pub compute_node_id: u64,
+    pub backup_destination_id: u64,
+    pub engine: Engine,
+    /// The container that the databases run in, or `None` when they run on the server itself.
+    pub container: Option<String>,
+    pub frequency: Frequency,
+    /// The hour of the day in `timezone`.
+    pub hour: i8,
+    pub timezone: String,
+    pub keep_days: i64,
+    #[default]
+    pub tests_restores: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum Engine {
+    Postgres,
+    /// MariaDB too, which speaks the same language.
+    Mysql,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum Frequency {
+    Hourly,
+    Daily,
+    /// On Sundays.
+    Weekly,
+}
+
+/// One time that every database of a plan was copied.
+#[model]
+pub struct Backup {
+    pub id: u64,
+    pub backup_plan_id: u64,
+    pub backup_destination_id: u64,
+    pub status: BackupStatus,
+    #[default]
+    pub files: BackupFiles,
+    pub failure: Option<String>,
+    pub started_at: Timestamp,
+    pub finished_at: Option<Timestamp>,
+    #[default]
+    pub is_testing: bool,
+    /// When its files were last restored into a temporary database.
+    pub tested_at: Option<Timestamp>,
+    pub test_failure: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum BackupStatus {
+    Running,
+    Succeeded,
+    Failed,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, db::Json)]
+#[serde(transparent)]
+pub struct BackupFiles(pub Vec<BackupFile>);
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BackupFile {
+    pub database: String,
+    /// Where it's kept, inside the folder of the destination.
+    pub path: String,
+    pub size: u64,
+}
+
+impl BackupDestination {
+    pub fn decrypted(&self) -> laravel::Result<String> {
+        crypt::decrypt_string(&self.config)
+    }
+
+    /// Keeps the settings as `rclone` left them, because it renews logins and remembers servers there.
+    pub async fn keep_config(&mut self, storage: &Storage) -> laravel::Result<()> {
+        let config = storage.config()?;
+
+        if config == self.decrypted()? {
+            return Ok(());
+        }
+
+        update!(self {
+            config: crypt::encrypt_string(&config)?
+        })
+        .await
+    }
+}
+
+impl BackupPlan {
+    pub fn place(&self) -> Place {
+        Place {
+            engine: self.engine,
+            container: self.container.clone(),
+        }
+    }
+
+    pub async fn latest_backup(&self) -> laravel::Result<Option<Backup>> {
+        Backup::query()
+            .filter(Backup::backup_plan_id.eq(self.id))
+            .latest(Backup::started_at)
+            .first()
+            .await
+    }
+
+    /// Whether a backup should start now. One that was missed because nothing was running is caught
+    /// up on, and one that failed is tried again.
+    pub fn is_due(&self, latest: Option<&Backup>) -> laravel::Result<bool> {
+        let Some(latest) = latest else {
+            return Ok(true);
+        };
+        let now = laravel::now();
+        let is_overdue = latest.started_at < self.last_moment(&now)?.timestamp();
+        let may_retry = latest.started_at <= (now - RETRY_AFTER_HOURS.hours()).timestamp();
+
+        Ok(match latest.status {
+            BackupStatus::Running => false,
+            BackupStatus::Succeeded => is_overdue,
+            BackupStatus::Failed => is_overdue || may_retry,
+        })
+    }
+
+    /// The latest moment at which a backup was planned.
+    fn last_moment(&self, now: &ZonedDateTime) -> laravel::Result<ZonedDateTime> {
+        let now = now.in_tz(&self.timezone)?;
+        let this_hour = now.with().minute(0).second(0).subsec_nanosecond(0);
+
+        let (moment, period) = match self.frequency {
+            Frequency::Hourly => return Ok(this_hour.build()?),
+            Frequency::Daily => (this_hour.hour(self.hour).build()?, 1.days()),
+            Frequency::Weekly => {
+                let days = i64::from(now.weekday().to_sunday_zero_offset());
+
+                (this_hour.hour(self.hour).build()? - days.days(), 7.days())
+            }
+        };
+
+        Ok(if moment > now { moment - period } else { moment })
+    }
+
+    /// Says when backups are made, such as "Every day at 02.00".
+    pub fn schedule(&self) -> String {
+        let hour = format!("{:02}.00", self.hour);
+
+        match self.frequency {
+            Frequency::Hourly => lang::get!("Every hour"),
+            Frequency::Daily => lang::get!("Every day at :hour", hour = hour),
+            Frequency::Weekly => lang::get!("Every Sunday at :hour", hour = hour),
+        }
+    }
+}
+
+impl Engine {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Postgres => "PostgreSQL",
+            Self::Mysql => "MySQL",
+        }
+    }
+
+    /// What its backups are called, so that they're recognized without Layer8.
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Postgres => "dump",
+            Self::Mysql => "sql.gz",
+        }
+    }
+}
+
+impl Backup {
+    /// The latest backup of every plan that is over.
+    pub async fn latest_finished() -> laravel::Result<Vec<Self>> {
+        db::query!(
+            "SELECT DISTINCT ON (backup_plan_id) * FROM backups WHERE status <> 'running'
+             ORDER BY backup_plan_id, started_at DESC"
+        )
+        .select_as()
+        .await
+    }
+
+    /// The latest backup of every plan that was tried out.
+    pub async fn latest_tested() -> laravel::Result<Vec<Self>> {
+        db::query!(
+            "SELECT DISTINCT ON (backup_plan_id) * FROM backups WHERE tested_at IS NOT NULL
+             ORDER BY backup_plan_id, tested_at DESC"
+        )
+        .select_as()
+        .await
+    }
+
+    pub async fn start(plan: &BackupPlan) -> laravel::Result<Self> {
+        create!(Self {
+            backup_plan_id: plan.id,
+            backup_destination_id: plan.backup_destination_id,
+            status: BackupStatus::Running,
+            started_at: laravel::now().timestamp(),
+        })
+        .await
+    }
+}

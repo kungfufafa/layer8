@@ -1,3 +1,7 @@
+mod inventory;
+
+pub use inventory::inventory;
+
 use laravel::db::seeder;
 use laravel::model::create;
 
@@ -12,6 +16,8 @@ pub async fn database() -> laravel::Result<()> {
         email: "test@example.com",
     })
     .await?;
+
+    inventory().await?;
 
     Ok(())
 }

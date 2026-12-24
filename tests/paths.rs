@@ -1,0 +1,181 @@
+use app::graph::{Graph, Path, PathStatus, StepKind, StepNote};
+use app::models::{DnsRecord, Hop, HopCategory, HopListener, HopRule, Ip, Subdomain};
+use app::seeders;
+use laravel::model::create;
+use laravel::testing::prelude::*;
+
+async fn path_of(hostname: &str) -> laravel::Result<Path> {
+    let graph = Graph::load().await?;
+    let subdomain = graph.subdomain_named(hostname).expect("the subdomain exists");
+
+    Ok(graph.path(subdomain))
+}
+
+fn kinds(path: &Path) -> Vec<StepKind> {
+    path.steps.iter().map(|step| step.kind).collect()
+}
+
+fn notes(path: &Path) -> Vec<StepNote> {
+    path.steps.iter().filter_map(|step| step.note).collect()
+}
+
+#[laravel::test]
+async fn a_hostname_is_followed_from_dns_to_the_server(_app: Application) -> laravel::Result<()> {
+    seeders::inventory().await?;
+
+    let path = path_of("api.example.com").await?;
+    let labels: Vec<_> = path.steps.iter().map(|step| step.label.as_str()).collect();
+
+    assert_eq!(path.status, PathStatus::Complete);
+    assert_eq!(
+        labels,
+        [
+            "192.0.2.10",
+            "192.0.2.10",
+            "fw-edge",
+            "proxy-production",
+            "api.example.com (Production) web",
+            "vm-app-1",
+            "hypervisor-1",
+        ]
+    );
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_alias_takes_the_path_of_the_name_it_points_at(_app: Application) -> laravel::Result<()> {
+    seeders::inventory().await?;
+
+    let path = path_of("docs.example.net").await?;
+
+    assert_eq!(kinds(&path)[..3], [StepKind::Dns, StepKind::Dns, StepKind::Ip]);
+    // The proxy has no rule for the alias itself, so visitors don't reach the site through it...
+    assert_eq!(notes(&path), [StepNote::NoMatchingRule]);
+    assert_eq!(path.status, PathStatus::Incomplete);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_path_tells_where_it_ends(_app: Application) -> laravel::Result<()> {
+    seeders::inventory().await?;
+
+    let unknown_ip = path_of("old.example.net").await?;
+    assert_eq!(unknown_ip.status, PathStatus::Error);
+    assert_eq!(notes(&unknown_ip), [StepNote::IpNotInInventory]);
+
+    let without_dns = path_of("shop.example.org").await?;
+    assert_eq!(without_dns.status, PathStatus::NoDns);
+    assert_eq!(notes(&without_dns), [StepNote::DnsUnknown, StepNote::RouteUnknown]);
+    assert!(without_dns.workload_id.is_some());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn paths_that_go_in_circles_end(_app: Application) -> laravel::Result<()> {
+    for (hostname, target) in [("a.example.com", "b.example.com"), ("b.example.com", "a.example.com")] {
+        let subdomain = create!(Subdomain::factory() { hostname }).await?;
+        create!(DnsRecord {
+            subdomain: &subdomain,
+            record_type: "CNAME",
+            target
+        })
+        .await?;
+    }
+
+    let aliases = path_of("a.example.com").await?;
+    assert_eq!(aliases.status, PathStatus::Error);
+    assert_eq!(notes(&aliases), [StepNote::CnameLoop]);
+
+    let subdomain = create!(Subdomain::factory() { hostname: "c.example.com" }).await?;
+    create!(DnsRecord {
+        subdomain: &subdomain,
+        record_type: "A",
+        target: "192.0.2.10"
+    })
+    .await?;
+    let ip = create!(Ip { address: "192.0.2.10" }).await?;
+    let hop = create!(Hop {
+        name: "proxy",
+        category: HopCategory::Proxy
+    })
+    .await?;
+    let listener = create!(HopListener {
+        hop: &hop,
+        ip: &ip,
+        port: 443u16
+    })
+    .await?;
+    create!(HopRule {
+        listener: &listener,
+        target_hop: &hop
+    })
+    .await?;
+
+    assert_eq!(notes(&path_of("c.example.com").await?), [StepNote::HopLoop]);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_most_specific_rule_wins(_app: Application) -> laravel::Result<()> {
+    let ip = create!(Ip { address: "192.0.2.10" }).await?;
+    let proxy = create!(Hop {
+        name: "proxy",
+        category: HopCategory::Proxy
+    })
+    .await?;
+    let listener = create!(HopListener {
+        hop: &proxy,
+        ip: &ip,
+        port: 443u16
+    })
+    .await?;
+
+    for (name, match_host) in [
+        ("any", None),
+        ("wildcard", Some("*.example.com")),
+        ("exact", Some("app.example.com")),
+    ] {
+        let target = create!(Hop {
+            name,
+            category: HopCategory::Proxy
+        })
+        .await?;
+        create!(HopRule {
+            listener: &listener,
+            match_host,
+            target_hop: &target
+        })
+        .await?;
+    }
+
+    for (hostname, target) in [
+        ("app.example.com", "exact"),
+        ("other.example.com", "wildcard"),
+        ("a.b.example.com", "any"),
+        ("example.com", "any"),
+    ] {
+        let subdomain = create!(Subdomain::factory() { hostname }).await?;
+        create!(DnsRecord {
+            subdomain: &subdomain,
+            record_type: "A",
+            target: "192.0.2.10"
+        })
+        .await?;
+
+        let path = path_of(hostname).await?;
+        let hops: Vec<_> = path
+            .steps
+            .iter()
+            .filter(|step| step.kind == StepKind::Hop && step.entity.is_some())
+            .map(|step| step.label.as_str())
+            .collect();
+
+        assert_eq!(hops, ["proxy", target], "{hostname}");
+    }
+
+    Ok(())
+}

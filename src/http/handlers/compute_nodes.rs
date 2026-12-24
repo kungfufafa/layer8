@@ -1,0 +1,77 @@
+use laravel::inertia::Page;
+use laravel::model::{create, update};
+use laravel::prelude::*;
+use serde_json::{Value, json};
+
+use crate::actions::Details;
+use crate::http::inventory::{self, DeleteOptions};
+use crate::models::{ComputeCategory, ComputeNode, EntityType, Environment, HostType, Ownership, Provider};
+
+#[laravel::input(fills = ComputeNode)]
+#[validate(authenticated)]
+pub struct ComputeNodeInput {
+    #[validate(max_length(255))]
+    name: String,
+    category: ComputeCategory,
+    #[fill(skip)]
+    #[validate(max_length(100))]
+    kind: Option<String>,
+    #[validate(exists(Environment::id), label = "environment")]
+    environment_id: Option<u64>,
+    host_type: Option<HostType>,
+    #[validate(exists(Provider::id), label = "provider")]
+    provider_id: Option<u64>,
+    #[validate(max_length(100))]
+    provider_ref: Option<String>,
+    #[validate(max_length(255))]
+    location: Option<String>,
+    #[validate(max_length(255))]
+    site: Option<String>,
+    ownership: Option<Ownership>,
+    #[fill(skip)]
+    #[validate(ip, label = "public IP")]
+    recorded_public_ip: Option<String>,
+    #[fill(skip)]
+    details: Details,
+}
+
+impl ComputeNodeInput {
+    fn attributes(&self) -> Value {
+        match &self.recorded_public_ip {
+            Some(address) => json!({ "recorded_public_ip": address }),
+            None => json!({}),
+        }
+    }
+}
+
+pub async fn index() -> laravel::Result<Page> {
+    inventory::page(EntityType::ComputeNode).await
+}
+
+pub async fn store(Valid(input): Valid<ComputeNodeInput>) -> laravel::Result<Redirect> {
+    inventory::created(&input.details, async {
+        create!(ComputeNode {
+            kind: input.kind.as_deref().unwrap_or_default(),
+            attributes: input.attributes(),
+            ..&input
+        })
+        .await
+    })
+    .await
+}
+
+pub async fn update(mut compute_node: ComputeNode, Valid(input): Valid<ComputeNodeInput>) -> laravel::Result<Redirect> {
+    inventory::updated((&compute_node).into(), &input.details, async {
+        update!(compute_node {
+            kind: input.kind.as_deref().unwrap_or_default(),
+            attributes: input.attributes(),
+            ..&input
+        })
+        .await
+    })
+    .await
+}
+
+pub async fn destroy(compute_node: ComputeNode, Query(options): Query<DeleteOptions>) -> laravel::Result<Redirect> {
+    inventory::deleted(&compute_node, options).await
+}

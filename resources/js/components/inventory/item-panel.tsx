@@ -1,0 +1,229 @@
+import { Link } from '@inertiajs/react';
+import {
+    IconAlertTriangle,
+    IconCircleCheck,
+    IconExternalLink,
+    IconInfoCircle,
+    IconPencil,
+    IconPlus,
+    IconRoute,
+    IconSitemap,
+    IconTrash,
+} from '@tabler/icons-react';
+
+import { AttributeValue, iconOf } from '@/components/inventory/attributes';
+import { EntityChips } from '@/components/inventory/entity-chip';
+import { Row } from '@/components/inventory/facts';
+import { ItemFacts } from '@/components/inventory/item-facts';
+import { PathSteps } from '@/components/inventory/path-steps';
+import { ProblemList } from '@/components/inventory/problem-list';
+import { SpecFacts } from '@/components/inventory/server-facts';
+import { SidePanel } from '@/components/side-panel';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { connections, entities } from '@/lib/entities';
+import { formatDateTime, keyOf, lifecycles, splitTags } from '@/lib/inventory';
+import { isShown, valueOf } from '@/lib/items';
+import type { EntityKey, EntityType, Item, Problem } from '@/types/inventory';
+
+function groupRelated(type: EntityType, item: Item) {
+    const { fields, links } = entities[type];
+    const shown = [...fields.map(({ name }) => name), ...links.map(({ rel }) => rel as string), 'protects'];
+    const groups = new Map<string, EntityKey[]>();
+
+    for (const { via, outgoing, entity } of item.related) {
+        if (outgoing && shown.includes(via)) {
+            continue;
+        }
+
+        const label = connections[via]?.[outgoing ? 0 : 1] ?? via;
+        const group = groups.get(label) ?? [];
+
+        if (!group.some((other) => keyOf(other) === keyOf(entity))) {
+            groups.set(label, [...group, entity]);
+        }
+    }
+
+    return [...groups];
+}
+
+function ExternalLink({ href, children }: { href: string; children: string }) {
+    return (
+        <Button
+            variant="outline"
+            size="sm"
+            nativeButton={false}
+            render={<a href={href} target="_blank" rel="noreferrer" />}
+        >
+            <IconExternalLink /> {children}
+        </Button>
+    );
+}
+
+interface Props {
+    type: EntityType;
+    item: Item;
+    problems: Problem[];
+    onEdit: () => void;
+    onDelete: () => void;
+    onClose: () => void;
+}
+
+export function ItemPanel({ type, item, problems, onEdit, onDelete, onClose }: Props) {
+    const { icon: Icon, label, fields, links, children = {} } = entities[type];
+    const lifecycle = lifecycles[item.values.lifecycle];
+    const related = groupRelated(type, item);
+    const relatedCount = related.reduce((count, [, keys]) => count + keys.length, 0);
+    const tags = splitTags(item.values.tags);
+    const values = Object.fromEntries(fields.map((field) => [field.name, valueOf(item, field)]));
+    const { trace, care, specs } = item.facts ?? {};
+
+    const additions = [
+        ...Object.entries(children).map(([child, field]) => ({
+            type: child as EntityType,
+            query: `${field}=${item.id}`,
+        })),
+        ...(entities.subscription.links[0].to.includes(type) && type !== 'provider'
+            ? [{ type: 'subscription' as const, query: `covers=${type}:${item.id}` }]
+            : []),
+    ];
+
+    return (
+        <SidePanel
+            label={`Detail ${item.label}`}
+            onClose={onClose}
+            header={
+                <>
+                    <Icon aria-label={label} className="size-4 shrink-0 text-foreground-secondary" />
+                    <h2 className="truncate text-sm font-medium" title={item.label}>
+                        {item.label}
+                    </h2>
+                    <Badge variant={lifecycle.color} className="ml-auto">
+                        {lifecycle.label}
+                    </Badge>
+                </>
+            }
+        >
+            <Tabs defaultValue={trace ? 'path' : 'details'} className="min-h-0 flex-1 gap-0">
+                <TabsList variant="line" className="shrink-0 px-2">
+                    {trace && (
+                        <TabsTrigger value="path">
+                            <IconRoute /> Jalur
+                        </TabsTrigger>
+                    )}
+                    <TabsTrigger value="details">
+                        <IconInfoCircle /> Detail
+                    </TabsTrigger>
+                    <TabsTrigger value="related">
+                        <IconSitemap /> Terkait
+                        {relatedCount > 0 && <span className="text-foreground-light">{relatedCount}</span>}
+                    </TabsTrigger>
+                    {problems.length > 0 && (
+                        <TabsTrigger value="problems">
+                            <IconAlertTriangle /> Masalah
+                            <span className="text-foreground-light">{problems.length}</span>
+                        </TabsTrigger>
+                    )}
+                </TabsList>
+                {trace && (
+                    <TabsContent value="path" className="overflow-y-auto p-3">
+                        <PathSteps trace={trace} />
+                    </TabsContent>
+                )}
+                <TabsContent value="details" className="flex flex-col gap-5 overflow-y-auto p-3">
+                    {specs && <SpecFacts specs={specs} />}
+                    <dl className="flex flex-col gap-1">
+                        {[...fields.filter((field) => isShown(field, values)), ...links].map((attribute) => {
+                            const AttributeIcon = iconOf(attribute);
+
+                            return (
+                                <Row
+                                    key={'rel' in attribute ? attribute.rel : attribute.name}
+                                    label={
+                                        <>
+                                            <AttributeIcon className="size-4 shrink-0" />
+                                            <span className="truncate" title={attribute.label}>
+                                                {attribute.label}
+                                            </span>
+                                        </>
+                                    }
+                                >
+                                    <AttributeValue item={item} attribute={attribute} />
+                                </Row>
+                            );
+                        })}
+                    </dl>
+                    {item.confirmed && (
+                        <p className="flex items-center gap-1 text-xs text-muted-foreground">
+                            <IconCircleCheck className="size-4 shrink-0 text-tag-green-foreground" />
+                            Cocok dengan {item.confirmed.source}, dicek {formatDateTime(item.confirmed.at)}
+                        </p>
+                    )}
+                    <ItemFacts item={item} isDomain={type === 'domain'} />
+                    {tags.length > 0 && (
+                        <section className="flex flex-col gap-1.5">
+                            <h3 className="font-medium">Tag</h3>
+                            <p className="flex flex-wrap gap-1">
+                                {tags.map((tag) => (
+                                    <Badge key={tag}>{tag}</Badge>
+                                ))}
+                            </p>
+                        </section>
+                    )}
+                    {item.values.notes && (
+                        <section className="flex flex-col gap-1.5">
+                            <h3 className="font-medium">Catatan</h3>
+                            <p className="wrap-anywhere whitespace-pre-wrap">{item.values.notes}</p>
+                        </section>
+                    )}
+                </TabsContent>
+                <TabsContent value="related" className="flex flex-col gap-4 overflow-y-auto p-3">
+                    {related.length === 0 && (
+                        <p className="text-muted-foreground">Belum ada yang terhubung ke {label.toLowerCase()} ini.</p>
+                    )}
+                    {related.map(([group, keys]) => (
+                        <section key={group} className="flex flex-col gap-1.5">
+                            <h3 className="text-xs text-muted-foreground">{group}</h3>
+                            <EntityChips entities={keys} />
+                        </section>
+                    ))}
+                    {additions.length > 0 && (
+                        <div className="flex flex-wrap gap-2">
+                            {additions.map((addition) => (
+                                <Button
+                                    key={addition.type}
+                                    variant="outline"
+                                    size="sm"
+                                    nativeButton={false}
+                                    render={<Link href={`${entities[addition.type].path}?add&${addition.query}`} />}
+                                >
+                                    <IconPlus /> Tambah {entities[addition.type].label}
+                                </Button>
+                            ))}
+                        </div>
+                    )}
+                </TabsContent>
+                <TabsContent value="problems" className="overflow-y-auto p-3">
+                    <ProblemList problems={problems} />
+                </TabsContent>
+            </Tabs>
+            <div className="flex shrink-0 flex-wrap gap-2 border-t border-border-light bg-background-secondary p-2">
+                <Button variant="outline" size="sm" className="mr-auto" onClick={onDelete}>
+                    <IconTrash /> Hapus
+                </Button>
+                {care?.dns_url && <ExternalLink href={care.dns_url}>Atur DNS</ExternalLink>}
+                {care?.renewal_url && <ExternalLink href={care.renewal_url}>Perpanjang</ExternalLink>}
+                {type === 'subscription' && typeof item.values.renewal_url === 'string' && (
+                    <ExternalLink href={item.values.renewal_url}>Perpanjang</ExternalLink>
+                )}
+                {type === 'provider' && typeof item.values.manage_url === 'string' && (
+                    <ExternalLink href={item.values.manage_url}>Buka panel</ExternalLink>
+                )}
+                <Button size="sm" onClick={onEdit}>
+                    <IconPencil /> Ubah
+                </Button>
+            </div>
+        </SidePanel>
+    );
+}

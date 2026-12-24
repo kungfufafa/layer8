@@ -1,0 +1,93 @@
+import { router } from '@inertiajs/react';
+import { IconDeviceDesktop, IconMoon, IconSun } from '@tabler/icons-react';
+import { useTheme } from 'next-themes';
+import { useMemo } from 'react';
+
+import { IconBox } from '@/components/icon-box';
+import { SidePanel } from '@/components/side-panel';
+import {
+    Command,
+    CommandEmpty,
+    CommandGroup,
+    CommandInput,
+    CommandItem,
+    CommandList,
+    CommandShortcut,
+} from '@/components/ui/command';
+import { useDirectory } from '@/hooks/use-directory';
+import { entities } from '@/lib/entities';
+import { keyOf } from '@/lib/inventory';
+import { hrefOf, pages } from '@/lib/navigation';
+
+const themes = [
+    { value: 'system', label: 'Tema sistem', icon: IconDeviceDesktop },
+    { value: 'light', label: 'Tema terang', icon: IconSun },
+    { value: 'dark', label: 'Tema gelap', icon: IconMoon },
+];
+
+export function SearchPanel({ onClose }: { onClose: () => void }) {
+    const { setTheme } = useTheme();
+    const { listings } = useDirectory();
+
+    const visit = (href: string) => {
+        onClose();
+        router.visit(href);
+    };
+
+    const items = useMemo(
+        () =>
+            listings.map((listing) => ({
+                key: keyOf(listing),
+                label: listing.label,
+                type: entities[listing.entity_type].label,
+                icon: entities[listing.entity_type].icon,
+                href: hrefOf(listing),
+            })),
+        [listings],
+    );
+
+    return (
+        <SidePanel
+            label="Pencarian"
+            onClose={onClose}
+            header={<span className="text-sm font-medium text-foreground-secondary">Cari atau buka halaman</span>}
+        >
+            <Command className="min-h-0 flex-1 rounded-none! bg-transparent">
+                <CommandInput autoFocus placeholder="Domain, IP, server, project..." />
+                <CommandList className="max-h-none flex-1">
+                    <CommandEmpty>Tidak ada hasil.</CommandEmpty>
+                    <CommandGroup heading="Halaman">
+                        {pages.map(({ label, href, icon }) => (
+                            <CommandItem key={href} value={`halaman ${label}`} onSelect={() => visit(href)}>
+                                <IconBox icon={icon} />
+                                {label}
+                            </CommandItem>
+                        ))}
+                    </CommandGroup>
+                    <CommandGroup heading="Inventaris">
+                        {items.map(({ key, label, type, icon, href }) => (
+                            <CommandItem
+                                key={key}
+                                value={`${label} ${key}`}
+                                keywords={[type]}
+                                onSelect={() => visit(href)}
+                            >
+                                <IconBox icon={icon} />
+                                <span className="truncate">{label}</span>
+                                <CommandShortcut className="shrink-0">{type}</CommandShortcut>
+                            </CommandItem>
+                        ))}
+                    </CommandGroup>
+                    <CommandGroup heading="Tema">
+                        {themes.map((theme) => (
+                            <CommandItem key={theme.value} value={theme.label} onSelect={() => setTheme(theme.value)}>
+                                <IconBox icon={theme.icon} />
+                                {theme.label}
+                            </CommandItem>
+                        ))}
+                    </CommandGroup>
+                </CommandList>
+            </Command>
+        </SidePanel>
+    );
+}

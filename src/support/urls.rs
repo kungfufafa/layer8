@@ -1,0 +1,70 @@
+use std::sync::LazyLock;
+
+use regex::Regex;
+use url::Url;
+
+static SESSION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)cpsess\d+").expect("the pattern is valid"));
+static SCHEME: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)^[a-z][a-z0-9+.-]*:(//|[^0-9])").expect("the pattern is valid"));
+
+/// Turns the address of a control panel into one that is safe to keep: without credentials, a
+/// session, or a fragment. Returns `None` when it isn't a web address.
+pub fn clean(text: &str) -> Option<String> {
+    let text = text.trim();
+
+    let mut url = if SCHEME.is_match(text) {
+        Url::parse(text).ok()?
+    } else {
+        Url::parse(&format!("https://{}", text.trim_start_matches('/'))).ok()?
+    };
+
+    if !matches!(url.scheme(), "http" | "https") || !url.host_str()?.contains('.') {
+        return None;
+    }
+
+    if SESSION.is_match(text) {
+        return Some(url.origin().ascii_serialization());
+    }
+
+    url.set_username("").ok()?;
+    url.set_password(None).ok()?;
+    url.set_fragment(None);
+
+    let path = url.path().trim_end_matches('/').to_owned();
+    let query = url.query().map(|query| format!("?{query}")).unwrap_or_default();
+
+    Some(format!("{}{path}{query}", url.origin().ascii_serialization()))
+}
+
+/// Turns what someone wants to have checked into a web address, or a host with a port. Returns `None`
+/// when it's neither.
+pub fn reachable(text: &str) -> Option<String> {
+    let text = text.trim();
+    let as_host = Url::parse(&format!("tcp://{text}")).ok()?;
+    let is_port = !text.contains(['/', '@', ' ']) && as_host.port().is_some() && as_host.host_str().is_some();
+
+    if is_port { Some(text.to_owned()) } else { clean(text) }
+}
+
+/// Turns the address of a server into one without a path, on the usual port unless it names a
+/// scheme or a port itself. Returns `None` when what is sent there could be read along the way.
+pub fn secure_origin(text: &str, usual_port: u16) -> Option<String> {
+    let text = text.trim();
+    let has_scheme = text.contains("://");
+    let mut url = Url::parse(&if has_scheme {
+        text.to_owned()
+    } else {
+        format!("https://{text}")
+    })
+    .ok()?;
+
+    if url.scheme() != "https" || url.host_str().is_none() {
+        return None;
+    }
+
+    if !has_scheme && url.port().is_none() {
+        url.set_port(Some(usual_port)).ok()?;
+    }
+
+    Some(url.origin().ascii_serialization())
+}

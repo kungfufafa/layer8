@@ -1,11 +1,39 @@
 mod handle_inertia_requests;
 
+use std::collections::HashMap;
+
 use laravel::http::{Next, middleware};
 use laravel::prelude::*;
+use laravel::validation::invalid;
+use laravel::{context, lang};
+use serde_json::Value;
+
+use crate::models::User;
+use crate::support::secrets;
 
 pub use handle_inertia_requests::HandleInertiaRequests;
 
+/// Lets the change history tell who made a change.
 #[middleware]
-pub async fn example_middleware(request: Request, next: Next) -> Response {
-    next.run(request).await
+pub async fn remember_author(request: Request, next: Next) -> laravel::Result<Response> {
+    if let Some(user) = request.user::<User>().await? {
+        context::add_hidden("author", user.name.clone());
+    }
+
+    Ok(next.run(request).await)
+}
+
+/// Keeps passwords, tokens, and keys out of the inventory, whichever field they're typed in.
+#[middleware]
+pub async fn reject_secrets(mut request: Request, next: Next) -> laravel::Result<Response> {
+    request.load_input().await?;
+
+    let input: HashMap<String, Value> = request.parse()?;
+    let input = Value::Object(input.into_iter().collect());
+
+    if let Some(field) = secrets::find(&input) {
+        invalid!(field.to_string() => lang::get!("This looks like a secret. Only write its name or where it's kept."));
+    }
+
+    Ok(next.run(request).await)
 }

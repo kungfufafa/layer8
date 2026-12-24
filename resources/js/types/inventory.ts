@@ -1,0 +1,249 @@
+import type { Monitor } from '@/types/monitors';
+
+export type Lifecycle = 'planned' | 'active' | 'deprecated' | 'decommissioned';
+
+export type EntityType =
+    | 'domain'
+    | 'subdomain'
+    | 'dns_record'
+    | 'ip'
+    | 'network'
+    | 'hop'
+    | 'hop_listener'
+    | 'hop_rule'
+    | 'certificate'
+    | 'compute_node'
+    | 'app'
+    | 'deployment'
+    | 'workload'
+    | 'data_store'
+    | 'data_resource'
+    | 'external_service'
+    | 'policy'
+    | 'provider'
+    | 'subscription'
+    | 'client'
+    | 'project'
+    | 'environment'
+    | 'team'
+    | 'person';
+
+export type RelationType =
+    | 'runs_on'
+    | 'binds_to'
+    | 'depends_on'
+    | 'assigned_to'
+    | 'owned_by'
+    | 'registered_at'
+    | 'dns_hosted_at'
+    | 'hosted_at'
+    | 'mail_at'
+    | 'covers'
+    | 'belongs_to_project';
+
+export interface EntityKey {
+    entity_type: EntityType;
+    id: number;
+}
+
+export interface Listing extends EntityKey {
+    label: string;
+    lifecycle: Lifecycle | null;
+    projects: number[];
+    client_id: number | null;
+}
+
+export interface LinkTarget extends EntityKey {
+    share_pct: string | null;
+    strength: string | null;
+    dns_url: string | null;
+}
+
+export interface Connection {
+    via: string;
+    outgoing: boolean;
+    entity: EntityKey;
+}
+
+export type Value = string | number | boolean | null;
+
+export interface Item {
+    id: number;
+    label: string;
+    values: { lifecycle: Lifecycle; tags: string; notes: string; attributes: Record<string, Value> } & Record<
+        string,
+        unknown
+    >;
+    links: Partial<Record<RelationType, LinkTarget[]>>;
+    not_applicable: string[];
+    related: Connection[];
+    projects: { ids: number[]; inherited: boolean };
+    facts: Facts | null;
+    /** When a provider last reported this exactly as it's recorded. */
+    confirmed: { source: string; at: string } | null;
+}
+
+export interface Facts {
+    trace?: Trace | null;
+    care?: DomainCare | null;
+    price?: string | null;
+    billing?: Billing;
+    coverage?: Coverage;
+    subscriptions?: EntityKey[];
+    cost?: Cost;
+    specs?: KnownSpecs | null;
+    connection?: ServerConnection | null;
+    monitor?: Monitor | null;
+}
+
+/** What a server has, as far as it's known, with sizes in bytes. */
+export interface Specs {
+    is_running: boolean | null;
+    cpus: number | null;
+    memory: number | null;
+    memory_used: number | null;
+    disks: { mount: string | null; size: number; used: number | null }[];
+    system: string | null;
+    started_at: string | null;
+    addresses: string[];
+}
+
+export interface KnownSpecs extends Specs {
+    source: string;
+    at: string;
+}
+
+export type SyncFailure = 'unauthorized' | 'unreachable' | 'untrusted' | 'unexpected';
+
+export interface ServerConnection {
+    id: number;
+    compute_node_id: number;
+    host: string;
+    port: number;
+    username: string;
+    specs: Specs;
+    read_at: string | null;
+    failure: SyncFailure | null;
+}
+
+export type StepKind = 'dns' | 'ip' | 'hop' | 'workload' | 'server';
+export type PathStatus = 'complete' | 'incomplete' | 'error' | 'no_dns';
+export type StepNote =
+    | 'dns_unknown'
+    | 'cname_outside_inventory'
+    | 'cname_loop'
+    | 'ip_not_in_inventory'
+    | 'no_listener'
+    | 'no_matching_rule'
+    | 'rule_without_target'
+    | 'hop_loop'
+    | 'route_unknown'
+    | 'server_unknown';
+
+export interface Step {
+    kind: StepKind;
+    status: 'ok' | 'unknown' | 'problem';
+    label: string;
+    detail: string | null;
+    entity: EntityKey | null;
+    note: StepNote | null;
+}
+
+export interface Trace {
+    status: PathStatus;
+    steps: Step[];
+    environment: string | null;
+    data: EntityKey[];
+    subscriptions: EntityKey[];
+    findings: Problem[];
+}
+
+export interface DomainCare {
+    registrar: string | null;
+    dns_host: string | null;
+    hosting: string | null;
+    mail: string | null;
+    expires_on: string | null;
+    auto_renew: boolean | null;
+    renewal_url: string | null;
+    dns_url: string | null;
+    nameservers_match: boolean | null;
+}
+
+export type Coverage = 'self_owned' | 'covered' | 'inherited' | 'unknown';
+export type ExpiryBucket = 'expired' | 'week' | 'month' | 'quarter' | 'later' | 'unknown' | 'not_applicable';
+
+export interface Billing {
+    monthly: string | null;
+    days_left: number | null;
+    bucket: ExpiryBucket;
+    shares: { project_id: number; percent: string }[];
+    needs_split: boolean;
+}
+
+export interface Cost {
+    monthly: Record<string, string>;
+    nearest_expiry: string | null;
+}
+
+export type Severity = 'error' | 'warning' | 'info';
+
+export interface Problem {
+    code: string;
+    severity: Severity;
+    entity: EntityKey;
+    label: string;
+    host: string | null;
+    values: Record<string, Value>;
+}
+
+export interface Kind {
+    id: number;
+    category: string;
+    kind: string;
+    label: string;
+}
+
+export type Source = 'hostinger' | 'cloudflare' | 'proxmox';
+export type DifferenceKind = 'missing' | 'changed' | 'gone';
+
+export interface Difference {
+    key: string;
+    /** The name of the linked account that reported it. */
+    source: string;
+    kind: DifferenceKind;
+    entity_type: EntityType;
+    entity: EntityKey | null;
+    label: string;
+    field: string | null;
+    recorded: Value;
+    observed: Value;
+    ignored_id: number | null;
+}
+
+export interface LinkedAccount {
+    id: number;
+    source: Source;
+    name: string;
+    address: string | null;
+    provider: EntityKey | null;
+    synced_at: string | null;
+    failure: SyncFailure | null;
+    domains: number;
+    records: number;
+    servers: number;
+    subscriptions: number;
+}
+
+export type ChangeAction = 'create' | 'update' | 'delete' | 'restore' | 'assign_project' | 'apply_template';
+
+export interface Change {
+    id: number;
+    entity_type: EntityType;
+    entity_id: number | null;
+    action: ChangeAction;
+    summary: string;
+    changed_by: string;
+    changed_at: string;
+    restored_at: string | null;
+}

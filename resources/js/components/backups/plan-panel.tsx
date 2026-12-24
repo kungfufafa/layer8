@@ -1,0 +1,110 @@
+import { Link } from '@inertiajs/react';
+import { IconDatabase, IconDownload } from '@tabler/icons-react';
+
+import { CopyBlock } from '@/components/copy-block';
+import { SidePanel } from '@/components/side-panel';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { restoreCommand, sizeOf } from '@/lib/backups';
+import { formatDateTime, formatSize } from '@/lib/inventory';
+import { hrefOf } from '@/lib/navigation';
+import type { Backup, Plan } from '@/types/backups';
+
+function describeTest({ is_testing, tested_at, test_failure }: Backup) {
+    if (is_testing) {
+        return 'Sedang dicoba dipulihkan...';
+    }
+
+    if (test_failure) {
+        return `Gagal dipulihkan: ${test_failure}`;
+    }
+
+    return tested_at && `Berhasil dipulihkan saat dicoba ${formatDateTime(tested_at)}`;
+}
+
+function Files({ backup }: { backup: Backup }) {
+    const { id, files, failure, started_at, status, test_failure } = backup;
+    const test = describeTest(backup);
+
+    return (
+        <li className="flex flex-col gap-1.5 py-3">
+            <div className="flex items-center gap-2">
+                <p className="font-medium">{formatDateTime(started_at)}</p>
+                {files.length > 0 && <span className="text-xs text-muted-foreground">{sizeOf(backup)}</span>}
+                <span className="ml-auto">
+                    {status === 'running' && <Badge variant="sky">Sedang berjalan</Badge>}
+                    {status === 'failed' && <Badge variant="red">Gagal</Badge>}
+                </span>
+            </div>
+            {failure && <p className="text-xs whitespace-pre-line wrap-anywhere text-destructive">{failure}</p>}
+            {test && (
+                <p
+                    className={
+                        test_failure ? 'text-xs wrap-anywhere text-destructive' : 'text-xs text-muted-foreground'
+                    }
+                >
+                    {test}
+                </p>
+            )}
+            <ul>
+                {files.map(({ database, path, size }, index) => (
+                    <li key={path} className="flex h-8 items-center gap-2">
+                        <span className="min-w-0 truncate">{database}</span>
+                        <span className="text-xs text-muted-foreground">{formatSize(size)}</span>
+                        <Button
+                            variant="ghost"
+                            size="icon-sm"
+                            className="ml-auto"
+                            aria-label={`Unduh ${database}`}
+                            render={<a href={`/backups/${id}/files/${index}`} download />}
+                            nativeButton={false}
+                        >
+                            <IconDownload />
+                        </Button>
+                    </li>
+                ))}
+            </ul>
+        </li>
+    );
+}
+
+/** What a plan has backed up so far, and how to get it back. */
+export function PlanPanel({ plan, onClose }: { plan: Plan; onClose: () => void }) {
+    const example = plan.backups.flatMap(({ files }) => files)[0];
+
+    return (
+        <SidePanel
+            label={`Backup ${plan.name}`}
+            onClose={onClose}
+            header={
+                <>
+                    <IconDatabase className="size-4 text-foreground-secondary" />
+                    <Link href={hrefOf(plan.store)} className="truncate font-medium hover:underline">
+                        {plan.name}
+                    </Link>
+                </>
+            }
+        >
+            <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-3 py-1">
+                <ul className="divide-y">
+                    {plan.backups.map((backup) => (
+                        <Files key={backup.id} backup={backup} />
+                    ))}
+                </ul>
+                {example && (
+                    <section className="flex flex-col gap-1.5 pb-3">
+                        <h3 className="font-medium">Memulihkan</h3>
+                        <p className="text-xs text-muted-foreground">
+                            Unduh filenya, buat database kosong, lalu jalankan ini di tempat databasenya. Bisa juga
+                            tanpa Layer8.
+                        </p>
+                        <CopyBlock
+                            label="Perintah untuk memulihkan"
+                            text={restoreCommand(plan, example.path.split('/').at(-1) ?? '')}
+                        />
+                    </section>
+                )}
+            </div>
+        </SidePanel>
+    );
+}

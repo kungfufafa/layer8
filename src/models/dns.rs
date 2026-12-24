@@ -1,0 +1,99 @@
+use laravel::model::{BelongsTo, Faker, HasMany, IntoCreate, create, factory, model};
+use serde_json::Value;
+
+use crate::models::Lifecycle;
+use crate::models::entity::slug_from;
+
+#[model(hooks)]
+pub struct Domain {
+    pub id: u64,
+    #[default]
+    pub slug: String,
+    pub name: String,
+    pub auto_renew_method: Option<String>,
+    pub nameservers: Option<String>,
+    pub owner: Option<String>,
+    #[default]
+    pub lifecycle: Lifecycle,
+    #[default]
+    pub tags: String,
+    #[default]
+    pub notes: String,
+    #[default]
+    pub attributes: Value,
+
+    #[has_many]
+    pub subdomains: HasMany<Subdomain>,
+}
+
+slug_from!(Domain: name);
+
+#[model(hooks)]
+pub struct Subdomain {
+    pub id: u64,
+    #[default]
+    pub slug: String,
+    pub hostname: String,
+    pub domain_id: Option<u64>,
+    #[default]
+    pub lifecycle: Lifecycle,
+    #[default]
+    pub tags: String,
+    #[default]
+    pub notes: String,
+    #[default]
+    pub attributes: Value,
+
+    #[belongs_to]
+    pub domain: BelongsTo<Option<Domain>>,
+    #[has_many]
+    pub dns_records: HasMany<DnsRecord>,
+}
+
+slug_from!(Subdomain: hostname);
+
+#[model(hooks)]
+pub struct DnsRecord {
+    pub id: u64,
+    #[default]
+    pub slug: String,
+    pub subdomain_id: u64,
+    pub record_type: String,
+    pub target: String,
+    pub proxied: Option<bool>,
+    #[default]
+    pub lifecycle: Lifecycle,
+    #[default]
+    pub tags: String,
+    #[default]
+    pub notes: String,
+    #[default]
+    pub attributes: Value,
+
+    #[belongs_to]
+    pub subdomain: BelongsTo<Subdomain>,
+}
+
+slug_from!(DnsRecord: subdomain_id -> Subdomain, record_type);
+
+#[factory(Domain)]
+pub struct DomainFactory;
+
+impl DomainFactory {
+    fn definition(fake: &mut Faker) -> impl IntoCreate<Domain> {
+        create!(Domain {
+            name: format!("{}.example", fake.unique().slug()),
+        })
+    }
+}
+
+#[factory(Subdomain)]
+pub struct SubdomainFactory;
+
+impl SubdomainFactory {
+    fn definition(fake: &mut Faker) -> impl IntoCreate<Subdomain> {
+        create!(Subdomain {
+            hostname: format!("{}.example.com", fake.unique().slug()),
+        })
+    }
+}

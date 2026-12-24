@@ -1,10 +1,98 @@
+use laravel::auth::{Authenticate, RedirectIfAuthenticated};
 use laravel::prelude::*;
+use laravel::routing::resource;
 
-use crate::http::handlers::{subdomains, welcome};
+use crate::http::handlers::{
+    applied_differences, apps, backup_destinations, backup_plans, backups, certificates, changes, clients,
+    compute_nodes, data_resources, data_stores, deployments, dns_records, domains, environments, external_services,
+    hop_listeners, hop_rules, hops, ignored_differences, ips, kinds, linked_accounts, login, monitors, networks,
+    notification_channels, password, people, policies, problems, project_assignments, projects, providers,
+    published_differences, renewals, server_connections, settings, subdomains, subscriptions, syncs, teams,
+    telegram_chats, telegram_messages, templates, workloads,
+};
+use crate::http::middleware::{reject_secrets, remember_author};
 
 pub fn routes(route: &mut Router) {
-    route.get("/", welcome::show);
-    route.get("/subdomains", subdomains::index);
+    route.redirect("/", "/subdomains");
+
+    route.middleware(RedirectIfAuthenticated).group(|route| {
+        route.get("/login", login::create);
+        route.post("/login", login::store);
+    });
+
+    route.middleware(Authenticate).group(|route| {
+        route.post("/logout", login::destroy);
+        resource!(password).single();
+        resource!(linked_accounts);
+        resource!(backup_destinations);
+        route.get(
+            "/backup-destinations/{backup_destination}/authorization",
+            backup_destinations::authorization::create,
+        );
+        route.get(
+            backup_destinations::authorization::CALLBACK,
+            backup_destinations::authorization::store,
+        );
+        resource!(notification_channels);
+        resource!(notification_channels::pause).single();
+        resource!(telegram_chats);
+        resource!(telegram_messages);
+    });
+
+    route
+        .middleware((Authenticate, remember_author, reject_secrets))
+        .group(|route| {
+            resource!(domains);
+            resource!(subdomains);
+            resource!(dns_records);
+            resource!(networks);
+            resource!(ips);
+            resource!(hops);
+            resource!(hop_listeners);
+            resource!(hop_rules);
+            resource!(certificates);
+            resource!(compute_nodes);
+            resource!(server_connections);
+
+            resource!(environments);
+            resource!(apps);
+            resource!(deployments);
+            resource!(workloads);
+
+            resource!(data_stores);
+            resource!(data_resources);
+            resource!(external_services);
+            resource!(policies);
+
+            resource!(backups);
+            resource!(backups::files);
+            resource!(backups::test).single();
+            resource!(backup_plans);
+
+            resource!(monitors);
+            resource!(monitors::pause).single();
+
+            resource!(clients);
+            resource!(projects);
+            resource!(providers);
+            resource!(subscriptions);
+            resource!(teams);
+            resource!(people);
+
+            resource!(project_assignments);
+            resource!(problems);
+            resource!(renewals);
+            resource!(syncs);
+            resource!(applied_differences);
+            resource!(published_differences);
+            resource!(ignored_differences);
+            resource!(changes);
+            resource!(changes::restoration).single();
+            resource!(templates);
+            resource!(templates::applications);
+            resource!(settings).single();
+            resource!(kinds);
+        });
 
     route.fallback(async || laravel::abort(404));
 }

@@ -1,0 +1,474 @@
+use app::actions::{apply_differences, sync_accounts};
+use app::graph::{Difference, DifferenceKind, Graph, ProblemCode};
+use app::models::{
+    BillingCycle, Change, ChangeAction, ComputeNode, DnsRecord, Domain, EntityKey, EntityType, HostType, Lifecycle,
+    LinkedAccount, Provider, RelationType, ServiceKind, Source, Subdomain, Subscription, SyncFailure, User,
+};
+use laravel::crypt;
+use laravel::http::client::{self, HttpFake};
+use laravel::model::{create, update};
+use laravel::testing::prelude::*;
+
+async fn link(source: Source, name: &str) -> laravel::Result<LinkedAccount> {
+    let token = crypt::encrypt_string(&format!("{name}-token"))?;
+
+    create!(LinkedAccount::factory() { source, name, token }).await
+}
+
+fn page(result: serde_json::Value) -> serde_json::Value {
+    json!({ "success": true, "result": result, "result_info": { "page": 1, "total_pages": 1 } })
+}
+
+fn with_cloudflare(fake: HttpFake, records: serde_json::Value) -> HttpFake {
+    fake.with("api.cloudflare.com/client/v4/zones/zone-1/dns_records*", page(records))
+        .with(
+            "api.cloudflare.com/client/v4/zones?*",
+            page(json!([{
+                "id": "zone-1",
+                "name": "example.com",
+                "type": "full",
+                "status": "active",
+                "name_servers": ["bob.ns.cloudflare.com", "amy.ns.cloudflare.com"],
+            }])),
+        )
+}
+
+fn record(name: &str, kind: &str, content: &str) -> serde_json::Value {
+    json!({ "id": name, "name": name, "type": kind, "content": content, "proxied": false, "ttl": 1 })
+}
+
+fn with_hostinger(fake: HttpFake) -> HttpFake {
+    fake.with(
+        "developers.hostinger.com/api/domains/v1/portfolio/example.com",
+        json!({ "domain": "example.com", "name_servers": { "ns1": "amy.ns.cloudflare.com", "ns2": "bob.ns.cloudflare.com" } }),
+    )
+    .with(
+        "developers.hostinger.com/api/domains/v1/portfolio/example.net",
+        json!({ "domain": "example.net", "name_servers": { "ns1": "ns1.dns-parking.com", "ns2": "ns2.dns-parking.com" } }),
+    )
+    .with(
+        "developers.hostinger.com/api/domains/v1/portfolio",
+        json!([
+            { "id": 1, "domain": "example.com", "type": "domain", "status": "active", "expires_at": "2027-03-27T11:54:22Z" },
+            { "id": 2, "domain": "example.net", "type": "domain", "status": "active", "expires_at": "2027-05-01T00:00:00Z" },
+            { "id": 3, "domain": null, "type": "free_domain", "status": "pending_setup", "expires_at": null },
+        ]),
+    )
+    .with(
+        "developers.hostinger.com/api/dns/v1/zones/example.net",
+        json!([
+            { "name": "@", "type": "ALIAS", "ttl": 300, "records": [{ "content": "example.net.cdn.example.", "is_disabled": false }] },
+            { "name": "app", "type": "A", "ttl": 300, "records": [
+                { "content": "192.0.2.30", "is_disabled": false },
+                { "content": "192.0.2.31", "is_disabled": true },
+            ] },
+            { "name": "@", "type": "TXT", "ttl": 300, "records": [{ "content": "v=spf1 -all", "is_disabled": false }] },
+        ]),
+    )
+    .with(
+        "developers.hostinger.com/api/vps/v1/virtual-machines",
+        json!([{
+            "id": 7,
+            "subscription_id": "sub-vps",
+            "plan": "KVM 2",
+            "hostname": "srv7.example.net",
+            "state": "running",
+            "ipv4": [{ "id": 1, "address": "192.0.2.30", "ptr": null }],
+            "ipv6": null,
+            "created_at": "2026-01-05T07:25:36.00000Z",
+        }]),
+    )
+    .with(
+        "developers.hostinger.com/api/billing/v1/subscriptions",
+        json!([
+            subscription("sub-vps", "KVM 2", "active", 2, "2028-01-05T07:25:36Z"),
+            subscription("sub-domain", ".COM Domain", "active", 1, "2027-02-28T10:00:00Z"),
+            subscription("sub-other", ".COM Domain", "active", 1, "2027-12-01T10:00:00Z"),
+            subscription("sub-old", "KVM 1", "cancelled", 1, "2027-01-05T07:25:36Z"),
+        ]),
+    )
+}
+
+fn subscription(id: &str, name: &str, status: &str, years: u8, next_billing_at: &str) -> serde_json::Value {
+    json!({
+        "id": id,
+        "name": name,
+        "status": status,
+        "billing_period": years,
+        "billing_period_unit": "year",
+        "currency_code": "IDR",
+        "total_price": 100,
+        "renewal_price": 240_000_000,
+        "is_auto_renewed": true,
+        "created_at": "2026-01-05T07:25:36Z",
+        "expires_at": null,
+        "next_billing_at": next_billing_at,
+    })
+}
+
+async fn differences() -> laravel::Result<Vec<Difference>> {
+    Ok(Graph::load().await?.compare().differences)
+}
+
+fn summary(differences: &[Difference]) -> Vec<(DifferenceKind, &str, Option<&str>)> {
+    differences
+        .iter()
+        .map(|difference| (difference.kind, difference.label.as_str(), difference.field))
+        .collect()
+}
+
+async fn apply_all() -> laravel::Result<usize> {
+    let keys: Vec<_> = differences()
+        .await?
+        .into_iter()
+        .map(|difference| difference.key)
+        .collect();
+
+    apply_differences(&keys).await
+}
+
+#[laravel::test]
+async fn an_empty_inventory_can_be_filled_from_the_providers(_app: Application) -> laravel::Result<()> {
+    link(Source::Hostinger, "Hostinger").await?;
+    link(Source::Cloudflare, "Cloudflare").await?;
+    let http = with_hostinger(with_cloudflare(
+        client::fake(),
+        json!([
+            record("www.example.com", "A", "192.0.2.10"),
+            record("shop.example.com", "CNAME", "www.example.com"),
+            record("example.com", "MX", "mail.example.com"),
+            record("s1._domainkey.example.com", "CNAME", "s1.mail.example"),
+        ]),
+    ));
+    sync_accounts().await?;
+    http.assert_sent(|request| {
+        request.url().contains("cloudflare") && request.has_header("authorization", "Bearer Cloudflare-token")
+    });
+    http.assert_not_sent(|request| request.url().ends_with("/dns/v1/zones/example.com"));
+
+    use DifferenceKind::Missing;
+    assert_eq!(
+        summary(&differences().await?),
+        [
+            (Missing, "example.com", None),
+            (Missing, "example.net", None),
+            (Missing, "app.example.net A", None),
+            (Missing, "example.net CNAME", None),
+            (Missing, "shop.example.com CNAME", None),
+            (Missing, "www.example.com A", None),
+            (Missing, "192.0.2.10", None),
+            (Missing, "192.0.2.30", None),
+            (Missing, "srv7.example.net", None),
+            (Missing, "KVM 2 (srv7.example.net)", None),
+        ]
+    );
+
+    assert_eq!(apply_all().await?, 10);
+    assert_eq!(summary(&differences().await?), []);
+
+    let graph = Graph::load().await?;
+    let domain = Domain::query()
+        .filter(Domain::name.eq("example.com"))
+        .first_or_fail()
+        .await?;
+    let care = graph.domain_care(&domain);
+    assert_eq!(care.registrar.as_deref(), Some("Hostinger"));
+    assert_eq!(care.dns_host.as_deref(), Some("Cloudflare"));
+    assert_eq!(care.nameservers_match, Some(true));
+    assert_eq!(
+        care.expires_on.map(|date| date.to_string()).as_deref(),
+        Some("2027-03-27")
+    );
+
+    let renewal = graph
+        .domain_subscription(&domain)
+        .expect("the domain has a subscription");
+    assert_eq!(renewal.provider_ref.as_deref(), Some("sub-domain"));
+    assert_eq!(renewal.auto_renew, Some(true));
+    assert_eq!(renewal.billing_cycle, Some(BillingCycle::Yearly));
+    assert!(renewal.price.is_some());
+
+    let server = ComputeNode::query().first_or_fail().await?;
+    assert_eq!(server.host_type, Some(HostType::Vps));
+    assert_eq!(server.recorded_public_ip(), Some("192.0.2.30"));
+
+    let plan = Subscription::query()
+        .filter(Subscription::service_kind.eq(ServiceKind::Vps))
+        .first_or_fail()
+        .await?;
+    assert_eq!(plan.billing_cycle, Some(BillingCycle::MultiYear));
+    assert_eq!(plan.cycle_months, Some(24));
+    assert_eq!(
+        plan.price.map(|price| price.normalized().to_string()).as_deref(),
+        Some("2400000")
+    );
+    assert_eq!(
+        plan.expires_on.map(|date| date.to_string()).as_deref(),
+        Some("2028-01-05")
+    );
+    assert!(
+        graph
+            .subscriptions_covering(&server)
+            .any(|covering| covering.id == plan.id)
+    );
+
+    assert_eq!(Provider::query().count().await?, 2);
+    assert!(graph.compare().confirmed.contains_key(&EntityKey::from(&server)));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_record_that_was_changed_or_deleted_elsewhere_is_reported(app: Application) -> laravel::Result<()> {
+    link(Source::Cloudflare, "Cloudflare").await?;
+    let domain = create!(Domain::factory() { name: "example.com" }).await?;
+    let mut records = Vec::new();
+
+    for (hostname, lifecycle, target) in [
+        ("www.example.com", Lifecycle::Active, "192.0.2.10"),
+        ("same.example.com", Lifecycle::Active, "192.0.2.10"),
+        ("gone.example.com", Lifecycle::Active, "192.0.2.10"),
+        ("soon.example.com", Lifecycle::Planned, "192.0.2.10"),
+        ("www.example.net", Lifecycle::Active, "192.0.2.10"),
+    ] {
+        let subdomain = create!(Subdomain::factory() { hostname, lifecycle, domain: &domain }).await?;
+        records.push(
+            create!(DnsRecord {
+                subdomain: &subdomain,
+                record_type: "A",
+                target
+            })
+            .await?,
+        );
+    }
+
+    let _http = with_cloudflare(
+        client::fake(),
+        json!([
+            record("www.example.com", "A", "192.0.2.25"),
+            record("same.example.com", "A", "192.0.2.10"),
+        ]),
+    );
+    sync_accounts().await?;
+
+    let found = differences().await?;
+    let found: Vec<_> = found
+        .iter()
+        .filter(|difference| difference.entity_type == EntityType::DnsRecord)
+        .collect();
+    assert_eq!(found.len(), 2);
+    assert_eq!(
+        (found[0].kind, found[0].label.as_str()),
+        (DifferenceKind::Gone, "gone.example.com A")
+    );
+    assert_eq!(
+        (found[1].kind, found[1].field),
+        (DifferenceKind::Changed, Some("target"))
+    );
+    assert_eq!(
+        (&found[1].recorded, &found[1].observed),
+        (&json!("192.0.2.10"), &json!("192.0.2.25"))
+    );
+
+    let graph = Graph::load().await?;
+    let problem = graph
+        .problems(&graph.paths())
+        .into_iter()
+        .find(|problem| {
+            problem.entity == EntityKey::from(&records[0]) && problem.code == ProblemCode::DiffersFromProvider
+        })
+        .expect("the changed record is a problem");
+    assert_eq!(problem.values["observed"], "192.0.2.25");
+    assert!(graph.compare().confirmed.contains_key(&EntityKey::from(&records[1])));
+
+    let user = User::factory().create().await?;
+    app.post("/applied-differences")
+        .json(json!({ "keys": [found[0].key, found[1].key, "unknown"] }))
+        .acting_as(&user)
+        .await
+        .assert_redirect()
+        .assert_valid(&[]);
+
+    assert_eq!(DnsRecord::find_or_fail(records[0].id).await?.target, "192.0.2.25");
+    assert!(DnsRecord::find(records[2].id).await?.is_none());
+
+    let deletion = Change::query()
+        .filter(Change::action.eq(ChangeAction::Delete))
+        .first_or_fail()
+        .await?;
+    assert!(deletion.is_restorable());
+    assert_eq!(deletion.changed_by, user.name);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn known_servers_and_subscriptions_are_recognized(_app: Application) -> laravel::Result<()> {
+    let hostinger = create!(Provider::factory() { name: "Akun Hostinger kantor" }).await?;
+    link(Source::Cloudflare, "Cloudflare").await?;
+    let mut account = link(Source::Hostinger, "Hostinger").await?;
+    update!(account {
+        provider_id: hostinger.id
+    })
+    .await?;
+    let renamed = create!(ComputeNode {
+        name: "server-toko",
+        category: app::models::ComputeCategory::Host,
+        host_type: HostType::Vps,
+        provider: &hostinger,
+        attributes: json!({ "recorded_public_ip": "192.0.2.30" }),
+    })
+    .await?;
+    let stopped = create!(ComputeNode {
+        name: "server-lama",
+        category: app::models::ComputeCategory::Host,
+        host_type: HostType::Vps,
+        provider: &hostinger,
+    })
+    .await?;
+    let plan = create!(Subscription {
+        provider: &hostinger,
+        service_kind: ServiceKind::Vps,
+        plan_name: "VPS toko",
+        currency: "IDR",
+    })
+    .await?;
+    app::actions::relate(&plan, RelationType::Covers, &renamed).await?;
+
+    let _http = with_hostinger(with_cloudflare(client::fake(), json!([])));
+    sync_accounts().await?;
+    apply_all().await?;
+
+    assert_eq!(ComputeNode::query().count().await?, 2);
+    assert_eq!(ComputeNode::find_or_fail(renamed.id).await?.name, "server-toko");
+    assert_eq!(
+        ComputeNode::find_or_fail(stopped.id).await?.lifecycle,
+        Lifecycle::Decommissioned
+    );
+
+    let plan = Subscription::find_or_fail(plan.id).await?;
+    assert_eq!(plan.plan_name, "VPS toko");
+    assert_eq!(plan.provider_ref.as_deref(), Some("sub-vps"));
+    assert_eq!(plan.auto_renew, Some(true));
+    assert_eq!(summary(&differences().await?), []);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_ignored_difference_comes_back_when_it_changes(app: Application) -> laravel::Result<()> {
+    link(Source::Cloudflare, "Cloudflare").await?;
+    let user = User::factory().create().await?;
+    let subdomain = create!(Subdomain::factory() { hostname: "www.example.com" }).await?;
+    let mut dns_record = create!(DnsRecord {
+        subdomain: &subdomain,
+        record_type: "A",
+        target: "192.0.2.10"
+    })
+    .await?;
+    let _http = with_cloudflare(client::fake(), json!([record("www.example.com", "A", "192.0.2.25")]));
+    sync_accounts().await?;
+
+    let of_record = async || -> laravel::Result<Difference> {
+        let found = differences().await?;
+        Ok(found
+            .into_iter()
+            .find(|difference| difference.entity_type == EntityType::DnsRecord)
+            .expect("the record differs"))
+    };
+
+    let key = of_record().await?.key;
+    app.post("/ignored-differences")
+        .json(json!({ "keys": [key] }))
+        .acting_as(&user)
+        .await
+        .assert_redirect();
+
+    let ignored = of_record().await?.ignored_id.expect("the difference is ignored");
+    let graph = Graph::load().await?;
+    assert!(
+        !graph
+            .problems(&graph.paths())
+            .iter()
+            .any(|problem| problem.code == ProblemCode::DiffersFromProvider)
+    );
+
+    app.delete(format!("/ignored-differences/{ignored}"))
+        .acting_as(&user)
+        .await
+        .assert_redirect();
+    assert_eq!(of_record().await?.ignored_id, None);
+
+    app.post("/ignored-differences")
+        .json(json!({ "keys": [key] }))
+        .acting_as(&user)
+        .await
+        .assert_redirect();
+    update!(dns_record { target: "192.0.2.11" }).await?;
+    assert_eq!(of_record().await?.ignored_id, None);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_failed_check_keeps_what_was_reported_before(app: Application) -> laravel::Result<()> {
+    link(Source::Cloudflare, "Cloudflare").await?;
+    let user = User::factory().create().await?;
+
+    {
+        let _http = with_cloudflare(client::fake(), json!([record("www.example.com", "A", "192.0.2.10")]));
+        sync_accounts().await?;
+    }
+
+    for (status, failure) in [
+        (403, SyncFailure::Unauthorized),
+        (500, SyncFailure::Unreachable),
+        (404, SyncFailure::Unexpected),
+    ] {
+        let _http = client::fake().with("*", status);
+        app.post("/syncs").acting_as(&user).await.assert_redirect();
+
+        let account = LinkedAccount::query().first_or_fail().await?;
+        assert_eq!(account.failure, Some(failure));
+        assert_eq!(account.observation.domains.len(), 1);
+        assert!(account.synced_at.is_some());
+    }
+
+    app.get("/syncs")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Syncs/Index")
+        .has_count("accounts", 1)
+        .equals("accounts.0.records", 1)
+        .equals("accounts.0.failure", "unexpected")
+        .missing("differences.0.fix");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn every_page_of_zones_is_read(_app: Application) -> laravel::Result<()> {
+    link(Source::Cloudflare, "Cloudflare").await?;
+    let zone = |id: &str, page: u8| {
+        json!({
+            "result": [{ "id": id, "name": format!("{id}.example"), "type": "full", "name_servers": [] }],
+            "result_info": { "page": page, "total_pages": 2 },
+        })
+    };
+    let _http = client::fake()
+        .with("*/dns_records*", page(json!([])))
+        .with("*/zones?*page=2*", zone("two", 2))
+        .with("*/zones?*", zone("one", 1));
+    sync_accounts().await?;
+
+    let names: Vec<_> = differences()
+        .await?
+        .into_iter()
+        .map(|difference| difference.label)
+        .collect();
+    assert_eq!(names, ["one.example", "two.example"]);
+
+    Ok(())
+}

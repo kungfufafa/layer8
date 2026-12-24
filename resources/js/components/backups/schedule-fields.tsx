@@ -1,0 +1,104 @@
+import { destinationKinds, formatHour, frequencies } from '@/lib/backups';
+import { Choice, FormField } from '@/components/form-field';
+import { Checkbox } from '@/components/ui/checkbox';
+import { Input } from '@/components/ui/input';
+import type { Destination, Frequency, Schedule } from '@/types/backups';
+
+const hours = Object.fromEntries(Array.from({ length: 24 }, (_, hour) => [String(hour), formatHour(hour)]));
+
+export function defaultSchedule(destinations: Destination[]): Schedule {
+    return {
+        backup_destination_id: destinations.find(({ checked_at }) => checked_at)?.id ?? null,
+        frequency: 'daily',
+        hour: 2,
+        timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+        keep_days: 30,
+        tests_restores: true,
+    };
+}
+
+interface Props {
+    schedule: Schedule;
+    destinations: Destination[];
+    /** Messages by field, without the name of whatever the schedule is part of. */
+    errors: Partial<Record<string, string>>;
+    onChange: (changes: Partial<Schedule>) => void;
+}
+
+export function ScheduleFields({ schedule, destinations, errors, onChange }: Props) {
+    const choices = Object.fromEntries(
+        destinations.map(({ id, name, kind }) => {
+            const { icon: Icon } = destinationKinds[kind];
+
+            return [
+                String(id),
+                <span key={id} className="flex items-center gap-2">
+                    <Icon className="size-4" /> {name}
+                </span>,
+            ];
+        }),
+    );
+
+    return (
+        <>
+            <FormField id="backup_destination_id" label="Simpan di" error={errors.backup_destination_id}>
+                <Choice
+                    id="backup_destination_id"
+                    value={String(schedule.backup_destination_id ?? '')}
+                    choices={choices}
+                    aria-invalid={Boolean(errors.backup_destination_id)}
+                    onChange={(id) => onChange({ backup_destination_id: Number(id) })}
+                />
+            </FormField>
+            <div className="grid grid-cols-2 gap-3">
+                <FormField id="frequency" label="Jadwal" error={errors.frequency}>
+                    <Choice
+                        id="frequency"
+                        value={schedule.frequency}
+                        choices={frequencies}
+                        onChange={(frequency) => onChange({ frequency: frequency as Frequency })}
+                    />
+                </FormField>
+                {schedule.frequency !== 'hourly' && (
+                    <FormField id="hour" label="Jam" error={errors.hour}>
+                        <Choice
+                            id="hour"
+                            value={String(schedule.hour)}
+                            choices={hours}
+                            onChange={(hour) => onChange({ hour: Number(hour) })}
+                        />
+                    </FormField>
+                )}
+            </div>
+            <FormField
+                id="keep_days"
+                label="Simpan selama (hari)"
+                hint="Yang lebih lama dihapus otomatis, tapi yang terbaru selalu disisakan."
+                error={errors.keep_days}
+            >
+                <Input
+                    id="keep_days"
+                    inputMode="numeric"
+                    autoComplete="off"
+                    value={schedule.keep_days || ''}
+                    aria-invalid={Boolean(errors.keep_days)}
+                    onChange={(event) => onChange({ keep_days: Number(event.target.value.replace(/\D/g, '')) })}
+                />
+            </FormField>
+            <label className="flex items-start gap-2">
+                <Checkbox
+                    className="mt-0.5"
+                    checked={schedule.tests_restores}
+                    onCheckedChange={(tests_restores) => onChange({ tests_restores })}
+                />
+                <span>
+                    Coba restore tiap 30 hari
+                    <span className="block text-xs text-foreground-light">
+                        Dipulihkan ke database sementara di server yang sama, lalu dihapus lagi. Database aslinya tidak
+                        disentuh.
+                    </span>
+                </span>
+            </label>
+        </>
+    );
+}
