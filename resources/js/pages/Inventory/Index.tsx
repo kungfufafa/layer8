@@ -1,6 +1,7 @@
 import { router, usePage } from '@inertiajs/react';
-import { IconPlugConnected, IconPlus } from '@tabler/icons-react';
-import { useState } from 'react';
+import { IconCircleDot, IconPlugConnected, IconPlus, IconTag } from '@tabler/icons-react';
+import type { RowSelectionState, SortingState } from '@tanstack/react-table';
+import { useMemo, useState } from 'react';
 
 import { AssignProject } from '@/components/inventory/assign-project';
 import { columnsOf } from '@/components/inventory/attributes';
@@ -13,7 +14,13 @@ import { ServerConnectionForm } from '@/components/inventory/server-connection-f
 import { Empty, Page, Toolbar } from '@/components/page';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Checkbox } from '@/components/ui/checkbox';
+import {
+    createSelectColumn,
+    DataTable,
+    type DataTableColumnDef,
+    DataTableFilter,
+    DataTableViewOptions,
+} from '@/components/ui/data-table';
 import {
     DropdownMenu,
     DropdownMenuCheckboxItem,
@@ -23,8 +30,7 @@ import {
     DropdownMenuSeparator,
     DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { Input } from '@/components/ui/input';
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { useDirectory } from '@/hooks/use-directory';
 import { useScope } from '@/hooks/use-scope';
 import { useUnsavedChanges } from '@/hooks/use-unsaved-changes';
 import { entities } from '@/lib/entities';
@@ -71,40 +77,127 @@ export default function Index(props: Props) {
 function Inventory({ type, items, problems }: Props) {
     const { icon: Icon, label, path, description, links } = entities[type];
     const { url } = usePage();
+    const { find } = useDirectory();
     const { scope, includes } = useScope();
     const { guard, setHasChanges, isAsking, discard, keepEditing } = useUnsavedChanges();
     const [text, setText] = useState('');
     const [visible, setVisible] = useState(lifecycleKeys);
     const [onlyProblems, setOnlyProblems] = useState(false);
     const [sort, setSort] = useState<keyof typeof sorts>('name');
+    const [sorting, setSorting] = useState<SortingState>([]);
     const [selected, setSelected] = useState<number[]>([]);
     const [deleting, setDeleting] = useState<Item | null>(null);
     const [isConnecting, setIsConnecting] = useState(false);
 
     const query = new URLSearchParams(url.split('?')[1]);
     const openItem = items.find(({ id }) => id === Number(query.get('item')));
+    const openItemId = openItem?.id;
     const isAdding = query.has('add');
     const isEditing = isAdding || (openItem !== undefined && query.has('edit'));
 
-    const columns = columnsOf(type);
     const hasExpiry = type === 'domain' || type === 'subscription';
     const canHaveProject = links.some(({ rel }) => rel === 'belongs_to_project');
-    const problemsOf = (item: Item) => [
-        ...problems.filter(({ entity }) => entity.id === item.id),
-        ...(item.facts?.trace?.findings.filter(({ entity }) => entity.entity_type !== type) ?? []),
-    ];
+    const problemsByItem = useMemo(() => {
+        const map = new Map<number, Problem[]>();
 
-    const rows = items
-        .filter(
-            (item) =>
-                visible.includes(item.values.lifecycle) &&
-                (!onlyProblems || problemsOf(item).length > 0) &&
-                matchesText(item, text) &&
-                includes({ entity_type: type, id: item.id }),
-        )
-        .sort(sorts[sort].compare);
+        for (const item of items) {
+            map.set(item.id, [
+                ...problems.filter(({ entity }) => entity.id === item.id),
+                ...(item.facts?.trace?.findings.filter(({ entity }) => entity.entity_type !== type) ?? []),
+            ]);
+        }
+
+        return map;
+    }, [items, problems, type]);
+
+    const rows = useMemo(
+        () =>
+            items
+                .filter(
+                    (item) =>
+                        visible.includes(item.values.lifecycle) &&
+                        (!onlyProblems || (problemsByItem.get(item.id)?.length ?? 0) > 0) &&
+                        matchesText(item, text) &&
+                        includes({ entity_type: type, id: item.id }),
+                )
+                .sort(sorts[sort].compare),
+        [items, visible, onlyProblems, problemsByItem, text, includes, type, sort],
+    );
+
     const selectedRows = rows.filter(({ id }) => selected.includes(id));
-    const allSelected = rows.length > 0 && selectedRows.length === rows.length;
+    const rowSelection = useMemo<RowSelectionState>(
+        () => Object.fromEntries(selected.map((id) => [String(id), true])),
+        [selected],
+    );
+
+    const columns = useMemo<DataTableColumnDef<Item>[]>(() => {
+        const findLabel = (key: { entity_type: EntityType; id: number }) => find(key)?.label;
+        const dynamic = columnsOf(type);
+
+        return [
+            createSelectColumn<Item>({ getLabel: (item) => item.label }),
+            {
+                id: 'name',
+                accessorFn: (item) => item.label,
+                enableHiding: false,
+                meta: { label, icon: Icon, cellClassName: 'max-w-72' },
+                cell: ({ row }) => {
+                    const item = row.original;
+                    const found = problemsByItem.get(item.id) ?? [];
+
+                    return (
+                        <span className="flex items-center gap-1.5">
+                            <Badge
+                                variant="secondary"
+                                className="shrink"
+                                title={item.label}
+                                render={<button type="button" aria-expanded={openItemId === item.id} />}
+                            >
+                                <Icon /> <span className="truncate">{item.label}</span>
+                            </Badge>
+                            {found.length > 0 && (
+                                <span title={`${found.length} masalah`}>
+                                    <SeverityIcon severity={worst(found)} />
+                                </span>
+                            )}
+                        </span>
+                    );
+                },
+            },
+            ...dynamic.map<DataTableColumnDef<Item>>((columnDef) => ({
+                id: columnDef.id,
+                accessorFn: (item) => columnDef.sortValue(item, findLabel),
+                meta: {
+                    label: columnDef.label,
+                    icon: columnDef.icon,
+                    cellClassName: 'max-w-64 truncate',
+                },
+                cell: ({ row }) => columnDef.render(row.original),
+            })),
+            {
+                id: 'lifecycle',
+                accessorFn: (item) => lifecycleKeys.indexOf(item.values.lifecycle),
+                meta: { label: 'Status', icon: IconCircleDot },
+                cell: ({ row }) => {
+                    const lifecycle = lifecycles[row.original.values.lifecycle];
+
+                    return <Badge variant={lifecycle.color}>{lifecycle.label}</Badge>;
+                },
+            },
+            {
+                id: 'tags',
+                accessorFn: (item) => item.values.tags,
+                meta: { label: 'Tag', icon: IconTag },
+                cell: ({ row }) => (
+                    <span className="flex gap-1">
+                        {splitTags(row.original.values.tags).map((tag) => (
+                            <Badge key={tag}>{tag}</Badge>
+                        ))}
+                    </span>
+                ),
+            },
+        ];
+    }, [type, label, Icon, find, problemsByItem, openItemId]);
 
     const show = (search: string) =>
         router.push({ url: `${path}${search}`, preserveState: true, preserveScroll: true });
@@ -115,6 +208,18 @@ function Inventory({ type, items, problems }: Props) {
 
         setHasChanges(false);
         show(`?item=${id}`);
+    };
+
+    const handleSortMenu = (value: keyof typeof sorts) => {
+        setSort(value);
+
+        if (value === 'name') {
+            setSorting([{ id: 'name', desc: false }]);
+        } else if (value === 'lifecycle') {
+            setSorting([{ id: 'lifecycle', desc: false }]);
+        } else {
+            setSorting([]);
+        }
     };
 
     /** The narrow header has no room for the whole label. */
@@ -155,7 +260,7 @@ function Inventory({ type, items, problems }: Props) {
                             key={openItem.id}
                             type={type}
                             item={openItem}
-                            problems={problemsOf(openItem)}
+                            problems={problemsByItem.get(openItem.id) ?? []}
                             onEdit={() => show(`?item=${openItem.id}&edit`)}
                             onDelete={() => setDeleting(openItem)}
                             onClose={close}
@@ -164,164 +269,88 @@ function Inventory({ type, items, problems }: Props) {
                 )
             }
         >
-            <Toolbar label={scope ? scope.label : 'Semua'} count={rows.length}>
-                {selectedRows.length > 0 && (
-                    <span className="ml-2 flex items-center gap-2 text-xs font-normal text-primary">
-                        {selectedRows.length} dipilih
-                        {canHaveProject && (
-                            <AssignProject
-                                items={selectedRows.map(({ id }) => ({ entity_type: type, id }))}
-                                onAssigned={() => setSelected([])}
-                            />
-                        )}
-                    </span>
-                )}
-                <div className="ml-auto flex items-center gap-1">
-                    <Input
-                        aria-label="Saring"
-                        placeholder="Saring..."
-                        className="h-6 w-36 max-md:w-24"
-                        value={text}
-                        onChange={(event) => setText(event.target.value)}
-                    />
-                    <DropdownMenu>
-                        <DropdownMenuTrigger render={<Button variant="ghost" size="sm" />}>Filter</DropdownMenuTrigger>
-                        <DropdownMenuContent align="end" className="w-48">
-                            {lifecycleKeys.map((key) => (
-                                <DropdownMenuCheckboxItem
-                                    key={key}
-                                    checked={visible.includes(key)}
-                                    onCheckedChange={(checked) =>
-                                        setVisible((current) =>
-                                            checked ? [...current, key] : current.filter((other) => other !== key),
-                                        )
-                                    }
-                                >
-                                    <Badge variant={lifecycles[key].color}>{lifecycles[key].label}</Badge>
-                                </DropdownMenuCheckboxItem>
-                            ))}
-                            <DropdownMenuSeparator />
-                            <DropdownMenuCheckboxItem checked={onlyProblems} onCheckedChange={setOnlyProblems}>
-                                Hanya yang bermasalah
-                            </DropdownMenuCheckboxItem>
-                        </DropdownMenuContent>
-                    </DropdownMenu>
-                    <DropdownMenu>
-                        <DropdownMenuTrigger render={<Button variant="ghost" size="sm" />}>Urutkan</DropdownMenuTrigger>
-                        <DropdownMenuContent align="end" className="w-40">
-                            <DropdownMenuRadioGroup
-                                value={sort}
-                                onValueChange={(value) => setSort(value as keyof typeof sorts)}
-                            >
-                                {Object.entries(sorts)
-                                    .filter(([key]) => key !== 'expiry' || hasExpiry)
-                                    .map(([key, option]) => (
-                                        <DropdownMenuRadioItem key={key} value={key}>
-                                            {option.label}
-                                        </DropdownMenuRadioItem>
-                                    ))}
-                            </DropdownMenuRadioGroup>
-                        </DropdownMenuContent>
-                    </DropdownMenu>
-                </div>
-            </Toolbar>
-
-            <div className="min-h-0 flex-1 overflow-y-auto pl-3">
-                {rows.length > 0 ? (
-                    <Table className="border-t border-border-light">
-                        <TableHeader>
-                            <TableRow>
-                                <TableHead className="w-8 border-r-0">
-                                    <Checkbox
-                                        aria-label="Pilih semua"
-                                        checked={allSelected}
-                                        indeterminate={selectedRows.length > 0 && !allSelected}
-                                        onCheckedChange={(checked) =>
-                                            setSelected(checked ? rows.map(({ id }) => id) : [])
-                                        }
+            <DataTable
+                columns={columns}
+                data={rows}
+                getRowId={(item) => String(item.id)}
+                sorting={sorting}
+                onSortingChange={setSorting}
+                rowSelection={rowSelection}
+                onRowSelectionChange={(updater) => {
+                    const next = typeof updater === 'function' ? updater(rowSelection) : updater;
+                    setSelected(
+                        Object.keys(next)
+                            .filter((id) => next[id])
+                            .map(Number),
+                    );
+                }}
+                isRowActive={(item) => openItemId === item.id}
+                onRowClick={(item) => guard(() => show(`?item=${item.id}`))}
+                toolbar={(table) => (
+                    <Toolbar label={scope ? scope.label : 'Semua'} count={rows.length}>
+                        {selectedRows.length > 0 && (
+                            <span className="ml-2 flex items-center gap-2 text-xs font-normal text-primary">
+                                {selectedRows.length} dipilih
+                                {canHaveProject && (
+                                    <AssignProject
+                                        items={selectedRows.map(({ id }) => ({ entity_type: type, id }))}
+                                        onAssigned={() => setSelected([])}
                                     />
-                                </TableHead>
-                                <TableHead>
-                                    <span className="flex items-center gap-1">
-                                        <Icon className="size-4" /> {label}
-                                    </span>
-                                </TableHead>
-                                {columns.map(({ label: column, icon: ColumnIcon }) => (
-                                    <TableHead key={column}>
-                                        <span className="flex items-center gap-1">
-                                            <ColumnIcon className="size-4" /> {column}
-                                        </span>
-                                    </TableHead>
-                                ))}
-                                <TableHead>Status</TableHead>
-                                <TableHead>Tag</TableHead>
-                            </TableRow>
-                        </TableHeader>
-                        <TableBody>
-                            {rows.map((item) => {
-                                const isOpen = openItem?.id === item.id;
-                                const isSelected = selected.includes(item.id);
-                                const found = problemsOf(item);
-                                const lifecycle = lifecycles[item.values.lifecycle];
-
-                                return (
-                                    <TableRow
-                                        key={item.id}
-                                        data-state={isOpen || isSelected ? 'selected' : undefined}
-                                        className="cursor-pointer hover:bg-background-secondary data-[state=selected]:bg-primary-subtle"
-                                        onClick={() => guard(() => show(`?item=${item.id}`))}
+                                )}
+                            </span>
+                        )}
+                        <div className="ml-auto flex items-center gap-1">
+                            <DataTableFilter value={text} onChange={setText} />
+                            <DataTableViewOptions table={table} />
+                            <DropdownMenu>
+                                <DropdownMenuTrigger render={<Button variant="ghost" size="sm" />}>
+                                    Filter
+                                </DropdownMenuTrigger>
+                                <DropdownMenuContent align="end" className="w-48">
+                                    {lifecycleKeys.map((key) => (
+                                        <DropdownMenuCheckboxItem
+                                            key={key}
+                                            checked={visible.includes(key)}
+                                            onCheckedChange={(checked) =>
+                                                setVisible((current) =>
+                                                    checked
+                                                        ? [...current, key]
+                                                        : current.filter((other) => other !== key),
+                                                )
+                                            }
+                                        >
+                                            <Badge variant={lifecycles[key].color}>{lifecycles[key].label}</Badge>
+                                        </DropdownMenuCheckboxItem>
+                                    ))}
+                                    <DropdownMenuSeparator />
+                                    <DropdownMenuCheckboxItem checked={onlyProblems} onCheckedChange={setOnlyProblems}>
+                                        Hanya yang bermasalah
+                                    </DropdownMenuCheckboxItem>
+                                </DropdownMenuContent>
+                            </DropdownMenu>
+                            <DropdownMenu>
+                                <DropdownMenuTrigger render={<Button variant="ghost" size="sm" />}>
+                                    Urutkan
+                                </DropdownMenuTrigger>
+                                <DropdownMenuContent align="end" className="w-40">
+                                    <DropdownMenuRadioGroup
+                                        value={sort}
+                                        onValueChange={(value) => handleSortMenu(value as keyof typeof sorts)}
                                     >
-                                        <TableCell className="border-r-0" onClick={(event) => event.stopPropagation()}>
-                                            <Checkbox
-                                                aria-label={`Pilih ${item.label}`}
-                                                checked={isSelected}
-                                                onCheckedChange={(checked) =>
-                                                    setSelected((current) =>
-                                                        checked
-                                                            ? [...current, item.id]
-                                                            : current.filter((id) => id !== item.id),
-                                                    )
-                                                }
-                                            />
-                                        </TableCell>
-                                        <TableCell className="max-w-72">
-                                            <span className="flex items-center gap-1.5">
-                                                <Badge
-                                                    variant="secondary"
-                                                    className="shrink"
-                                                    title={item.label}
-                                                    render={<button type="button" aria-expanded={isOpen} />}
-                                                >
-                                                    <Icon /> <span className="truncate">{item.label}</span>
-                                                </Badge>
-                                                {found.length > 0 && (
-                                                    <span title={`${found.length} masalah`}>
-                                                        <SeverityIcon severity={worst(found)} />
-                                                    </span>
-                                                )}
-                                            </span>
-                                        </TableCell>
-                                        {columns.map((column) => (
-                                            <TableCell key={column.label} className="max-w-64 truncate">
-                                                {column.render(item)}
-                                            </TableCell>
-                                        ))}
-                                        <TableCell>
-                                            <Badge variant={lifecycle.color}>{lifecycle.label}</Badge>
-                                        </TableCell>
-                                        <TableCell>
-                                            <span className="flex gap-1">
-                                                {splitTags(item.values.tags).map((tag) => (
-                                                    <Badge key={tag}>{tag}</Badge>
-                                                ))}
-                                            </span>
-                                        </TableCell>
-                                    </TableRow>
-                                );
-                            })}
-                        </TableBody>
-                    </Table>
-                ) : (
+                                        {Object.entries(sorts)
+                                            .filter(([key]) => key !== 'expiry' || hasExpiry)
+                                            .map(([key, option]) => (
+                                                <DropdownMenuRadioItem key={key} value={key}>
+                                                    {option.label}
+                                                </DropdownMenuRadioItem>
+                                            ))}
+                                    </DropdownMenuRadioGroup>
+                                </DropdownMenuContent>
+                            </DropdownMenu>
+                        </div>
+                    </Toolbar>
+                )}
+                empty={
                     <Empty>
                         {items.length === 0 ? (
                             <>
@@ -332,8 +361,8 @@ function Inventory({ type, items, problems }: Props) {
                             <p>Tidak ada yang cocok dengan filter ini.</p>
                         )}
                     </Empty>
-                )}
-            </div>
+                }
+            />
 
             {deleting && (
                 <DeleteItem

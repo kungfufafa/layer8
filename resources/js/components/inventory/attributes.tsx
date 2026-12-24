@@ -168,13 +168,29 @@ export function summaryOf({ cpus, memory, disks }: Specs) {
 }
 
 interface Column {
+    id: string;
     label: string;
     icon: TablerIcon;
     render: (item: Item) => ReactNode;
+    sortValue: (item: Item, findLabel: (key: EntityKey) => string | undefined) => string | number;
 }
+
+const monitorOrder: Record<string, number> = {
+    down: 0,
+    pending: 1,
+    up: 2,
+};
+
+const pathOrder: Record<string, number> = {
+    error: 0,
+    incomplete: 1,
+    no_dns: 2,
+    complete: 3,
+};
 
 const factColumns: Record<string, Column> = {
     domain_id: {
+        id: 'domain_id',
         label: 'Domain',
         icon: IconWorldWww,
         render: ({ values }) =>
@@ -183,39 +199,88 @@ const factColumns: Record<string, Column> = {
             ) : (
                 <Unknown />
             ),
+        sortValue: ({ values }, findLabel) =>
+            values.domain_id ? (findLabel({ entity_type: 'domain', id: Number(values.domain_id) }) ?? '') : '',
     },
     monitor: {
+        id: 'monitor',
         label: 'Kondisi',
         icon: IconHeartbeat,
         render: ({ facts }) => facts?.monitor && <MonitorStatus monitor={facts.monitor} />,
+        sortValue: ({ facts }) => (facts?.monitor ? (monitorOrder[facts.monitor.status] ?? 9) : 9),
     },
     path: {
+        id: 'path',
         label: 'Jalur',
         icon: IconRoute,
         render: ({ facts }) =>
             facts?.trace && (
                 <Badge variant={pathStatuses[facts.trace.status].color}>{pathStatuses[facts.trace.status].label}</Badge>
             ),
+        sortValue: ({ facts }) => (facts?.trace ? (pathOrder[facts.trace.status] ?? 9) : 9),
     },
     specs: {
+        id: 'specs',
         label: 'Spesifikasi',
         icon: IconCpu,
         render: ({ facts }) => facts?.specs && summaryOf(facts.specs),
+        sortValue: ({ facts }) => (facts?.specs?.memory ?? 0) + (facts?.specs?.cpus ?? 0),
     },
     coverage: {
+        id: 'coverage',
         label: 'Pembayaran',
         icon: IconCoin,
         render: ({ facts }) =>
             facts?.coverage && (
                 <Badge variant={coverages[facts.coverage].color}>{coverages[facts.coverage].label}</Badge>
             ),
+        sortValue: ({ facts }) => (facts?.coverage ? coverages[facts.coverage].label : ''),
     },
     cost: {
+        id: 'cost',
         label: 'Biaya per bulan',
         icon: IconCoin,
         render: ({ facts }) => facts?.cost && <CostText cost={facts.cost} />,
+        sortValue: ({ facts }) => Object.values(facts?.cost?.monthly ?? {}).reduce((sum, val) => sum + Number(val), 0),
     },
 };
+
+function sortValueOf(item: Item, attribute: Attribute, findLabel: (key: EntityKey) => string | undefined) {
+    if ('rel' in attribute) {
+        return linkedTo(item, attribute)
+            .map((key) => findLabel(key) ?? '')
+            .filter(Boolean)
+            .join(', ');
+    }
+
+    const value = valueOf(item, attribute);
+
+    if (isBlank(value)) {
+        return attribute.type === 'number' || attribute.type === 'price' ? -1 : '';
+    }
+
+    switch (attribute.type) {
+        case 'number':
+        case 'price':
+            return Number(value);
+        case 'yes_no':
+        case 'active':
+            return value ? '1' : '0';
+        case 'date':
+            return textOf(value);
+        case 'choice':
+            return attribute.choices[textOf(value)] ?? textOf(value);
+        case 'entity':
+            return findLabel({ entity_type: attribute.entity, id: Number(value) }) ?? '';
+        case 'targets':
+            return (value as EntityKey[])
+                .map((key) => findLabel(key) ?? '')
+                .filter(Boolean)
+                .join(', ');
+        default:
+            return textOf(value);
+    }
+}
 
 export function columnsOf(type: EntityType): Column[] {
     const { columns, fields, links } = entities[type];
@@ -228,9 +293,11 @@ export function columnsOf(type: EntityType): Column[] {
         const attribute = fields.find((field) => field.name === name) ?? links.find((link) => link.rel === name)!;
 
         return {
+            id: name,
             label: attribute.label,
             icon: iconOf(attribute),
             render: (item) => <AttributeValue item={item} attribute={attribute} limit={2} />,
+            sortValue: (item, findLabel) => sortValueOf(item, attribute, findLabel),
         };
     });
 }

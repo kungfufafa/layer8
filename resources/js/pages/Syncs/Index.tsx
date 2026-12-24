@@ -4,43 +4,25 @@ import { cn } from 'cn';
 import { useState } from 'react';
 
 import { AccountForm } from '@/components/inventory/account-form';
-import { DifferenceRow } from '@/components/inventory/difference-row';
+import { DifferencesTable } from '@/components/inventory/differences-table';
 import { LinkedAccountRow } from '@/components/inventory/linked-account-row';
-import { PublishDifference } from '@/components/inventory/publish-difference';
 import { ServerConnectionForm } from '@/components/inventory/server-connection-form';
 import { ServerConnectionRow } from '@/components/inventory/server-connection-row';
 import { SourceIcon } from '@/components/inventory/source-icon';
-import { Empty, Page, Section, Sections } from '@/components/page';
+import { Page, Section, Sections } from '@/components/page';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardFooter } from '@/components/ui/card';
-import { Checkbox } from '@/components/ui/checkbox';
-import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { applyDifferences, differenceKinds, ignoreDifferences, sources } from '@/lib/differences';
-import type { Difference, DifferenceKind, LinkedAccount, ServerConnection, Source } from '@/types/inventory';
+import { sources } from '@/lib/differences';
+import type { Difference, LinkedAccount, ServerConnection, Source } from '@/types/inventory';
 
 interface Props {
     accounts: LinkedAccount[];
     connections: ServerConnection[];
     differences: Difference[];
+    auto_apply_sync?: boolean;
 }
 
-type View = 'all' | DifferenceKind | 'ignored';
-
-const views: Record<View, { label: string; includes: (difference: Difference) => boolean }> = {
-    all: { label: 'Semua', includes: ({ ignored_id }) => ignored_id === null },
-    missing: {
-        label: differenceKinds.missing.label,
-        includes: (it) => it.ignored_id === null && it.kind === 'missing',
-    },
-    changed: {
-        label: differenceKinds.changed.label,
-        includes: (it) => it.ignored_id === null && it.kind === 'changed',
-    },
-    gone: { label: differenceKinds.gone.label, includes: (it) => it.ignored_id === null && it.kind === 'gone' },
-    ignored: { label: 'Diabaikan', includes: ({ ignored_id }) => ignored_id !== null },
-};
-
-export default function Index({ accounts, connections, differences }: Props) {
+export default function Index({ accounts, connections, differences, auto_apply_sync = true }: Props) {
     const [isChecking, setIsChecking] = useState(false);
 
     const check = () =>
@@ -68,7 +50,7 @@ export default function Index({ accounts, connections, differences }: Props) {
                 )
             }
         >
-            <Sections>
+            <Sections isWide>
                 <Section
                     title="Akun terhubung"
                     description="Domain, DNS, server, dan langganannya dibaca otomatis tiap jam, dan DNS-nya bisa diatur dari Layer8."
@@ -77,21 +59,30 @@ export default function Index({ accounts, connections, differences }: Props) {
                 </Section>
                 <Section
                     title="Server lewat SSH"
-                    description="CPU, RAM, disk, dan sistemnya dibaca langsung dari servernya tiap jam, di penyedia mana pun."
+                    description="Spesifikasi, reverse proxy, aplikasi, dan database dibaca langsung dari servernya tiap jam."
                 >
                     <Connections connections={connections} />
                 </Section>
-                {accounts.length > 0 && (
+                {(accounts.length > 0 || connections.length > 0) && (
                     <Section
                         title="Perbedaan"
-                        description="Yang tercatat di Layer8 dibandingkan dengan isi akun aslinya."
+                        description={
+                            auto_apply_sync
+                                ? 'Item baru dan perubahan langsung disamakan otomatis tiap jam. Penghapusan dan perubahan DNS lokal menunggu konfirmasi Anda.'
+                                : 'Yang tercatat di Layer8 dibandingkan dengan isi akun dan server aslinya.'
+                        }
                     >
                         {differences.length > 0 ? (
-                            <Differences differences={differences} />
+                            <DifferencesTable differences={differences} />
                         ) : (
                             <Card>
                                 <CardContent>
-                                    <AllSettled wasRead={accounts.some(({ synced_at }) => synced_at !== null)} />
+                                    <AllSettled
+                                        wasRead={
+                                            accounts.some(({ synced_at }) => synced_at !== null) ||
+                                            connections.some(({ read_at }) => read_at !== null)
+                                        }
+                                    />
                                 </CardContent>
                             </Card>
                         )}
@@ -177,89 +168,6 @@ function AllSettled({ wasRead }: { wasRead: boolean }) {
             <IconCircleCheck className="mb-1 size-6 text-tag-green-foreground" />
             <p className="font-medium">Semua cocok</p>
             <p className="text-muted-foreground">Tidak ada yang perlu disamakan.</p>
-        </div>
-    );
-}
-
-function Differences({ differences }: { differences: Difference[] }) {
-    const [view, setView] = useState<View>('all');
-    const [selected, setSelected] = useState<string[]>([]);
-    const [publishing, setPublishing] = useState<Difference | null>(null);
-
-    const rows = differences.filter(views[view].includes);
-    const selectedKeys = rows.filter(({ key }) => selected.includes(key)).map(({ key }) => key);
-    const allSelected = rows.length > 0 && selectedKeys.length === rows.length;
-    const clearSelection = () => setSelected([]);
-
-    return (
-        <div>
-            <Tabs
-                value={view}
-                onValueChange={(value) => {
-                    setView(value as View);
-                    clearSelection();
-                }}
-                className="[scrollbar-width:none] overflow-x-auto overflow-y-hidden"
-            >
-                <TabsList variant="line" className="min-w-max">
-                    {Object.entries(views).map(([key, { label, includes }]) => (
-                        <TabsTrigger key={key} value={key}>
-                            {label}
-                            <span className="text-foreground-light">{differences.filter(includes).length}</span>
-                        </TabsTrigger>
-                    ))}
-                </TabsList>
-            </Tabs>
-            {rows.length === 0 && <Empty>Tidak ada perbedaan di sini.</Empty>}
-            {rows.length > 0 && view !== 'ignored' && (
-                <div className="flex h-10 items-center gap-2.5 border-b border-border-light px-2 text-muted-foreground">
-                    <Checkbox
-                        aria-label="Pilih semua"
-                        checked={allSelected}
-                        indeterminate={selectedKeys.length > 0 && !allSelected}
-                        onCheckedChange={(checked) => setSelected(checked ? rows.map(({ key }) => key) : [])}
-                    />
-                    {selectedKeys.length > 0 ? (
-                        <>
-                            <span className="text-primary">{selectedKeys.length} dipilih</span>
-                            <Button
-                                size="sm"
-                                className="ml-auto"
-                                onClick={() => applyDifferences(selectedKeys, clearSelection)}
-                            >
-                                Samakan Layer8
-                            </Button>
-                            <Button
-                                variant="outline"
-                                size="sm"
-                                onClick={() => ignoreDifferences(selectedKeys, clearSelection)}
-                            >
-                                Abaikan
-                            </Button>
-                        </>
-                    ) : (
-                        'Pilih semua'
-                    )}
-                </div>
-            )}
-            <ul>
-                {rows.map((difference) => (
-                    <DifferenceRow
-                        key={difference.key}
-                        difference={difference}
-                        isSelected={selected.includes(difference.key)}
-                        onPublish={() => setPublishing(difference)}
-                        onSelect={(isSelected) =>
-                            setSelected((current) =>
-                                isSelected
-                                    ? [...current, difference.key]
-                                    : current.filter((key) => key !== difference.key),
-                            )
-                        }
-                    />
-                ))}
-            </ul>
-            {publishing && <PublishDifference difference={publishing} onClose={() => setPublishing(null)} />}
         </div>
     );
 }

@@ -4,15 +4,14 @@ import { useState } from 'react';
 
 import { ChannelForm } from '@/components/monitors/channel-form';
 import { ChannelRow } from '@/components/monitors/channel-row';
-import { MonitorForm } from '@/components/monitors/monitor-form';
 import { MonitorPanel } from '@/components/monitors/monitor-panel';
-import { MonitorRow } from '@/components/monitors/monitor-row';
+import { MonitorsTable } from '@/components/monitors/monitors-table';
 import { Page, Section, Sections } from '@/components/page';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardFooter } from '@/components/ui/card';
 import { useNow } from '@/hooks/use-now';
 import { formatDateTime } from '@/lib/inventory';
-import { isStale, sortMonitors, stateOf } from '@/lib/monitors';
+import { isStale, stateOf } from '@/lib/monitors';
 import type { Channel, WatchedMonitor } from '@/types/monitors';
 
 interface Props {
@@ -38,7 +37,7 @@ export default function Index({ monitors, channels, checked_at }: Props) {
             panel={open && <MonitorPanel key={open.id} monitor={open} now={now} onClose={closePanel} />}
             onClosePanel={closePanel}
         >
-            <Sections>
+            <Sections isWide>
                 <Section title={summarize(monitors)} description={describeCounts(monitors)}>
                     {isStale(checked_at, now) && (
                         <p
@@ -50,7 +49,7 @@ export default function Index({ monitors, channels, checked_at }: Props) {
                             berubah. Layer8 harus terus berjalan untuk bisa memantau.
                         </p>
                     )}
-                    <Monitors monitors={monitors} now={now} onOpen={setOpenId} />
+                    <MonitorsTable monitors={monitors} now={now} openId={open?.id} onOpen={setOpenId} />
                 </Section>
                 <Section
                     title="Notifikasi"
@@ -87,46 +86,6 @@ function describeCounts(monitors: WatchedMonitor[]) {
         .map(([count, label]) => `${count} ${label}`);
 
     return [...counts, 'dicek tiap menit'].join(' · ');
-}
-
-interface MonitorsProps {
-    monitors: WatchedMonitor[];
-    now: number;
-    onOpen: (id: number) => void;
-}
-
-function Monitors({ monitors, now, onOpen }: MonitorsProps) {
-    const [isAdding, setIsAdding] = useState(false);
-
-    return (
-        <Card>
-            <CardContent className="p-0">
-                {monitors.length > 0 ? (
-                    <ul className="divide-y">
-                        {sortMonitors(monitors).map((monitor) => (
-                            <MonitorRow
-                                key={monitor.id}
-                                monitor={monitor}
-                                now={now}
-                                onOpen={() => onOpen(monitor.id)}
-                            />
-                        ))}
-                    </ul>
-                ) : (
-                    <p className="px-4 py-2.5 text-muted-foreground">
-                        Subdomain yang punya DNS, server yang terhubung, dan database yang di-backup muncul sendiri di
-                        sini dalam semenit.
-                    </p>
-                )}
-            </CardContent>
-            <CardFooter className="px-2 py-1.5">
-                <Button variant="ghost" size="sm" onClick={() => setIsAdding(true)}>
-                    <IconPlus /> Pantau alamat lain
-                </Button>
-            </CardFooter>
-            {isAdding && <MonitorForm onClose={() => setIsAdding(false)} />}
-        </Card>
-    );
 }
 
 function Channels({ channels }: { channels: Channel[] }) {

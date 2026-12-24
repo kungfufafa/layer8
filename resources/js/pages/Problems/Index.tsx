@@ -1,88 +1,129 @@
-import { IconAlertTriangle, IconCircleCheck } from '@tabler/icons-react';
-import { useState } from 'react';
+import { IconAlertTriangle, IconCategory, IconCircleCheck, IconLink } from '@tabler/icons-react';
+import { useMemo, useState } from 'react';
 
 import { ApplyDifference } from '@/components/inventory/apply-difference';
 import { EntityChip } from '@/components/inventory/entity-chip';
 import { SeverityIcon } from '@/components/inventory/problem-list';
 import { Empty, Page, Toolbar } from '@/components/page';
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { DataTable, type DataTableColumnDef, DataTableFilter, DataTableViewOptions } from '@/components/ui/data-table';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { useDirectory } from '@/hooks/use-directory';
 import { useScope } from '@/hooks/use-scope';
 import { entities } from '@/lib/entities';
 import { severities } from '@/lib/inventory';
 import { describeProblem } from '@/lib/problems';
 import type { Problem, Severity } from '@/types/inventory';
 
+const severityOrder: Record<Severity, number> = {
+    error: 0,
+    warning: 1,
+    info: 2,
+};
+
 export default function Index({ problems }: { problems: Problem[] }) {
+    const { find } = useDirectory();
     const { scope, includes } = useScope();
     const [shown, setShown] = useState<Severity | 'all'>('all');
+    const [text, setText] = useState('');
 
-    const inScope = problems.filter(({ entity }) => includes(entity));
-    const rows = inScope.filter(({ severity }) => shown === 'all' || severity === shown);
+    const inScope = useMemo(() => problems.filter(({ entity }) => includes(entity)), [problems, includes]);
+    const rows = useMemo(() => {
+        const needle = text.trim().toLowerCase();
+
+        return inScope.filter((problem) => {
+            if (shown !== 'all' && problem.severity !== shown) {
+                return false;
+            }
+
+            if (!needle) {
+                return true;
+            }
+
+            const { title, hint } = describeProblem(problem);
+            const entityLabel = find(problem.entity)?.label ?? problem.label;
+            const typeLabel = entities[problem.entity.entity_type].label;
+
+            return [title, hint, entityLabel, typeLabel].some((value) => value.toLowerCase().includes(needle));
+        });
+    }, [inScope, shown, text, find]);
     const count = (severity: Severity) => inScope.filter((problem) => problem.severity === severity).length;
+
+    const columns = useMemo<DataTableColumnDef<Problem>[]>(
+        () => [
+            {
+                id: 'problem',
+                enableHiding: false,
+                accessorFn: (problem) => `${severityOrder[problem.severity]}:${describeProblem(problem).title}`,
+                meta: {
+                    label: 'Masalah',
+                    icon: IconAlertTriangle,
+                    cellClassName: 'min-w-72 whitespace-normal',
+                },
+                cell: ({ row }) => {
+                    const problem = row.original;
+                    const { title, hint } = describeProblem(problem);
+
+                    return (
+                        <div className="flex gap-2 py-1.5">
+                            <span className="pt-0.5">
+                                <SeverityIcon severity={problem.severity} />
+                            </span>
+                            <div className="min-w-0">
+                                <p className="wrap-anywhere">{title}</p>
+                                <p className="text-xs text-muted-foreground">{hint}</p>
+                            </div>
+                            <ApplyDifference problem={problem} className="ml-auto" />
+                        </div>
+                    );
+                },
+            },
+            {
+                id: 'entity',
+                accessorFn: (problem) => find(problem.entity)?.label ?? problem.label,
+                meta: { label: 'Di', icon: IconLink, cellClassName: 'max-w-64' },
+                cell: ({ row }) => <EntityChip entity={row.original.entity} />,
+            },
+            {
+                id: 'type',
+                accessorFn: (problem) => entities[problem.entity.entity_type].label,
+                meta: { label: 'Jenis', icon: IconCategory, cellClassName: 'text-muted-foreground' },
+                cell: ({ row }) => entities[row.original.entity.entity_type].label,
+            },
+        ],
+        [find],
+    );
 
     return (
         <Page icon={IconAlertTriangle} title="Masalah">
-            <Toolbar label={scope ? scope.label : 'Semua'} count={rows.length}>
-                <Tabs value={shown} onValueChange={(value) => setShown(value as Severity | 'all')} className="ml-auto">
-                    <TabsList>
-                        <TabsTrigger value="all">Semua</TabsTrigger>
-                        {(Object.keys(severities) as Severity[]).map((severity) => (
-                            <TabsTrigger key={severity} value={severity}>
-                                {severities[severity].label}
-                                <span className="text-foreground-light">{count(severity)}</span>
-                            </TabsTrigger>
-                        ))}
-                    </TabsList>
-                </Tabs>
-            </Toolbar>
-
-            <div className="min-h-0 flex-1 overflow-y-auto pl-3">
-                {rows.length > 0 ? (
-                    <Table className="border-t border-border-light">
-                        <TableHeader>
-                            <TableRow>
-                                <TableHead>Masalah</TableHead>
-                                <TableHead>Di</TableHead>
-                                <TableHead>Jenis</TableHead>
-                            </TableRow>
-                        </TableHeader>
-                        <TableBody>
-                            {rows.map((problem, index) => {
-                                const { title, hint } = describeProblem(problem);
-
-                                return (
-                                    <TableRow key={index}>
-                                        <TableCell className="min-w-72 whitespace-normal">
-                                            <div className="flex gap-2 py-1.5">
-                                                <span className="pt-0.5">
-                                                    <SeverityIcon severity={problem.severity} />
-                                                </span>
-                                                <div className="min-w-0">
-                                                    <p className="wrap-anywhere">{title}</p>
-                                                    <p className="text-xs text-muted-foreground">{hint}</p>
-                                                </div>
-                                                <ApplyDifference problem={problem} className="ml-auto" />
-                                            </div>
-                                        </TableCell>
-                                        <TableCell className="max-w-64">
-                                            <EntityChip entity={problem.entity} />
-                                        </TableCell>
-                                        <TableCell className="text-muted-foreground">
-                                            {entities[problem.entity.entity_type].label}
-                                        </TableCell>
-                                    </TableRow>
-                                );
-                            })}
-                        </TableBody>
-                    </Table>
-                ) : (
+            <DataTable
+                columns={columns}
+                data={rows}
+                toolbar={(table) => (
+                    <Toolbar label={scope ? scope.label : 'Semua'} count={rows.length}>
+                        <div className="ml-auto flex flex-wrap items-center gap-1.5">
+                            <DataTableFilter value={text} onChange={setText} />
+                            <DataTableViewOptions table={table} />
+                            <Tabs value={shown} onValueChange={(value) => setShown(value as Severity | 'all')}>
+                                <TabsList>
+                                    <TabsTrigger value="all">Semua</TabsTrigger>
+                                    {(Object.keys(severities) as Severity[]).map((severity) => (
+                                        <TabsTrigger key={severity} value={severity}>
+                                            {severities[severity].label}
+                                            <span className="text-foreground-light">{count(severity)}</span>
+                                        </TabsTrigger>
+                                    ))}
+                                </TabsList>
+                            </Tabs>
+                        </div>
+                    </Toolbar>
+                )}
+                empty={
                     <Empty>
                         <IconCircleCheck className="size-6 text-tag-green-foreground" />
                         <p>Tidak ada masalah di sini.</p>
                     </Empty>
-                )}
-            </div>
+                }
+            />
         </Page>
     );
 }

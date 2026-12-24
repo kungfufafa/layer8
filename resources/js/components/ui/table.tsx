@@ -3,14 +3,22 @@
 import * as React from 'react';
 import { cn } from 'cn';
 
-function Table({ className, ...props }: React.ComponentProps<'table'>) {
+function Table({ className, bare = false, ...props }: React.ComponentProps<'table'> & { bare?: boolean }) {
+    const table = (
+        <table
+            data-slot="table"
+            className={cn('w-full caption-bottom border-separate border-spacing-0 text-sm', className)}
+            {...props}
+        />
+    );
+
+    if (bare) {
+        return table;
+    }
+
     return (
         <div data-slot="table-container" className="relative w-full overflow-x-auto">
-            <table
-                data-slot="table"
-                className={cn('w-full caption-bottom border-separate border-spacing-0 text-sm', className)}
-                {...props}
-            />
+            {table}
         </div>
     );
 }
@@ -24,7 +32,13 @@ function TableBody({ className, ...props }: React.ComponentProps<'tbody'>) {
 }
 
 function TableFooter({ className, ...props }: React.ComponentProps<'tfoot'>) {
-    return <tfoot data-slot="table-footer" className={cn('font-medium', className)} {...props} />;
+    return (
+        <tfoot
+            data-slot="table-footer"
+            className={cn('bg-background-secondary font-medium [&_td]:border-t [&_td]:border-border-light', className)}
+            {...props}
+        />
+    );
 }
 
 function TableRow({ className, ...props }: React.ComponentProps<'tr'>) {
@@ -36,7 +50,7 @@ function TableHead({ className, ...props }: React.ComponentProps<'th'>) {
         <th
             data-slot="table-head"
             className={cn(
-                'h-8 border-r border-b border-border-light px-2 text-left align-middle font-medium whitespace-nowrap text-muted-foreground last:border-r-0',
+                'relative h-8 border-r border-b border-border-light bg-background px-2 text-left align-middle font-medium whitespace-nowrap text-muted-foreground select-none first:pl-3 last:border-r-0',
                 className,
             )}
             {...props}
@@ -49,7 +63,7 @@ function TableCell({ className, ...props }: React.ComponentProps<'td'>) {
         <td
             data-slot="table-cell"
             className={cn(
-                'h-8 border-r border-b border-border-light px-2 align-middle whitespace-nowrap last:border-r-0',
+                'h-8 border-r border-b border-border-light px-2 align-middle whitespace-nowrap first:pl-3 last:border-r-0',
                 className,
             )}
             {...props}

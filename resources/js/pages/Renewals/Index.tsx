@@ -1,13 +1,32 @@
-import { IconCalendarDue, IconExternalLink } from '@tabler/icons-react';
-import { useState } from 'react';
+import {
+    IconBuildingStore,
+    IconCalendar,
+    IconCalendarDue,
+    IconClock,
+    IconCoin,
+    IconCreditCard,
+    IconExternalLink,
+    IconFolder,
+    IconLink,
+    IconRefresh,
+} from '@tabler/icons-react';
+import { useMemo, useState } from 'react';
 
 import { CostText, Unknown } from '@/components/inventory/attributes';
 import { EntityChip, EntityChips } from '@/components/inventory/entity-chip';
 import { ExpiryBadge } from '@/components/inventory/item-facts';
 import { Empty, Page, Toolbar } from '@/components/page';
 import { Button } from '@/components/ui/button';
-import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import {
+    createActionsColumn,
+    DataTable,
+    type DataTableColumnDef,
+    type DataTableGroup,
+    DataTableViewOptions,
+} from '@/components/ui/data-table';
+import { TableCell, TableRow } from '@/components/ui/table';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { useDirectory } from '@/hooks/use-directory';
 import { useScope } from '@/hooks/use-scope';
 import { formatDate, formatMoney } from '@/lib/inventory';
 import type { Billing, Cost, EntityKey, ExpiryBucket } from '@/types/inventory';
@@ -40,6 +59,12 @@ const groups: { label: string; buckets: ExpiryBucket[] }[] = [
     { label: 'Tidak punya tanggal habis', buckets: ['not_applicable'] },
 ];
 
+const renewalGroups: DataTableGroup<Renewal>[] = groups.map(({ label, buckets }) => ({
+    key: label,
+    label,
+    match: (renewal) => buckets.includes(renewal.billing.bucket),
+}));
+
 function sum(costs: Cost[]): Cost {
     const monthly: Record<string, number> = {};
 
@@ -55,156 +80,205 @@ function sum(costs: Cost[]): Cost {
     };
 }
 
-function Renewals({ renewals }: { renewals: Renewal[] }) {
-    return (
-        <Table className="border-t border-border-light">
-            <TableHeader>
-                <TableRow>
-                    <TableHead>Langganan</TableHead>
-                    <TableHead>Sisa waktu</TableHead>
-                    <TableHead>Habis pada</TableHead>
-                    <TableHead>Untuk</TableHead>
-                    <TableHead>Provider</TableHead>
-                    <TableHead>Harga</TableHead>
-                    <TableHead>Otomatis</TableHead>
-                    <TableHead />
-                </TableRow>
-            </TableHeader>
-            {groups.map(({ label, buckets }) => {
-                const rows = renewals
-                    .filter(({ billing }) => buckets.includes(billing.bucket))
-                    .sort((a, b) => (a.billing.days_left ?? 0) - (b.billing.days_left ?? 0));
+function Renewals({ renewals, toolbarControls }: { renewals: Renewal[]; toolbarControls: React.ReactNode }) {
+    const { scope } = useScope();
+    const { find } = useDirectory();
+    const sorted = useMemo(
+        () => [...renewals].sort((a, b) => (a.billing.days_left ?? 0) - (b.billing.days_left ?? 0)),
+        [renewals],
+    );
 
-                return (
-                    rows.length > 0 && (
-                        <TableBody key={label}>
-                            <TableRow>
-                                <TableCell colSpan={8} className="bg-background-secondary text-xs font-medium">
-                                    {label} <span className="text-foreground-light">· {rows.length}</span>
-                                </TableCell>
-                            </TableRow>
-                            {rows.map((renewal) => (
-                                <TableRow key={renewal.id}>
-                                    <TableCell className="max-w-64">
-                                        <EntityChip entity={{ entity_type: 'subscription', id: renewal.id }} />
-                                    </TableCell>
-                                    <TableCell>
-                                        <ExpiryBadge billing={renewal.billing} />
-                                    </TableCell>
-                                    <TableCell>{renewal.expires_on && formatDate(renewal.expires_on)}</TableCell>
-                                    <TableCell className="max-w-64">
-                                        <EntityChips entities={renewal.covers} limit={2} />
-                                    </TableCell>
-                                    <TableCell className="max-w-48">
-                                        {renewal.provider_id && (
-                                            <EntityChip entity={{ entity_type: 'provider', id: renewal.provider_id }} />
-                                        )}
-                                    </TableCell>
-                                    <TableCell>
-                                        {renewal.price ? formatMoney(renewal.price, renewal.currency) : <Unknown />}
-                                    </TableCell>
-                                    <TableCell>
-                                        {renewal.auto_renew === null ? (
-                                            <Unknown />
-                                        ) : renewal.auto_renew ? (
-                                            'Ya'
-                                        ) : (
-                                            'Tidak'
-                                        )}
-                                    </TableCell>
-                                    <TableCell>
-                                        {renewal.renewal_url && (
-                                            <Button
-                                                variant="outline"
-                                                size="sm"
-                                                nativeButton={false}
-                                                render={
-                                                    <a href={renewal.renewal_url} target="_blank" rel="noreferrer" />
-                                                }
-                                            >
-                                                <IconExternalLink /> Perpanjang
-                                            </Button>
-                                        )}
-                                    </TableCell>
-                                </TableRow>
-                            ))}
-                        </TableBody>
-                    )
-                );
-            })}
-        </Table>
+    const columns = useMemo<DataTableColumnDef<Renewal>[]>(
+        () => [
+            {
+                id: 'label',
+                enableHiding: false,
+                accessorFn: (renewal) => renewal.label,
+                meta: { label: 'Langganan', icon: IconCreditCard, cellClassName: 'max-w-64' },
+                cell: ({ row }) => <EntityChip entity={{ entity_type: 'subscription', id: row.original.id }} />,
+            },
+            {
+                id: 'days_left',
+                accessorFn: (renewal) => renewal.billing.days_left ?? 99999,
+                meta: { label: 'Sisa waktu', icon: IconClock },
+                cell: ({ row }) => <ExpiryBadge billing={row.original.billing} />,
+            },
+            {
+                id: 'expires_on',
+                accessorFn: (renewal) => renewal.expires_on ?? '9999-12-31',
+                meta: { label: 'Habis pada', icon: IconCalendar },
+                cell: ({ row }) => row.original.expires_on && formatDate(row.original.expires_on),
+            },
+            {
+                id: 'covers',
+                accessorFn: (renewal) =>
+                    renewal.covers
+                        .map((entity) => find(entity)?.label ?? '')
+                        .filter(Boolean)
+                        .join(', '),
+                meta: { label: 'Untuk', icon: IconLink, cellClassName: 'max-w-64' },
+                cell: ({ row }) => <EntityChips entities={row.original.covers} limit={2} />,
+            },
+            {
+                id: 'provider',
+                accessorFn: (renewal) =>
+                    renewal.provider_id
+                        ? (find({ entity_type: 'provider', id: renewal.provider_id })?.label ?? '')
+                        : '',
+                meta: { label: 'Provider', icon: IconBuildingStore, cellClassName: 'max-w-48' },
+                cell: ({ row }) =>
+                    row.original.provider_id && (
+                        <EntityChip entity={{ entity_type: 'provider', id: row.original.provider_id }} />
+                    ),
+            },
+            {
+                id: 'price',
+                accessorFn: (renewal) => (renewal.price ? Number(renewal.price) : -1),
+                meta: { label: 'Harga', icon: IconCoin },
+                cell: ({ row }) =>
+                    row.original.price ? formatMoney(row.original.price, row.original.currency) : <Unknown />,
+            },
+            {
+                id: 'auto_renew',
+                accessorFn: (renewal) => (renewal.auto_renew === null ? -1 : renewal.auto_renew ? 1 : 0),
+                meta: { label: 'Otomatis', icon: IconRefresh },
+                cell: ({ row }) =>
+                    row.original.auto_renew === null ? <Unknown /> : row.original.auto_renew ? 'Ya' : 'Tidak',
+            },
+            createActionsColumn(
+                ({ renewal_url }) =>
+                    renewal_url && (
+                        <Button
+                            variant="outline"
+                            size="sm"
+                            nativeButton={false}
+                            render={<a href={renewal_url} target="_blank" rel="noreferrer" />}
+                        >
+                            <IconExternalLink /> <span className="max-md:sr-only">Perpanjang</span>
+                        </Button>
+                    ),
+            ),
+        ],
+        [find],
+    );
+
+    return (
+        <DataTable
+            columns={columns}
+            data={sorted}
+            getRowId={(renewal) => String(renewal.id)}
+            groups={renewalGroups}
+            toolbar={(table) => (
+                <Toolbar label={scope ? scope.label : 'Semua'} count={renewals.length}>
+                    <div className="ml-auto flex items-center gap-1.5">
+                        <DataTableViewOptions table={table} />
+                        {toolbarControls}
+                    </div>
+                </Toolbar>
+            )}
+            empty={
+                <Empty>
+                    <p>Belum ada langganan.</p>
+                </Empty>
+            }
+        />
     );
 }
 
-function Costs({ costs }: { costs: ProjectCost[] }) {
+function Costs({ costs, toolbarControls }: { costs: ProjectCost[]; toolbarControls: React.ReactNode }) {
+    const { scope } = useScope();
+    const { find } = useDirectory();
+    const total = useMemo(() => sum(costs.map(({ cost }) => cost)), [costs]);
+
+    const columns = useMemo<DataTableColumnDef<ProjectCost>[]>(
+        () => [
+            {
+                id: 'project',
+                enableHiding: false,
+                accessorFn: ({ project_id }) => find({ entity_type: 'project', id: project_id })?.label ?? '',
+                meta: { label: 'Project', icon: IconFolder, cellClassName: 'max-w-64' },
+                cell: ({ row }) => <EntityChip entity={{ entity_type: 'project', id: row.original.project_id }} />,
+            },
+            {
+                id: 'monthly',
+                accessorFn: ({ cost }) => Object.values(cost.monthly).reduce((acc, value) => acc + Number(value), 0),
+                meta: { label: 'Biaya per bulan', icon: IconCoin },
+                cell: ({ row }) => <CostText cost={row.original.cost} />,
+            },
+            {
+                id: 'nearest_expiry',
+                accessorFn: ({ cost }) => cost.nearest_expiry ?? '9999-12-31',
+                meta: { label: 'Habis paling dekat', icon: IconCalendar },
+                cell: ({ row }) => row.original.cost.nearest_expiry && formatDate(row.original.cost.nearest_expiry),
+            },
+        ],
+        [find],
+    );
+
     return (
-        <Table className="border-t border-border-light">
-            <TableHeader>
+        <DataTable
+            columns={columns}
+            data={costs}
+            getRowId={({ project_id }) => String(project_id)}
+            toolbar={(table) => (
+                <Toolbar label={scope ? scope.label : 'Semua'} count={costs.length}>
+                    <div className="ml-auto flex items-center gap-1.5">
+                        <DataTableViewOptions table={table} />
+                        {toolbarControls}
+                    </div>
+                </Toolbar>
+            )}
+            footer={(table) => (
                 <TableRow>
-                    <TableHead>Project</TableHead>
-                    <TableHead>Biaya per bulan</TableHead>
-                    <TableHead>Habis paling dekat</TableHead>
-                </TableRow>
-            </TableHeader>
-            <TableBody>
-                {costs.map(({ project_id, cost }) => (
-                    <TableRow key={project_id}>
-                        <TableCell className="max-w-64">
-                            <EntityChip entity={{ entity_type: 'project', id: project_id }} />
+                    {table.getVisibleLeafColumns().map((column) => (
+                        <TableCell key={column.id}>
+                            {column.id === 'project' ? (
+                                'Total'
+                            ) : column.id === 'monthly' ? (
+                                <CostText cost={total} />
+                            ) : null}
                         </TableCell>
-                        <TableCell>
-                            <CostText cost={cost} />
-                        </TableCell>
-                        <TableCell>{cost.nearest_expiry && formatDate(cost.nearest_expiry)}</TableCell>
-                    </TableRow>
-                ))}
-            </TableBody>
-            <TableFooter>
-                <TableRow>
-                    <TableCell>Total</TableCell>
-                    <TableCell>
-                        <CostText cost={sum(costs.map(({ cost }) => cost))} />
-                    </TableCell>
-                    <TableCell />
+                    ))}
                 </TableRow>
-            </TableFooter>
-        </Table>
+            )}
+            empty={
+                <Empty>
+                    <p>Belum ada project.</p>
+                </Empty>
+            }
+        />
     );
 }
 
 export default function Index({ subscriptions, costs }: { subscriptions: Renewal[]; costs: ProjectCost[] }) {
-    const { scope, includes } = useScope();
+    const { includes } = useScope();
     const [view, setView] = useState('renewals');
 
-    const renewals = subscriptions.filter(({ id }) => includes({ entity_type: 'subscription', id }));
-    const projects = costs.filter(({ project_id }) => includes({ entity_type: 'project', id: project_id }));
-    const isEmpty = view === 'renewals' ? renewals.length === 0 : projects.length === 0;
+    const renewals = useMemo(
+        () => subscriptions.filter(({ id }) => includes({ entity_type: 'subscription', id })),
+        [subscriptions, includes],
+    );
+    const projects = useMemo(
+        () => costs.filter(({ project_id }) => includes({ entity_type: 'project', id: project_id })),
+        [costs, includes],
+    );
+
+    const tabs = (
+        <Tabs value={view} onValueChange={(value) => setView(String(value))}>
+            <TabsList>
+                <TabsTrigger value="renewals">Langganan</TabsTrigger>
+                <TabsTrigger value="costs">Biaya per project</TabsTrigger>
+            </TabsList>
+        </Tabs>
+    );
 
     return (
         <Page icon={IconCalendarDue} title="Segera habis">
-            <Toolbar
-                label={scope ? scope.label : 'Semua'}
-                count={view === 'renewals' ? renewals.length : projects.length}
-            >
-                <Tabs value={view} onValueChange={(value) => setView(String(value))} className="ml-auto">
-                    <TabsList>
-                        <TabsTrigger value="renewals">Langganan</TabsTrigger>
-                        <TabsTrigger value="costs">Biaya per project</TabsTrigger>
-                    </TabsList>
-                </Tabs>
-            </Toolbar>
-
-            <div className="min-h-0 flex-1 overflow-y-auto pl-3">
-                {isEmpty ? (
-                    <Empty>
-                        <p>{view === 'renewals' ? 'Belum ada langganan.' : 'Belum ada project.'}</p>
-                    </Empty>
-                ) : view === 'renewals' ? (
-                    <Renewals renewals={renewals} />
-                ) : (
-                    <Costs costs={projects} />
-                )}
-            </div>
+            {view === 'renewals' ? (
+                <Renewals renewals={renewals} toolbarControls={tabs} />
+            ) : (
+                <Costs costs={projects} toolbarControls={tabs} />
+            )}
         </Page>
     );
 }

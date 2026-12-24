@@ -99,11 +99,24 @@ export function Empty({ children }: { children: ReactNode }) {
     );
 }
 
-/** A centered column of sections, for pages that are read from top to bottom instead of scanned as a table. */
-export function Sections({ children }: { children: ReactNode }) {
+interface SectionsProps {
+    /** Leaves room for tables with many columns. */
+    isWide?: boolean;
+    children: ReactNode;
+}
+
+/** A centered column of sections, for pages that are read from top to bottom instead of scanned as one table. */
+export function Sections({ isWide = false, children }: SectionsProps) {
     return (
         <div className="min-h-0 flex-1 overflow-y-auto">
-            <div className="mx-auto flex max-w-[740px] flex-col gap-10 px-4 py-6 md:px-5 md:py-8">{children}</div>
+            <div
+                className={cn(
+                    'mx-auto flex flex-col gap-10 px-4 py-6 md:px-5 md:py-8',
+                    isWide ? 'max-w-6xl' : 'max-w-[740px]',
+                )}
+            >
+                {children}
+            </div>
         </div>
     );
 }

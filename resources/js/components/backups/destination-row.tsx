@@ -52,7 +52,7 @@ export function DestinationRow({ destination, destinations, plans, googleCallbac
             </div>
             <div className="ml-auto flex items-center gap-3">
                 {kind === 'drive' && !isReady && (
-                    <Button variant="outline" size="sm" onClick={logIn}>
+                    <Button variant="outline" size="sm" className="max-md:hidden" onClick={logIn}>
                         <IconLogin2 /> Masuk ke Google
                     </Button>
                 )}
@@ -65,9 +65,9 @@ export function DestinationRow({ destination, destinations, plans, googleCallbac
                         <DropdownMenuItem onClick={() => setAction('edit')}>
                             <IconPencil /> Ubah
                         </DropdownMenuItem>
-                        {kind === 'drive' && isReady && (
+                        {kind === 'drive' && (
                             <DropdownMenuItem onClick={logIn}>
-                                <IconLogin2 /> Masuk lagi ke Google
+                                <IconLogin2 /> {isReady ? 'Masuk lagi ke Google' : 'Masuk ke Google'}
                             </DropdownMenuItem>
                         )}
                         <DropdownMenuItem variant="destructive" onClick={() => setAction('remove')}>

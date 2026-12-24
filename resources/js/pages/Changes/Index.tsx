@@ -1,12 +1,27 @@
 import { router } from '@inertiajs/react';
-import { IconArrowBackUp, IconHistory } from '@tabler/icons-react';
+import {
+    IconActivity,
+    IconArrowBackUp,
+    IconBox,
+    IconClock,
+    IconFileText,
+    IconHistory,
+    IconUser,
+} from '@tabler/icons-react';
+import { useMemo, useState } from 'react';
 import { toast } from 'sonner';
 
 import { EntityChip } from '@/components/inventory/entity-chip';
 import { Empty, Page, Toolbar } from '@/components/page';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import {
+    createActionsColumn,
+    DataTable,
+    type DataTableColumnDef,
+    DataTableFilter,
+    DataTableViewOptions,
+} from '@/components/ui/data-table';
 import { useDirectory } from '@/hooks/use-directory';
 import { entities } from '@/lib/entities';
 import { changeActions, formatDateTime } from '@/lib/inventory';
@@ -25,72 +40,113 @@ function restore(change: Change) {
 
 export default function Index({ changes, restorable }: { changes: Change[]; restorable: number[] }) {
     const { find } = useDirectory();
+    const [text, setText] = useState('');
+
+    const rows = useMemo(() => {
+        const needle = text.trim().toLowerCase();
+
+        if (!needle) {
+            return changes;
+        }
+
+        return changes.filter((change) => {
+            const action = changeActions[change.action].label;
+            const entity = change.entity_id ? { entity_type: change.entity_type, id: change.entity_id } : null;
+            const itemLabel = entity
+                ? (find(entity)?.label ?? entities[change.entity_type].label)
+                : entities[change.entity_type].label;
+
+            return [change.summary, action, change.changed_by || 'Sistem', itemLabel].some((value) =>
+                value.toLowerCase().includes(needle),
+            );
+        });
+    }, [changes, text, find]);
+
+    const columns = useMemo<DataTableColumnDef<Change>[]>(
+        () => [
+            {
+                id: 'changed_at',
+                enableHiding: false,
+                accessorFn: (change) => change.changed_at,
+                meta: { label: 'Waktu', icon: IconClock, cellClassName: 'text-muted-foreground' },
+                cell: ({ row }) => formatDateTime(row.original.changed_at),
+            },
+            {
+                id: 'action',
+                accessorFn: (change) => changeActions[change.action].label,
+                meta: { label: 'Aksi', icon: IconActivity },
+                cell: ({ row }) => {
+                    const action = changeActions[row.original.action];
+
+                    return <Badge variant={action.color}>{action.label}</Badge>;
+                },
+            },
+            {
+                id: 'summary',
+                accessorFn: (change) => change.summary,
+                meta: { label: 'Ringkasan', icon: IconFileText, cellClassName: 'max-w-md truncate' },
+                cell: ({ row }) => <span title={row.original.summary}>{row.original.summary}</span>,
+            },
+            {
+                id: 'item',
+                accessorFn: (change) => {
+                    const entity = change.entity_id ? { entity_type: change.entity_type, id: change.entity_id } : null;
+
+                    return (entity && find(entity)?.label) || entities[change.entity_type].label;
+                },
+                meta: { label: 'Item', icon: IconBox, cellClassName: 'max-w-64' },
+                cell: ({ row }) => {
+                    const { entity_type, entity_id } = row.original;
+                    const entity = entity_id ? { entity_type, id: entity_id } : null;
+
+                    return entity && find(entity) ? (
+                        <EntityChip entity={entity} />
+                    ) : (
+                        <span className="text-muted-foreground">{entities[entity_type].label}</span>
+                    );
+                },
+            },
+            {
+                id: 'changed_by',
+                accessorFn: (change) => change.changed_by || 'Sistem',
+                meta: { label: 'Oleh', icon: IconUser },
+                cell: ({ row }) => row.original.changed_by || 'Sistem',
+            },
+            createActionsColumn((change) => {
+                if (restorable.includes(change.id)) {
+                    return (
+                        <Button variant="outline" size="sm" onClick={() => restore(change)}>
+                            <IconArrowBackUp /> Pulihkan
+                        </Button>
+                    );
+                }
+
+                return change.restored_at && <span className="text-muted-foreground">Sudah dipulihkan</span>;
+            }),
+        ],
+        [find, restorable],
+    );
 
     return (
         <Page icon={IconHistory} title="Riwayat">
-            <Toolbar label="Perubahan terakhir" count={changes.length} />
-
-            <div className="min-h-0 flex-1 overflow-y-auto pl-3">
-                {changes.length > 0 ? (
-                    <Table className="border-t border-border-light">
-                        <TableHeader>
-                            <TableRow>
-                                <TableHead>Waktu</TableHead>
-                                <TableHead>Aksi</TableHead>
-                                <TableHead>Ringkasan</TableHead>
-                                <TableHead>Item</TableHead>
-                                <TableHead>Oleh</TableHead>
-                                <TableHead />
-                            </TableRow>
-                        </TableHeader>
-                        <TableBody>
-                            {changes.map((change) => {
-                                const action = changeActions[change.action];
-                                const { entity_type, entity_id } = change;
-                                const entity = entity_id ? { entity_type, id: entity_id } : null;
-
-                                return (
-                                    <TableRow key={change.id}>
-                                        <TableCell className="text-muted-foreground">
-                                            {formatDateTime(change.changed_at)}
-                                        </TableCell>
-                                        <TableCell>
-                                            <Badge variant={action.color}>{action.label}</Badge>
-                                        </TableCell>
-                                        <TableCell className="max-w-md truncate" title={change.summary}>
-                                            {change.summary}
-                                        </TableCell>
-                                        <TableCell className="max-w-64">
-                                            {entity && find(entity) ? (
-                                                <EntityChip entity={entity} />
-                                            ) : (
-                                                <span className="text-muted-foreground">
-                                                    {entities[entity_type].label}
-                                                </span>
-                                            )}
-                                        </TableCell>
-                                        <TableCell>{change.changed_by || 'Sistem'}</TableCell>
-                                        <TableCell>
-                                            {restorable.includes(change.id) && (
-                                                <Button variant="outline" size="sm" onClick={() => restore(change)}>
-                                                    <IconArrowBackUp /> Pulihkan
-                                                </Button>
-                                            )}
-                                            {change.restored_at && (
-                                                <span className="text-muted-foreground">Sudah dipulihkan</span>
-                                            )}
-                                        </TableCell>
-                                    </TableRow>
-                                );
-                            })}
-                        </TableBody>
-                    </Table>
-                ) : (
-                    <Empty>
-                        <p>Belum ada perubahan yang tercatat.</p>
-                    </Empty>
+            <DataTable
+                columns={columns}
+                data={rows}
+                getRowId={(change) => String(change.id)}
+                toolbar={(table) => (
+                    <Toolbar label="Perubahan terakhir" count={rows.length}>
+                        <div className="ml-auto flex items-center gap-1">
+                            <DataTableFilter value={text} onChange={setText} />
+                            <DataTableViewOptions table={table} />
+                        </div>
+                    </Toolbar>
                 )}
-            </div>
+                empty={
+                    <Empty>
+                        <p>{changes.length === 0 ? 'Belum ada perubahan yang tercatat.' : 'Tidak ada yang cocok.'}</p>
+                    </Empty>
+                }
+            />
         </Page>
     );
 }

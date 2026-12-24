@@ -20,6 +20,7 @@
         "@inertiajs/vite": "^3.11.0",
         "@tabler/icons-react": "^3.61.0",
         "@tailwindcss/vite": "^4.3.3",
+        "@tanstack/react-table": "^9.3.7",
         "@types/react": "^19.3.0",
         "@types/react-dom": "^19.3.0",
         "@vitejs/plugin-react": "^6.1.1",
