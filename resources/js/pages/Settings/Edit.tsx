@@ -8,6 +8,7 @@ import {
     IconMinus,
     IconPlayerPlay,
     IconPlus,
+    IconRefresh,
     IconSettings,
     IconTrash,
     type Icon as TablerIcon,
@@ -19,6 +20,7 @@ import { DiscardChanges } from '@/components/inventory/discard-changes';
 import { Page, Section, Sections } from '@/components/page';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { useUnsavedChanges } from '@/hooks/use-unsaved-changes';
 import { entities } from '@/lib/entities';
@@ -57,23 +59,25 @@ type Limits = Record<(typeof limits)[number]['name'], number>;
 
 interface Props extends Limits {
     kinds: Kind[];
+    auto_apply_sync?: boolean;
 }
 
-export default function Edit({ kinds, ...days }: Props) {
+export default function Edit({ kinds, auto_apply_sync = true, ...days }: Props) {
     const { url } = usePage();
     const category = new URLSearchParams(url.split('?')[1]).get('category') ?? '';
 
     return Object.hasOwn(categories, category) ? (
         <Kinds key={category} category={category} kinds={kinds.filter((kind) => kind.category === category)} />
     ) : (
-        <Overview kinds={kinds} days={days} />
+        <Overview kinds={kinds} days={days} autoApplySync={auto_apply_sync} />
     );
 }
 
-function Overview({ kinds, days }: { kinds: Kind[]; days: Limits }) {
+function Overview({ kinds, days, autoApplySync }: { kinds: Kind[]; days: Limits; autoApplySync: boolean }) {
     const { data, setData, errors, processing, isDirty, transform, put, reset, clearErrors } = useForm({
         domain_expiry_warn_days: String(days.domain_expiry_warn_days),
         restore_test_max_days: String(days.restore_test_max_days),
+        auto_apply_sync: autoApplySync,
     });
     const { setHasChanges, isAsking, discard, keepEditing } = useUnsavedChanges();
 
@@ -84,9 +88,13 @@ function Overview({ kinds, days }: { kinds: Kind[]; days: Limits }) {
 
         transform(
             (current) =>
-                Object.fromEntries(
-                    Object.entries(current).map(([name, value]) => [name, value ? Number(value) : null]),
-                ) as never,
+                ({
+                    domain_expiry_warn_days: current.domain_expiry_warn_days
+                        ? Number(current.domain_expiry_warn_days)
+                        : null,
+                    restore_test_max_days: current.restore_test_max_days ? Number(current.restore_test_max_days) : null,
+                    auto_apply_sync: current.auto_apply_sync,
+                }) as never,
         );
         put('/settings', { preserveScroll: true });
     };
@@ -136,6 +144,23 @@ function Overview({ kinds, days }: { kinds: Kind[]; days: Limits }) {
                                         )}
                                     </div>
                                 ))}
+                                <div className="px-3 py-2.5">
+                                    <div className="flex items-center gap-x-3 gap-y-2 max-md:flex-wrap">
+                                        <CardRow
+                                            icon={IconRefresh}
+                                            title="Samakan otomatis"
+                                            description="Terapkan otomatis item baru dan perubahan dari akun serta server tiap jam. Penghapusan tetap menunggu konfirmasi."
+                                        >
+                                            <Checkbox
+                                                aria-label="Samakan otomatis"
+                                                checked={data.auto_apply_sync}
+                                                onCheckedChange={(checked) =>
+                                                    setData('auto_apply_sync', checked === true)
+                                                }
+                                            />
+                                        </CardRow>
+                                    </div>
+                                </div>
                             </CardContent>
                         </Card>
                     </form>

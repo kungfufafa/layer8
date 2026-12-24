@@ -46,7 +46,7 @@ pub async fn connect_server(connection: &NewConnection) -> laravel::Result<Chang
         }
     };
 
-    db::transaction(async |_| {
+    let change = db::transaction(async |_| {
         let (server, action) = match known_server(connection, &reading).await? {
             Some(server) => (server, ChangeAction::Update),
             None => (add_server(connection, &reading).await?, ChangeAction::Create),
@@ -60,6 +60,7 @@ pub async fn connect_server(connection: &NewConnection) -> laravel::Result<Chang
                 username: &login.username,
                 host_key: &reading.host_key,
                 specs: reading.specs.clone(),
+                discovery: reading.discovery.clone(),
                 read_at: laravel::now().timestamp(),
                 failure: None,
                 ..
@@ -70,7 +71,11 @@ pub async fn connect_server(connection: &NewConnection) -> laravel::Result<Chang
         let summary = lang::get!(":name was connected over SSH.", name = server.name);
         Change::record(&server, action, summary).await
     })
-    .await
+    .await?;
+
+    Box::pin(crate::actions::apply_safe_differences()).await?;
+
+    Ok(change)
 }
 
 /// Reads a server again, and keeps what was read before when that fails.
@@ -79,6 +84,7 @@ pub async fn read_connection(mut connection: ServerConnection, private_key: &str
         Ok(reading) => {
             update!(connection {
                 specs: reading.specs,
+                discovery: reading.discovery,
                 read_at: laravel::now().timestamp(),
                 failure: None,
             })

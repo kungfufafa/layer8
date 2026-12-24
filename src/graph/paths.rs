@@ -293,6 +293,27 @@ impl Graph {
         listeners.sort_by_key(|listener| listener.port != Some(443));
 
         let Some(hop_id) = listeners.first().map(|listener| listener.hop_id) else {
+            if let Some(server) = self.server_at(address) {
+                let server_has_hop = self.hops.iter().any(|hop| {
+                    hop.lifecycle == Lifecycle::Active
+                        && self.servers_of(hop).first().is_some_and(|host| host.id == server.id)
+                });
+
+                if !server_has_hop {
+                    if self.recorded_workload(&path.host).is_none() {
+                        let place = server.site.clone().or_else(|| server.location.clone());
+                        path.servers.push(server.id);
+                        path.found(StepKind::Server, server.into(), server.name.clone(), place);
+                        for parent in self.servers_of(server) {
+                            let place = parent.site.clone().or_else(|| parent.location.clone());
+                            path.servers.push(parent.id);
+                            path.found(StepKind::Server, parent.into(), parent.name.clone(), place);
+                        }
+                    }
+                    return;
+                }
+            }
+
             return path.stuck(StepKind::Hop, StepStatus::Unknown, StepNote::NoListener, address);
         };
 
@@ -386,8 +407,10 @@ impl Graph {
         self.workloads
             .iter()
             .filter(|workload| {
-                self.find::<crate::models::Deployment>(workload.deployment_id)
-                    .is_some_and(|deployment| deployment.app_id == app.id)
+                workload.lifecycle != Lifecycle::Decommissioned
+                    && self
+                        .find::<crate::models::Deployment>(workload.deployment_id)
+                        .is_some_and(|deployment| deployment.app_id == app.id)
             })
             .min_by_key(|workload| (!self.is_production(workload.id), workload.role != "web", workload.id))
     }

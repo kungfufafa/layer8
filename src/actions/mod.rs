@@ -20,7 +20,7 @@ mod send_alerts;
 mod snapshot;
 mod sync_accounts;
 
-pub use apply_differences::apply_differences;
+pub use apply_differences::{apply_differences, apply_safe_differences};
 pub use apply_template::{TemplateInput, apply_template};
 pub use assign_project::assign_project;
 pub use back_up::{back_up, fail_backup, fail_test, start_backup, start_due_backups, start_test, test_backup};
@@ -41,4 +41,4 @@ pub use save_destination::{
     NewDestination, authorize_destination, delete_destination, rename_destination, save_destination,
 };
 pub use send_alerts::send_alerts;
-pub use sync_accounts::sync_accounts;
+pub use sync_accounts::{refresh_inventory, sync_accounts};

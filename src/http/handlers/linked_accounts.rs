@@ -48,6 +48,7 @@ pub async fn store(Valid(input): Valid<NewAccountInput>) -> laravel::Result<Redi
         fingerprint: input.fingerprint,
     };
     let account = link_account(&input.name, &access).await?;
+    Box::pin(crate::actions::apply_safe_differences()).await?;
 
     toast(&lang::get!(":name was linked.", name = account.name))
 }

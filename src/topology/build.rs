@@ -745,9 +745,15 @@ impl<'a> Builder<'a> {
                     continue;
                 };
                 let from = self.address_of(listener);
-                let to = rule.target_port.or(workload.listen_port).map(|port| port.to_string());
+                let to = rule
+                    .target_port
+                    .or(workload.listen_port)
+                    .map(|port| port.to_string())
+                    .or_else(|| workload.socket.clone());
                 let label: Vec<_> = from.into_iter().chain(to).collect();
-                let is_wrong = rule.target_port.is_none() || self.has_problem(rule);
+                let is_wrong =
+                    (rule.target_port.is_none() && workload.socket.is_none() && workload.runtime_kind != "static")
+                        || self.has_problem(rule);
 
                 self.request(&hop_id(hop.id), &target, &label.join(" → "), is_wrong);
             }

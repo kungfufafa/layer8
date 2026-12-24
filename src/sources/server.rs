@@ -6,6 +6,7 @@ use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::models::SyncFailure;
+use crate::sources::discovery::{self, ServerDiscovery};
 use crate::support::ssh::{self, Login};
 
 /// Prints one fact per line, with tools that every Linux server has.
@@ -56,11 +57,13 @@ pub struct Reading {
     pub hostname: String,
     pub is_physical: bool,
     pub specs: Specs,
+    pub discovery: ServerDiscovery,
     pub host_key: String,
 }
 
 pub async fn read_server(login: &Login, private_key: &str) -> Result<Reading, SyncFailure> {
-    let output = ssh::run(login, private_key, SCRIPT).await?;
+    let full_script = format!("{SCRIPT}\n{}", discovery::script());
+    let output = ssh::run(login, private_key, &full_script).await?;
 
     parse(&output.text, output.host_key).ok_or_else(|| {
         tracing::warn!(
@@ -74,6 +77,12 @@ pub async fn read_server(login: &Login, private_key: &str) -> Result<Reading, Sy
 
 /// Returns `None` when this doesn't come from a Linux server.
 fn parse(text: &str, host_key: String) -> Option<Reading> {
+    let marker = format!("{}\n", discovery::MARKER);
+    let (specs_text, discovery) = match text.split_once(&marker) {
+        Some((specs_part, discovery_part)) => (specs_part, discovery::parse_discovery(discovery_part)),
+        None => (text, ServerDiscovery::default()),
+    };
+
     let mut reading = Reading {
         hostname: String::new(),
         is_physical: false,
@@ -81,13 +90,14 @@ fn parse(text: &str, host_key: String) -> Option<Reading> {
             is_running: Some(true),
             ..Specs::default()
         },
+        discovery,
         host_key,
     };
     let specs = &mut reading.specs;
     let mut available = None;
     let mut devices = HashSet::new();
 
-    for (name, value) in text.lines().filter_map(|line| line.split_once(' ')) {
+    for (name, value) in specs_text.lines().filter_map(|line| line.split_once(' ')) {
         let value = value.trim();
 
         match name {

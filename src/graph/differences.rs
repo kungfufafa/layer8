@@ -10,11 +10,13 @@ use serde_json::{Value, json};
 use crate::graph::Graph;
 use crate::graph::billing::split_list;
 use crate::models::{
-    BillingCycle, ComputeNode, DnsRecord, Domain, EntityKey, EntityType, HostType, Lifecycle, LinkedAccount, Provider,
-    RelationType, ServiceKind, Source, Subdomain, Subscription,
+    BillingCycle, ComputeNode, DataStore, Deployment, DnsRecord, Domain, EntityKey, EntityType, Environment,
+    EnvironmentClass, Hop, HopCategory, HopListener, HostType, Ip, Lifecycle, LinkedAccount, Provider, RelationType,
+    ServerConnection, ServiceKind, Source, Subdomain, Subscription, TlsMode, Workload,
 };
 use crate::sources::{
-    Observation, ObservedDomain, ObservedRecord, ObservedServer, ObservedSubscription, normalize_target,
+    Observation, ObservedDomain, ObservedProxy, ObservedRecord, ObservedRule, ObservedServer, ObservedStore,
+    ObservedSubscription, ObservedWorkload, normalize_target,
 };
 use crate::support::zones;
 
@@ -33,12 +35,21 @@ pub struct Confirmation {
     pub at: Timestamp,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DifferenceOrigin {
+    Account(u64),
+    Server(u64),
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct Difference {
     /// Stays the same until either side changes, so an ignored difference comes back when it does.
     pub key: String,
-    pub account_id: u64,
-    /// The name of the account that reported it.
+    #[serde(skip)]
+    pub origin: DifferenceOrigin,
+    #[serde(skip)]
+    pub parent: Option<EntityKey>,
+    /// The name of the account or server that reported it.
     pub source: String,
     pub kind: DifferenceKind,
     pub entity_type: EntityType,
@@ -83,6 +94,54 @@ pub enum Fix {
     SetPrice(Decimal, String),
     SetCycle(BillingCycle, Option<u16>),
     Cover(EntityKey),
+    AddProxy {
+        server_id: u64,
+        name: String,
+        tls_mode: Option<TlsMode>,
+        config_location: Option<String>,
+    },
+    SetHopTlsMode(TlsMode),
+    SetHopConfig(String),
+    AddHopListener {
+        hop_id: u64,
+        ip_id: u64,
+        port: u16,
+    },
+    SetListenerIp(u64),
+    AddHopRule {
+        listener_id: u64,
+        match_host: Option<String>,
+        match_path: Option<String>,
+        target_workload_id: Option<u64>,
+        target_port: Option<u16>,
+    },
+    SetRuleTarget {
+        target_workload_id: Option<u64>,
+        target_port: Option<u16>,
+    },
+    AddWorkload {
+        server_id: u64,
+        workload: Box<ObservedWorkload>,
+    },
+    SetAppFramework(String),
+    SetWorkloadRuntime(String),
+    SetWorkloadListen {
+        address: Option<String>,
+        port: Option<u16>,
+        socket: Option<String>,
+    },
+    BindData(EntityKey),
+    AddDataStore {
+        server_id: u64,
+        name: String,
+        kind: String,
+        container: Option<String>,
+    },
+    AddDataResource {
+        store_id: u64,
+        name: String,
+        kind: String,
+    },
     Delete,
     Decommission,
 }
@@ -119,6 +178,34 @@ impl Graph {
                     };
                     (entity, confirmation)
                 }));
+        }
+
+        for connection in &self.connections {
+            let Some(at) = connection.read_at.filter(|_| connection.discovery.scanned) else {
+                continue;
+            };
+            let Some(server) = self
+                .find::<ComputeNode>(connection.compute_node_id)
+                .filter(|server| server.lifecycle != Lifecycle::Decommissioned)
+            else {
+                continue;
+            };
+            let mut comparing = ComparingServer {
+                graph: self,
+                connection,
+                server,
+                differences: Vec::new(),
+                recognized: HashSet::new(),
+            };
+            comparing.compare();
+
+            comparison.differences.extend(comparing.differences);
+            for entity in comparing.recognized {
+                comparison.confirmed.entry(entity).or_insert_with(|| Confirmation {
+                    source: server.name.clone(),
+                    at,
+                });
+            }
         }
 
         let differences = &mut comparison.differences;
@@ -711,7 +798,8 @@ impl<'a> Comparing<'a> {
     fn difference(&self, kind: DifferenceKind, entity_type: EntityType, label: String, fix: Fix) -> Difference {
         Difference {
             key: String::new(),
-            account_id: self.account.id,
+            origin: DifferenceOrigin::Account(self.account.id),
+            parent: None,
             source: self.account.name.clone(),
             kind,
             entity_type,
@@ -726,17 +814,713 @@ impl<'a> Comparing<'a> {
     }
 
     fn add(&mut self, mut difference: Difference) {
-        difference.key = [
-            difference.entity_type.name(),
-            &difference.label,
-            difference.field.unwrap_or_default(),
-            &difference.recorded.to_string(),
-            &difference.observed.to_string(),
-        ]
-        .join("|");
+        difference.key = difference_key(&difference);
         difference.ignored_id = self.graph.ignored.get(&difference.key).copied();
 
         self.differences.push(difference);
+    }
+}
+
+struct ComparingServer<'a> {
+    graph: &'a Graph,
+    connection: &'a ServerConnection,
+    server: &'a ComputeNode,
+    differences: Vec<Difference>,
+    recognized: HashSet<EntityKey>,
+}
+
+impl<'a> ComparingServer<'a> {
+    fn compare(&mut self) {
+        let discovery = &self.connection.discovery;
+        let listener_ips = self.listener_ips();
+
+        if !discovery.proxies.is_empty() {
+            for address in &listener_ips {
+                if !self.graph.ips.iter().any(|ip| ip.address == *address) {
+                    self.missing(EntityType::Ip, None, address, Value::Null, Fix::AddIp(address.clone()));
+                }
+            }
+        }
+
+        let server_stores = self.compare_stores(&discovery.stores);
+        self.compare_workloads(&discovery.workloads, &server_stores, !discovery.proxies.is_empty());
+
+        for proxy in &discovery.proxies {
+            self.compare_proxy(proxy, &listener_ips);
+        }
+    }
+
+    fn listener_ips(&self) -> Vec<String> {
+        let mut addresses = Vec::new();
+        let mut push = |address: &str| {
+            let trimmed = address.trim();
+            if !trimmed.is_empty() && !addresses.iter().any(|existing: &String| existing == trimmed) {
+                addresses.push(trimmed.to_owned());
+            }
+        };
+
+        if let Some(public) = self.server.recorded_public_ip() {
+            push(public);
+        } else if let Some(public) = self
+            .connection
+            .specs
+            .addresses
+            .iter()
+            .find(|address| crate::sources::is_public(address))
+        {
+            push(public);
+        } else if self.connection.host.parse::<std::net::IpAddr>().is_ok() {
+            push(&self.connection.host);
+        } else if let Some(first) = self.connection.specs.addresses.first() {
+            push(first);
+        }
+
+        for address in &self.connection.specs.addresses {
+            let is_dns_target = self
+                .graph
+                .dns_records
+                .iter()
+                .any(|record| record.lifecycle != Lifecycle::Decommissioned && record.target == *address);
+            if is_dns_target {
+                push(address);
+            }
+        }
+
+        addresses
+    }
+
+    fn compare_stores(&mut self, stores: &[ObservedStore]) -> Vec<u64> {
+        let mut server_store_ids = Vec::new();
+
+        for observed in stores {
+            let expected_name = store_name(&self.server.name, &observed.kind, observed.container.as_deref());
+            let matched = self.find_store(observed, &expected_name);
+
+            let Some(store) = matched else {
+                self.missing(
+                    EntityType::DataStore,
+                    None,
+                    &expected_name,
+                    json!(observed.kind),
+                    Fix::AddDataStore {
+                        server_id: self.server.id,
+                        name: expected_name.clone(),
+                        kind: observed.kind.clone(),
+                        container: observed.container.clone(),
+                    },
+                );
+                continue;
+            };
+
+            server_store_ids.push(store.id);
+            self.recognized.insert(store.into());
+
+            for res in &observed.resources {
+                let existing = self.graph.data_resources.iter().find(|resource| {
+                    resource.store_id == store.id
+                        && resource.lifecycle != Lifecycle::Decommissioned
+                        && resource.name.eq_ignore_ascii_case(&res.name)
+                });
+
+                match existing {
+                    Some(resource) => {
+                        self.recognized.insert(resource.into());
+                    }
+                    None => self.missing(
+                        EntityType::DataResource,
+                        Some(store.into()),
+                        &format!("{} / {}", store.name, res.name),
+                        json!(res.kind),
+                        Fix::AddDataResource {
+                            store_id: store.id,
+                            name: res.name.clone(),
+                            kind: res.kind.clone(),
+                        },
+                    ),
+                }
+            }
+
+            if !observed.resources.is_empty() {
+                for resource in self.graph.data_resources.iter().filter(|resource| {
+                    resource.store_id == store.id
+                        && matches!(resource.lifecycle, Lifecycle::Active | Lifecycle::Deprecated)
+                        && resource.attributes["discovered"] == json!(true)
+                }) {
+                    let still_exists = observed
+                        .resources
+                        .iter()
+                        .any(|res| res.name.eq_ignore_ascii_case(&resource.name));
+                    if !still_exists {
+                        self.gone(resource, json!(resource.name), Fix::Decommission);
+                    }
+                }
+            }
+        }
+
+        // Also include stores already linked to this server through backup plans or attributes...
+        for store in &self.graph.data_stores {
+            if store.lifecycle == Lifecycle::Decommissioned || server_store_ids.contains(&store.id) {
+                continue;
+            }
+            let by_attr = store.attributes["server_id"].as_u64() == Some(self.server.id);
+            let by_plan = self
+                .graph
+                .backup_plans
+                .iter()
+                .any(|plan| plan.compute_node_id == self.server.id && plan.data_store_id == store.id);
+            if by_attr || by_plan {
+                server_store_ids.push(store.id);
+            }
+        }
+
+        server_store_ids
+    }
+
+    fn find_store(&self, observed: &ObservedStore, expected_name: &str) -> Option<&'a DataStore> {
+        let by_plan = self.graph.backup_plans.iter().find_map(|plan| {
+            let matches_engine = match observed.kind.as_str() {
+                "postgresql" => plan.engine == crate::models::Engine::Postgres,
+                "mysql" | "mariadb" => plan.engine == crate::models::Engine::Mysql,
+                _ => false,
+            };
+            (plan.compute_node_id == self.server.id && plan.container == observed.container && matches_engine)
+                .then(|| self.graph.find::<DataStore>(plan.data_store_id))
+                .flatten()
+                .filter(|store| store.lifecycle != Lifecycle::Decommissioned)
+        });
+
+        by_plan
+            .or_else(|| {
+                self.graph.data_stores.iter().find(|store| {
+                    store.lifecycle != Lifecycle::Decommissioned
+                        && store.attributes["server_id"].as_u64() == Some(self.server.id)
+                        && store.attributes["container"].as_str() == observed.container.as_deref()
+                        && store.kind == observed.kind
+                })
+            })
+            .or_else(|| {
+                self.graph.data_stores.iter().find(|store| {
+                    store.lifecycle != Lifecycle::Decommissioned && store.name.eq_ignore_ascii_case(expected_name)
+                })
+            })
+    }
+
+    fn compare_workloads(&mut self, workloads: &[ObservedWorkload], server_stores: &[u64], has_proxies: bool) {
+        for observed in workloads {
+            let Some((app, deployment, workload)) = self.find_workload(&observed.service_name) else {
+                self.missing(
+                    EntityType::Workload,
+                    None,
+                    &observed.service_name,
+                    json!(describe_listen(observed)),
+                    Fix::AddWorkload {
+                        server_id: self.server.id,
+                        workload: Box::new(observed.clone()),
+                    },
+                );
+                continue;
+            };
+
+            self.recognized.insert(app.into());
+            self.recognized.insert(deployment.into());
+            self.recognized.insert(workload.into());
+
+            if let Some(framework) = &observed.framework_kind
+                && app.framework_kind.as_deref() != Some(framework.as_str())
+            {
+                self.field(
+                    app,
+                    "framework_kind",
+                    json!(app.framework_kind),
+                    json!(framework),
+                    Fix::SetAppFramework(framework.clone()),
+                );
+            }
+
+            if !observed.runtime_kind.is_empty() && workload.runtime_kind != observed.runtime_kind {
+                self.field(
+                    workload,
+                    "runtime_kind",
+                    json!(workload.runtime_kind),
+                    json!(observed.runtime_kind),
+                    Fix::SetWorkloadRuntime(observed.runtime_kind.clone()),
+                );
+            }
+
+            if observed.listen_port.is_some() || observed.socket.is_some() {
+                let port_changed = workload.listen_port != observed.listen_port;
+                let socket_changed = workload.socket != observed.socket;
+                let address_changed =
+                    observed.listen_address.is_some() && workload.listen_address != observed.listen_address;
+                if port_changed || socket_changed || address_changed {
+                    let (field_name, recorded, expected) = if observed.socket.is_some() {
+                        ("socket", json!(workload.socket), json!(observed.socket))
+                    } else if port_changed {
+                        ("listen_port", json!(workload.listen_port), json!(observed.listen_port))
+                    } else {
+                        (
+                            "listen_address",
+                            json!(workload.listen_address),
+                            json!(observed.listen_address),
+                        )
+                    };
+                    self.field(
+                        workload,
+                        field_name,
+                        recorded,
+                        expected,
+                        Fix::SetWorkloadListen {
+                            address: observed.listen_address.clone(),
+                            port: observed.listen_port,
+                            socket: observed.socket.clone(),
+                        },
+                    );
+                }
+            }
+
+            let hosts: Vec<_> = self.graph.related(workload, RelationType::RunsOn).collect();
+            if !hosts.contains(&EntityKey::from(self.server)) {
+                let recorded = hosts.first().map(|&host| self.graph.label(host));
+                self.field(
+                    workload,
+                    RelationType::RunsOn.name(),
+                    json!(recorded),
+                    json!(self.server.name),
+                    Fix::SetHost(self.server.into()),
+                );
+            }
+
+            let existing_data = self.graph.data_of(workload);
+            for db_name in &observed.databases {
+                let Some(resource) = self.graph.data_resources.iter().find(|resource| {
+                    server_stores.contains(&resource.store_id)
+                        && resource.lifecycle != Lifecycle::Decommissioned
+                        && resource.name.eq_ignore_ascii_case(db_name)
+                }) else {
+                    continue;
+                };
+                let key = EntityKey::from(resource);
+                if !existing_data.contains(&key) {
+                    self.field(
+                        deployment,
+                        RelationType::BindsTo.name(),
+                        Value::Null,
+                        json!(self.graph.label(key)),
+                        Fix::BindData(key),
+                    );
+                }
+            }
+        }
+
+        if !has_proxies {
+            return;
+        }
+
+        for workload in self.graph.workloads.iter().filter(|workload| {
+            matches!(workload.lifecycle, Lifecycle::Active | Lifecycle::Deprecated)
+                && workload.attributes["discovered"] == json!(true)
+        }) {
+            let hosts: Vec<_> = self.graph.related(workload, RelationType::RunsOn).collect();
+            if hosts != [EntityKey::from(self.server)] {
+                continue;
+            }
+            let Some(app) = self
+                .graph
+                .find::<Deployment>(workload.deployment_id)
+                .and_then(|deployment| self.graph.find::<crate::models::App>(deployment.app_id))
+            else {
+                continue;
+            };
+            let still_present = workloads
+                .iter()
+                .any(|observed| observed.service_name.eq_ignore_ascii_case(&app.service_name));
+            if !still_present {
+                self.gone(workload, json!(app.service_name), Fix::Decommission);
+            }
+        }
+    }
+
+    fn compare_proxy(&mut self, proxy: &ObservedProxy, listener_ips: &[String]) {
+        let expected_name = format!("{} ({})", proxy.program, self.server.name);
+        let Some(hop) = self.find_proxy(proxy) else {
+            self.missing(
+                EntityType::Hop,
+                None,
+                &expected_name,
+                json!(proxy.program),
+                Fix::AddProxy {
+                    server_id: self.server.id,
+                    name: expected_name.clone(),
+                    tls_mode: proxy.terminates_tls.then_some(TlsMode::Terminate),
+                    config_location: proxy.config_location.clone(),
+                },
+            );
+            return;
+        };
+
+        self.recognized.insert(hop.into());
+
+        if proxy.terminates_tls && hop.tls_mode.is_none() {
+            self.field(
+                hop,
+                "tls_mode",
+                Value::Null,
+                json!(TlsMode::Terminate),
+                Fix::SetHopTlsMode(TlsMode::Terminate),
+            );
+        }
+
+        if let Some(location) = &proxy.config_location
+            && hop.config_location.is_none()
+        {
+            self.field(
+                hop,
+                "config_location",
+                Value::Null,
+                json!(location),
+                Fix::SetHopConfig(location.clone()),
+            );
+        }
+
+        let ips: Vec<&Ip> = listener_ips
+            .iter()
+            .filter_map(|address| {
+                self.graph
+                    .ips
+                    .iter()
+                    .find(|ip| ip.address == *address && ip.lifecycle != Lifecycle::Decommissioned)
+            })
+            .collect();
+
+        for ip in &ips {
+            for &port in &proxy.ports {
+                let exact = self.graph.listeners.iter().find(|listener| {
+                    listener.hop_id == hop.id
+                        && listener.lifecycle == Lifecycle::Active
+                        && listener.ip_id == Some(ip.id)
+                        && listener.port == Some(port)
+                });
+                if let Some(listener) = exact {
+                    self.recognized.insert(listener.into());
+                    continue;
+                }
+
+                let without_ip = self.graph.listeners.iter().find(|listener| {
+                    listener.hop_id == hop.id
+                        && listener.lifecycle == Lifecycle::Active
+                        && listener.ip_id.is_none()
+                        && listener.port == Some(port)
+                });
+                if let Some(listener) = without_ip {
+                    self.field(
+                        listener,
+                        "ip_id",
+                        Value::Null,
+                        json!(ip.address),
+                        Fix::SetListenerIp(ip.id),
+                    );
+                } else {
+                    self.missing(
+                        EntityType::HopListener,
+                        Some(hop.into()),
+                        &format!("{}:{port}", ip.address),
+                        json!(hop.name),
+                        Fix::AddHopListener {
+                            hop_id: hop.id,
+                            ip_id: ip.id,
+                            port,
+                        },
+                    );
+                }
+            }
+        }
+
+        let Some(primary_ip) = ips.first() else { return };
+        let primary_listeners: Vec<&HopListener> = self
+            .graph
+            .listeners
+            .iter()
+            .filter(|listener| {
+                listener.hop_id == hop.id
+                    && listener.lifecycle == Lifecycle::Active
+                    && listener.ip_id == Some(primary_ip.id)
+            })
+            .collect();
+        let mut matched_rules = HashSet::new();
+
+        for observed in &proxy.rules {
+            let Some(listener) = primary_listeners
+                .iter()
+                .copied()
+                .find(|listener| listener.port == Some(observed.listener_port))
+            else {
+                continue;
+            };
+            let target_workload_id = observed
+                .target_service
+                .as_deref()
+                .or(observed.match_host.as_deref())
+                .and_then(|name| self.find_workload(name))
+                .map(|(_, _, workload)| workload.id);
+            let existing = self.graph.rules.iter().find(|rule| {
+                rule.listener_id == listener.id
+                    && rule.lifecycle == Lifecycle::Active
+                    && same_optional_host(rule.match_host.as_deref(), observed.match_host.as_deref())
+                    && rule.match_path == observed.match_path
+            });
+
+            match existing {
+                None => self.missing(
+                    EntityType::HopRule,
+                    Some(listener.into()),
+                    &rule_label(observed),
+                    json!(observed.target_port),
+                    Fix::AddHopRule {
+                        listener_id: listener.id,
+                        match_host: observed.match_host.clone(),
+                        match_path: observed.match_path.clone(),
+                        target_workload_id,
+                        target_port: observed.target_port,
+                    },
+                ),
+                Some(rule) => {
+                    matched_rules.insert(rule.id);
+                    let port_changed = observed.target_port.is_some() && rule.target_port != observed.target_port;
+                    let workload_changed =
+                        target_workload_id.is_some() && rule.target_workload_id != target_workload_id;
+
+                    if port_changed {
+                        self.field(
+                            rule,
+                            "target_port",
+                            json!(rule.target_port),
+                            json!(observed.target_port),
+                            Fix::SetRuleTarget {
+                                target_workload_id: target_workload_id.or(rule.target_workload_id),
+                                target_port: observed.target_port,
+                            },
+                        );
+                    } else if workload_changed {
+                        let recorded = rule
+                            .target_workload_id
+                            .map(|id| self.graph.label(EntityType::Workload.key(id)));
+                        let expected = target_workload_id.map(|id| self.graph.label(EntityType::Workload.key(id)));
+                        self.field(
+                            rule,
+                            "target_workload_id",
+                            json!(recorded),
+                            json!(expected),
+                            Fix::SetRuleTarget {
+                                target_workload_id,
+                                target_port: observed.target_port.or(rule.target_port),
+                            },
+                        );
+                    } else {
+                        self.recognized.insert(rule.into());
+                    }
+                }
+            }
+        }
+
+        for listener in primary_listeners {
+            for rule in self.graph.rules.iter().filter(|rule| {
+                rule.listener_id == listener.id
+                    && matches!(rule.lifecycle, Lifecycle::Active | Lifecycle::Deprecated)
+                    && !matched_rules.contains(&rule.id)
+                    && (hop.managed_by.as_deref() == Some("ssh") || rule.attributes["discovered"] == json!(true))
+            }) {
+                self.gone(rule, json!(rule.target_port), Fix::Decommission);
+            }
+        }
+    }
+
+    fn find_proxy(&self, proxy: &ObservedProxy) -> Option<&'a Hop> {
+        let on_server: Vec<&Hop> = self
+            .graph
+            .hops
+            .iter()
+            .filter(|hop| {
+                hop.lifecycle != Lifecycle::Decommissioned
+                    && hop.category == HopCategory::Proxy
+                    && self
+                        .graph
+                        .related(*hop, RelationType::RunsOn)
+                        .any(|key| key == EntityKey::from(self.server))
+            })
+            .collect();
+        let needle = proxy.program.to_lowercase();
+
+        on_server
+            .iter()
+            .copied()
+            .find(|hop| hop.name.to_lowercase().contains(&needle))
+            .or_else(|| (on_server.len() == 1).then(|| on_server[0]))
+    }
+
+    fn find_workload(&self, service_name: &str) -> Option<(&'a crate::models::App, &'a Deployment, &'a Workload)> {
+        let app = self.graph.apps.iter().find(|app| {
+            app.lifecycle != Lifecycle::Decommissioned && app.service_name.eq_ignore_ascii_case(service_name)
+        })?;
+        let preferred_env = self.target_environment_id();
+        let server_key = EntityKey::from(self.server);
+
+        let mut candidates: Vec<(&Deployment, &Workload)> = self
+            .graph
+            .deployments
+            .iter()
+            .filter(|deployment| deployment.app_id == app.id && deployment.lifecycle != Lifecycle::Decommissioned)
+            .flat_map(|deployment| {
+                self.graph
+                    .workloads_of(deployment)
+                    .filter(|workload| workload.lifecycle != Lifecycle::Decommissioned && workload.role == "web")
+                    .map(move |workload| (deployment, workload))
+            })
+            .filter(|(_, workload)| {
+                let hosts: Vec<_> = self.graph.related(*workload, RelationType::RunsOn).collect();
+                hosts.is_empty() || hosts.contains(&server_key)
+            })
+            .collect();
+
+        candidates.sort_by_key(|(deployment, workload)| {
+            let on_server = self
+                .graph
+                .related(*workload, RelationType::RunsOn)
+                .any(|key| key == server_key);
+            let same_env = preferred_env.is_some_and(|env| deployment.environment_id == env);
+            (!on_server, !same_env, workload.id)
+        });
+
+        let (deployment, workload) = candidates.into_iter().next()?;
+        Some((app, deployment, workload))
+    }
+
+    fn target_environment_id(&self) -> Option<u64> {
+        self.server
+            .environment_id
+            .or_else(|| {
+                self.graph
+                    .environments
+                    .iter()
+                    .find(|env| env.class == EnvironmentClass::Prod)
+                    .map(|env: &Environment| env.id)
+            })
+            .or_else(|| self.graph.environments.first().map(|env| env.id))
+    }
+
+    fn field(&mut self, entity: impl Into<EntityKey>, field: &'static str, recorded: Value, observed: Value, fix: Fix) {
+        let entity = entity.into();
+        self.recognized.insert(entity);
+
+        if recorded != observed {
+            self.add(Difference {
+                entity: Some(entity),
+                field: Some(field),
+                recorded,
+                observed,
+                ..self.difference(
+                    DifferenceKind::Changed,
+                    entity.entity_type,
+                    self.graph.label(entity),
+                    fix,
+                )
+            });
+        }
+    }
+
+    fn missing(&mut self, entity_type: EntityType, parent: Option<EntityKey>, label: &str, observed: Value, fix: Fix) {
+        self.add(Difference {
+            parent,
+            observed,
+            ..self.difference(DifferenceKind::Missing, entity_type, label.to_owned(), fix)
+        });
+    }
+
+    fn gone(&mut self, entity: impl Into<EntityKey>, recorded: Value, fix: Fix) {
+        let entity = entity.into();
+
+        self.add(Difference {
+            entity: Some(entity),
+            recorded,
+            ..self.difference(DifferenceKind::Gone, entity.entity_type, self.graph.label(entity), fix)
+        });
+    }
+
+    fn difference(&self, kind: DifferenceKind, entity_type: EntityType, label: String, fix: Fix) -> Difference {
+        Difference {
+            key: String::new(),
+            origin: DifferenceOrigin::Server(self.connection.id),
+            parent: None,
+            source: self.server.name.clone(),
+            kind,
+            entity_type,
+            entity: None,
+            label,
+            field: None,
+            recorded: Value::Null,
+            observed: Value::Null,
+            ignored_id: None,
+            fix,
+        }
+    }
+
+    fn add(&mut self, mut difference: Difference) {
+        difference.key = difference_key(&difference);
+        difference.ignored_id = self.graph.ignored.get(&difference.key).copied();
+
+        self.differences.push(difference);
+    }
+}
+
+fn difference_key(difference: &Difference) -> String {
+    [
+        difference.entity_type.name(),
+        &difference.label,
+        difference.field.unwrap_or_default(),
+        &difference.recorded.to_string(),
+        &difference.observed.to_string(),
+    ]
+    .join("|")
+}
+
+fn store_name(server: &str, kind: &str, container: Option<&str>) -> String {
+    match container {
+        Some(container) => format!("{container} ({server})"),
+        None => {
+            let label = match kind {
+                "postgresql" => "PostgreSQL",
+                "mariadb" => "MariaDB",
+                "mysql" => "MySQL",
+                "redis" => "Redis",
+                other => other,
+            };
+            format!("{label} ({server})")
+        }
+    }
+}
+
+fn describe_listen(workload: &ObservedWorkload) -> String {
+    if let Some(socket) = &workload.socket {
+        socket.clone()
+    } else if let Some(port) = workload.listen_port {
+        format!(":{port}")
+    } else {
+        workload.runtime_kind.clone()
+    }
+}
+
+fn rule_label(rule: &ObservedRule) -> String {
+    let host = rule.match_host.as_deref().unwrap_or("*");
+    match &rule.match_path {
+        Some(path) => format!("{host}{path}"),
+        None => host.to_owned(),
+    }
+}
+
+fn same_optional_host(a: Option<&str>, b: Option<&str>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+        (None, None) => true,
+        _ => false,
     }
 }
 

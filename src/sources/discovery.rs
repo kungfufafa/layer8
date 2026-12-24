@@ -1,0 +1,1611 @@
+//! Discovers reverse proxies, listening services, apps, and databases on a Linux server from one
+//! read-only SSH script.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use laravel::db;
+use serde::{Deserialize, Serialize};
+
+use crate::sources::databases;
+
+pub(super) const MARKER: &str = "---layer8-discovery---";
+
+const SCRIPT: &str = r#"
+echo "---layer8-discovery---"
+{
+@tools
+extract_db_name() {
+    awk '
+        function clean(v) {
+            gsub(/^[[:space:]"'"'"']+|[[:space:]"'"'"'\r]+$/, "", v)
+            if (v ~ /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/) {
+                lv = tolower(v)
+                if (lv != "postgres" && lv != "mysql" && lv != "sys" && lv != "information_schema" && lv != "performance_schema" && lv != "sqlite" && lv != "database") {
+                    print v
+                }
+            }
+        }
+        function from_url(v) {
+            gsub(/^[[:space:]"'"'"']+|[[:space:]"'"'"'\r]+$/, "", v)
+            if (v ~ /^[A-Za-z0-9+.-]+:\/\/[^\/]+\//) {
+                sub(/^[A-Za-z0-9+.-]+:\/\/[^\/]+\//, "", v)
+                sub(/[?#].*$/, "", v)
+                clean(v)
+            }
+        }
+        /^[[:space:]]*(export[[:space:]]+)?(DB_DATABASE|POSTGRES_DB|MYSQL_DATABASE|MARIADB_DATABASE)=/ {
+            sub(/^[^=]*=/, "")
+            clean($0)
+        }
+        /^[[:space:]]*(export[[:space:]]+)?DATABASE_URL=/ {
+            sub(/^[^=]*=/, "")
+            from_url($0)
+        }
+    ' 2>/dev/null
+}
+
+echo "===listeners==="
+{
+    tcp_out="$(as root ss -tlnp 2>/dev/null || ss -tlnp 2>/dev/null || ss -tln 2>/dev/null || true)"
+    printf '%s\n' "$tcp_out"
+    { as root ss -xlnp 2>/dev/null || ss -xlnp 2>/dev/null || ss -xln 2>/dev/null || true; } | grep -E '/(var/)?run/.*\.sock|/tmp/.*\.sock' || true
+    pids="$(printf '%s\n' "$tcp_out" | grep -oE 'pid=[0-9]+' | cut -d= -f2 | sort -u || true)"
+    for pid in $pids; do
+        [ -d "/proc/$pid" ] || continue
+        comm="$(cat "/proc/$pid/comm" 2>/dev/null || true)"
+        exe="$(readlink "/proc/$pid/exe" 2>/dev/null || true)"
+        cwd="$(readlink "/proc/$pid/cwd" 2>/dev/null || true)"
+        printf 'proc\t%s\t%s\t%s\t%s\n' "$pid" "$comm" "$exe" "$cwd"
+    done
+} 2>/dev/null || true
+
+echo "===docker==="
+{
+    if command -v docker >/dev/null; then
+        for name in $(docker ps --format '{{.Names}}' 2>/dev/null || true); do
+            info="$(docker inspect --format '{{.Name}}	{{.Config.Image}}	{{range .NetworkSettings.Networks}}{{.IPAddress}},{{end}}	{{range $p, $b := .NetworkSettings.Ports}}{{if $b}}{{range $b}}{{.HostIp}}:{{.HostPort}}->{{$p}},{{end}}{{end}}{{end}}' "$name" 2>/dev/null || true)"
+            [ -n "$info" ] && printf 'container\t%s\n' "${info#/}"
+            docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$name" 2>/dev/null | extract_db_name | sort -u | while IFS= read -r db; do
+                [ -n "$db" ] && printf 'container_db\t%s\t%s\n' "$name" "$db"
+            done
+        done
+    fi
+} 2>/dev/null || true
+
+echo "===nginx==="
+{
+    if [ -d /etc/nginx ]; then
+        echo ">>>source:/etc/nginx"
+        { as root nginx -T 2>/dev/null || nginx -T 2>/dev/null || cat /etc/nginx/nginx.conf /etc/nginx/conf.d/*.conf /etc/nginx/sites-enabled/* 2>/dev/null || true; }
+    fi
+    if command -v docker >/dev/null; then
+        for line in $(docker ps --format '{{.Names}}|{{.Image}}' 2>/dev/null | tr ' ' '_'); do
+            cname="${line%%|*}"
+            cimg="$(printf '%s' "${line#*|}" | tr '[:upper:]' '[:lower:]')"
+            lcname="$(printf '%s' "$cname" | tr '[:upper:]' '[:lower:]')"
+            case "$cname:$cimg:$lcname" in
+                *nginx*|*openresty*)
+                    echo ">>>source:docker:$cname"
+                    docker exec "$cname" nginx -T 2>/dev/null || true
+                    ;;
+            esac
+        done
+    fi
+} 2>/dev/null || true
+
+echo "===caddy==="
+{
+    if [ -r /etc/caddy/Caddyfile ]; then
+        echo ">>>source:/etc/caddy/Caddyfile"
+        cat /etc/caddy/Caddyfile 2>/dev/null || true
+    fi
+    if command -v docker >/dev/null; then
+        for line in $(docker ps --format '{{.Names}}|{{.Image}}' 2>/dev/null | tr ' ' '_'); do
+            cname="${line%%|*}"
+            cimg="$(printf '%s' "${line#*|}" | tr '[:upper:]' '[:lower:]')"
+            lcname="$(printf '%s' "$cname" | tr '[:upper:]' '[:lower:]')"
+            case "$cimg:$lcname" in
+                *caddy*)
+                    echo ">>>source:docker:$cname"
+                    docker exec "$cname" cat /etc/caddy/Caddyfile 2>/dev/null || true
+                    ;;
+            esac
+        done
+    fi
+} 2>/dev/null || true
+
+echo "===apache==="
+{
+    if [ -d /etc/apache2/sites-enabled ]; then
+        echo ">>>source:/etc/apache2/sites-enabled"
+        cat /etc/apache2/sites-enabled/* 2>/dev/null || true
+    elif [ -d /etc/httpd/conf.d ]; then
+        echo ">>>source:/etc/httpd/conf.d"
+        cat /etc/httpd/conf.d/*.conf 2>/dev/null || true
+    fi
+} 2>/dev/null || true
+
+echo "===approots==="
+{
+    seen_dirs=""
+    add_dir() {
+        d="$1"
+        [ -d "$d" ] || return 0
+        case " $seen_dirs " in *" $d "*) return 0 ;; esac
+        seen_dirs="$seen_dirs $d"
+        fw=""
+        if [ -f "$d/artisan" ]; then fw="laravel"
+        elif [ -f "$d/wp-config.php" ]; then fw="wordpress"
+        elif [ -f "$d/spark" ]; then fw="codeigniter"
+        elif [ -f "$d/manage.py" ]; then fw="django"
+        elif [ -d "$d/.next" ] || [ -f "$d/next.config.js" ] || [ -f "$d/next.config.mjs" ] || [ -f "$d/next.config.ts" ]; then fw="nextjs"
+        fi
+        dbs=""
+        if [ -r "$d/.env" ]; then
+            dbs="$(extract_db_name < "$d/.env" | sort -u | paste -sd, - || true)"
+        elif [ -r "$d/wp-config.php" ]; then
+            dbs="$(sed -nE "s/.*define\([[:space:]]*['\"]DB_NAME['\"][[:space:]]*,[[:space:]]*['\"]([A-Za-z0-9_][A-Za-z0-9_.-]*)['\"].*/\1/p" "$d/wp-config.php" 2>/dev/null | sort -u | paste -sd, - || true)"
+        fi
+        if [ -n "$fw" ] || [ -n "$dbs" ]; then
+            printf 'approot\t%s\t%s\t%s\n' "$d" "$fw" "$dbs"
+        fi
+    }
+    for base in /var/www /srv /opt; do
+        [ -d "$base" ] || continue
+        for d in "$base"/*; do
+            [ -d "$d" ] || continue
+            add_dir "$d"
+            case "$d" in */public|*/current) add_dir "${d%/*}" ;; esac
+        done
+    done
+    if [ -n "$pids" ]; then
+        for pid in $pids; do
+            cwd="$(readlink "/proc/$pid/cwd" 2>/dev/null || true)"
+            [ -n "$cwd" ] && [ "$cwd" != "/" ] || continue
+            add_dir "$cwd"
+            case "$cwd" in */public|*/current) add_dir "${cwd%/*}" ;; esac
+        done
+    fi
+} 2>/dev/null || true
+
+echo "===databases==="
+{
+@databases
+    if command -v pgrep >/dev/null; then
+        if pgrep -x redis-server >/dev/null 2>&1 || pgrep -x valkey-server >/dev/null 2>&1; then
+            printf 'redis\tnative\n'
+        fi
+    fi
+    if command -v docker >/dev/null; then
+        for line in $(docker ps --format '{{.Names}}|{{.Image}}' 2>/dev/null | tr ' ' '_'); do
+            cname="${line%%|*}"
+            cimg="$(printf '%s' "${line#*|}" | tr '[:upper:]' '[:lower:]')"
+            case "$cimg" in
+                *redis*|*valkey*) printf 'redis\t%s\n' "$cname" ;;
+            esac
+        done
+    fi
+} 2>/dev/null || true
+} </dev/null 2>/dev/null || true
+true
+"#;
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, db::Json)]
+#[serde(default)]
+pub struct ServerDiscovery {
+    /// False when reading legacy rows or minimal SSH outputs lacking `---layer8-discovery---`.
+    pub scanned: bool,
+    pub proxies: Vec<ObservedProxy>,
+    pub workloads: Vec<ObservedWorkload>,
+    pub stores: Vec<ObservedStore>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ObservedProxy {
+    pub program: String,
+    pub config_location: Option<String>,
+    pub terminates_tls: bool,
+    pub ports: Vec<u16>,
+    pub rules: Vec<ObservedRule>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ObservedRule {
+    pub match_host: Option<String>,
+    pub match_path: Option<String>,
+    pub listener_port: u16,
+    pub target_port: Option<u16>,
+    pub target_service: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ObservedWorkload {
+    pub service_name: String,
+    pub framework_kind: Option<String>,
+    pub runtime_kind: String,
+    pub listen_address: Option<String>,
+    pub listen_port: Option<u16>,
+    pub socket: Option<String>,
+    #[serde(default)]
+    pub databases: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ObservedStore {
+    pub kind: String,
+    pub container: Option<String>,
+    pub resources: Vec<ObservedResource>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ObservedResource {
+    pub name: String,
+    pub kind: String,
+}
+
+#[derive(Debug, Default)]
+struct Context {
+    tcp: Vec<TcpListener>,
+    unix: Vec<UnixListener>,
+    procs: HashMap<u32, ProcInfo>,
+    containers: Vec<DockerContainer>,
+    approots: HashMap<String, AppRoot>,
+}
+
+#[derive(Debug)]
+struct TcpListener {
+    address: String,
+    port: u16,
+    pid: Option<u32>,
+    comm: Option<String>,
+}
+
+#[derive(Debug)]
+struct UnixListener {
+    path: String,
+    pid: Option<u32>,
+    comm: Option<String>,
+}
+
+#[derive(Debug)]
+struct ProcInfo {
+    comm: String,
+    exe: String,
+    cwd: String,
+}
+
+#[derive(Debug)]
+struct DockerContainer {
+    name: String,
+    image: String,
+    ips: Vec<String>,
+    port_maps: Vec<PortMap>,
+    databases: Vec<String>,
+}
+
+#[derive(Debug)]
+struct PortMap {
+    host_ip: String,
+    host_port: u16,
+}
+
+#[derive(Debug, Clone)]
+struct AppRoot {
+    dir: String,
+    framework: Option<String>,
+    databases: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+enum UpstreamTarget {
+    Tcp { host: String, port: u16 },
+    Unix(String),
+    Static,
+}
+
+#[derive(Debug, Clone)]
+struct RawRule {
+    host: String,
+    path: Option<String>,
+    listener_port: u16,
+    target: UpstreamTarget,
+    root: Option<String>,
+    is_apache_php: bool,
+}
+
+struct RawProxy {
+    program: String,
+    config_location: Option<String>,
+    terminates_tls: bool,
+    ports: BTreeSet<u16>,
+    rules: Vec<RawRule>,
+}
+
+pub(super) fn script() -> String {
+    SCRIPT
+        .replace("@tools", databases::TOOLS)
+        .replace("@databases", &databases::discovery_script())
+}
+
+pub fn parse_discovery(text: &str) -> ServerDiscovery {
+    let sections = split_sections(text);
+    let context = parse_context(&sections);
+    let stores = parse_stores(sections.get("databases").copied().unwrap_or_default());
+
+    let mut raw_proxies = Vec::new();
+    raw_proxies.extend(parse_nginx(sections.get("nginx").copied().unwrap_or_default()));
+    raw_proxies.extend(parse_caddy(sections.get("caddy").copied().unwrap_or_default()));
+    raw_proxies.extend(parse_apache(sections.get("apache").copied().unwrap_or_default()));
+
+    let mut proxies = Vec::new();
+    let mut workloads: BTreeMap<String, ObservedWorkload> = BTreeMap::new();
+
+    for raw in raw_proxies {
+        let mut deduped: BTreeMap<(String, Option<String>), RawRule> = BTreeMap::new();
+
+        for rule in raw.rules {
+            let key = (rule.host.clone(), rule.path.clone());
+            match deduped.get(&key) {
+                Some(existing) if existing.listener_port == 443 => {}
+                _ => {
+                    deduped.insert(key, rule);
+                }
+            }
+        }
+
+        let mut rules = Vec::new();
+
+        for rule in deduped.into_values() {
+            let (observed_rule, workload) = resolve_rule(&rule, &context);
+            rules.push(observed_rule);
+
+            if let Some(workload) = workload {
+                workloads
+                    .entry(workload.service_name.clone())
+                    .and_modify(|existing| merge_workload(existing, &workload))
+                    .or_insert(workload);
+            }
+        }
+
+        if raw.ports.is_empty() && rules.is_empty() {
+            continue;
+        }
+
+        proxies.push(ObservedProxy {
+            program: raw.program,
+            config_location: raw.config_location,
+            terminates_tls: raw.terminates_tls,
+            ports: raw.ports.into_iter().collect(),
+            rules,
+        });
+    }
+
+    ServerDiscovery {
+        scanned: true,
+        proxies,
+        workloads: workloads.into_values().collect(),
+        stores,
+    }
+}
+
+fn split_sections(text: &str) -> HashMap<&str, &str> {
+    let mut sections = HashMap::new();
+    let mut current: Option<(&str, usize)> = None;
+    let mut offset = 0;
+
+    for line in text.split_inclusive('\n') {
+        let trimmed = line.trim();
+        if let Some(name) = trimmed.strip_prefix("===").and_then(|s| s.strip_suffix("==="))
+            && let Some((prev, start)) = current.replace((name, offset + line.len()))
+        {
+            sections.insert(prev, &text[start..offset]);
+        }
+        offset += line.len();
+    }
+
+    if let Some((prev, start)) = current {
+        sections.insert(prev, &text[start..]);
+    }
+
+    sections
+}
+
+fn parse_context(sections: &HashMap<&str, &str>) -> Context {
+    let mut context = Context::default();
+
+    for line in sections.get("listeners").copied().unwrap_or_default().lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("proc\t") {
+            let parts: Vec<&str> = rest.split('\t').collect();
+            if let [pid, comm, exe, cwd] = parts[..]
+                && let Ok(pid) = pid.parse()
+            {
+                context.procs.insert(
+                    pid,
+                    ProcInfo {
+                        comm: comm.to_owned(),
+                        exe: exe.to_owned(),
+                        cwd: cwd.to_owned(),
+                    },
+                );
+            }
+            continue;
+        }
+
+        if let Some(unix) = parse_unix_listener(line) {
+            context.unix.push(unix);
+        } else if let Some(tcp) = parse_tcp_listener(line) {
+            context.tcp.push(tcp);
+        }
+    }
+
+    let mut by_name: HashMap<String, usize> = HashMap::new();
+    for line in sections.get("docker").copied().unwrap_or_default().lines() {
+        let fields: Vec<&str> = line.split('\t').collect();
+        match fields[..] {
+            ["container", name, image, ips, ports] => {
+                let ips = ips
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .collect();
+                let port_maps = ports.split(',').filter_map(parse_port_map).collect();
+                let idx = context.containers.len();
+                by_name.insert(name.to_owned(), idx);
+                context.containers.push(DockerContainer {
+                    name: name.to_owned(),
+                    image: image.to_owned(),
+                    ips,
+                    port_maps,
+                    databases: Vec::new(),
+                });
+            }
+            ["container_db", name, db] => {
+                if let Some(&idx) = by_name.get(name)
+                    && !context.containers[idx].databases.iter().any(|existing| existing == db)
+                {
+                    context.containers[idx].databases.push(db.to_owned());
+                }
+            }
+            _ => {}
+        }
+    }
+
+    for line in sections.get("approots").copied().unwrap_or_default().lines() {
+        let fields: Vec<&str> = line.split('\t').collect();
+        if fields.first() == Some(&"approot")
+            && let Some(dir) = fields.get(1).copied().filter(|s| !s.is_empty())
+        {
+            let framework = fields.get(2).copied().filter(|s| !s.is_empty()).map(str::to_owned);
+            let databases = fields
+                .get(3)
+                .copied()
+                .unwrap_or_default()
+                .split(',')
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect();
+            context.approots.insert(
+                dir.trim_end_matches('/').to_owned(),
+                AppRoot {
+                    dir: dir.trim_end_matches('/').to_owned(),
+                    framework,
+                    databases,
+                },
+            );
+        }
+    }
+
+    context
+}
+
+fn parse_tcp_listener(line: &str) -> Option<TcpListener> {
+    let mut parts = line.split_whitespace();
+    let state = parts.next()?;
+    if state != "LISTEN" {
+        return None;
+    }
+    let _recv_q = parts.next()?;
+    let _send_q = parts.next()?;
+    let local = parts.next()?;
+    let (address, port) = split_host_port(local)?;
+    let (pid, comm) = parse_ss_user(line);
+
+    Some(TcpListener {
+        address,
+        port,
+        pid,
+        comm,
+    })
+}
+
+fn parse_unix_listener(line: &str) -> Option<UnixListener> {
+    let mut parts = line.split_whitespace();
+    let first = parts.next()?;
+    if first != "u_str" && first != "u_seq" {
+        return None;
+    }
+    let path = line
+        .split_whitespace()
+        .find(|token| token.starts_with('/') && token.contains(".sock"))?
+        .to_owned();
+    let (pid, comm) = parse_ss_user(line);
+
+    Some(UnixListener { path, pid, comm })
+}
+
+fn parse_ss_user(line: &str) -> (Option<u32>, Option<String>) {
+    let Some(start) = line.find("users:((") else {
+        return (None, None);
+    };
+    let tail = &line[start + "users:((".len()..];
+    let comm = tail
+        .strip_prefix('"')
+        .and_then(|s| s.split('"').next())
+        .map(str::to_owned);
+    let pid = tail
+        .split("pid=")
+        .nth(1)
+        .and_then(|s| s.split(|c: char| !c.is_ascii_digit()).next())
+        .and_then(|s| s.parse().ok());
+
+    (pid, comm)
+}
+
+fn parse_port_map(token: &str) -> Option<PortMap> {
+    let (host_part, container_part) = token.trim().split_once("->")?;
+    let (host_ip, host_port) = split_host_port(host_part)?;
+    let _container_port: u16 = container_part.split('/').next()?.parse().ok()?;
+
+    Some(PortMap { host_ip, host_port })
+}
+
+fn split_host_port(value: &str) -> Option<(String, u16)> {
+    let value = value.trim();
+    let (host, port_str) = if let Some(rest) = value.strip_prefix('[') {
+        let (addr, after) = rest.split_once("]:")?;
+        (addr, after)
+    } else {
+        value.rsplit_once(':')?
+    };
+    let port = port_str.parse().ok()?;
+    let address = match host {
+        "*" | "0.0.0.0" => "0.0.0.0",
+        "::" | "" => "::",
+        other => other,
+    };
+
+    Some((address.to_owned(), port))
+}
+
+fn parse_stores(section: &str) -> Vec<ObservedStore> {
+    let mut stores: Vec<ObservedStore> = databases::parse(section)
+        .into_iter()
+        .map(|store| ObservedStore {
+            kind: store.kind().to_owned(),
+            container: store.place.container,
+            resources: store
+                .databases
+                .into_iter()
+                .map(|db| ObservedResource {
+                    name: db.name,
+                    kind: "database".to_owned(),
+                })
+                .collect(),
+        })
+        .collect();
+
+    for line in section.lines() {
+        let fields: Vec<&str> = line.split('\t').collect();
+        if let ["redis", target] = fields[..] {
+            let container = (target != "native").then(|| target.to_owned());
+            let already = stores
+                .iter()
+                .any(|store| store.kind == "redis" && store.container == container);
+            if !already {
+                stores.push(ObservedStore {
+                    kind: "redis".to_owned(),
+                    container,
+                    resources: vec![ObservedResource {
+                        name: "cache".to_owned(),
+                        kind: "cache".to_owned(),
+                    }],
+                });
+            }
+        }
+    }
+
+    stores
+}
+
+fn split_sources(text: &str) -> Vec<(Option<String>, &str)> {
+    let mut parts = Vec::new();
+    let mut current: Option<(Option<String>, usize)> = None;
+    let mut offset = 0;
+
+    for line in text.split_inclusive('\n') {
+        if let Some(source) = line.trim().strip_prefix(">>>source:") {
+            if let Some((prev, start)) = current.replace((Some(source.trim().to_owned()), offset + line.len())) {
+                parts.push((prev, &text[start..offset]));
+            }
+        } else if current.is_none() && !line.trim().is_empty() {
+            current = Some((None, offset));
+        }
+        offset += line.len();
+    }
+
+    if let Some((prev, start)) = current {
+        parts.push((prev, &text[start..]));
+    }
+
+    parts
+}
+
+fn parse_nginx(section: &str) -> Option<RawProxy> {
+    let sources = split_sources(section);
+    if sources.is_empty() {
+        return None;
+    }
+
+    let mut config_location = None;
+    let mut terminates_tls = false;
+    let mut ports = BTreeSet::new();
+    let mut rules = Vec::new();
+
+    for (source, body) in sources {
+        if config_location.is_none()
+            && let Some(src) = source
+        {
+            config_location = Some(src);
+        }
+
+        let cleaned = strip_comments(body);
+        let mut upstreams = HashMap::new();
+        let mut server_blocks = Vec::new();
+        collect_nginx_blocks(&cleaned, &mut upstreams, &mut server_blocks);
+
+        for block in server_blocks {
+            let (block_ports, block_tls, block_rules) = parse_nginx_server(&block, &upstreams);
+            ports.extend(block_ports);
+            terminates_tls |= block_tls;
+            rules.extend(block_rules);
+        }
+    }
+
+    if ports.is_empty() && rules.is_empty() {
+        return None;
+    }
+
+    Some(RawProxy {
+        program: "nginx".to_owned(),
+        config_location,
+        terminates_tls,
+        ports,
+        rules,
+    })
+}
+
+fn collect_nginx_blocks(text: &str, upstreams: &mut HashMap<String, UpstreamTarget>, servers: &mut Vec<String>) {
+    let mut pos = 0;
+
+    while let Some((header, body, next)) = next_brace_block(text, pos) {
+        pos = next;
+        let directive = header
+            .rsplit(';')
+            .next()
+            .unwrap_or(&header)
+            .split_whitespace()
+            .collect::<Vec<_>>();
+        match directive.first().copied() {
+            Some("http") => collect_nginx_blocks(&body, upstreams, servers),
+            Some("upstream") if directive.len() >= 2 => {
+                let name = directive[1];
+                for stmt in body.split(';') {
+                    let parts: Vec<&str> = stmt.split_whitespace().collect();
+                    if parts.len() >= 2
+                        && parts[0] == "server"
+                        && let Some(target) = parse_endpoint(parts[1])
+                    {
+                        upstreams.insert(name.to_owned(), target);
+                        break;
+                    }
+                }
+            }
+            Some("server") => servers.push(body),
+            _ => {}
+        }
+    }
+}
+
+fn parse_nginx_server(body: &str, upstreams: &HashMap<String, UpstreamTarget>) -> (BTreeSet<u16>, bool, Vec<RawRule>) {
+    let (top, locations) = split_nested_blocks(body);
+    let mut ports = BTreeSet::new();
+    let mut is_tls = false;
+    let mut hosts = Vec::new();
+    let mut root: Option<String> = None;
+    let mut server_target: Option<UpstreamTarget> = None;
+    let mut is_redirect = false;
+
+    for stmt in top.split(';') {
+        let tokens: Vec<&str> = stmt.split_whitespace().collect();
+        let Some(&directive) = tokens.first() else { continue };
+
+        match directive {
+            "listen" => {
+                if let Some(addr) = tokens.get(1)
+                    && let Some(port) = parse_listen_port(addr)
+                {
+                    ports.insert(port);
+                }
+                if tokens.contains(&"ssl") {
+                    is_tls = true;
+                }
+            }
+            "server_name" => {
+                for &name in &tokens[1..] {
+                    if let Some(host) = clean_hostname(name) {
+                        hosts.push(host);
+                    }
+                }
+            }
+            "ssl_certificate" => is_tls = true,
+            "root" => {
+                if let Some(&dir) = tokens.get(1) {
+                    root = Some(dir.trim_matches(|c| c == '"' || c == '\'').to_owned());
+                }
+            }
+            "proxy_pass" => {
+                if let Some(&dest) = tokens.get(1) {
+                    server_target = parse_proxy_target(dest, upstreams);
+                }
+            }
+            "fastcgi_pass" => {
+                if let Some(&dest) = tokens.get(1) {
+                    server_target = parse_endpoint(dest);
+                }
+            }
+            "return"
+                if tokens
+                    .get(1)
+                    .is_some_and(|code| matches!(*code, "301" | "302" | "307" | "308"))
+                    && tokens.get(2).is_some_and(|url| url.starts_with("https://")) =>
+            {
+                is_redirect = true;
+            }
+            _ => {}
+        }
+    }
+
+    if hosts.is_empty() {
+        return (ports, is_tls, Vec::new());
+    }
+
+    let listener_port = if ports.contains(&443) {
+        443
+    } else {
+        ports.iter().copied().next().unwrap_or(80)
+    };
+
+    let mut rules = Vec::new();
+    let mut found_location_rule = false;
+
+    for (header, loc_body) in locations {
+        let header_tokens: Vec<&str> = header.split_whitespace().collect();
+        if header_tokens.first() != Some(&"location") {
+            continue;
+        }
+        let path = header_tokens
+            .iter()
+            .skip(1)
+            .find(|tok| !matches!(**tok, "=" | "~" | "~*" | "^~"))
+            .map(|p| (*p).to_owned());
+        let match_path = path.filter(|p| p != "/" && !p.starts_with("\\.") && !p.contains('('));
+
+        let mut target = None;
+        let mut loc_root = root.clone();
+        let mut loc_redirect = false;
+
+        for stmt in loc_body.split(';') {
+            let tokens: Vec<&str> = stmt.split_whitespace().collect();
+            match tokens.first().copied() {
+                Some("proxy_pass") => {
+                    if let Some(&dest) = tokens.get(1) {
+                        target = parse_proxy_target(dest, upstreams);
+                    }
+                }
+                Some("fastcgi_pass") => {
+                    if let Some(&dest) = tokens.get(1) {
+                        target = parse_endpoint(dest);
+                    }
+                }
+                Some("root") => {
+                    if let Some(&dir) = tokens.get(1) {
+                        loc_root = Some(dir.trim_matches(|c| c == '"' || c == '\'').to_owned());
+                    }
+                }
+                Some("return")
+                    if tokens
+                        .get(1)
+                        .is_some_and(|code| matches!(*code, "301" | "302" | "307" | "308"))
+                        && tokens.get(2).is_some_and(|url| url.starts_with("https://")) =>
+                {
+                    loc_redirect = true;
+                }
+                _ => {}
+            }
+        }
+
+        if loc_redirect && target.is_none() {
+            continue;
+        }
+
+        if let Some(target) = target {
+            found_location_rule = true;
+            for host in &hosts {
+                rules.push(RawRule {
+                    host: host.clone(),
+                    path: match_path.clone(),
+                    listener_port,
+                    target: target.clone(),
+                    root: loc_root.clone(),
+                    is_apache_php: false,
+                });
+            }
+        }
+    }
+
+    if !found_location_rule && !is_redirect {
+        let fallback = server_target.or_else(|| root.as_ref().map(|_| UpstreamTarget::Static));
+        if let Some(target) = fallback {
+            for host in &hosts {
+                rules.push(RawRule {
+                    host: host.clone(),
+                    path: None,
+                    listener_port,
+                    target: target.clone(),
+                    root: root.clone(),
+                    is_apache_php: false,
+                });
+            }
+        }
+    }
+
+    (ports, is_tls, rules)
+}
+
+fn parse_caddy(section: &str) -> Option<RawProxy> {
+    let sources = split_sources(section);
+    if sources.is_empty() {
+        return None;
+    }
+
+    let mut config_location = None;
+    let mut terminates_tls = false;
+    let mut ports = BTreeSet::new();
+    let mut rules = Vec::new();
+
+    for (source, body) in sources {
+        if config_location.is_none()
+            && let Some(src) = source
+        {
+            config_location = Some(src);
+        }
+
+        let cleaned = strip_comments(body);
+        let mut pos = 0;
+
+        while let Some((header, block_body, next)) = next_brace_block(&cleaned, pos) {
+            pos = next;
+            let header = header.trim();
+            // Skip global options block `{ ... }` and named snippets `(name) { ... }`...
+            if header.is_empty() || header.starts_with('(') {
+                continue;
+            }
+
+            let mut hosts = Vec::new();
+            let mut is_http_only = false;
+
+            for raw_label in header.split([',', ' ', '\t']) {
+                let raw_label = raw_label.trim();
+                if raw_label.is_empty() {
+                    continue;
+                }
+                let (http_only, without_scheme) = if let Some(rest) = raw_label.strip_prefix("http://") {
+                    (true, rest)
+                } else if let Some(rest) = raw_label.strip_prefix("https://") {
+                    (false, rest)
+                } else {
+                    (false, raw_label)
+                };
+                let host_part = without_scheme.split('/').next().unwrap_or_default();
+                let host_part = host_part.split(':').next().unwrap_or_default();
+                if let Some(host) = clean_hostname(host_part) {
+                    hosts.push(host);
+                    is_http_only |= http_only;
+                }
+            }
+
+            if hosts.is_empty() {
+                continue;
+            }
+
+            let listener_port = if is_http_only {
+                ports.insert(80);
+                80
+            } else {
+                ports.insert(80);
+                ports.insert(443);
+                terminates_tls = true;
+                443
+            };
+
+            let (top, nested) = split_nested_blocks(&block_body);
+            let mut root = None;
+            let mut has_file_server = false;
+            let mut found_rule = false;
+            let lines = top.lines().chain(nested.iter().flat_map(|(header, _)| header.lines()));
+
+            for line in lines {
+                let tokens: Vec<&str> = line.split_whitespace().collect();
+                match tokens.first().copied() {
+                    Some("root") => {
+                        if let Some(path) = tokens.last() {
+                            root = Some((*path).trim_matches('"').to_owned());
+                        }
+                    }
+                    Some("file_server") => has_file_server = true,
+                    Some("reverse_proxy") => {
+                        let (path, target) = parse_caddy_directive(&tokens[1..]);
+                        if let Some(target) = target {
+                            found_rule = true;
+                            for host in &hosts {
+                                rules.push(RawRule {
+                                    host: host.clone(),
+                                    path: path.clone(),
+                                    listener_port,
+                                    target: target.clone(),
+                                    root: root.clone(),
+                                    is_apache_php: false,
+                                });
+                            }
+                        }
+                    }
+                    Some("php_fastcgi") => {
+                        let (path, target) = parse_caddy_directive(&tokens[1..]);
+                        if let Some(target) = target {
+                            found_rule = true;
+                            for host in &hosts {
+                                rules.push(RawRule {
+                                    host: host.clone(),
+                                    path: path.clone(),
+                                    listener_port,
+                                    target: target.clone(),
+                                    root: root.clone(),
+                                    is_apache_php: false,
+                                });
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+
+            if !found_rule
+                && has_file_server
+                && let Some(root) = root
+            {
+                for host in &hosts {
+                    rules.push(RawRule {
+                        host: host.clone(),
+                        path: None,
+                        listener_port,
+                        target: UpstreamTarget::Static,
+                        root: Some(root.clone()),
+                        is_apache_php: false,
+                    });
+                }
+            }
+        }
+    }
+
+    if ports.is_empty() && rules.is_empty() {
+        return None;
+    }
+
+    Some(RawProxy {
+        program: "caddy".to_owned(),
+        config_location,
+        terminates_tls,
+        ports,
+        rules,
+    })
+}
+
+fn parse_caddy_directive(tokens: &[&str]) -> (Option<String>, Option<UpstreamTarget>) {
+    let mut path = None;
+    let mut target = None;
+
+    for &token in tokens {
+        if token.starts_with('@') {
+            continue;
+        }
+        if token.starts_with('/') && !token.contains(".sock") {
+            path = Some(token.trim_end_matches('*').to_owned()).filter(|p| p != "/");
+            continue;
+        }
+        if let Some(parsed) = parse_endpoint(token) {
+            target = Some(parsed);
+            break;
+        }
+    }
+
+    (path, target)
+}
+
+fn parse_apache(section: &str) -> Option<RawProxy> {
+    let sources = split_sources(section);
+    if sources.is_empty() {
+        return None;
+    }
+
+    let mut config_location = None;
+    let mut terminates_tls = false;
+    let mut ports = BTreeSet::new();
+    let mut rules = Vec::new();
+
+    for (source, body) in sources {
+        if config_location.is_none()
+            && let Some(src) = source
+        {
+            config_location = Some(src);
+        }
+
+        let cleaned = strip_comments(body);
+        let lower = cleaned.to_lowercase();
+        let mut search = 0;
+
+        while let Some(rel_start) = lower[search..].find("<virtualhost") {
+            let start = search + rel_start;
+            let Some(rel_open_end) = cleaned[start..].find('>') else {
+                break;
+            };
+            let header = &cleaned[start + "<virtualhost".len()..start + rel_open_end];
+            let body_start = start + rel_open_end + 1;
+            let Some(rel_close) = lower[body_start..].find("</virtualhost>") else {
+                break;
+            };
+            let vhost = &cleaned[body_start..body_start + rel_close];
+            search = body_start + rel_close + "</virtualhost>".len();
+
+            let port = header.split_whitespace().find_map(parse_listen_port).unwrap_or(80);
+            ports.insert(port);
+
+            let mut hosts = Vec::new();
+            let mut root = None;
+            let mut is_tls = port == 443;
+            let mut proxy_rules: Vec<(Option<String>, UpstreamTarget)> = Vec::new();
+            let mut socket = None;
+            let mut is_redirect = false;
+
+            for line in vhost.lines() {
+                let tokens: Vec<&str> = line.split_whitespace().collect();
+                let Some(directive) = tokens.first().map(|d| d.to_lowercase()) else {
+                    continue;
+                };
+
+                match directive.as_str() {
+                    "servername" | "serveralias" => {
+                        for &name in &tokens[1..] {
+                            if let Some(host) = clean_hostname(name) {
+                                hosts.push(host);
+                            }
+                        }
+                    }
+                    "sslengine" if tokens.get(1).is_some_and(|v| v.eq_ignore_ascii_case("on")) => {
+                        is_tls = true;
+                    }
+                    "documentroot" => {
+                        if let Some(&dir) = tokens.get(1) {
+                            root = Some(dir.trim_matches('"').to_owned());
+                        }
+                    }
+                    "proxypass" => {
+                        if let (Some(&p), Some(&dest)) = (tokens.get(1), tokens.get(2))
+                            && dest != "!"
+                            && let Some(target) = parse_endpoint(dest)
+                        {
+                            let path = Some(p.to_owned()).filter(|p| p != "/");
+                            proxy_rules.push((path, target));
+                        }
+                    }
+                    "sethandler" => {
+                        let joined = tokens[1..].join(" ").trim_matches('"').to_owned();
+                        if let Some(rest) = joined.strip_prefix("proxy:unix:")
+                            && let Some(sock) = rest.split('|').next()
+                        {
+                            socket = Some(sock.to_owned());
+                        }
+                    }
+                    "redirect" | "redirectmatch" if tokens.iter().any(|t| t.starts_with("https://")) => {
+                        is_redirect = true;
+                    }
+                    _ => {}
+                }
+            }
+
+            terminates_tls |= is_tls;
+
+            if hosts.is_empty() {
+                continue;
+            }
+
+            if !proxy_rules.is_empty() {
+                for (path, target) in proxy_rules {
+                    for host in &hosts {
+                        rules.push(RawRule {
+                            host: host.clone(),
+                            path: path.clone(),
+                            listener_port: port,
+                            target: target.clone(),
+                            root: root.clone(),
+                            is_apache_php: false,
+                        });
+                    }
+                }
+            } else if let Some(sock) = socket {
+                for host in &hosts {
+                    rules.push(RawRule {
+                        host: host.clone(),
+                        path: None,
+                        listener_port: port,
+                        target: UpstreamTarget::Unix(sock.clone()),
+                        root: root.clone(),
+                        is_apache_php: false,
+                    });
+                }
+            } else if !is_redirect && let Some(root_dir) = root {
+                for host in &hosts {
+                    rules.push(RawRule {
+                        host: host.clone(),
+                        path: None,
+                        listener_port: port,
+                        target: UpstreamTarget::Static,
+                        root: Some(root_dir.clone()),
+                        is_apache_php: true,
+                    });
+                }
+            }
+        }
+    }
+
+    if ports.is_empty() && rules.is_empty() {
+        return None;
+    }
+
+    Some(RawProxy {
+        program: "apache".to_owned(),
+        config_location,
+        terminates_tls,
+        ports,
+        rules,
+    })
+}
+
+fn resolve_rule(rule: &RawRule, context: &Context) -> (ObservedRule, Option<ObservedWorkload>) {
+    let approot = rule.root.as_deref().and_then(|root| find_approot(root, context));
+
+    match &rule.target {
+        UpstreamTarget::Tcp { host, port } => {
+            let is_local = is_local_host(host);
+            let container = find_container(context, host, *port);
+            let tcp_listener = if is_local {
+                context.tcp.iter().find(|l| l.port == *port)
+            } else {
+                None
+            };
+
+            let mut listen_port = Some(*port);
+            let mut listen_address = tcp_listener
+                .map(|l| l.address.clone())
+                .or_else(|| is_local.then(|| "127.0.0.1".to_owned()));
+            let mut runtime_kind = String::new();
+            let mut framework_kind = approot.and_then(|a| a.framework.clone());
+            let mut databases: BTreeSet<String> = approot
+                .map(|a| a.databases.iter().cloned().collect())
+                .unwrap_or_default();
+
+            if let Some(container) = container {
+                runtime_kind = infer_runtime_from_image(&container.image);
+                databases.extend(container.databases.iter().cloned());
+                if is_local && let Some(map) = container.port_maps.iter().find(|m| m.host_port == *port) {
+                    listen_address = Some(if map.host_ip.is_empty() {
+                        "127.0.0.1".to_owned()
+                    } else {
+                        map.host_ip.clone()
+                    });
+                }
+            } else if let Some(listener) = tcp_listener {
+                let proc_info = listener.pid.and_then(|pid| context.procs.get(&pid));
+                runtime_kind = infer_runtime_from_proc(listener.comm.as_deref(), proc_info);
+                if let Some(proc_info) = proc_info
+                    && let Some(cwd_app) = find_approot(&proc_info.cwd, context)
+                {
+                    if framework_kind.is_none() {
+                        framework_kind = cwd_app.framework.clone();
+                    }
+                    databases.extend(cwd_app.databases.iter().cloned());
+                }
+            } else if is_local {
+                // If the proxy targets a local port that isn't listening, check whether the matching
+                // app root's process is listening on a different port so PortMismatch can fire...
+                if let Some(matched) = approot
+                    && let Some(other_listener) = listener_for_approot(&matched.dir, context)
+                {
+                    listen_port = Some(other_listener.port);
+                    listen_address = Some(other_listener.address.clone());
+                    let proc_info = other_listener.pid.and_then(|pid| context.procs.get(&pid));
+                    runtime_kind = infer_runtime_from_proc(other_listener.comm.as_deref(), proc_info);
+                }
+            }
+
+            let workload = ObservedWorkload {
+                service_name: rule.host.clone(),
+                framework_kind,
+                runtime_kind,
+                listen_address,
+                listen_port,
+                socket: None,
+                databases: databases.into_iter().collect(),
+            };
+            let observed_rule = ObservedRule {
+                match_host: Some(rule.host.clone()),
+                match_path: rule.path.clone(),
+                listener_port: rule.listener_port,
+                target_port: Some(*port),
+                target_service: Some(rule.host.clone()),
+            };
+
+            (observed_rule, Some(workload))
+        }
+        UpstreamTarget::Unix(socket) => {
+            let unix = context.unix.iter().find(|u| u.path == *socket);
+            let proc_info = unix.and_then(|u| u.pid).and_then(|pid| context.procs.get(&pid));
+            let runtime_kind = if socket.contains("php") {
+                "php_fpm".to_owned()
+            } else {
+                infer_runtime_from_proc(unix.and_then(|u| u.comm.as_deref()), proc_info)
+            };
+            let mut framework_kind = approot.and_then(|a| a.framework.clone());
+            let mut databases: BTreeSet<String> = approot
+                .map(|a| a.databases.iter().cloned().collect())
+                .unwrap_or_default();
+
+            if let Some(proc_info) = proc_info
+                && let Some(cwd_app) = find_approot(&proc_info.cwd, context)
+            {
+                if framework_kind.is_none() {
+                    framework_kind = cwd_app.framework.clone();
+                }
+                databases.extend(cwd_app.databases.iter().cloned());
+            }
+
+            let workload = ObservedWorkload {
+                service_name: rule.host.clone(),
+                framework_kind,
+                runtime_kind,
+                listen_address: None,
+                listen_port: None,
+                socket: Some(socket.clone()),
+                databases: databases.into_iter().collect(),
+            };
+            let observed_rule = ObservedRule {
+                match_host: Some(rule.host.clone()),
+                match_path: rule.path.clone(),
+                listener_port: rule.listener_port,
+                target_port: None,
+                target_service: Some(rule.host.clone()),
+            };
+
+            (observed_rule, Some(workload))
+        }
+        UpstreamTarget::Static => {
+            let framework_kind = approot.and_then(|a| a.framework.clone());
+            let runtime_kind = if rule.is_apache_php && framework_kind.is_some() {
+                "php_apache"
+            } else {
+                "static"
+            };
+            let databases = approot.map(|a| a.databases.clone()).unwrap_or_default();
+            let workload = ObservedWorkload {
+                service_name: rule.host.clone(),
+                framework_kind,
+                runtime_kind: runtime_kind.to_owned(),
+                listen_address: None,
+                listen_port: None,
+                socket: None,
+                databases,
+            };
+            let observed_rule = ObservedRule {
+                match_host: Some(rule.host.clone()),
+                match_path: rule.path.clone(),
+                listener_port: rule.listener_port,
+                target_port: None,
+                target_service: Some(rule.host.clone()),
+            };
+
+            (observed_rule, Some(workload))
+        }
+    }
+}
+
+fn find_approot<'a>(path: &str, context: &'a Context) -> Option<&'a AppRoot> {
+    let clean = path.trim_end_matches('/');
+    let parent = clean.strip_suffix("/public").or_else(|| clean.strip_suffix("/current"));
+
+    context
+        .approots
+        .get(clean)
+        .or_else(|| parent.and_then(|p| context.approots.get(p)))
+}
+
+fn listener_for_approot<'a>(dir: &str, context: &'a Context) -> Option<&'a TcpListener> {
+    context.tcp.iter().find(|listener| {
+        let Some(proc_info) = listener.pid.and_then(|pid| context.procs.get(&pid)) else {
+            return false;
+        };
+        let cwd = proc_info.cwd.trim_end_matches('/');
+        cwd == dir || cwd.starts_with(&format!("{dir}/"))
+    })
+}
+
+fn find_container<'a>(context: &'a Context, host: &str, port: u16) -> Option<&'a DockerContainer> {
+    context.containers.iter().find(|container| {
+        container.name.eq_ignore_ascii_case(host)
+            || container.ips.iter().any(|ip| ip == host)
+            || (is_local_host(host) && container.port_maps.iter().any(|m| m.host_port == port))
+    })
+}
+
+fn merge_workload(existing: &mut ObservedWorkload, other: &ObservedWorkload) {
+    if existing.framework_kind.is_none() {
+        existing.framework_kind.clone_from(&other.framework_kind);
+    }
+    if existing.runtime_kind.is_empty() || (existing.runtime_kind == "static" && !other.runtime_kind.is_empty()) {
+        existing.runtime_kind.clone_from(&other.runtime_kind);
+    }
+    if existing.listen_port.is_none() && existing.socket.is_none() {
+        existing.listen_address.clone_from(&other.listen_address);
+        existing.listen_port = other.listen_port;
+        existing.socket.clone_from(&other.socket);
+    }
+    for db in &other.databases {
+        if !existing.databases.contains(db) {
+            existing.databases.push(db.clone());
+        }
+    }
+}
+
+fn infer_runtime_from_image(image: &str) -> String {
+    let lower = image.to_lowercase();
+    if lower.contains("php") {
+        "php_fpm"
+    } else if lower.contains("node") || lower.contains("next") || lower.contains("bun") {
+        "nodejs"
+    } else if lower.contains("python") || lower.contains("django") || lower.contains("gunicorn") {
+        "python"
+    } else if lower.contains("java") || lower.contains("openjdk") || lower.contains("temurin") {
+        "java"
+    } else if lower.contains("dotnet") {
+        "dotnet"
+    } else {
+        "docker"
+    }
+    .to_owned()
+}
+
+fn infer_runtime_from_proc(comm: Option<&str>, proc_info: Option<&ProcInfo>) -> String {
+    let text = format!(
+        "{} {}",
+        comm.or_else(|| proc_info.map(|p| p.comm.as_str())).unwrap_or_default(),
+        proc_info.map_or("", |p| p.exe.as_str())
+    )
+    .to_lowercase();
+
+    if text.contains("php-fpm") || text.contains("php") {
+        "php_fpm"
+    } else if text.contains("node") || text.contains("bun") || text.contains("deno") || text.contains("next-server") {
+        "nodejs"
+    } else if text.contains("python")
+        || text.contains("gunicorn")
+        || text.contains("uvicorn")
+        || text.contains("granian")
+    {
+        "python"
+    } else if text.contains("java") {
+        "java"
+    } else if text.contains("dotnet") {
+        "dotnet"
+    } else {
+        ""
+    }
+    .to_owned()
+}
+
+fn parse_proxy_target(raw: &str, upstreams: &HashMap<String, UpstreamTarget>) -> Option<UpstreamTarget> {
+    let cleaned = raw.trim().trim_matches(|c| c == '"' || c == '\'');
+    let without_scheme = cleaned
+        .strip_prefix("http://")
+        .or_else(|| cleaned.strip_prefix("https://"))
+        .unwrap_or(cleaned);
+    let authority = without_scheme.split('/').next().unwrap_or_default();
+
+    if let Some(upstream) = upstreams.get(authority) {
+        return Some(upstream.clone());
+    }
+
+    parse_endpoint(cleaned)
+}
+
+fn parse_endpoint(raw: &str) -> Option<UpstreamTarget> {
+    let cleaned = raw.trim().trim_matches(|c| c == '"' || c == '\'');
+
+    if let Some(rest) = cleaned.strip_prefix("unix:") {
+        let path = rest.trim_start_matches("//");
+        let path = path.split(':').next().unwrap_or(path);
+        return (!path.is_empty()).then(|| UpstreamTarget::Unix(path.to_owned()));
+    }
+
+    let (default_port, without_scheme) = if let Some(rest) = cleaned.strip_prefix("https://") {
+        (Some(443), rest)
+    } else if let Some(rest) = cleaned.strip_prefix("http://") {
+        (Some(80), rest)
+    } else {
+        (None, cleaned)
+    };
+    let authority = without_scheme.split('/').next().unwrap_or_default();
+    if authority.is_empty() || authority.contains('$') {
+        return None;
+    }
+
+    if let Some((host, port)) = split_host_port(authority) {
+        return Some(UpstreamTarget::Tcp {
+            host: host.to_lowercase(),
+            port,
+        });
+    }
+
+    default_port.map(|port| UpstreamTarget::Tcp {
+        host: authority.to_lowercase(),
+        port,
+    })
+}
+
+fn parse_listen_port(raw: &str) -> Option<u16> {
+    let raw = raw.trim();
+    if let Some((_, port)) = split_host_port(raw) {
+        return Some(port);
+    }
+    raw.parse().ok()
+}
+
+fn clean_hostname(raw: &str) -> Option<String> {
+    let host = raw
+        .trim()
+        .trim_matches(|c| c == '"' || c == '\'')
+        .trim_end_matches('.')
+        .to_lowercase();
+
+    if host.is_empty()
+        || host == "_"
+        || host == "localhost"
+        || !host.contains('.')
+        || host.starts_with('~')
+        || host.contains('$')
+    {
+        return None;
+    }
+
+    let valid = host
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '*'));
+    valid.then_some(host)
+}
+
+fn is_local_host(host: &str) -> bool {
+    matches!(host, "127.0.0.1" | "localhost" | "::1" | "0.0.0.0" | "::")
+}
+
+fn strip_comments(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+
+    for line in text.lines() {
+        let mut in_single = false;
+        let mut in_double = false;
+        let mut prev = '\0';
+
+        for ch in line.chars() {
+            match ch {
+                '\'' if !in_double && prev != '\\' => in_single = !in_single,
+                '"' if !in_single && prev != '\\' => in_double = !in_double,
+                '#' if !in_single && !in_double => break,
+                _ => {}
+            }
+            out.push(ch);
+            prev = ch;
+        }
+        out.push('\n');
+    }
+
+    out
+}
+
+fn split_nested_blocks(body: &str) -> (String, Vec<(String, String)>) {
+    let mut top = String::new();
+    let mut nested = Vec::new();
+    let mut pos = 0;
+
+    while let Some((header, inner, next)) = next_brace_block(body, pos) {
+        if let Some(semi) = header.rfind(';') {
+            top.push_str(&header[..=semi]);
+            top.push('\n');
+            nested.push((header[semi + 1..].trim().to_owned(), inner));
+        } else {
+            nested.push((header, inner));
+        }
+        pos = next;
+    }
+
+    top.push_str(&body[pos..]);
+    (top, nested)
+}
+
+fn next_brace_block(text: &str, from: usize) -> Option<(String, String, usize)> {
+    let bytes = text.as_bytes();
+    let mut i = from;
+    let mut open = None;
+    let mut in_single = false;
+    let mut in_double = false;
+
+    while i < bytes.len() {
+        let ch = bytes[i];
+        let escaped = i > from && bytes[i - 1] == b'\\';
+        match ch {
+            b'\'' if !in_double && !escaped => in_single = !in_single,
+            b'"' if !in_single && !escaped => in_double = !in_double,
+            b'{' if !in_single && !in_double => {
+                open = Some(i);
+                break;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+
+    let open = open?;
+    let header = text[from..open].trim().to_owned();
+    let mut depth = 1usize;
+    let mut j = open + 1;
+    in_single = false;
+    in_double = false;
+
+    while j < bytes.len() && depth > 0 {
+        let ch = bytes[j];
+        let escaped = bytes[j - 1] == b'\\';
+        match ch {
+            b'\'' if !in_double && !escaped => in_single = !in_single,
+            b'"' if !in_single && !escaped => in_double = !in_double,
+            b'{' if !in_single && !in_double => depth += 1,
+            b'}' if !in_single && !in_double => depth -= 1,
+            _ => {}
+        }
+        j += 1;
+    }
+
+    if depth != 0 {
+        return None;
+    }
+
+    let body = text[open + 1..j - 1].to_owned();
+    Some((header, body, j))
+}

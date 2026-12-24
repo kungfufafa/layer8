@@ -179,3 +179,46 @@ async fn the_most_specific_rule_wins(_app: Application) -> laravel::Result<()> {
 
     Ok(())
 }
+
+#[laravel::test]
+async fn a_subdomain_on_a_known_server_reaches_it_without_a_hop(_app: Application) -> laravel::Result<()> {
+    use app::actions::relate;
+    use app::models::{ComputeCategory, ComputeNode, EntityKey, RelationType, ServiceKind, Subscription};
+
+    let server = create!(ComputeNode {
+        name: "vps-1",
+        category: ComputeCategory::Host,
+        attributes: json!({ "recorded_public_ip": "203.0.113.10" }),
+    })
+    .await?;
+    create!(Ip {
+        address: "203.0.113.10"
+    })
+    .await?;
+    let subscription = create!(Subscription {
+        service_kind: ServiceKind::Vps,
+        plan_name: "VPS 1",
+        currency: "IDR",
+    })
+    .await?;
+    relate(&subscription, RelationType::Covers, &server).await?;
+
+    let subdomain = create!(Subdomain::factory() { hostname: "app.example.com" }).await?;
+    create!(DnsRecord {
+        subdomain: &subdomain,
+        record_type: "A",
+        target: "203.0.113.10",
+    })
+    .await?;
+
+    let graph = Graph::load().await?;
+    let path = graph.path(graph.find::<Subdomain>(subdomain.id).expect("subdomain exists"));
+    let trace = graph.trace(path.clone(), &graph.problems(std::slice::from_ref(&path)));
+
+    assert_eq!(path.status, PathStatus::Complete);
+    assert_eq!(kinds(&path), [StepKind::Dns, StepKind::Ip, StepKind::Server]);
+    assert_eq!(path.servers, [server.id]);
+    assert_eq!(trace.subscriptions, [EntityKey::from(&subscription)]);
+
+    Ok(())
+}

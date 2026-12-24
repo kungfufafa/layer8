@@ -3,7 +3,7 @@ use std::collections::{BTreeSet, HashSet};
 use serde::Serialize;
 
 use crate::graph::Graph;
-use crate::models::{EntityKey, EntityType, RelationType, Subdomain};
+use crate::models::{App, DataStore, EntityKey, EntityType, RelationType, Subdomain};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct EffectiveProjects {
@@ -66,6 +66,8 @@ impl Graph {
     pub(super) fn project_parents(&self, entity: EntityKey) -> Vec<EntityKey> {
         let via = match entity.entity_type {
             EntityType::Subdomain => return self.subdomain_parents(entity.id),
+            EntityType::App => return self.app_parents(entity.id),
+            EntityType::DataStore => return self.data_store_parents(entity.id),
             EntityType::DnsRecord => "subdomain_id",
             EntityType::Deployment => "app_id",
             EntityType::Workload => "deployment_id",
@@ -102,5 +104,44 @@ impl Graph {
             .filter(|app| app.service_name.eq_ignore_ascii_case(&subdomain.hostname))
             .map(EntityKey::from)
             .collect()
+    }
+
+    fn app_parents(&self, id: u64) -> Vec<EntityKey> {
+        let Some(app) = self.find::<App>(id) else {
+            return Vec::new();
+        };
+        let Some(domain) = self
+            .subdomains
+            .iter()
+            .find(|subdomain| subdomain.hostname.eq_ignore_ascii_case(&app.service_name))
+            .and_then(|subdomain| subdomain.domain_id)
+            .map(|id| EntityType::Domain.key(id))
+        else {
+            return Vec::new();
+        };
+
+        if self.direct_projects(domain).is_empty() {
+            Vec::new()
+        } else {
+            vec![domain]
+        }
+    }
+
+    fn data_store_parents(&self, id: u64) -> Vec<EntityKey> {
+        let server_id = self
+            .backup_plans
+            .iter()
+            .find(|plan| plan.data_store_id == id)
+            .map(|plan| plan.compute_node_id)
+            .or_else(|| self.find::<DataStore>(id)?.attributes["server_id"].as_u64());
+        let Some(server) = server_id.map(|id| EntityType::ComputeNode.key(id)) else {
+            return Vec::new();
+        };
+
+        if self.direct_projects(server).is_empty() {
+            Vec::new()
+        } else {
+            vec![server]
+        }
     }
 }

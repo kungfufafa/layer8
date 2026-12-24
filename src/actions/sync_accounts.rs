@@ -13,6 +13,14 @@ pub async fn sync_accounts() -> laravel::Result<()> {
     Ok(())
 }
 
+/// Checks linked accounts and connected servers, then applies safe differences automatically.
+pub async fn refresh_inventory() -> laravel::Result<()> {
+    task::try_join!(sync_accounts(), crate::actions::read_servers())?;
+    Box::pin(crate::actions::apply_safe_differences()).await?;
+
+    Ok(())
+}
+
 async fn sync_account(mut account: LinkedAccount) -> laravel::Result<()> {
     let Ok(access) = account.access() else {
         return update!(account {

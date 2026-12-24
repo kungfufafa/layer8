@@ -1,12 +1,12 @@
 use laravel::inertia::{self, Page, props};
+use laravel::lang;
 use laravel::prelude::*;
-use laravel::{lang, task};
 use serde_json::{Value, json};
 
-use crate::actions::{read_servers, sync_accounts};
+use crate::actions::refresh_inventory;
 use crate::graph::Graph;
 use crate::http::inventory::toast;
-use crate::models::{EntityKey, SshKey};
+use crate::models::{EntityKey, GraphSetting, SshKey};
 
 pub async fn index() -> laravel::Result<Page> {
     let graph = Graph::load().await?;
@@ -39,13 +39,14 @@ pub async fn index() -> laravel::Result<Page> {
             "connections" => &graph.connections,
             ssh_key => inertia::optional(SshKey::current),
             "differences" => graph.compare().differences,
+            "auto_apply_sync" => GraphSetting::flag("auto_apply_sync", true).await?,
             "directory" => graph.directory(),
         },
     ))
 }
 
 pub async fn store() -> laravel::Result<Redirect> {
-    task::try_join!(sync_accounts(), read_servers())?;
+    refresh_inventory().await?;
 
     toast(&lang::get!("Everything was checked."))
 }

@@ -495,3 +495,113 @@ async fn every_page_of_zones_is_read(_app: Application) -> laravel::Result<()> {
 
     Ok(())
 }
+
+#[laravel::test]
+async fn sync_auto_applies_safe_changes_while_keeping_gone_ignored_and_local_dns_edits(
+    app: Application,
+) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    link(Source::Cloudflare, "Cloudflare").await?;
+
+    let domain = create!(Domain::factory() { name: "example.com" }).await?;
+    let local_sub = create!(Subdomain::factory() { hostname: "local.example.com", domain: &domain }).await?;
+    let local_record = create!(DnsRecord {
+        subdomain: &local_sub,
+        record_type: "A",
+        target: "192.0.2.10",
+    })
+    .await?;
+    let gone_sub = create!(Subdomain::factory() { hostname: "gone.example.com", domain: &domain }).await?;
+    let gone_record = create!(DnsRecord {
+        subdomain: &gone_sub,
+        record_type: "A",
+        target: "192.0.2.10",
+    })
+    .await?;
+    let ignored_sub = create!(Subdomain::factory() { hostname: "ign.example.com", domain: &domain }).await?;
+    let ignored_record = create!(DnsRecord {
+        subdomain: &ignored_sub,
+        record_type: "A",
+        target: "192.0.2.10",
+    })
+    .await?;
+
+    // Local un-published DNS edit by a human user...
+    app.put(format!("/dns-records/{}", local_record.id))
+        .json(json!({
+            "subdomain_id": local_sub.id,
+            "record_type": "A",
+            "target": "192.0.2.50",
+            "proxied": null,
+            "publish": false,
+            "details": { "lifecycle": "active", "tags": null, "notes": null, "not_applicable": [], "links": [] },
+        }))
+        .acting_as(&user)
+        .await
+        .assert_valid(&[]);
+
+    let _http = with_cloudflare(
+        client::fake(),
+        json!([
+            record("local.example.com", "A", "192.0.2.10"),
+            record("ign.example.com", "A", "192.0.2.99"),
+            record("new.example.com", "A", "192.0.2.77"),
+        ]),
+    );
+    sync_accounts().await?;
+
+    let ignored_diff = differences()
+        .await?
+        .into_iter()
+        .find(|difference| difference.label == "ign.example.com A" && difference.field == Some("target"))
+        .expect("ignored record differs");
+    app.post("/ignored-differences")
+        .json(json!({ "keys": [ignored_diff.key] }))
+        .acting_as(&user)
+        .await
+        .assert_redirect();
+
+    app.post("/syncs").acting_as(&user).await.assert_redirect();
+
+    // Safe new record was applied automatically...
+    assert!(
+        Subdomain::query()
+            .filter(Subdomain::hostname.eq("new.example.com"))
+            .exists()
+            .await?
+    );
+    // Gone, ignored, and local un-published DNS edit stayed untouched...
+    assert!(DnsRecord::find(gone_record.id).await?.is_some());
+    assert_eq!(DnsRecord::find_or_fail(ignored_record.id).await?.target, "192.0.2.10");
+    assert_eq!(DnsRecord::find_or_fail(local_record.id).await?.target, "192.0.2.50");
+
+    // Turning auto_apply_sync off keeps new provider items pending...
+    app.put("/settings")
+        .json(json!({
+            "domain_expiry_warn_days": 30,
+            "restore_test_max_days": 90,
+            "auto_apply_sync": false,
+        }))
+        .acting_as(&user)
+        .await
+        .assert_valid(&[]);
+
+    let _http2 = with_cloudflare(
+        client::fake(),
+        json!([
+            record("local.example.com", "A", "192.0.2.10"),
+            record("ign.example.com", "A", "192.0.2.99"),
+            record("new.example.com", "A", "192.0.2.77"),
+            record("manual.example.com", "A", "192.0.2.88"),
+        ]),
+    );
+    app.post("/syncs").acting_as(&user).await.assert_redirect();
+    assert!(
+        !Subdomain::query()
+            .filter(Subdomain::hostname.eq("manual.example.com"))
+            .exists()
+            .await?
+    );
+
+    Ok(())
+}

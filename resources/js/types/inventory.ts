@@ -115,6 +115,13 @@ export interface KnownSpecs extends Specs {
 
 export type SyncFailure = 'unauthorized' | 'unreachable' | 'untrusted' | 'unexpected';
 
+export interface ServerDiscovery {
+    scanned: boolean;
+    proxies: { program: string }[];
+    workloads: unknown[];
+    stores: unknown[];
+}
+
 export interface ServerConnection {
     id: number;
     compute_node_id: number;
@@ -122,6 +129,7 @@ export interface ServerConnection {
     port: number;
     username: string;
     specs: Specs;
+    discovery?: ServerDiscovery;
     read_at: string | null;
     failure: SyncFailure | null;
 }

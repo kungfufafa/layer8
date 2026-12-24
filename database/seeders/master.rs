@@ -32,7 +32,11 @@ async fn seed_kinds() -> laravel::Result<()> {
 }
 
 async fn seed_settings() -> laravel::Result<()> {
-    for (key, value) in [("restore_test_max_days", "90"), ("domain_expiry_warn_days", "30")] {
+    for (key, value) in [
+        ("restore_test_max_days", "90"),
+        ("domain_expiry_warn_days", "30"),
+        ("auto_apply_sync", "true"),
+    ] {
         GraphSetting::first_or_create(GraphSetting::key.eq(key), create!(GraphSetting { value, .. })).await?;
     }
 

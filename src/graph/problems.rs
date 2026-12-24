@@ -228,8 +228,13 @@ impl Findings<'_> {
             });
 
             if let Some(step) = dead_end {
+                let severity = if step.note == Some(StepNote::NoListener) {
+                    Severity::Info
+                } else {
+                    Severity::Warning
+                };
                 let note = serde_json::to_value(step.note).unwrap_or_default();
-                self.add(Severity::Warning, ProblemCode::PathIncomplete, subdomain)
+                self.add(severity, ProblemCode::PathIncomplete, subdomain)
                     .on(&path.host)
                     .with("note", note)
                     .with("at", step.label.clone());
@@ -438,11 +443,23 @@ impl Findings<'_> {
                     .collect()
             };
 
-            let is_terminated = listeners.iter().any(|listener| {
-                let mode = self.graph.find::<Hop>(listener.hop_id).and_then(|hop| hop.tls_mode);
-
-                matches!(mode, Some(TlsMode::Terminate | TlsMode::Reencrypt)) || !certificates_of(listener).is_empty()
+            let is_proxied = self.graph.dns_records.iter().any(|record| {
+                record.subdomain_id == path.subdomain_id
+                    && record.lifecycle != Lifecycle::Decommissioned
+                    && record.proxied == Some(true)
             });
+            let has_live_cert = self
+                .graph
+                .monitor_of(subdomain)
+                .is_some_and(|monitor| monitor.certificate_expires_at.is_some());
+            let is_terminated = is_proxied
+                || has_live_cert
+                || listeners.iter().any(|listener| {
+                    let mode = self.graph.find::<Hop>(listener.hop_id).and_then(|hop| hop.tls_mode);
+
+                    matches!(mode, Some(TlsMode::Terminate | TlsMode::Reencrypt))
+                        || !certificates_of(listener).is_empty()
+                });
 
             let uncovered = listeners.iter().find_map(|listener| {
                 let hostnames: Vec<_> = certificates_of(listener)
@@ -871,12 +888,25 @@ impl Findings<'_> {
                 continue;
             }
 
-            for (rel_type, code) in [
-                (RelationType::OwnedBy, ProblemCode::ProfileOwner),
-                (RelationType::AssignedTo, ProblemCode::ProfilePic),
+            let ownership_severity = if self.graph.is_tier_1(deployment) {
+                Severity::Warning
+            } else {
+                Severity::Info
+            };
+            for (rel_type, code, is_used) in [
+                (
+                    RelationType::OwnedBy,
+                    ProblemCode::ProfileOwner,
+                    !self.graph.teams.is_empty(),
+                ),
+                (
+                    RelationType::AssignedTo,
+                    ProblemCode::ProfilePic,
+                    !self.graph.people.is_empty(),
+                ),
             ] {
-                if self.graph.related(deployment, rel_type).next().is_none() {
-                    self.missing(Severity::Warning, code, deployment, rel_type.name());
+                if is_used && self.graph.related(deployment, rel_type).next().is_none() {
+                    self.missing(ownership_severity, code, deployment, rel_type.name());
                 }
             }
 
@@ -896,7 +926,11 @@ impl Findings<'_> {
         }
 
         for workload in &self.graph.workloads {
-            if workload.serves_requests() && workload.listen_port.is_none() && workload.socket.is_none() {
+            if workload.serves_requests()
+                && workload.runtime_kind != "static"
+                && workload.listen_port.is_none()
+                && workload.socket.is_none()
+            {
                 self.missing(Severity::Warning, ProblemCode::ProfileListen, workload, "listen_port");
             }
 

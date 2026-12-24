@@ -308,3 +308,126 @@ async fn a_server_on_a_covered_machine_is_covered_too(_app: Application) -> lara
 
     Ok(())
 }
+
+#[laravel::test]
+async fn adaptive_rules_avoid_false_warnings_when_details_are_incomplete(_app: Application) -> laravel::Result<()> {
+    use app::models::{Hop, HopCategory, HopListener, Project};
+
+    let project = Project::factory().create().await?;
+    let domain = create!(Domain::factory() { name: "example.com" }).await?;
+    relate(&domain, RelationType::BelongsToProject, &project).await?;
+
+    let server = create!(ComputeNode {
+        name: "vps-1",
+        category: ComputeCategory::Host,
+        attributes: json!({ "recorded_public_ip": "203.0.113.10" }),
+    })
+    .await?;
+    relate(&server, RelationType::BelongsToProject, &project).await?;
+    create!(Ip {
+        address: "203.0.113.10"
+    })
+    .await?;
+
+    let direct_sub = create!(Subdomain::factory() { hostname: "direct.example.com", domain: &domain }).await?;
+    create!(DnsRecord {
+        subdomain: &direct_sub,
+        record_type: "A",
+        target: "203.0.113.10",
+    })
+    .await?;
+
+    // External IP with no hop and no server -> PathIncomplete at Info...
+    create!(Ip {
+        address: "198.51.100.5"
+    })
+    .await?;
+    let ext_sub = create!(Subdomain::factory() { hostname: "ext.example.com", domain: &domain }).await?;
+    create!(DnsRecord {
+        subdomain: &ext_sub,
+        record_type: "A",
+        target: "198.51.100.5",
+    })
+    .await?;
+
+    // IP with a hop that has no matching rule -> PathIncomplete stays Warning...
+    let hop_ip = create!(Ip {
+        address: "198.51.100.6"
+    })
+    .await?;
+    let hop = create!(Hop {
+        name: "edge",
+        category: HopCategory::Proxy,
+    })
+    .await?;
+    create!(HopListener {
+        hop: &hop,
+        ip: &hop_ip,
+        port: 443u16,
+    })
+    .await?;
+    let proxied_sub = create!(Subdomain::factory() { hostname: "unrouted.example.com", domain: &domain }).await?;
+    create!(DnsRecord {
+        subdomain: &proxied_sub,
+        record_type: "A",
+        target: "198.51.100.6",
+        proxied: true,
+    })
+    .await?;
+
+    // App and DataStore inherit projects; empty teams/people don't spam ProfileOwner/ProfilePic...
+    let app_model = create!(App {
+        service_name: "direct.example.com",
+        tier: 1
+    })
+    .await?;
+    let prod = create!(Environment::factory() { class: EnvironmentClass::Prod }).await?;
+    let deployment = create!(Deployment {
+        app: &app_model,
+        environment: &prod,
+    })
+    .await?;
+    let store = create!(DataStore {
+        name: "postgres-vps",
+        attributes: json!({ "server_id": server.id }),
+    })
+    .await?;
+
+    let graph = Graph::load().await?;
+    let problems = graph.problems(&graph.paths());
+
+    assert!(
+        !problems
+            .iter()
+            .any(|p| p.code == ProblemCode::PathIncomplete && p.host.as_deref() == Some("direct.example.com"))
+    );
+    let ext_problem = problems
+        .iter()
+        .find(|p| p.code == ProblemCode::PathIncomplete && p.host.as_deref() == Some("ext.example.com"))
+        .expect("ext has PathIncomplete");
+    assert_eq!(ext_problem.severity, Severity::Info);
+
+    let unrouted_problem = problems
+        .iter()
+        .find(|p| p.code == ProblemCode::PathIncomplete && p.host.as_deref() == Some("unrouted.example.com"))
+        .expect("unrouted has PathIncomplete");
+    assert_eq!(unrouted_problem.severity, Severity::Warning);
+
+    // Cloudflare proxied satisfies TLS termination...
+    assert!(
+        !problems
+            .iter()
+            .any(|p| p.code == ProblemCode::TlsTerminationUnknown && p.host.as_deref() == Some("unrouted.example.com"))
+    );
+
+    // Empty teams/people stay quiet...
+    assert!(!problems.iter().any(
+        |p| matches!(p.code, ProblemCode::ProfileOwner | ProblemCode::ProfilePic) && p.entity == (&deployment).into()
+    ));
+
+    // Project inheritance from Domain -> App and ComputeNode -> DataStore...
+    assert!(graph.effective_projects(&app_model).ids.contains(&project.id));
+    assert!(graph.effective_projects(&store).ids.contains(&project.id));
+
+    Ok(())
+}

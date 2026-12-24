@@ -3,7 +3,7 @@ use laravel::model::{create, model};
 use laravel::time::Timestamp;
 
 use crate::models::SyncFailure;
-use crate::sources::Specs;
+use crate::sources::{ServerDiscovery, Specs};
 use crate::support::ssh::{self, Login};
 
 /// How Layer8 gets into a server over SSH, and what it read there.
@@ -20,6 +20,8 @@ pub struct ServerConnection {
     pub host_key: String,
     #[default]
     pub specs: Specs,
+    #[default]
+    pub discovery: ServerDiscovery,
     pub read_at: Option<Timestamp>,
     /// Why the latest attempt failed, while `specs` still holds what was read before.
     pub failure: Option<SyncFailure>,

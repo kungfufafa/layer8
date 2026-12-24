@@ -10,7 +10,7 @@ use crate::support::ssh::{self, Login, quote};
 const TEST_DATABASE: &str = "layer8_restore_test";
 
 /// Runs things as someone else on the server, and inside its containers.
-const TOOLS: &str = r#"
+pub(super) const TOOLS: &str = r#"
 export LC_ALL=C PATH="$PATH:/usr/local/bin:/usr/sbin:/sbin"
 cd /
 as() {
@@ -160,15 +160,19 @@ impl FoundStore {
     }
 }
 
-pub async fn find_databases(login: &Login, private_key: &str) -> Result<Vec<FoundStore>, SyncFailure> {
+pub(super) fn discovery_script() -> String {
     let native_postgres = format!("is_native=1{POSTGRES}{LIST_POSTGRES}");
     let native_mysql = format!("{MYSQL}{LIST_MYSQL}");
     let contained = format!("({POSTGRES}{LIST_POSTGRES})\n({MYSQL}{LIST_MYSQL})");
-    let script = FIND
-        .replace("@native_postgres", &quote(&native_postgres))
+
+    FIND.replace("@native_postgres", &quote(&native_postgres))
         .replace("@native_mysql", &quote(&native_mysql))
         .replace("@contained", &quote(&contained))
-        .replace("@test", TEST_DATABASE);
+        .replace("@test", TEST_DATABASE)
+}
+
+pub async fn find_databases(login: &Login, private_key: &str) -> Result<Vec<FoundStore>, SyncFailure> {
+    let script = discovery_script();
 
     // The braces keep the programs from reading the rest of the script as their input...
     let output = ssh::run(login, private_key, &format!("{{\n{TOOLS}{script}}} </dev/null\n")).await?;
@@ -257,7 +261,7 @@ fn escape_quoted(text: &str) -> String {
     escaped
 }
 
-fn parse(text: &str) -> Vec<FoundStore> {
+pub(super) fn parse(text: &str) -> Vec<FoundStore> {
     let mut stores: Vec<FoundStore> = Vec::new();
     let mut container = None;
 

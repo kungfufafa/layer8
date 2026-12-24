@@ -47,4 +47,27 @@ impl GraphSetting {
 
         Ok(())
     }
+
+    pub async fn flag(key: &str, default: bool) -> laravel::Result<bool> {
+        let setting = Self::find(key).await?;
+
+        Ok(match setting.as_ref().map(|s| s.value.as_str()) {
+            Some("1" | "true") => true,
+            Some("0" | "false") => false,
+            _ => default,
+        })
+    }
+
+    pub async fn set_flag(key: &str, enabled: bool) -> laravel::Result<()> {
+        Self::update_or_create(
+            Self::key.eq(key),
+            create!(Self {
+                value: if enabled { "true" } else { "false" },
+                ..
+            }),
+        )
+        .await?;
+
+        Ok(())
+    }
 }

@@ -13,6 +13,7 @@ pub struct SettingsInput {
     domain_expiry_warn_days: i64,
     #[validate(min_value(1), max_value(3650), label = "restore test")]
     restore_test_max_days: i64,
+    auto_apply_sync: Option<bool>,
 }
 
 pub async fn edit() -> laravel::Result<Page> {
@@ -30,6 +31,7 @@ pub async fn edit() -> laravel::Result<Page> {
             "directory" => graph.directory(),
             "domain_expiry_warn_days" => GraphSetting::days("domain_expiry_warn_days", 30).await?,
             "restore_test_max_days" => GraphSetting::days("restore_test_max_days", 90).await?,
+            "auto_apply_sync" => GraphSetting::flag("auto_apply_sync", true).await?,
         },
     ))
 }
@@ -37,6 +39,10 @@ pub async fn edit() -> laravel::Result<Page> {
 pub async fn update(Valid(input): Valid<SettingsInput>) -> laravel::Result<Redirect> {
     GraphSetting::set("domain_expiry_warn_days", input.domain_expiry_warn_days).await?;
     GraphSetting::set("restore_test_max_days", input.restore_test_max_days).await?;
+
+    if let Some(enabled) = input.auto_apply_sync {
+        GraphSetting::set_flag("auto_apply_sync", enabled).await?;
+    }
 
     toast(&lang::get!("The settings were saved."))
 }

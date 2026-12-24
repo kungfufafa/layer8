@@ -26,7 +26,7 @@ use crate::models::{
 };
 
 pub use billing::{Coverage, DomainCare, ExpiryBucket, ProjectCost, SubscriptionBilling};
-pub use differences::{Comparison, Confirmation, Difference, DifferenceKind, Fix};
+pub use differences::{Comparison, Confirmation, Difference, DifferenceKind, DifferenceOrigin, Fix};
 pub use facts::{Connection, Listing};
 pub use monitoring::Target;
 pub use paths::{Path, PathStatus, Step, StepKind, StepNote, StepStatus};
