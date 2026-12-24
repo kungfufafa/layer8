@@ -18,8 +18,8 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::models::{
-    App, Backup, BackupPlan, Certificate, Client, ComputeNode, DataResource, DataStore, Deployment, DnsRecord, Domain,
-    EntityKey, EntityType, Environment, ExternalService, FieldMeta, FieldState, GraphSetting, Hop, HopListener,
+    App, Backup, BackupPlan, Certificate, Child, Client, ComputeNode, DataResource, DataStore, Deployment, DnsRecord,
+    Domain, EntityKey, EntityType, Environment, ExternalService, FieldMeta, FieldState, GraphSetting, Hop, HopListener,
     HopRule, IgnoredDifference, Ip, Lifecycle, LinkedAccount, Monitor, Network, Person, Policy, PolicyAttachment,
     Project, Provider, Relation, RelationType, ServerConnection, Subdomain, Subscription, Team, Workload,
     for_each_entity,
@@ -48,6 +48,13 @@ pub struct Edge {
     pub from: EntityKey,
     pub to: EntityKey,
     pub via: &'static str,
+}
+
+impl Edge {
+    /// Whether this is how a child belongs to its parent. The same column can link other kinds of children too.
+    pub fn is_from(&self, child: &Child) -> bool {
+        self.from.entity_type == child.entity_type && self.via == child.foreign_key
+    }
 }
 
 macro_rules! graph {

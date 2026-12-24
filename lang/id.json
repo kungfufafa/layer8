@@ -11,7 +11,10 @@
     ":count hours": {
         "other": ":count jam"
     },
+    ":count items were deleted.": ":count item dihapus.",
+    ":count items were deleted: :names.": ":count item dihapus: :names.",
     ":count items were moved to :project.": ":count item dipindahkan ke :project.",
+    ":count items were restored.": ":count item dipulihkan.",
     ":count minutes": {
         "other": ":count menit"
     },
@@ -45,6 +48,7 @@
     ":name was unlinked.": ":name diputuskan. Data yang sudah dicatat tetap ada.",
     ":name was updated from :source.": ":name disamakan dengan :source.",
     ":name was updated.": "Perubahan :name disimpan.",
+    ":names can't be deleted yet, still used by :usage. Move or delete those first.": ":names belum bisa dihapus karena masih dipakai: :usage. Pindahkan atau hapus dulu.",
     ":place, with everything on it (:count)": ":place dan semua isinya (:count)",
     ":previous was renamed to :name.": ":previous diganti menjadi :name.",
     ":source accepted this token, but doesn't let it see anything. Check its permissions.": ":source menerima token ini, tapi token ini belum boleh melihat apa pun. Periksa izinnya.",
@@ -273,6 +277,7 @@
     "This password reset token is invalid.": "Link atur ulang password ini tidak valid.",
     "This record points at a hostname, such as app.example.com.": "Record ini harus diarahkan ke nama domain, misalnya app.example.com.",
     "This topic doesn't exist in that group.": "Topik ini tidak ada di grup itu.",
+    "This was already deleted.": "Ini sudah dihapus.",
     "This was already restored.": "Ini sudah pernah dipulihkan.",
     "Too many login attempts. Please try again in :seconds seconds.": {
         "other": "Terlalu banyak percobaan masuk. Coba lagi dalam :seconds detik."

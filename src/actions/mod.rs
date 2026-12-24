@@ -28,7 +28,7 @@ pub use backup_plans::{Schedule, add_backup_plan, describe_plan, remove_backup_p
 pub use check_monitors::{check_monitors, forget_old_checks};
 pub use connect_server::{NewConnection, connect_server};
 pub use create_first_user::create_first_user;
-pub use delete_entity::delete_entity;
+pub use delete_entity::{delete_entities, delete_entity};
 pub use describe::{Details, LinkTarget, Links, describe};
 pub use link_account::{change_access, link_account};
 pub use parent_domain::parent_domain;

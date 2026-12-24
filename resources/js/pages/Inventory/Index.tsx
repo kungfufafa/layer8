@@ -1,11 +1,11 @@
 import { router, usePage } from '@inertiajs/react';
-import { IconCircleDot, IconPlugConnected, IconPlus, IconTag } from '@tabler/icons-react';
+import { IconCircleDot, IconPlugConnected, IconPlus, IconTag, IconTrash } from '@tabler/icons-react';
 import type { RowSelectionState, SortingState } from '@tanstack/react-table';
 import { useMemo, useState } from 'react';
 
 import { AssignProject } from '@/components/inventory/assign-project';
 import { columnsOf } from '@/components/inventory/attributes';
-import { DeleteItem } from '@/components/inventory/delete-item';
+import { DeleteItems } from '@/components/inventory/delete-items';
 import { DiscardChanges } from '@/components/inventory/discard-changes';
 import { ItemForm } from '@/components/inventory/item-form';
 import { ItemPanel } from '@/components/inventory/item-panel';
@@ -86,7 +86,7 @@ function Inventory({ type, items, problems }: Props) {
     const [sort, setSort] = useState<keyof typeof sorts>('name');
     const [sorting, setSorting] = useState<SortingState>([]);
     const [selected, setSelected] = useState<number[]>([]);
-    const [deleting, setDeleting] = useState<Item | null>(null);
+    const [deleting, setDeleting] = useState<Item[]>([]);
     const [isConnecting, setIsConnecting] = useState(false);
 
     const query = new URLSearchParams(url.split('?')[1]);
@@ -262,7 +262,7 @@ function Inventory({ type, items, problems }: Props) {
                             item={openItem}
                             problems={problemsByItem.get(openItem.id) ?? []}
                             onEdit={() => show(`?item=${openItem.id}&edit`)}
-                            onDelete={() => setDeleting(openItem)}
+                            onDelete={() => setDeleting([openItem])}
                             onClose={close}
                         />
                     )
@@ -297,6 +297,14 @@ function Inventory({ type, items, problems }: Props) {
                                         onAssigned={() => setSelected([])}
                                     />
                                 )}
+                                <Button
+                                    variant="outline"
+                                    size="sm"
+                                    className="text-destructive"
+                                    onClick={() => guard(() => setDeleting(selectedRows))}
+                                >
+                                    <IconTrash /> Hapus
+                                </Button>
                             </span>
                         )}
                         <div className="ml-auto flex items-center gap-1">
@@ -364,14 +372,20 @@ function Inventory({ type, items, problems }: Props) {
                 }
             />
 
-            {deleting && (
-                <DeleteItem
+            {deleting.length > 0 && (
+                <DeleteItems
                     type={type}
-                    item={deleting}
-                    onClose={() => setDeleting(null)}
+                    items={deleting}
+                    onClose={() => setDeleting([])}
                     onDeleted={() => {
-                        setDeleting(null);
-                        show('');
+                        const deletedIds = deleting.map(({ id }) => id);
+
+                        setDeleting([]);
+                        setSelected((current) => current.filter((id) => !deletedIds.includes(id)));
+
+                        if (openItemId && deletedIds.includes(openItemId)) {
+                            show('');
+                        }
                     }}
                 />
             )}

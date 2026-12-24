@@ -46,11 +46,29 @@ impl Change {
     ) -> laravel::Result<Self> {
         let EntityKey { entity_type, id } = entity.into();
 
+        Self::add(entity_type, Some(id), action, summary.into()).await
+    }
+
+    /// Records what happened to several entities of one kind at once.
+    pub async fn record_many(
+        entity_type: EntityType,
+        action: ChangeAction,
+        summary: impl Into<String>,
+    ) -> laravel::Result<Self> {
+        Self::add(entity_type, None, action, summary.into()).await
+    }
+
+    async fn add(
+        entity_type: EntityType,
+        entity_id: Option<u64>,
+        action: ChangeAction,
+        summary: String,
+    ) -> laravel::Result<Self> {
         create!(Self {
             entity_type,
-            entity_id: id,
+            entity_id,
             action,
-            summary: summary.into(),
+            summary,
             changed_by: context::get_hidden::<String>("author").unwrap_or_default(),
         })
         .await

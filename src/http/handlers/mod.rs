@@ -9,6 +9,7 @@ pub mod clients;
 pub mod compute_nodes;
 pub mod data_resources;
 pub mod data_stores;
+pub mod deletions;
 pub mod deployments;
 pub mod dns_records;
 pub mod domains;

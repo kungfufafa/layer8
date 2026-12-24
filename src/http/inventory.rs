@@ -8,7 +8,7 @@ use laravel::{db, lang};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::actions::{Details, delete_entity, describe};
+use crate::actions::{Details, delete_entities, describe};
 use crate::graph::Graph;
 use crate::models::{Change, ChangeAction, EntityKey, EntityType, GraphKind, LinkedAccount, RelationType, SshKey};
 
@@ -132,12 +132,22 @@ pub async fn updated(
 }
 
 pub async fn deleted(entity: impl Into<EntityKey>, options: DeleteOptions) -> laravel::Result<Redirect> {
-    let change = delete_entity(entity, options.force).await?;
+    let EntityKey { entity_type, id } = entity.into();
+
+    deleted_all(entity_type, &[id], options.force).await
+}
+
+pub async fn deleted_all(entity_type: EntityType, ids: &[u64], force: bool) -> laravel::Result<Redirect> {
+    let change = delete_entities(entity_type, ids, force).await?;
+    let message = match change.entity_id {
+        Some(_) => change.summary,
+        None => lang::get!(":count items were deleted.", count = ids.len().to_string()),
+    };
 
     inertia::flash(
         "toast",
         Toast {
-            message: &change.summary,
+            message: &message,
             undo: Some(change.id),
         },
     )?;

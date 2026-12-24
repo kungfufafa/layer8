@@ -605,3 +605,49 @@ async fn sync_auto_applies_safe_changes_while_keeping_gone_ignored_and_local_dns
 
     Ok(())
 }
+
+#[laravel::test]
+async fn what_a_person_deletes_is_not_added_again_by_the_next_sync(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    link(Source::Cloudflare, "Cloudflare").await?;
+    let _http = with_cloudflare(
+        client::fake(),
+        json!([
+            record("one.example.com", "A", "192.0.2.10"),
+            record("two.example.com", "A", "192.0.2.10"),
+            record("three.example.com", "A", "192.0.2.10"),
+        ]),
+    );
+    app.post("/syncs").acting_as(&user).await.assert_redirect();
+
+    let hostnames = async || {
+        Subdomain::query()
+            .order_by(Subdomain::id)
+            .pluck(Subdomain::hostname)
+            .await
+    };
+    let ids = Subdomain::query()
+        .filter(Subdomain::hostname.ne("three.example.com"))
+        .pluck(Subdomain::id)
+        .await?;
+    assert_eq!(ids.len(), 2);
+
+    app.post("/deletions")
+        .json(json!({ "entity_type": "subdomain", "ids": ids, "force": true }))
+        .acting_as(&user)
+        .await
+        .assert_valid(&[]);
+    app.post("/syncs").acting_as(&user).await.assert_redirect();
+
+    assert_eq!(hostnames().await?, ["three.example.com"]);
+    assert_eq!(
+        differences()
+            .await?
+            .iter()
+            .filter(|difference| difference.ignored_id.is_some())
+            .count(),
+        2
+    );
+
+    Ok(())
+}

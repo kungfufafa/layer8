@@ -40,7 +40,7 @@ impl Snapshot {
                     snapshot.detached.extend(
                         graph
                             .edges_to(entity)
-                            .filter(|edge| edge.via == child.foreign_key && !entities.contains(&edge.from))
+                            .filter(|edge| edge.is_from(&child) && !entities.contains(&edge.from))
                             .map(|edge| Detached {
                                 parent: (entity.entity_type, entity.id),
                                 child: (edge.from.entity_type, edge.from.id),
@@ -70,6 +70,10 @@ impl Snapshot {
         }
 
         Ok(snapshot)
+    }
+
+    pub fn count(&self, entity_type: EntityType) -> usize {
+        self.entities.iter().filter(|(other, _)| *other == entity_type).count()
     }
 
     pub async fn restore(self, tx: &mut Transaction<'_>) -> laravel::Result<()> {

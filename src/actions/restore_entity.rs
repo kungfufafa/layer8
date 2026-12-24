@@ -9,17 +9,23 @@ use crate::models::{Change, ChangeAction};
 /// Undoes a deletion, with everything that was deleted or detached along with it.
 pub async fn restore_entity(mut deletion: Change) -> laravel::Result<Change> {
     db::transaction(async |tx| {
-        let (Some(snapshot), Some(id), None) = (deletion.snapshot.clone(), deletion.entity_id, deletion.restored_at)
-        else {
+        let (Some(snapshot), None) = (deletion.snapshot.clone(), deletion.restored_at) else {
             invalid!(restoration => lang::get!("This was already restored."));
         };
+        let snapshot: Snapshot = serde_json::from_value(snapshot)?;
+        let count = snapshot.count(deletion.entity_type);
 
-        serde_json::from_value::<Snapshot>(snapshot)?.restore(tx).await?;
+        snapshot.restore(tx).await?;
         update!(deletion {
             restored_at: laravel::now().timestamp()
         })
         .await?;
 
+        let Some(id) = deletion.entity_id else {
+            let summary = lang::get!(":count items were restored.", count = count.to_string());
+
+            return Change::record_many(deletion.entity_type, ChangeAction::Restore, summary).await;
+        };
         let entity = deletion.entity_type.key(id);
         let name = Graph::load().await?.label(entity);
 
