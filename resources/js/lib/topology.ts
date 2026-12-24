@@ -51,3 +51,17 @@ export function queryOf({ scope, hidden, open, focus, reveal }: TopologyRequest)
 
     return query.toString();
 }
+
+export async function fetchTopology(path: string, signal?: AbortSignal) {
+    // Without the header, the server takes this for a page and goes back to it after the next save...
+    const response = await fetch(`/api/topology/${path}`, {
+        headers: { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+        signal,
+    });
+
+    if (!response.ok) {
+        throw new Error(`The map answered with ${response.status}.`);
+    }
+
+    return response;
+}

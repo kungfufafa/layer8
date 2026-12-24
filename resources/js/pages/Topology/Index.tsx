@@ -5,7 +5,7 @@ import { toast } from 'sonner';
 
 import { Empty, Page, Toolbar } from '@/components/page';
 import { TopologyCanvas } from '@/components/topology/canvas';
-import { downloadPicture } from '@/components/topology/export';
+import { downloadMermaid, downloadPicture } from '@/components/topology/export';
 import { FocusPicker } from '@/components/topology/focus-picker';
 import { LayerPicker } from '@/components/topology/layer-picker';
 import { TopologyLegend } from '@/components/topology/legend';
@@ -57,11 +57,11 @@ function Topology({ scope, hidden, onHiddenChange }: Props) {
         }
     };
 
-    const download = async (format: 'png' | 'svg') => {
+    const download = async (format: 'png' | 'svg' | 'mermaid') => {
         try {
-            await downloadPicture(format, getNodesBounds(getNodes()));
+            await (format === 'mermaid' ? downloadMermaid(query) : downloadPicture(format, getNodesBounds(getNodes())));
         } catch {
-            toast.error('Gambar gagal dibuat. Coba lagi.');
+            toast.error('Peta gagal diunduh. Coba lagi.');
         }
     };
 
@@ -87,12 +87,7 @@ function Topology({ scope, hidden, onHiddenChange }: Props) {
                             <Button variant="outline" size="sm" onClick={() => download('svg')}>
                                 <IconDownload /> SVG
                             </Button>
-                            <Button
-                                variant="outline"
-                                size="sm"
-                                nativeButton={false}
-                                render={<a href={`/api/topology/mermaid?${query}`} download="topologi.mmd" />}
-                            >
+                            <Button variant="outline" size="sm" onClick={() => download('mermaid')}>
                                 <IconDownload /> Mermaid
                             </Button>
                         </div>

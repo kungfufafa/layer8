@@ -1,5 +1,7 @@
 import type { Rect } from '@xyflow/react';
 
+import { fetchTopology } from '@/lib/topology';
+
 const margin = 32;
 
 const isPartOfPicture = (element: HTMLElement) => element.dataset?.export !== 'skip';
@@ -27,8 +29,18 @@ export async function downloadPicture(format: 'png' | 'svg', { x, y, width, heig
         },
     });
 
+    save(picture, format);
+}
+
+export async function downloadMermaid(query: string) {
+    const response = await fetchTopology(`mermaid?${query}`);
+
+    save(`data:text/plain;charset=utf-8,${encodeURIComponent(await response.text())}`, 'mmd');
+}
+
+function save(address: string, extension: string) {
     const link = document.createElement('a');
-    link.download = `topologi.${format}`;
-    link.href = picture;
+    link.download = `topologi.${extension}`;
+    link.href = address;
     link.click();
 }

@@ -5,6 +5,16 @@ use crate::http::middleware::{HandleInertiaRequests, require_setup};
 use crate::models::User;
 use crate::routes;
 
+/// The machine itself and private networks, where a reverse proxy or a container calls from.
+const PROXIES: [&str; 6] = [
+    "127.0.0.0/8",
+    "::1",
+    "10.0.0.0/8",
+    "172.16.0.0/12",
+    "192.168.0.0/16",
+    "fc00::/7",
+];
+
 laravel::db::migrations!(fn migrations = "database/migrations");
 
 pub fn configure() -> ApplicationBuilder {
@@ -22,6 +32,7 @@ pub fn configure() -> ApplicationBuilder {
                 .health("/up");
         })
         .with_middleware(|middleware, _| {
+            middleware.trust_proxies(PROXIES);
             middleware.web(|web| {
                 web.append(inertia::middleware(HandleInertiaRequests));
                 web.append(require_setup);

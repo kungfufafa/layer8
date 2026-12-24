@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
 
-import { queryOf, type TopologyFocus } from '@/lib/topology';
+import { fetchTopology, queryOf, type TopologyFocus } from '@/lib/topology';
 import { arrange, type Layout } from '@/lib/topology-layout';
 import type { TopologyItem, TopologyLayer, TopologyView } from '@/types/topology';
 
@@ -19,12 +19,7 @@ interface Drawing {
 }
 
 async function draw(query: string, signal: AbortSignal): Promise<Drawing> {
-    const response = await fetch(`/api/topology/view?${query}`, { headers: { Accept: 'application/json' }, signal });
-
-    if (!response.ok) {
-        throw new Error(`The map answered with ${response.status}.`);
-    }
-
+    const response = await fetchTopology(`view?${query}`, signal);
     const view = (await response.json()) as TopologyView;
 
     return { view, layout: await arrange(view) };

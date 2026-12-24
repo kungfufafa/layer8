@@ -91,6 +91,17 @@ Lalu jalankan tiga proses ini terus-menerus, misalnya dengan systemd:
 | `./layer8 queue:work` | Backup dan pekerjaan lain di belakang layar |
 | `./layer8 schedule:work` | Pengecekan tiap menit, sinkronisasi, dan jadwal backup |
 
+Layer8 sendiri tidak mengurus HTTPS. Taruh Nginx, Caddy, atau cloudflared di depannya, di server yang sama atau di jaringan privatnya. Caddy dan cloudflared langsung cocok. Di Nginx, teruskan alamat aslinya, supaya sesudah menyimpan Anda kembali ke halaman yang tadi:
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:8000;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto https;
+}
+```
+
 > [!IMPORTANT]
 > Simpan salinan `APP_KEY` di tempat aman. Semua token dan kunci dienkripsi dengannya, jadi kalau hilang semuanya harus diisi ulang.
 

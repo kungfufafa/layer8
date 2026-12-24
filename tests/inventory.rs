@@ -319,6 +319,24 @@ async fn saving_replaces_the_links_of_an_entity(app: Application) -> laravel::Re
 }
 
 #[laravel::test]
+async fn saving_goes_back_to_the_page_behind_an_https_proxy(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let page = "https://layer8.example.com/teams?item=1&edit";
+
+    app.post("/teams")
+        .json(json!({ "name": "Platform", "details": { "lifecycle": "active" } }))
+        .with_ip([127, 0, 0, 1])
+        .header("host", "layer8.example.com")
+        .header("x-forwarded-proto", "https")
+        .header("referer", page)
+        .acting_as(&user)
+        .await
+        .assert_redirect_to(page);
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn two_apps_can_share_the_longest_name(app: Application) -> laravel::Result<()> {
     let user = User::factory().create().await?;
     let input = json!({ "service_name": "a".repeat(255), "details": { "lifecycle": "active" } });
