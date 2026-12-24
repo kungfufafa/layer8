@@ -35,6 +35,7 @@ import { useChat } from '@/hooks/use-chat';
 import { useDirectory } from '@/hooks/use-directory';
 import { formatDateTime } from '@/lib/inventory';
 import { whereIs } from '@/lib/navigation';
+import type { EntityKey } from '@/types/inventory';
 
 const questions = [
     'Apa yang perlu dibereskan duluan?',
@@ -218,12 +219,7 @@ function Welcome({ onAsk }: { onAsk: (question: string) => void }) {
     const { find } = useDirectory();
     const { item } = whereIs(url);
     const name = item && find(item)?.label;
-    const about = name && [
-        item.entity_type === 'domain'
-            ? `Cek ${name} ke registry: terdaftar sejak kapan, habis kapan?`
-            : `Jelaskan ${name}`,
-        `Apa yang ikut kena kalau ${name} mati?`,
-    ];
+    const about = name && [aboutItem(item, name), `Apa yang ikut kena kalau ${name} mati?`];
     const asked = [...(about || []), ...questions];
 
     return (
@@ -251,6 +247,17 @@ function Welcome({ onAsk }: { onAsk: (question: string) => void }) {
             </ul>
         </div>
     );
+}
+
+function aboutItem({ entity_type }: EntityKey, name: string) {
+    switch (entity_type) {
+        case 'domain':
+            return `Cek ${name} ke registry: terdaftar sejak kapan, habis kapan?`;
+        case 'subdomain':
+            return `Telusuri ${name} sampai ke aplikasinya`;
+        default:
+            return `Jelaskan ${name}`;
+    }
 }
 
 function NotConnected() {

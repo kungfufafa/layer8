@@ -13,9 +13,7 @@ use crate::ai::briefing::describe_difference;
 use crate::graph::Graph;
 use crate::models::{Change, Domain, EntityKey, EntityType, Lifecycle};
 use crate::rules::is_host_name;
-use crate::sources::{
-    Finding, Lookup, Probe, Prober, Registries, RegistryError, is_public, look_up_address, read_records,
-};
+use crate::sources::{Lookup, Prober, Registries, RegistryError, is_public, look_up_address, read_records};
 use crate::support::zones::registrable_domain;
 
 /// How many domains are looked up when an AI asks about all of them.
@@ -83,8 +81,9 @@ pub async fn look_up_dns(
     task::map(names, AT_ONCE, read).await.unwrap_or_default().into()
 }
 
-/// Visit websites right now: whether they answer, how fast, with which status, and which SSL certificate
-/// they show.
+/// Visit websites right now, as anyone on the internet can: whether they answer, how fast, where they
+/// redirect to, which SSL certificate they show, and what their headers, cookies, and files give away about
+/// the server and the framework behind them.
 #[ai::tool]
 pub async fn visit_websites(
     assistant: &Assistant,
@@ -100,14 +99,9 @@ pub async fn visit_websites(
             return Ok::<_, ()>(json!({ "host": host, "failure": "This isn't a hostname, such as www.example.com." }));
         }
 
-        let probe = Probe::Host {
-            name: host.clone(),
-            is_secure: false,
-        };
-        let mut visit = match prober.check(&probe).await {
-            Finding::Answered(answer) => json!({ "status": answer.status, "response_ms": answer.response_ms }),
-            Finding::Silent(reason) => json!({ "failure": reason }),
-            Finding::Unclear => json!({ "failure": "Layer8 couldn't look." }),
+        let mut visit = match prober.open(&host).await {
+            Ok(page) => json!(page),
+            Err(reason) => json!({ "failure": reason }),
         };
         visit["host"] = json!(host);
         visit["certificate"] = json!(prober.certificate(&host).map(|certificate| json!({

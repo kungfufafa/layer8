@@ -4,7 +4,7 @@ use std::error::Error as StdError;
 use std::io::ErrorKind;
 use std::time::Instant;
 
-use laravel::http::client::{Client, Error};
+use laravel::http::client::{Client, Error, StreamedResponse};
 use laravel::prelude::*;
 use laravel::time::Timestamp;
 use laravel::{lang, task};
@@ -13,8 +13,8 @@ use tokio::net::TcpStream;
 use url::Url;
 
 use crate::models::SyncFailure;
-use crate::sources::Place;
 use crate::sources::databases::check_script;
+use crate::sources::{Page, Place};
 use crate::support::certificates::{ShownCertificate, Trust};
 use crate::support::ssh::{self, Login};
 
@@ -124,17 +124,40 @@ impl Prober {
         false
     }
 
+    /// Looks at the website of a host, or says why it doesn't open.
+    pub async fn open(&self, host: &str) -> Result<Page, String> {
+        let mut opened = self.request(&format!("https://{host}")).await;
+
+        if opened.is_err()
+            && self.certificate(host).is_none()
+            && let Ok(plain) = self.request(&format!("http://{host}")).await
+        {
+            opened = Ok(plain);
+        }
+
+        let (response, response_ms) = opened?;
+
+        Ok(Page::read(response, response_ms).await)
+    }
+
     async fn check_site(&self, url: &str) -> Finding {
+        match self.request(url).await {
+            Ok((response, response_ms)) => Finding::Answered(Answer {
+                status: Some(response.status().as_u16()),
+                response_ms,
+            }),
+            Err(reason) => Finding::Silent(reason),
+        }
+    }
+
+    /// Returns an answer with how long it took, but without its page, which could be large.
+    async fn request(&self, url: &str) -> Result<(StreamedResponse, i32), String> {
         let started = Instant::now();
 
-        // The page itself doesn't matter, and could be large...
         match self.client.get(url).stream().await {
-            Ok(response) => Finding::Answered(Answer {
-                status: Some(response.status().as_u16()),
-                response_ms: elapsed_ms(started),
-            }),
-            Err(_) if self.has_expired(url) => Finding::Silent(lang::get!("Its SSL certificate has expired.")),
-            Err(error) => Finding::Silent(explain(&error)),
+            Ok(response) => Ok((response, elapsed_ms(started))),
+            Err(_) if self.has_expired(url) => Err(lang::get!("Its SSL certificate has expired.")),
+            Err(error) => Err(explain(&error)),
         }
     }
 

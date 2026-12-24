@@ -12,6 +12,7 @@ mod proxmox;
 mod publish;
 mod registry;
 mod server;
+mod website;
 
 use std::net::IpAddr;
 
@@ -34,6 +35,7 @@ pub use mail::{MailRecords, MailServer, Spf, SpfFault, greet, read_mail_records,
 pub use publish::{PublishError, RecordChange};
 pub use registry::{Lookup, Registration, Registries, RegistryError, ask_whois, look_up_address, parse_whois};
 pub use server::{Disk, Reading, Specs, read_server};
+pub use website::Page;
 
 /// The types of records that lead visitors to a server.
 pub const RECORD_TYPES: [&str; 3] = ["A", "AAAA", "CNAME"];

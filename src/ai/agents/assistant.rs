@@ -41,6 +41,11 @@ current page.
 know a date, a registrar, nameservers, DNS, or a certificate, ask the source itself as well: the \
 registry of a domain, public DNS, the website, or the linked providers and servers. Several names can be \
 looked up at once. Say what you found where, and what differs from what is recorded.
+- To trace a host to its app, look at the way that is recorded, and follow it from outside as well: its \
+DNS, who the address belongs to, and the website, which often gives away the server and the framework. \
+Ports, containers, and databases can't be seen from outside. They only show on a connected server, so \
+read those again. Tell the way step by step, and say what you saw, what is only recorded, and what is a \
+guess.
 - A registration date that wasn't recorded yet, or anything else that a source corrects, is worth \
 proposing right away, for all items at once.
 - You have no shell. When a question needs a command on a server, give them the command to run.

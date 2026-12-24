@@ -550,7 +550,20 @@ async fn dns_and_websites_are_looked_at_right_now(app: Application) -> laravel::
 
             json!({ "Status": 0, "Answer": answers })
         })
-        .with("https://www.example.com", client::response().status(503))
+        .with(
+            "https://www.example.com",
+            client::response()
+                .status(503)
+                .header("server", "nginx")
+                .header("x-powered-by", "PHP/8.4")
+                .header("date", "Thu, 24 Dec 2026 03:00:00 GMT")
+                .header("set-cookie", "laravel_session=some-secret; path=/; httponly")
+                .body(
+                    "<html><head><title>\n Toko Contoh </title><meta name=\"generator\" content=\"Contoh 1.0\">\n\
+                    <link href='/build/app.css?v=2'><script src=\"/build/app.js\"></script>\n\
+                    <script src=\"/build/app.js\"></script></head></html>",
+                ),
+        )
         .with("*down.example.com*", client::failed_connection())
         .with("*generate_204", client::response().status(204))
         .prevent_stray_requests();
@@ -583,6 +596,15 @@ async fn dns_and_websites_are_looked_at_right_now(app: Application) -> laravel::
 
     let visits = &results[1]["visits"];
     assert_eq!(visits[0]["status"], 503);
+    assert_eq!(visits[0]["address"], "https://www.example.com/");
+    assert_eq!(
+        visits[0]["headers"],
+        json!({ "server": "nginx", "x-powered-by": "PHP/8.4" })
+    );
+    assert_eq!(visits[0]["cookies"], json!(["laravel_session"]));
+    assert_eq!(visits[0]["title"], "Toko Contoh");
+    assert_eq!(visits[0]["generator"], "Contoh 1.0");
+    assert_eq!(visits[0]["files"], json!(["/build/app.css", "/build/app.js"]));
     assert!(visits[1]["failure"].is_string());
     assert!(visits[2]["failure"].is_string());
     assert_eq!(results[2]["layer8_has_internet"], true);
