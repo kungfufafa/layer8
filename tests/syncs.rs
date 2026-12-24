@@ -219,6 +219,29 @@ async fn an_empty_inventory_can_be_filled_from_the_providers(_app: Application) 
 }
 
 #[laravel::test]
+async fn a_domain_that_left_the_provider_is_passed_over(_app: Application) -> laravel::Result<()> {
+    let mut account = link(Source::Hostinger, "Hostinger").await?;
+    // Hostinger still lists a domain that was transferred to someone else...
+    let _http = with_hostinger(
+        client::fake().with(
+            "developers.hostinger.com/api/domains/v1/portfolio/example.net",
+            client::response()
+                .status(404)
+                .json(json!({ "message": "[Domains:2006] Domain is not registered at Hostinger." })),
+        ),
+    );
+    sync_accounts().await?;
+
+    account.refresh().await?;
+    let domains: Vec<_> = account.observation.domains.iter().map(|domain| &domain.name).collect();
+    assert_eq!(account.failure, None);
+    assert_eq!(domains, ["example.com"]);
+    assert_eq!(account.observation.servers.len(), 1);
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_record_that_was_changed_or_deleted_elsewhere_is_reported(app: Application) -> laravel::Result<()> {
     link(Source::Cloudflare, "Cloudflare").await?;
     let domain = create!(Domain::factory() { name: "example.com" }).await?;

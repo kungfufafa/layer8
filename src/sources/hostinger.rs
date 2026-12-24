@@ -95,10 +95,13 @@ pub async fn observe(token: &str) -> Result<Observation, Error> {
         Some((domain.domain.filter(|_| is_registered)?, domain.expires_at))
     });
     // Hostinger allows few requests per minute...
-    let domains = task::map(owned, 2, async |(name, expires_at)| {
+    let domains: Vec<_> = task::map(owned, 2, async |(name, expires_at)| {
         observe_domain(&api, clean(&name), expires_at).await
     })
-    .await?;
+    .await?
+    .into_iter()
+    .flatten()
+    .collect();
 
     let machines: Vec<VirtualMachine> = api.get("/api/vps/v1/virtual-machines").await?.json()?;
     let servers: Vec<_> = machines
@@ -159,16 +162,20 @@ fn observed_server(machine: VirtualMachine) -> ObservedServer {
     }
 }
 
+/// Reads a domain, unless it's no longer registered at Hostinger. The portfolio can still list those.
 async fn observe_domain(
     api: &PendingRequest,
     name: String,
     expires_at: Option<Timestamp>,
-) -> Result<ObservedDomain, Error> {
-    let details: DomainDetails = api
+) -> Result<Option<ObservedDomain>, Error> {
+    let answer = api
         .get("/api/domains/v1/portfolio/{domain}")
         .url_parameters([("domain", name.as_str())])
-        .await?
-        .json()?;
+        .await;
+    let details: DomainDetails = match answer {
+        Err(Error::Status(response)) if response.status() == 404 => return Ok(None),
+        answer => answer?.json()?,
+    };
     let nameservers: Vec<String> = details
         .name_servers
         .as_object()
@@ -189,13 +196,13 @@ async fn observe_domain(
         None
     };
 
-    Ok(ObservedDomain {
+    Ok(Some(ObservedDomain {
         name,
         is_registered: true,
         expires_on: expires_at.and_then(date),
         nameservers,
         records,
-    })
+    }))
 }
 
 pub async fn publish(token: &str, change: &RecordChange) -> Result<(), PublishError> {
