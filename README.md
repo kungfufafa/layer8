@@ -11,7 +11,8 @@ Layer8 mencatat semua infrastruktur Anda di satu tempat: domain, DNS, server, ap
 - **Cloudflare:** selain DNS, yang ikut terbaca adalah tunnel, Workers, Pages, R2, D1, KV, dan Queues. Semuanya masuk ke peta: subdomain mana lewat CDN, tunnel mana menuju server dan aplikasi yang mana, dan Worker mana memakai data apa. Tunnel yang putus muncul di Masalah.
 - **Server dari dalam:** spesifikasi, aplikasi, database, dan reverse proxy (Nginx, Apache, Caddy, Traefik, atau HAProxy) dibaca lewat SSH.
 - **Dari router sampai aplikasi:** port forwarding dibaca dari MikroTik, OPNsense, atau pfSense, jadi jalur dari IP publik ke server di jaringan lokal tersambung sendiri. Aturan firewall-nya ikut tercatat, jadi kelihatan apa saja yang dibolehkan masuk dari internet.
-- **Status:** semua subdomain dicek tiap menit, juga server dan database yang bisa dijangkau. Kabar mati, nyala lagi, dan SSL hampir habis dikirim ke Telegram, juga domain dan langganan yang hampir habis, backup yang gagal, tunnel yang terputus seluruhnya atau sebagian, dan token akun yang ditolak. Tiap masalah dikabarkan sekali, dan dikabarkan lagi kalau muncul lagi sesudah beres. Isi pesannya bisa diubah.
+- **Status:** semua subdomain dicek tiap menit, juga server dan database yang bisa dijangkau. Kabar mati, nyala lagi, dan SSL hampir habis dikirim ke Telegram, juga domain dan langganan yang hampir habis, backup yang gagal atau terlambat, tunnel yang terputus seluruhnya atau sebagian, dan akun atau server yang tidak bisa dibaca. Tiap masalah dikabarkan sekali, dan dikabarkan lagi kalau muncul lagi sesudah beres. Isi pesannya bisa diubah.
+- **Data yang mulai basi:** Beranda, Masalah, dan Telegram memberi tahu kalau Layer8 berhenti memperbarui datanya. Token yang ditolak dan sertifikat atau kunci server yang berganti dikabarkan langsung, sedangkan akun atau server yang tidak menjawab dikabarkan setelah 3 jam.
 - **Email:** rute email tiap domain, dari tempat mengatur DNS sampai ke kotak suratnya, dibaca tiap jam dari DNS publik. Kelihatan kalau email mampir dulu di tempat lain, atau SPF, DKIM, dan DMARC-nya bermasalah. Email yang lambat bisa dilacak tertahan di server mana.
 - **Rapikan DNS:** semua record tiap domain dijelaskan kegunaannya. Yang bentrok, misalnya sisa email cPanel padahal kotak suratnya sudah di Google Workspace, dan yang sudah tidak dipakai bisa dibereskan sekali klik di penyedia DNS-nya. Setiap perubahan bisa dikembalikan.
 - **Backup database:** PostgreSQL, MySQL, dan MariaDB disalin terjadwal ke Google Drive, S3, R2, SFTP, FTP, atau tempat lain yang didukung rclone. Hasilnya dicoba dipulihkan supaya ketahuan kalau rusak.
@@ -145,6 +146,8 @@ Lalu jalankan tiga proses ini terus-menerus, misalnya dengan systemd:
 | `./layer8` | Halaman web, di `127.0.0.1:8000` |
 | `./layer8 queue:work` | Backup, evaluasi AI, dan pekerjaan lain di belakang layar |
 | `./layer8 schedule:work` | Pengecekan tiap menit, sinkronisasi, serta jadwal backup dan evaluasi |
+
+Ketiganya saling mengawasi. Yang berhenti lebih dari 5 menit dikabarkan oleh yang masih jalan, di Beranda, Masalah, dan Telegram. Kalau servernya sendiri mati, tidak ada lagi yang bisa mengabari, jadi pantau juga `https://layer8.example.com/up` dari luar, misalnya dengan UptimeRobot.
 
 Layer8 sendiri tidak mengurus HTTPS. Taruh Nginx, Caddy, atau cloudflared di depannya, di server yang sama atau di jaringan privatnya. Caddy dan cloudflared langsung cocok. Di Nginx, teruskan alamat aslinya, supaya sesudah menyimpan Anda kembali ke halaman yang tadi:
 

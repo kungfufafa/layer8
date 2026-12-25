@@ -4,6 +4,7 @@ import { useMemo, useState } from 'react';
 import { ProblemAction } from '@/components/inventory/problem-action';
 import { EntityChip } from '@/components/inventory/entity-chip';
 import { SeverityIcon } from '@/components/inventory/problem-list';
+import { Interruptions } from '@/components/interruptions';
 import { Empty, Page, Toolbar } from '@/components/page';
 import { DataTable, type DataTableColumnDef, DataTableFilter, DataTableViewOptions } from '@/components/ui/data-table';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
@@ -12,6 +13,7 @@ import { useScope } from '@/hooks/use-scope';
 import { entities } from '@/lib/entities';
 import { severities } from '@/lib/inventory';
 import { describeProblem } from '@/lib/problems';
+import type { Interruption } from '@/types/interruptions';
 import type { Problem, Severity } from '@/types/inventory';
 
 const severityOrder: Record<Severity, number> = {
@@ -20,7 +22,12 @@ const severityOrder: Record<Severity, number> = {
     info: 2,
 };
 
-export default function Index({ problems }: { problems: Problem[] }) {
+interface Props {
+    problems: Problem[];
+    interruptions: Interruption[];
+}
+
+export default function Index({ problems, interruptions }: Props) {
     const { find } = useDirectory();
     const { scope, includes } = useScope();
     const [shown, setShown] = useState<Severity | 'all'>('all');
@@ -95,6 +102,11 @@ export default function Index({ problems }: { problems: Problem[] }) {
 
     return (
         <Page icon={IconAlertTriangle} title="Masalah">
+            {interruptions.length > 0 && (
+                <div className="max-h-1/2 shrink-0 overflow-y-auto border-b">
+                    <Interruptions interruptions={interruptions} />
+                </div>
+            )}
             <DataTable
                 columns={columns}
                 data={rows}

@@ -5,6 +5,7 @@ mod billing;
 mod differences;
 mod edge;
 mod facts;
+mod interruptions;
 mod labels;
 mod mail;
 mod monitoring;
@@ -22,11 +23,11 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::models::{
-    App, Backup, BackupPlan, Certificate, Child, Client, ComputeNode, DataResource, DataStore, Deployment, DnsRecord,
-    Domain, EntityKey, EntityType, Environment, ExternalService, FieldMeta, FieldState, GraphKind, GraphSetting, Hop,
-    HopListener, HopRule, IgnoredDifference, Ip, Lifecycle, LinkedAccount, MailCheck, Monitor, Network, Person, Policy,
-    PolicyAttachment, Project, Provider, Relation, RelationType, ServerConnection, Subdomain, Subscription, Team,
-    Workload, ZoneCheck, for_each_entity,
+    App, Backup, BackupPlan, BackupStatus, Certificate, Child, Client, ComputeNode, DataResource, DataStore,
+    Deployment, DnsRecord, Domain, EntityKey, EntityType, Environment, ExternalService, FieldMeta, FieldState,
+    GraphKind, GraphSetting, Heartbeat, Hop, HopListener, HopRule, IgnoredDifference, Ip, Lifecycle, LinkedAccount,
+    MailCheck, Monitor, Network, Person, Policy, PolicyAttachment, Project, Provider, Relation, RelationType,
+    ServerConnection, Subdomain, Subscription, Team, Workload, ZoneCheck, for_each_entity,
 };
 
 pub use billing::{Coverage, DomainCare, ExpiryBucket, ProjectCost, SubscriptionBilling};
@@ -34,6 +35,7 @@ pub use differences::{
     Comparison, Confirmation, Difference, DifferenceKind, DifferenceOrigin, Fix, Report, Reports, RuleTarget,
 };
 pub use facts::{Connection, Listing};
+pub use interruptions::{Interruption, Part};
 pub use mail::MailRoute;
 pub use monitoring::Target;
 pub use paths::{Path, PathStatus, Step, StepKind, StepNote, StepStatus};
@@ -76,7 +78,9 @@ macro_rules! graph {
             pub attachments: Vec<PolicyAttachment>,
             pub accounts: Vec<LinkedAccount>,
             pub connections: Vec<ServerConnection>,
+            pub heartbeats: Vec<Heartbeat>,
             pub backup_plans: Vec<BackupPlan>,
+            pub running_backups: Vec<Backup>,
             /// The latest backup of every plan that is over.
             pub finished_backups: Vec<Backup>,
             /// The latest backup of every plan that was tried out.
@@ -114,7 +118,12 @@ macro_rules! graph {
                     attachments: PolicyAttachment::query().order_by(PolicyAttachment::id).get().await?,
                     accounts: LinkedAccount::query().order_by(LinkedAccount::id).get().await?,
                     connections: ServerConnection::query().get().await?,
+                    heartbeats: Heartbeat::query().get().await?,
                     backup_plans: BackupPlan::query().order_by(BackupPlan::id).get().await?,
+                    running_backups: Backup::query()
+                        .filter(Backup::status.eq(BackupStatus::Running))
+                        .get()
+                        .await?,
                     finished_backups: Backup::latest_finished().await?,
                     tested_backups: Backup::latest_tested().await?,
                     monitors: Monitor::query().order_by(Monitor::id).get().await?,

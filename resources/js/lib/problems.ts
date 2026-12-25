@@ -1,6 +1,6 @@
 import { describeValue, labelOfField } from '@/lib/differences';
 import { entities } from '@/lib/entities';
-import { keyOf, stepNotes } from '@/lib/inventory';
+import { formatDateTime, keyOf, stepNotes } from '@/lib/inventory';
 import { hrefOf } from '@/lib/navigation';
 import type { EntityType, Problem } from '@/types/inventory';
 
@@ -160,6 +160,16 @@ const describers: Record<string, Describe> = {
         hint: `Batasnya ${max} hari. Uji lagi, lalu catat tanggalnya.`,
     }),
     backup_failed: (label, { reason }) => ({ title: `${label}: backup terakhir gagal`, hint: String(reason) }),
+    backup_overdue: (label, { is_running, since }) =>
+        is_running
+            ? {
+                  title: `${label}: backup-nya tidak selesai-selesai`,
+                  hint: `Berjalan sejak ${formatDateTime(String(since))}. Pastikan queue:work jalan di server Layer8.`,
+              }
+            : {
+                  title: `${label}: backup-nya terlambat`,
+                  hint: `Yang terakhir dari ${formatDateTime(String(since))}, padahal jadwal berikutnya sudah lewat.`,
+              },
     restore_failed: (label, { reason }) => ({ title: `${label}: backup-nya gagal dipulihkan`, hint: String(reason) }),
     not_answering: (label, { reason }) => ({ title: `${label}: mati`, hint: String(reason) }),
     certificate_expiring: (label, { days }) => ({
@@ -348,6 +358,7 @@ const add = (type: EntityType, query: string) => ({
 
 const nextSteps: Record<string, (problem: Problem) => NextStep> = {
     backup_failed: seeBackups,
+    backup_overdue: seeBackups,
     backup_policy_missing: seeBackups,
     certificate_expiring: seeStatus,
     dkim_missing: seeMail,

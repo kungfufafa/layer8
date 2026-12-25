@@ -60,7 +60,7 @@ export default function Index({ monitors, channels, checked_at }: Props) {
                 </Section>
                 <Section
                     title="Notifikasi"
-                    description="Dikirim ke Telegram saat ada yang mati, nyala lagi, atau SSL-nya hampir habis, juga saat langganan hampir habis, backup gagal, tunnel kehilangan sambungan, atau token akun ditolak. Kalau satu server mati, pesannya cuma satu."
+                    description="Dikirim ke Telegram saat ada yang mati, nyala lagi, atau SSL-nya hampir habis, juga saat langganan hampir habis, backup gagal atau terlambat, tunnel kehilangan sambungan, akun atau server tidak bisa dibaca, atau Layer8 sendiri berhenti bekerja. Kalau satu server mati, pesannya cuma satu."
                 >
                     <Channels channels={channels} />
                 </Section>

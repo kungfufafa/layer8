@@ -50,6 +50,7 @@ pub async fn index() -> laravel::Result<Page> {
                 "timezone": plan.timezone,
                 "keep_days": plan.keep_days,
                 "tests_restores": plan.tests_restores,
+                "is_overdue": graph.is_overdue(plan),
                 "last_succeeded_at": own
                     .clone()
                     .find(|backup| backup.status == BackupStatus::Succeeded)

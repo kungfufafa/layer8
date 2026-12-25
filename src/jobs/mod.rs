@@ -1,7 +1,7 @@
 use laravel::queue::{Queueable, job};
 
 use crate::actions::{back_up, evaluate, fail_backup, fail_evaluation, fail_test, test_backup};
-use crate::models::{Backup, Evaluation};
+use crate::models::{BACKUP_TIMEOUT_HOURS, Backup, Evaluation};
 
 /// Copies every database of a plan.
 #[derive(Queueable)]
@@ -15,7 +15,7 @@ pub struct TestBackup {
     pub backup: Backup,
 }
 
-#[job(timeout = 12.hours())]
+#[job(timeout = BACKUP_TIMEOUT_HOURS.hours())]
 impl BackUp {
     async fn handle(self) -> laravel::Result<()> {
         back_up(self.backup).await

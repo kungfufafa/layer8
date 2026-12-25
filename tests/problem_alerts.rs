@@ -1,8 +1,8 @@
 use app::actions::send_alerts;
 use app::models::{
     Announcement, Backup, BackupDestination, BackupPlan, BackupStatus, ComputeCategory, ComputeNode, DataStore,
-    DestinationKind, DnsRecord, Engine, Frequency, Hop, HopCategory, Lifecycle, LinkedAccount, NotificationChannel,
-    ServiceKind, Source, Subdomain, Subscription, SyncFailure, User,
+    DestinationKind, DnsRecord, Engine, Frequency, Heartbeat, Hop, HopCategory, Lifecycle, LinkedAccount,
+    NotificationChannel, Process, ServerConnection, ServiceKind, Source, Subdomain, Subscription, SyncFailure, User,
 };
 use app::sources::{Observation, ObservedEdge, ObservedTunnel, TUNNEL_SUFFIX, TunnelStatus};
 use laravel::db::{self, values};
@@ -553,6 +553,245 @@ async fn a_channel_from_before_has_a_problem_message(app: Application) -> larave
             link("/syncs")
         )]
     );
+
+    Ok(())
+}
+
+const ALL: [Process; 3] = [Process::Scheduler, Process::Worker, Process::Web];
+
+/// Lets time pass while only some of the processes run.
+async fn pass(app: &Application, minutes: i64, running: &[Process]) -> laravel::Result<()> {
+    for _ in 0..minutes / 2 {
+        for process in running {
+            Heartbeat::record(*process).await?;
+        }
+        app.travel(2.minutes());
+    }
+
+    Ok(())
+}
+
+/// What the web pages say this time about a scheduler that can't say it itself.
+async fn told_by_web(app: &Application) -> laravel::Result<Vec<String>> {
+    let http = telegram();
+    app.tick("watch-from-web").await?;
+
+    Ok(messages(&http))
+}
+
+#[laravel::test]
+async fn a_scheduler_that_stopped_is_told_once_by_the_other_processes(app: Application) -> laravel::Result<()> {
+    add_channel(&app).await?;
+    app.travel_to(at("2026-12-24T03:00:00Z"));
+    pass(&app, 20, &ALL).await?;
+    assert!(told_by_web(&app).await?.is_empty());
+
+    pass(&app, 2, &[Process::Web, Process::Worker]).await?;
+    assert!(told_by_web(&app).await?.is_empty());
+
+    pass(&app, 4, &[Process::Web, Process::Worker]).await?;
+    assert_eq!(
+        told_by_web(&app).await?,
+        [format!(
+            "MASALAH Penjadwal Layer8 tidak jalan | Sinkronisasi, pemantauan, dan backup berhenti sampai schedule:work \
+             dijalankan lagi. Terakhir jalan 24/12/2026 10.18.\n\n{}",
+            link("/problems")
+        )]
+    );
+    assert!(told_by_web(&app).await?.is_empty());
+    let http = telegram();
+    app.tick("watch-from-worker").await?;
+    assert!(messages(&http).is_empty());
+
+    pass(&app, 20, &ALL).await?;
+    assert!(told(&app).await?.is_empty());
+    assert_eq!(Announcement::query().count().await?, 0);
+
+    pass(&app, 10, &[Process::Web, Process::Worker]).await?;
+    assert_eq!(told_by_web(&app).await?.len(), 1);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn nothing_has_stopped_while_the_computer_was_off(app: Application) -> laravel::Result<()> {
+    add_channel(&app).await?;
+    app.travel_to(at("2026-12-24T03:00:00Z"));
+    pass(&app, 20, &ALL).await?;
+
+    app.travel(8.hours());
+    assert!(told_by_web(&app).await?.is_empty());
+    pass(&app, 4, &[Process::Web]).await?;
+    assert!(told_by_web(&app).await?.is_empty());
+
+    pass(&app, 20, &ALL).await?;
+    assert!(told(&app).await?.is_empty());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_worker_that_never_ran_is_told_by_the_scheduler(app: Application) -> laravel::Result<()> {
+    add_channel(&app).await?;
+    app.travel_to(at("2026-12-24T03:00:00Z"));
+    pass(&app, 4, &[Process::Scheduler, Process::Web]).await?;
+    assert!(told(&app).await?.is_empty());
+
+    pass(&app, 4, &[Process::Scheduler, Process::Web]).await?;
+    assert_eq!(
+        told(&app).await?,
+        [format!(
+            "MASALAH Worker Layer8 tidak jalan | Backup dan evaluasi AI menunggu sampai queue:work dijalankan lagi.\n\n{}",
+            link("/problems")
+        )]
+    );
+
+    // Being off for a while solves nothing...
+    app.travel(8.hours());
+    for _ in 0..5 {
+        pass(&app, 2, &[Process::Scheduler, Process::Web]).await?;
+        assert!(told(&app).await?.is_empty());
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn what_can_not_be_read_for_hours_is_told_until_it_can(app: Application) -> laravel::Result<()> {
+    add_channel(&app).await?;
+    app.travel_to(at("2026-12-24T03:00:00Z"));
+    let mut account = create!(LinkedAccount::factory() {
+        source: Source::Coolify,
+        name: "Coolify kantor",
+        synced_at: laravel::now().timestamp(),
+        failure: SyncFailure::Unreachable,
+    })
+    .await?;
+    let retired = create!(ComputeNode {
+        name: "server-lama",
+        category: ComputeCategory::Host,
+        lifecycle: Lifecycle::Decommissioned,
+    })
+    .await?;
+    let server = create!(ComputeNode {
+        name: "vps-1",
+        category: ComputeCategory::Host,
+    })
+    .await?;
+    for node in [&retired, &server] {
+        create!(ServerConnection {
+            compute_node_id: node.id,
+            host: "192.0.2.10",
+            port: 22,
+            username: "root",
+            read_at: laravel::now().timestamp(),
+        })
+        .await?;
+    }
+    let mut connection = ServerConnection::query()
+        .filter(ServerConnection::compute_node_id.eq(server.id))
+        .first_or_fail()
+        .await?;
+
+    pass(&app, 170, &ALL).await?;
+    assert!(told(&app).await?.is_empty());
+
+    pass(&app, 20, &ALL).await?;
+    assert_eq!(
+        told(&app).await?,
+        [format!(
+            "MASALAH 2 akun dan server tidak bisa dibaca | \n\
+             • Coolify kantor: Coolify tidak bisa dihubungi. Terakhir dibaca 24/12/2026 10.00.\n\
+             • vps-1: vps-1 tidak dibaca lagi. Terakhir dibaca 24/12/2026 10.00.\n{}",
+            link("/syncs")
+        )]
+    );
+    assert!(told(&app).await?.is_empty());
+
+    // Being off for a while solves nothing...
+    app.travel(8.hours());
+    for _ in 0..4 {
+        pass(&app, 60, &ALL).await?;
+        assert!(told(&app).await?.is_empty());
+    }
+
+    // Nobody has to wait for what doesn't solve itself...
+    update!(account {
+        failure: SyncFailure::Untrusted
+    })
+    .await?;
+    assert_eq!(
+        told(&app).await?,
+        [format!(
+            "MASALAH Coolify kantor | Sertifikat Coolify bukan yang dulu dicocokkan. \
+             Terakhir dibaca 24/12/2026 10.00.\n\n{}",
+            link("/syncs")
+        )]
+    );
+
+    update!(connection {
+        read_at: laravel::now().timestamp()
+    })
+    .await?;
+    assert!(told(&app).await?.is_empty());
+    pass(&app, 190, &ALL).await?;
+    let again = told(&app).await?;
+    assert_eq!(again.len(), 1);
+    assert!(
+        again[0].starts_with("MASALAH vps-1 | vps-1 tidak dibaca lagi."),
+        "{again:?}"
+    );
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_backup_that_did_not_happen_is_told_once_the_scheduler_had_its_chance(
+    app: Application,
+) -> laravel::Result<()> {
+    add_channel(&app).await?;
+    // Backups are made at two in the morning in Jakarta...
+    app.travel_to(at("2026-12-23T19:00:00Z"));
+    let plan = backup_plan().await?;
+    back_up(&plan, None).await?;
+
+    app.travel_to(at("2026-12-25T12:00:00Z"));
+    pass(&app, 58, &ALL).await?;
+    assert!(told(&app).await?.is_empty());
+
+    pass(&app, 10, &ALL).await?;
+    assert_eq!(
+        told(&app).await?,
+        [format!(
+            "MASALAH db-toko | Backup-nya terlambat. Yang terakhir dari 24/12/2026 02.00.\n\n{}",
+            link("/backups")
+        )]
+    );
+
+    let mut backup = back_up(&plan, None).await?;
+    assert!(told(&app).await?.is_empty());
+
+    update!(backup {
+        status: BackupStatus::Running,
+        finished_at: None
+    })
+    .await?;
+    pass(&app, 11 * 60, &ALL).await?;
+    assert!(told(&app).await?.is_empty());
+    pass(&app, 70, &ALL).await?;
+    assert_eq!(
+        told(&app).await?,
+        [format!(
+            "MASALAH db-toko | Backup-nya berjalan sejak 25/12/2026 20.10 dan belum selesai juga.\n\n{}",
+            link("/backups")
+        )]
+    );
+
+    app.travel(8.hours());
+    for _ in 0..13 {
+        pass(&app, 60, &ALL).await?;
+        assert!(told(&app).await?.is_empty());
+    }
 
     Ok(())
 }

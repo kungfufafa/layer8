@@ -12,9 +12,9 @@ use crate::graph::edge::{EdgeTarget, NO_SERVER};
 use crate::graph::paths::covers_host;
 use crate::graph::{Coverage, Graph, IssueKind, Path, StepNote, Target, ZoneIssue};
 use crate::models::{
-    App, Backup, Certificate, ComputeCategory, DataResource, DataStore, Deployment, DnsRecord, Domain, EntityKey,
-    EntityType, Environment, EnvironmentClass, Exposure, FieldState, Hop, HopCategory, HopListener, HopRule, Ip,
-    Lifecycle, MonitorStatus, Network, Person, RelationType, ServiceKind, Subdomain, TlsMode, Workload,
+    App, Backup, BackupPlan, Certificate, ComputeCategory, DataResource, DataStore, Deployment, DnsRecord, Domain,
+    EntityKey, EntityType, Environment, EnvironmentClass, Exposure, FieldState, Hop, HopCategory, HopListener, HopRule,
+    Ip, Lifecycle, MonitorStatus, Network, Person, RelationType, ServiceKind, Subdomain, TlsMode, Workload,
 };
 use crate::sources::{MailRecords, SpfFault, TunnelStatus, proves_ownership};
 use crate::support::cidr::Cidr;
@@ -94,6 +94,7 @@ pub enum ProblemCode {
     RestoreUntested,
     RestoreStale,
     BackupFailed,
+    BackupOverdue,
     RestoreFailed,
     NotAnswering,
     CertificateExpiring,
@@ -776,6 +777,13 @@ impl Findings<'_> {
                     .with("reason", failure);
             }
 
+            if self.graph.is_overdue(plan) {
+                let running = self.graph.running_backups.iter().find(is_own);
+                self.add(Severity::Error, ProblemCode::BackupOverdue, store)
+                    .with("is_running", running.is_some())
+                    .with("since", json!(running.or(finished).map(|backup| backup.started_at)));
+            }
+
             if let Some(failure) = tested.and_then(|backup| backup.test_failure.as_deref()) {
                 self.add(Severity::Error, ProblemCode::RestoreFailed, store)
                     .with("reason", failure);
@@ -1215,6 +1223,21 @@ impl Findings<'_> {
 impl Graph {
     pub fn is_decommissioned(&self, key: EntityKey) -> bool {
         self.lifecycle(key) == Some("decommissioned")
+    }
+
+    pub fn is_overdue(&self, plan: &BackupPlan) -> bool {
+        let is_own = |backup: &&Backup| backup.backup_plan_id == plan.id;
+
+        if let Some(running) = self.running_backups.iter().find(is_own) {
+            return running.should_be_finished();
+        }
+
+        self.finished_backups
+            .iter()
+            .find(is_own)
+            .zip(self.scheduled_since())
+            .and_then(|(finished, since)| plan.is_overdue(finished, since).ok())
+            .unwrap_or(false)
     }
 
     /// Whether another deployment needs this one.

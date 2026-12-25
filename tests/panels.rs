@@ -266,6 +266,35 @@ async fn apps_in_coolify_are_found_behind_its_proxy(app: Application) -> laravel
 }
 
 #[laravel::test]
+async fn a_panel_server_that_someone_changes_is_not_added_again(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let _http = coolify(client::fake(), json!(coolify_apps()), json!([]), &ON_FIRST);
+    link(&app, &user, "coolify", "https://coolify.example.com").await;
+    let worker = ComputeNode::query()
+        .filter(ComputeNode::name.eq("worker"))
+        .first_or_fail()
+        .await?;
+
+    app.put(format!("/compute-nodes/{}", worker.id))
+        .json(json!({
+            "name": "server-gudang",
+            "category": "host",
+            "recorded_public_ip": null,
+            "details": { "lifecycle": "active" },
+        }))
+        .acting_as(&user)
+        .await
+        .assert_valid(&[]);
+    assert_eq!(ComputeNode::find_or_fail(worker.id).await?.recorded_public_ip(), None);
+    sync(&app, &user).await;
+
+    assert_eq!(ComputeNode::query().count().await?, 2);
+    assert_eq!(apps_on("server-gudang").await?, ["landing.example.com"]);
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn what_is_removed_in_a_panel_is_reported_and_kept(app: Application) -> laravel::Result<()> {
     let user = User::factory().create().await?;
     {

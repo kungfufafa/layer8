@@ -11,6 +11,12 @@ use crate::support::rclone::Storage;
 /// How long after a failure a backup is tried again, unless the next one is due sooner.
 const RETRY_AFTER_HOURS: i64 = 1;
 
+/// How long after its moment a backup should have started, which a scheduler does within a minute.
+const START_WITHIN_HOURS: i64 = 1;
+
+/// How long a backup may take before its job is stopped.
+pub const BACKUP_TIMEOUT_HOURS: i64 = 12;
+
 /// A place that `rclone` can keep backups at.
 #[model]
 pub struct BackupDestination {
@@ -170,6 +176,14 @@ impl BackupPlan {
         })
     }
 
+    /// Whether there should have been a newer backup than the latest one by now. The scheduler gets the time to
+    /// catch up on what was missed before `scheduled_since`.
+    pub fn is_overdue(&self, finished: &Backup, scheduled_since: Timestamp) -> laravel::Result<bool> {
+        let limit = laravel::now() - START_WITHIN_HOURS.hours();
+
+        Ok(scheduled_since < limit.timestamp() && finished.started_at < self.last_moment(&limit)?.timestamp())
+    }
+
     /// The latest moment at which a backup was planned.
     fn last_moment(&self, now: &ZonedDateTime) -> laravel::Result<ZonedDateTime> {
         let now = now.in_tz(&self.timezone)?;
@@ -218,6 +232,11 @@ impl Engine {
 }
 
 impl Backup {
+    /// Whether it has been running for longer than its job may, so nothing works on it anymore.
+    pub fn should_be_finished(&self) -> bool {
+        self.started_at < (laravel::now() - BACKUP_TIMEOUT_HOURS.hours()).timestamp()
+    }
+
     /// The latest backup of every plan that is over.
     pub async fn latest_finished() -> laravel::Result<Vec<Self>> {
         db::query!(

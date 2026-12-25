@@ -49,18 +49,23 @@ export function sizeOf({ files }: Backup) {
     return formatSize(files.reduce((total, { size }) => total + size, 0));
 }
 
-export type PlanStatus = 'running' | 'failed' | 'succeeded' | 'waiting';
+export type PlanStatus = 'overdue' | 'running' | 'failed' | 'succeeded' | 'waiting';
 
 export const planStatuses = {
+    overdue: { label: 'Terlambat', color: 'orange' },
     running: { label: 'Sedang berjalan', color: 'sky' },
     failed: { label: 'Gagal', color: 'red' },
     succeeded: { label: 'Aman', color: 'green' },
     waiting: { label: 'Belum ada', color: 'gray' },
 } as const satisfies Record<PlanStatus, unknown>;
 
-export function statusOf({ backups: [latest] }: Plan): PlanStatus {
+export function statusOf({ is_overdue, backups: [latest] }: Plan): PlanStatus {
     if (!latest) {
         return 'waiting';
+    }
+
+    if (is_overdue) {
+        return 'overdue';
     }
 
     // A backup that can't be restored isn't one...

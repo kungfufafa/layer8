@@ -1,15 +1,15 @@
 use std::collections::BTreeMap;
 
-use laravel::lang;
 use laravel::model::{row, update};
 use laravel::prelude::*;
 use laravel::time::Timestamp;
+use laravel::{cache, lang};
 use serde_json::Value;
 
-use crate::graph::{Graph, ProblemCode, Target};
+use crate::graph::{Graph, Interruption, Part, ProblemCode, Target};
 use crate::models::{
-    Alert, AlertKind, Announcement, Monitor, MonitorStatus, NotificationChannel, Outage, Subscription, SyncFailure,
-    format_time,
+    Alert, AlertKind, Announcement, Monitor, MonitorStatus, NotificationChannel, Outage, Process, Subscription,
+    SyncFailure, format_time,
 };
 use crate::support::telegram::TelegramError;
 
@@ -19,6 +19,13 @@ const RECENT_HOURS: i64 = 24;
 /// Tells every channel what went down, came back, is about to expire, or is otherwise wrong until
 /// someone solves it. What couldn't be sent to any of them is tried again the next time.
 pub async fn send_alerts() -> laravel::Result<()> {
+    // The scheduler and the processes that watch it can do this at the same moment...
+    cache::lock("send-alerts", 5.minutes())?.get(send_new).await?;
+
+    Ok(())
+}
+
+async fn send_new() -> laravel::Result<()> {
     let channels = NotificationChannel::query()
         .filter(NotificationChannel::is_paused.eq(false))
         .order_by(NotificationChannel::id)
@@ -202,11 +209,19 @@ async fn warn_about_certificates(channels: &[NotificationChannel], targets: &[Ta
 
 /// Tells once about every problem that lasts, and again only after it was over and came back.
 async fn warn_about_problems(channels: &[NotificationChannel], graph: &Graph) -> laravel::Result<()> {
-    let conditions = conditions(graph);
+    // Every channel has its own time zone, but these times only have to show about how old something is...
+    let conditions = conditions(graph, &channels[0].timezone)?;
     let told = Announcement::query().get().await?;
     let is_told = |condition: &Condition| told.iter().any(|row| condition.is(&row.subject, &row.stage));
+    // Right after a break nothing is late yet, which doesn't mean that it was solved...
+    let can_tell = |stage: &str| match stage {
+        "stopped" => Process::has_witness(&graph.heartbeats),
+        "unread" | "backup_overdue" => graph.is_caught_up(),
+        _ => true,
+    };
     let over: Vec<u64> = told
         .iter()
+        .filter(|row| can_tell(&row.stage))
         .filter(|row| {
             !conditions
                 .iter()
@@ -223,10 +238,13 @@ async fn warn_about_problems(channels: &[NotificationChannel], graph: &Graph) ->
     }
 
     for kind in [
+        ConditionKind::Process,
         ConditionKind::Expiry,
         ConditionKind::Backup,
+        ConditionKind::Overdue,
         ConditionKind::Tunnel,
         ConditionKind::Token,
+        ConditionKind::Unread,
     ] {
         let new: Vec<&Condition> = conditions
             .iter()
@@ -258,22 +276,88 @@ struct Condition {
 
 #[derive(Clone, Copy, PartialEq)]
 enum ConditionKind {
+    Process,
     Expiry,
     Backup,
+    Overdue,
     Tunnel,
     Token,
+    Unread,
 }
 
 impl Condition {
+    fn of(part: Part) -> Self {
+        match part {
+            Part::Process { process } => {
+                let command = process.command();
+                let (name, detail) = match process {
+                    Process::Scheduler => (
+                        lang::get!("Layer8's scheduler isn't running"),
+                        lang::get!(
+                            "Until :command runs again, nothing is read or checked, and no backup starts.",
+                            command = command
+                        ),
+                    ),
+                    Process::Worker => (
+                        lang::get!("Layer8's worker isn't running"),
+                        lang::get!(
+                            "Until :command runs again, backups and evaluations wait.",
+                            command = command
+                        ),
+                    ),
+                    Process::Web => (
+                        lang::get!("Layer8's web pages aren't running"),
+                        lang::get!("Until :command runs again, nobody can open Layer8.", command = command),
+                    ),
+                };
+
+                Self {
+                    kind: ConditionKind::Process,
+                    subject: format!("process:{command}"),
+                    stage: "stopped",
+                    name,
+                    detail,
+                }
+            }
+            Part::Account {
+                id,
+                name,
+                source,
+                failure,
+            } => Self {
+                kind: if failure == Some(SyncFailure::Unauthorized) {
+                    ConditionKind::Token
+                } else {
+                    ConditionKind::Unread
+                },
+                subject: format!("linked_account:{id}"),
+                stage: stage_of(failure),
+                name: name.to_owned(),
+                detail: explain_account(failure, source.name()),
+            },
+            Part::Server { id, name, failure } => Self {
+                kind: ConditionKind::Unread,
+                subject: format!("server_connection:{id}"),
+                stage: stage_of(failure),
+                name: name.to_owned(),
+                detail: match failure {
+                    Some(failure) => failure.explain_server(name),
+                    None => lang::get!(":name isn't read anymore.", name = name),
+                },
+            },
+        }
+    }
+
     fn is(&self, subject: &str, stage: &str) -> bool {
         self.subject == subject && self.stage == stage
     }
 }
 
-/// What the problem list shows of the problems that people are told about, and the tokens that a
-/// provider refuses, which it doesn't show.
-fn conditions(graph: &Graph) -> Vec<Condition> {
+/// What the problem list shows of the problems that people are told about, and what keeps Layer8 from
+/// staying up to date.
+fn conditions(graph: &Graph, timezone: &str) -> laravel::Result<Vec<Condition>> {
     let mut conditions: Vec<Condition> = Vec::new();
+    let describe = |time: Timestamp| -> laravel::Result<String> { Ok(format_time(&time.in_tz(timezone)?)) };
 
     for problem in graph.problems(&graph.paths()) {
         let subject = problem.entity.to_string();
@@ -314,6 +398,20 @@ fn conditions(graph: &Graph) -> Vec<Condition> {
                 "backup_failed",
                 lang::get!("The latest backup failed: :reason", reason = reason),
             ),
+            ProblemCode::BackupOverdue => {
+                let since: Option<Timestamp> = serde_json::from_value(problem.values["since"].clone())?;
+                let time = since.map(describe).transpose()?.unwrap_or_default();
+                let detail = if problem.values["is_running"] == true {
+                    lang::get!(
+                        "Its backup is running since :time and still isn't finished.",
+                        time = time
+                    )
+                } else {
+                    lang::get!("Its backup is overdue. The latest one is from :time.", time = time)
+                };
+
+                (ConditionKind::Overdue, subject, "backup_overdue", detail)
+            }
             ProblemCode::RestoreFailed => (
                 ConditionKind::Backup,
                 subject,
@@ -347,19 +445,41 @@ fn conditions(graph: &Graph) -> Vec<Condition> {
         }
     }
 
-    for account in &graph.accounts {
-        if account.failure == Some(SyncFailure::Unauthorized) {
-            conditions.push(Condition {
-                kind: ConditionKind::Token,
-                subject: format!("linked_account:{}", account.id),
-                stage: "refused",
-                name: account.name.clone(),
-                detail: lang::get!(":source refuses its token.", source = account.source.name()),
-            });
+    for Interruption { part, since } in graph.interruptions() {
+        let mut condition = Condition::of(part);
+
+        if let Some(since) = since {
+            let time = describe(since)?;
+            let last = match part {
+                Part::Process { .. } => lang::get!("It last ran on :time.", time = time),
+                Part::Account { .. } | Part::Server { .. } => lang::get!("It was last read on :time.", time = time),
+            };
+            condition.detail = format!("{} {last}", condition.detail);
         }
+
+        conditions.push(condition);
     }
 
-    conditions
+    Ok(conditions)
+}
+
+/// A failure that needs someone is told apart from one that can be over the next time.
+fn stage_of(failure: Option<SyncFailure>) -> &'static str {
+    match failure {
+        Some(SyncFailure::Unauthorized) => "refused",
+        Some(SyncFailure::Untrusted) => "untrusted",
+        Some(SyncFailure::Unreachable | SyncFailure::Unexpected) | None => "unread",
+    }
+}
+
+fn explain_account(failure: Option<SyncFailure>, source: &str) -> String {
+    match failure {
+        Some(SyncFailure::Unauthorized) => lang::get!(":source refuses its token.", source = source),
+        Some(SyncFailure::Unreachable) => lang::get!(":name couldn't be reached.", name = source),
+        Some(SyncFailure::Untrusted) => lang::get!(":source has another certificate than before.", source = source),
+        Some(SyncFailure::Unexpected) => lang::get!(":source gave an answer that couldn't be read.", source = source),
+        None => lang::get!(":name isn't read anymore.", name = source),
+    }
 }
 
 impl ConditionKind {
@@ -367,15 +487,24 @@ impl ConditionKind {
     fn alert(self, conditions: &[&Condition]) -> Alert {
         let count = conditions.len();
         let (link, name) = match self {
+            Self::Process => (
+                "/problems",
+                lang::get!(":count parts of Layer8 aren't running", count = count),
+            ),
             Self::Expiry => (
                 "/renewals",
                 lang::get!(":count subscriptions expire soon", count = count),
             ),
             Self::Backup => ("/backups", lang::get!(":count backups failed", count = count)),
+            Self::Overdue => ("/backups", lang::get!(":count backups are overdue", count = count)),
             Self::Tunnel => ("/hops", lang::get!(":count tunnels lost connections", count = count)),
             Self::Token => (
                 "/syncs",
                 lang::get!(":count accounts refuse their tokens", count = count),
+            ),
+            Self::Unread => (
+                "/syncs",
+                lang::get!(":count accounts and servers can't be read", count = count),
             ),
         };
         let (name, reason, items) = match conditions {

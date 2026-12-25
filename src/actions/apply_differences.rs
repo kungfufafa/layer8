@@ -676,7 +676,7 @@ async fn change_record(mut record: DnsRecord, fix: &Fix) -> laravel::Result<()> 
 async fn change_server(mut server: ComputeNode, fix: &Fix, account: Option<&LinkedAccount>) -> laravel::Result<()> {
     match fix {
         Fix::SetAddress(address) => {
-            let attributes = public_ip(Some(address));
+            let attributes = server.attributes_at(Some(address));
             update!(server { attributes }).await
         }
         Fix::SetProvider => {

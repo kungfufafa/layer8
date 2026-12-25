@@ -30,6 +30,7 @@ pub async fn index() -> laravel::Result<Page> {
         "Home",
         props! {
             problems,
+            "interruptions" => graph.interruptions(),
             monitors,
             backed_up,
             "renewals" => renewals(&graph),
@@ -56,7 +57,8 @@ fn renewals(graph: &Graph) -> Vec<Value> {
         .collect()
 }
 
-/// Whether the linked accounts and servers could be read, and what they say that isn't settled yet.
+/// Whether the linked accounts and servers could be read, and what they say that isn't settled yet. The one
+/// that was read the longest ago counts, so that the others don't hide it.
 fn sync(graph: &Graph) -> Value {
     let accounts = graph
         .accounts
@@ -65,6 +67,7 @@ fn sync(graph: &Graph) -> Value {
     let servers = graph
         .connections
         .iter()
+        .filter(|connection| !graph.is_decommissioned(EntityType::ComputeNode.key(connection.compute_node_id)))
         .map(|connection| (connection.read_at, connection.failure));
     let reads: Vec<_> = accounts.chain(servers).collect();
     let differences = graph.compare().differences;
@@ -72,7 +75,7 @@ fn sync(graph: &Graph) -> Value {
     json!({
         "sources": reads.len(),
         "failures": reads.iter().filter(|(_, failure)| failure.is_some()).count(),
-        "checked_at": reads.iter().filter_map(|(at, _)| *at).max(),
+        "checked_at": reads.iter().map(|(at, _)| *at).min().flatten(),
         "differences": differences.iter().filter(|difference| difference.ignored_id.is_none()).count(),
     })
 }

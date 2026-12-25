@@ -11,6 +11,7 @@ import {
 
 import { AddMenu } from '@/components/home/add-menu';
 import { isSetUp, type Setup, SetupSteps } from '@/components/home/setup-steps';
+import { Interruptions } from '@/components/interruptions';
 import { ProblemAction } from '@/components/inventory/problem-action';
 import { SeverityIcon } from '@/components/inventory/problem-list';
 import { Empty, Page, Section, Sections } from '@/components/page';
@@ -20,9 +21,11 @@ import { useNow } from '@/hooks/use-now';
 import { useRole } from '@/hooks/use-role';
 import { useScope } from '@/hooks/use-scope';
 import { useSetupHidden } from '@/hooks/use-setup-hidden';
+import { hasStopped } from '@/lib/interruptions';
 import { formatDaysLeft, keyOf } from '@/lib/inventory';
 import { formatDuration, isStale } from '@/lib/monitors';
 import { describeProblem } from '@/lib/problems';
+import type { Interruption } from '@/types/interruptions';
 import type { EntityKey, Problem } from '@/types/inventory';
 import type { Monitor } from '@/types/monitors';
 
@@ -35,11 +38,13 @@ const URGENT_DAYS = 7;
 
 interface Props {
     problems: Problem[];
+    interruptions: Interruption[];
     monitors: (Pick<Monitor, 'status' | 'is_paused' | 'checked_at'> & { entity: EntityKey | null })[];
     /** The databases with a backup schedule. */
     backed_up: EntityKey[];
     /** The subscriptions that end soon, with the first one to end at the top. */
     renewals: { id: number; label: string; days_left: number }[];
+    /** With the time of the one that was read the longest ago. */
     sync: { sources: number; failures: number; checked_at: string | null; differences: number };
     setup: Setup;
 }
@@ -48,6 +53,7 @@ export default function Home({ setup, ...props }: Props) {
     const { listings } = useDirectory();
     const isHidden = useSetupHidden();
     const { canEdit, isAdmin } = useRole();
+    const { interruptions } = props;
     const hasInventory = listings.some(({ entity_type }) => entity_type !== 'environment');
     const showsSetup = isAdmin && !isSetUp(setup) && !(isHidden && hasInventory);
 
@@ -56,6 +62,18 @@ export default function Home({ setup, ...props }: Props) {
     return (
         <Page icon={IconHome} title="Beranda" actions={canEdit && <AddMenu />}>
             <Sections>
+                {interruptions.length > 0 && (
+                    <Section
+                        title="Data bisa ketinggalan"
+                        description="Layer8 tidak bisa memperbarui semuanya, jadi sebagian yang tampil di sini bisa sudah lama."
+                    >
+                        <Card>
+                            <CardContent className="p-0">
+                                <Interruptions interruptions={interruptions} />
+                            </CardContent>
+                        </Card>
+                    </Section>
+                )}
                 {hasInventory && <Overview {...props} />}
                 {showsSetup && <SetupSteps setup={setup} canHide={hasInventory} />}
                 {!hasInventory && !showsSetup && (
@@ -99,7 +117,7 @@ interface Glance {
     note: string;
 }
 
-function Glances({ problems, monitors, backed_up, renewals, sync }: Omit<Props, 'setup'>) {
+function Glances({ problems, interruptions, monitors, backed_up, renewals, sync }: Omit<Props, 'setup'>) {
     const now = useNow();
     const { listings } = useDirectory();
     const { scope, includes } = useScope();
@@ -114,41 +132,49 @@ function Glances({ problems, monitors, backed_up, renewals, sync }: Omit<Props, 
     );
 
     if (watched.length > 0) {
-        const hasStopped = isStale(checked_at, now);
+        const isUnwatched = isStale(checked_at, now);
 
         glances.push({
             icon: IconHeartbeat,
             label: 'Status',
             href: '/monitors',
-            tone: down > 0 ? 'error' : hasStopped || pending > 0 ? 'warning' : 'good',
+            tone: down > 0 ? 'error' : isUnwatched || pending > 0 ? 'warning' : 'good',
             value:
                 down > 0
                     ? `${down} mati`
-                    : hasStopped
+                    : isUnwatched
                       ? 'Tidak dipantau'
                       : pending > 0
                         ? `${pending} belum dicek`
                         : 'Semua nyala',
-            note: hasStopped
+            note: isUnwatched
                 ? `Terakhir ${formatDuration(now - Date.parse(checked_at!))} lalu`
                 : `${watched.length} dipantau`,
         });
     }
 
     const stores = backed_up.filter(includes);
-    const failed = new Set(
-        problems
-            .filter(({ code }) => code === 'backup_failed' || code === 'restore_failed')
-            .map(({ entity }) => keyOf(entity)),
-    ).size;
+    const countStores = (...codes: string[]) =>
+        new Set(problems.filter(({ code }) => codes.includes(code)).map(({ entity }) => keyOf(entity))).size;
+    const failed = countStores('backup_failed', 'restore_failed');
+    const overdue = countStores('backup_overdue');
 
     if (stores.length > 0) {
+        const isStopped = hasStopped(interruptions, 'scheduler', 'worker');
+
         glances.push({
             icon: IconDatabaseExport,
             label: 'Backup',
             href: '/backups',
-            tone: failed > 0 ? 'error' : 'good',
-            value: failed > 0 ? `${failed} gagal` : 'Terjadwal',
+            tone: failed + overdue > 0 ? 'error' : isStopped ? 'warning' : 'good',
+            value:
+                failed > 0
+                    ? `${failed} gagal`
+                    : overdue > 0
+                      ? `${overdue} terlambat`
+                      : isStopped
+                        ? 'Tidak jalan'
+                        : 'Terjadwal',
             note: `${stores.length} database`,
         });
     }
@@ -170,17 +196,22 @@ function Glances({ problems, monitors, backed_up, renewals, sync }: Omit<Props, 
     }
 
     if (sync.sources > 0) {
+        const isStopped = hasStopped(interruptions, 'scheduler');
+        const unread = interruptions.filter(({ kind }) => kind !== 'process').length;
+
         glances.push({
             icon: IconRefresh,
             label: 'Sinkronisasi',
             href: '/syncs',
-            tone: sync.failures > 0 ? 'error' : sync.differences > 0 ? 'warning' : 'good',
+            tone: sync.failures + unread > 0 ? 'error' : isStopped || sync.differences > 0 ? 'warning' : 'good',
             value:
-                sync.failures > 0
-                    ? `${sync.failures} gagal dibaca`
-                    : sync.differences > 0
-                      ? `${sync.differences} perbedaan`
-                      : 'Semua cocok',
+                sync.failures + unread > 0
+                    ? `${Math.max(sync.failures, unread)} gagal dibaca`
+                    : isStopped
+                      ? 'Tidak jalan'
+                      : sync.differences > 0
+                        ? `${sync.differences} perbedaan`
+                        : 'Semua cocok',
             note: sync.checked_at ? `${formatDuration(now - Date.parse(sync.checked_at))} lalu` : 'Belum pernah dicek',
         });
     }
