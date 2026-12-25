@@ -1,5 +1,5 @@
 Internet | Pengunjung | internet/internet | lucide:globe | —
-DNS (5) | 5 record | dns/dns | lucide:waypoints | —
+DNS (5) | Record | dns/dns | lucide:waypoints | —
   api.example.com | A 192.0.2.10 | dns/dns | lucide:waypoints | Portal
   docs.example.net | CNAME www.example.com | dns/dns | lucide:waypoints | Portal !
   old.example.net | A 198.51.100.24 | dns/dns | lucide:waypoints | Portal !
@@ -17,18 +17,18 @@ Ruang server (1) | 10.0.0.0/24 | compute/site | lucide:building | —
       www.example.com ×2 | 127.0.0.1:8080 | app/app | simple-icons:laravel | Portal
       api.example.com ×2 | 127.0.0.1:9000 | app/app | simple-icons:laravel | Portal !
       shop.example.org ×2 | 127.0.0.1:8090 | app/app | simple-icons:laravel | Toko
-Contoh Cloud (1) | 1 server | compute/cloud | lucide:cloud | —
+Contoh Cloud (1) | Server | compute/cloud | lucide:cloud | —
   vps-staging (1) | VPS | compute/vm | lucide:server | Portal
     proxy-staging | 203.0.113.8:443 | proxy/proxy | lucide:split | Portal
     staging.example.com | Let's Encrypt | proxy/certificate | lucide:lock | Portal
     staging.example.com ×2 | 127.0.0.1:8080 | app/app | simple-icons:laravel | Portal
-Data (1) | 1 penyimpanan | data/database | lucide:database | —
+Data (1) | Penyimpanan | data/database | lucide:database | —
   postgres-main (4) | PostgreSQL | data/database | simple-icons:postgresql | Portal !
     portal | Database | data/database | simple-icons:postgresql | Portal !
     api | Database | data/database | simple-icons:postgresql | Portal !
     toko | Database | data/database | simple-icons:postgresql | Portal !
     portal_staging | Database | data/database | simple-icons:postgresql | Portal !
-Layanan luar (1) | 1 layanan | external/external | lucide:plug | —
+Layanan luar (1) | Layanan | external/external | lucide:plug | —
   Contoh Pay | Pembayaran | external/external | lucide:plug | Toko
 
 Internet -> api.example.com

@@ -764,8 +764,8 @@ async fn servers_are_grouped_by_where_they_are(_app: Application) -> laravel::Re
     assert_eq!(
         places,
         [
-            ("DC 1", "2 server", vec!["rack-1", "rack-2"]),
-            ("DC 2", "1 server", vec!["rack-3"]),
+            ("DC 1", "Server", vec!["rack-1", "rack-2"]),
+            ("DC 2", "Server", vec!["rack-3"]),
             ("Gudang", "10.0.1.0/24", vec!["mini-Gudang"]),
             ("Toko", "10.0.2.0/24", vec!["mini-Toko"]),
             ("Contoh Cloud", "ap-southeast-1", vec!["node-1", "node-2"]),

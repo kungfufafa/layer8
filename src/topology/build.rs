@@ -217,7 +217,7 @@ impl<'a> Builder<'a> {
         self.draft.add(TopologyItem {
             group: true,
             title: "DNS".to_owned(),
-            subtitle: format!("{} record", records.len()),
+            subtitle: "Record".to_owned(),
             ..plain(DNS_GROUP.to_owned(), TopologyLayer::Dns, TopologyKind::Dns)
         });
 
@@ -411,7 +411,7 @@ impl<'a> Builder<'a> {
                 TopologyKind::Site => places.range_of(&members),
                 _ => None,
             };
-            self.add_place(place, range, members.len());
+            self.add_place(place, range);
         }
 
         for server in servers {
@@ -419,7 +419,7 @@ impl<'a> Builder<'a> {
         }
     }
 
-    fn add_place(&mut self, place: Place, range: Option<String>, servers: usize) {
+    fn add_place(&mut self, place: Place, range: Option<String>) {
         let item = match place.entity {
             Some(entity) => self.node(place.id, TopologyLayer::Compute, place.kind, entity),
             None => plain(place.id, TopologyLayer::Compute, place.kind),
@@ -430,7 +430,7 @@ impl<'a> Builder<'a> {
             icon: icon_for(place.kind, &place.title),
             title: place.title,
             mono: range.is_some() || (place.is_range && place.detail.is_some()),
-            subtitle: range.or(place.detail).unwrap_or_else(|| format!("{servers} server")),
+            subtitle: range.or(place.detail).unwrap_or_else(|| "Server".to_owned()),
             ..item
         });
     }
@@ -758,13 +758,12 @@ impl<'a> Builder<'a> {
             .filter(|store| self.shown.used.contains(&(*store).into()))
             .map(|store| (store, self.shown_hosts(graph.hosts_of_store(store))))
             .collect();
-        let without_server = stores.iter().filter(|(_, hosts)| hosts.is_empty()).count();
 
-        if without_server > 0 {
+        if stores.iter().any(|(_, hosts)| hosts.is_empty()) {
             self.draft.add(TopologyItem {
                 group: true,
                 title: "Data".to_owned(),
-                subtitle: format!("{without_server} penyimpanan"),
+                subtitle: "Penyimpanan".to_owned(),
                 ..plain(DATA_GROUP.to_owned(), TopologyLayer::Data, TopologyKind::Database)
             });
         }
@@ -840,7 +839,7 @@ impl<'a> Builder<'a> {
         self.draft.add(TopologyItem {
             group: true,
             title: "Layanan luar".to_owned(),
-            subtitle: format!("{} layanan", services.len()),
+            subtitle: "Layanan".to_owned(),
             ..plain(
                 SERVICES_GROUP.to_owned(),
                 TopologyLayer::External,
