@@ -4,7 +4,9 @@ use laravel::task;
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::{Addresses, Aliases, Fields, ObservedFirewallRule, ObservedGateway, Rule, place_of, ports_of, text_of};
+use super::{
+    Addresses, Aliases, Fields, IpFamily, ObservedFirewallRule, ObservedGateway, Rule, place_of, ports_of, text_of,
+};
 use crate::sources::own_server::OwnServer;
 use crate::sources::server::without_prefix;
 use crate::sources::{Access, Observation, ObserveError};
@@ -86,7 +88,11 @@ pub async fn observe(access: &Access) -> Result<Observation, ObserveError> {
     )?;
     let members: Vec<Member> = router.get("/rest/interface/list/member", &[]).await.unwrap_or_default();
     let cloud: Cloud = router.get("/rest/ip/cloud", &[]).await.unwrap_or_default();
-    let filter: Option<Vec<Fields>> = router.get("/rest/ip/firewall/filter", &[]).await.ok();
+    let filters: Option<(Vec<Fields>, Vec<Fields>)> = task::try_join!(
+        router.get("/rest/ip/firewall/filter", &[]),
+        router.get("/rest/ipv6/firewall/filter", &[]),
+    )
+    .ok();
 
     let own = addresses
         .into_iter()
@@ -104,12 +110,16 @@ pub async fn observe(access: &Access) -> Result<Observation, ObserveError> {
         .filter(|rule| rule.is_used())
         .map(|rule| rule.read(&addresses, &lists));
     let outside = addresses.outside(|interface| lists.get("WAN").is_some_and(|wan| wan.contains(&interface)));
-    let firewall = filter.map(|filter| {
-        let rules = filter
-            .iter()
-            .filter_map(|rule| firewall_rule(rule, &addresses, &lists, &outside));
+    let firewall = filters.map(|(ipv4, ipv6)| {
+        let read = |family, rules: &[Fields]| -> Vec<ObservedFirewallRule> {
+            let rules = rules.iter();
 
-        rules.collect()
+            rules
+                .filter_map(|rule| firewall_rule(rule, family, &addresses, &lists, &outside))
+                .collect()
+        };
+
+        [read(IpFamily::Ipv4, &ipv4), read(IpFamily::Ipv6, &ipv6)].concat()
     });
 
     Ok(Observation {
@@ -124,6 +134,7 @@ pub async fn observe(access: &Access) -> Result<Observation, ObserveError> {
 /// Reads a rule that decides about new requests from the internet, and leaves out the others.
 fn firewall_rule(
     rule: &Fields,
+    family: IpFamily,
     addresses: &Addresses,
     lists: &Lists,
     outside: &[&str],
@@ -143,10 +154,12 @@ fn firewall_rule(
     };
     // Dynamic rules are added by the router's own services, not by people...
     let is_off = ["disabled", "invalid", "dynamic"].iter().any(|key| text(key) == "true");
-    let has_lists = !text("src-address-list").is_empty() || !text("dst-address-list").is_empty();
+    let is_partial = ["src-address-list", "dst-address-list", "protocol"]
+        .iter()
+        .any(|key| !text(key).is_empty());
     // The default configuration has rules for answers, broken packets, and lists of bad addresses, of which
     // only the ones that block the rest say something about what gets in...
-    let is_default = text("comment").starts_with("defconf:") && (allows || has_lists);
+    let is_default = text("comment").starts_with("defconf:") && (allows || is_partial);
 
     let states = text("connection-state");
     // These are only about connections that are already there, such as `established,related`...
@@ -201,9 +214,17 @@ fn firewall_rule(
             .map(|key| format!("{key}={}", text(key))),
     );
 
+    let id = Some(text(".id")).filter(|id| !id.is_empty())?;
+
     Some(ObservedFirewallRule {
-        reference: Some(text(".id")).filter(|id| !id.is_empty())?,
+        // Each list counts its own rules...
+        reference: match family {
+            IpFamily::Ipv4 => id,
+            IpFamily::Ipv6 => format!("ipv6:{id}"),
+        },
         allows,
+        family: Some(family),
+        yields: false,
         protocol: text("protocol"),
         ports: ports_of(&text("dst-port"), &Aliases::new()),
         source,

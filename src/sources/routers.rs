@@ -41,6 +41,8 @@ pub struct ObservedGateway {
     /// The public addresses that it's reached at.
     pub addresses: Vec<String>,
     pub forwards: Vec<ObservedForward>,
+    /// Whether it can't tell which ports it passes on, so that nothing is known about those.
+    pub hides_forwards: bool,
     /// How many rules don't lead one port to one server, such as a long range of ports.
     pub left_out: usize,
     /// What its firewall lets in from the internet or blocks, in the order that it checks that, or `None`
@@ -54,6 +56,12 @@ pub struct ObservedFirewallRule {
     /// The router's own ID for it, which stays the same when other rules come and go.
     pub reference: String,
     pub allows: bool,
+    /// The only kind of address that it's about, or `None` for both.
+    #[serde(default)]
+    pub family: Option<IpFamily>,
+    /// Whether a later rule that matches decides instead.
+    #[serde(default)]
+    pub yields: bool,
     /// Such as `tcp`, or nothing for every protocol.
     pub protocol: String,
     /// Such as `80,443` or `8000-8010`, or nothing for every port.
@@ -67,6 +75,13 @@ pub struct ObservedFirewallRule {
     /// What else it checks, as the router writes it, which isn't put in words.
     pub conditions: Vec<String>,
     pub note: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum IpFamily {
+    Ipv4,
+    Ipv6,
 }
 
 /// A port that is passed on to a server in the private network.
@@ -112,6 +127,17 @@ type Aliases = HashMap<String, Vec<String>>;
 
 /// A rule of a firewall as the router answers it. Any property can be one more thing that the rule checks.
 type Fields = Map<String, Value>;
+
+impl IpFamily {
+    /// Reads the one that OPNsense and pfSense write, which is something else for both of them.
+    fn of(written: &str) -> Option<Self> {
+        match written.to_lowercase().as_str() {
+            "inet" | "ipv4" => Some(Self::Ipv4),
+            "inet6" | "ipv6" => Some(Self::Ipv6),
+            _ => None,
+        }
+    }
+}
 
 impl ObservedForward {
     /// Whether this is only for what doesn't need a connection, which websites do.

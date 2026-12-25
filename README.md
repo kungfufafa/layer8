@@ -45,7 +45,8 @@ Yang perlu diketahui:
 - Satu token WHM berlaku untuk semua akun cPanel di server itu.
 - GoDaddy, Porkbun, dan Namecheap memberi tahu apakah sebuah domain diperpanjang otomatis. Langganan yang diperpanjang otomatis baru diperingatkan kalau tanggalnya sudah lewat. Untuk domain di penyedia lain, yang dipakai isian Anda di langganannya.
 - Kalau tokennya tidak boleh membaca load balancer, akunnya tetap terbaca dan load balancer yang sudah tercatat dibiarkan. Token DigitalOcean butuh izin baca `load_balancer` dan `reserved_ip`, dan token Linode butuh NodeBalancers dan IPs.
-- Aturan firewall yang dicatat cuma yang menentukan permintaan baru dari internet. Aturan bawaan, aturan floating, dan aturan khusus IPv6 dilewati. Di OPNsense butuh versi 26.1 ke atas.
+- Aturan firewall yang dicatat cuma yang menentukan permintaan baru dari internet, untuk IPv4 dan IPv6, termasuk aturan floating. Aturan yang dibuat router sendiri dilewati, dan di pfSense juga aturan untuk grup antarmuka.
+- Di OPNsense, aturan firewall terbaca mulai versi 25.1, dan port forwarding mulai versi 26.1.
 - Rentang port yang panjang di router, lebih dari 20 port, tidak dicatat satu per satu. Jumlah aturan yang dilewati ditulis di akunnya.
 - Portainer cuma mencatat container yang port-nya dibuka, dan Kubernetes cuma aplikasi yang punya Service.
 - Kalau servernya juga dihubungkan lewat SSH, hasil SSH yang dipakai untuk reverse proxy, situs, dan database. Panel melengkapi sisanya.

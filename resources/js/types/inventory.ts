@@ -289,7 +289,8 @@ export interface LinkedAccount {
     tunnels: number;
     programs: number;
     resources: number;
-    forwards: number;
+    /** The ports that a router passes on, or `null` when it can't tell. */
+    forwards: number | null;
     /** The rules of a router's firewall for requests from the internet, or `null` when they couldn't be read. */
     firewall_rules: number | null;
     apps: number;
