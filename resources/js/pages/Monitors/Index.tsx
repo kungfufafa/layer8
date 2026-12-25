@@ -60,7 +60,7 @@ export default function Index({ monitors, channels, checked_at }: Props) {
                 </Section>
                 <Section
                     title="Notifikasi"
-                    description="Dikirim ke Telegram saat ada yang mati, nyala lagi, atau SSL-nya hampir habis. Kalau satu server mati, pesannya cuma satu."
+                    description="Dikirim ke Telegram saat ada yang mati, nyala lagi, atau SSL-nya hampir habis, juga saat langganan hampir habis, backup gagal, tunnel terputus, atau token akun ditolak. Kalau satu server mati, pesannya cuma satu."
                 >
                     <Channels channels={channels} />
                 </Section>
@@ -109,7 +109,7 @@ function Channels({ channels }: { channels: Channel[] }) {
                         ))}
                     </ul>
                 ) : (
-                    <p className="px-4 py-2.5 text-muted-foreground">Belum ada yang dikabari kalau ada yang mati</p>
+                    <p className="px-4 py-2.5 text-muted-foreground">Belum ada yang dikabari kalau ada masalah</p>
                 )}
             </CardContent>
             {isAdmin && (

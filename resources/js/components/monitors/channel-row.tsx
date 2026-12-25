@@ -105,8 +105,8 @@ export function ChannelRow({ channel, channels }: Props) {
                         <AlertDialogHeader>
                             <AlertDialogTitle>Hapus {name}?</AlertDialogTitle>
                             <AlertDialogDescription>
-                                {chat_name} tidak dikabari lagi kalau ada yang mati. Token dan pesannya ikut dihapus
-                                dari Layer8.
+                                {chat_name} tidak dikabari lagi kalau ada masalah. Token dan pesannya ikut dihapus dari
+                                Layer8.
                             </AlertDialogDescription>
                         </AlertDialogHeader>
                         <AlertDialogFooter>
