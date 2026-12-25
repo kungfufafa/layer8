@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use laravel::http::client::Error;
 use laravel::task;
 use serde::Deserialize;
 
@@ -34,16 +35,27 @@ struct PortForward {
 #[derive(Deserialize)]
 struct Interface {
     name: Option<String>,
-    /// What someone called it.
+    /// What someone called it, in capitals.
     descr: Option<String>,
     /// The device that it's on.
     hwif: Option<String>,
     ipaddr: Option<String>,
 }
 
-/// The interfaces by everything that a rule can call them. It's a setting which of these that is, and
-/// unless someone changed it, it's the description.
-struct Names(HashMap<String, String>);
+/// Several interfaces that a rule can be about at once.
+#[derive(Deserialize)]
+struct Group {
+    ifname: String,
+    members: Vec<String>,
+}
+
+struct Names {
+    /// The interfaces by everything that a rule can call them. It's a setting which of these that is, and
+    /// unless someone changed it, it's the description.
+    interfaces: HashMap<String, String>,
+    /// The interfaces in every group.
+    groups: HashMap<String, Vec<String>>,
+}
 
 #[derive(Deserialize)]
 struct Alias {
@@ -67,6 +79,15 @@ pub async fn observe(access: &Access) -> Result<Observation, ObserveError> {
         router.get("/api/v2/status/interfaces", &[]),
         router.get("/api/v2/system/hostname", &[]),
     )?;
+    // A key that may not see the groups still tells about everything else...
+    let groups: Result<Answer<Vec<Group>>, _> = router.get("/api/v2/interface/groups", &[]).await;
+    let groups = match groups {
+        Ok(answer) => answer.data,
+        Err(ObserveError::Request(Error::Status(response))) if response.status() == 403 || response.status() == 404 => {
+            Vec::new()
+        }
+        Err(error) => return Err(error),
+    };
     let aliases: Vec<Alias> = router
         .get("/api/v2/firewall/aliases", &[])
         .await
@@ -74,7 +95,7 @@ pub async fn observe(access: &Access) -> Result<Observation, ObserveError> {
         .unwrap_or_default();
     let filter: Option<Answer<Vec<Fields>>> = router.get("/api/v2/firewall/rules", &[]).await.ok();
 
-    let names = Names::new(&interfaces.data);
+    let names = Names::new(&interfaces.data, groups);
     let own = interfaces
         .data
         .into_iter()
@@ -91,7 +112,7 @@ pub async fn observe(access: &Access) -> Result<Observation, ObserveError> {
         .into_iter()
         .filter(|rule| !rule.disabled && !rule.nordr)
         .map(|rule| ReadRule {
-            interface: names.interface(&rule.interface).to_owned(),
+            interfaces: names.interfaces(&rule.interface).map(str::to_owned).collect(),
             protocol: rule.protocol.unwrap_or_default(),
             destination: names.destination(&filled(rule.destination)),
             ports: filled(rule.destination_port),
@@ -104,8 +125,12 @@ pub async fn observe(access: &Access) -> Result<Observation, ObserveError> {
     let outside = addresses.outside(|interface| interface == "wan");
     let firewall = filter.map(|answer| {
         let mut rules = answer.data;
-        // Floating rules are checked before the others, wherever they are in the list...
-        rules.sort_by_key(|rule| !is_floating(rule));
+        // Floating rules are checked first, and then the ones of groups, wherever they are in the list...
+        rules.sort_by_key(|rule| match names.groups.get(&text_of(rule, "interface")) {
+            _ if is_floating(rule) => 0,
+            Some(_) => 1,
+            None => 2,
+        });
 
         rules
             .iter()
@@ -143,7 +168,7 @@ fn firewall_rule(
     let interfaces = text("interface");
     let is_outside = interfaces
         .split(',')
-        .any(|interface| interface == "any" || outside.contains(&names.interface(interface)));
+        .any(|called| called == "any" || names.interfaces(called).any(|interface| outside.contains(&interface)));
     let is_floating = is_floating(rule);
 
     if text("disabled") == "true" || !is_outside || is_floating && text("direction") == "out" {
@@ -188,8 +213,11 @@ fn firewall_rule(
 }
 
 impl Names {
-    fn new(interfaces: &[Interface]) -> Self {
-        let mut names = HashMap::new();
+    fn new(interfaces: &[Interface], groups: Vec<Group>) -> Self {
+        let mut names = Self {
+            interfaces: HashMap::new(),
+            groups: HashMap::new(),
+        };
 
         for interface in interfaces {
             let Some(name) = &interface.name else {
@@ -198,15 +226,32 @@ impl Names {
             let called = [&interface.name, &interface.descr, &interface.hwif];
 
             for called in called.into_iter().flatten() {
-                names.entry(called.clone()).or_insert_with(|| name.clone());
+                names.interfaces.entry(called.clone()).or_insert_with(|| name.clone());
             }
         }
+        for group in groups {
+            let members = group.members.iter().map(|called| names.interface(called).to_owned());
+            let members = members.collect();
+            names.groups.insert(group.ifname, members);
+        }
 
-        Self(names)
+        names
     }
 
     fn interface<'a>(&'a self, called: &'a str) -> &'a str {
-        self.0.get(called).map_or(called, String::as_str)
+        let named = self.interfaces.get(called);
+
+        named
+            .or_else(|| self.interfaces.get(&called.to_ascii_uppercase()))
+            .map_or(called, String::as_str)
+    }
+
+    /// Every interface that a rule is about when it has this one, which can also be a group.
+    fn interfaces<'a>(&'a self, called: &'a str) -> impl Iterator<Item = &'a str> {
+        let members = self.groups.get(called);
+        let only = members.is_none().then(|| self.interface(called));
+
+        members.into_iter().flatten().map(String::as_str).chain(only)
     }
 
     /// Where requests go, which can be the address of an interface, such as `WAN:ip`.
@@ -220,7 +265,7 @@ impl Names {
 
 /// A rule after every alias in it was filled in.
 struct ReadRule {
-    interface: String,
+    interfaces: Vec<String>,
     protocol: String,
     destination: String,
     ports: String,
@@ -233,7 +278,9 @@ impl ReadRule {
     fn read(&self, addresses: &Addresses) -> Rule<'_> {
         // Such as `wan:ip` for the address of an interface...
         let named = self.destination.strip_suffix(":ip");
-        let is_from = |interface: &str| interface == self.interface && named.is_none_or(|named| named == interface);
+        let is_from = |interface: &str| {
+            self.interfaces.iter().any(|from| from == interface) && named.is_none_or(|named| named == interface)
+        };
         let is_address = self
             .destination
             .starts_with(|letter: char| letter.is_ascii_digit() || letter == '!');
