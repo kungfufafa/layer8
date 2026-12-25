@@ -177,8 +177,9 @@ async fn filter_at(router: &OwnServer, interfaces: &[&str], is_older: bool) -> O
         return None;
     }
 
-    // Before 26.1, a rule for every interface but this one was in the answer too...
-    rules.retain(|rule| !is_older || !is_yes(&text_of(rule, "interfacenot")));
+    // Before 26.1, a rule for every interface but this one was in the answer too, and one with a schedule only
+    // during its hours, so it would keep coming and going...
+    rules.retain(|rule| !is_older || !is_yes(&text_of(rule, "interfacenot")) && text_of(rule, "sched").is_empty());
     rules.sort_by_key(|rule| text_of(rule, "sort_order"));
     let mut seen = HashSet::new();
     rules.retain(|rule| seen.insert(text_of(rule, "uuid")));

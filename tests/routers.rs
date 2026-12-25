@@ -1068,8 +1068,13 @@ async fn an_opnsense_from_before_26_1_still_shows_its_firewall(_app: Application
         "destination_not": "0", "destination_port": "web_ports", "description": "Situs", "legacy": true,
         "is_automatic": false, "updated": { "username": "root@192.168.1.5", "time": "1700000000.1" },
     });
+    // It's only in the answer during its hours...
+    let mut scheduled = from_page.clone();
+    scheduled["uuid"] = json!("c9f0f895fb98ab9159f51fd0297e236d");
+    scheduled["sort_order"] = json!("400000.1000008");
+    scheduled["sched"] = json!("jam_kerja");
 
-    follow_older_opnsense(json!([floating, inverted, from_page]), &OLDER_RULES).await
+    follow_older_opnsense(json!([floating, inverted, scheduled, from_page]), &OLDER_RULES).await
 }
 
 #[laravel::test]
