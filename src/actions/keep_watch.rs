@@ -1,6 +1,3 @@
-use laravel::cache;
-use laravel::prelude::*;
-
 use crate::actions::send_alerts;
 use crate::models::{Heartbeat, Process};
 
@@ -10,8 +7,7 @@ pub async fn keep_watch(process: Process) -> laravel::Result<()> {
     let heartbeats = Heartbeat::query().get().await?;
 
     if Process::stopped(&heartbeats).contains(&Process::Scheduler) {
-        // The web pages and the worker can notice it at the same moment...
-        cache::lock("send-alerts", 5.minutes())?.get(send_alerts).await?;
+        send_alerts().await?;
     }
 
     Ok(())

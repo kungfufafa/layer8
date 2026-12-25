@@ -78,6 +78,11 @@ impl Graph {
         processes.chain(accounts).chain(servers).collect()
     }
 
+    /// Whether the scheduler had the time to read everything again since it started.
+    pub fn is_caught_up(&self) -> bool {
+        self.scheduled_since().is_some_and(|since| since < unread_point())
+    }
+
     /// Since when the scheduler runs without a break, or `None` when it doesn't.
     pub(super) fn scheduled_since(&self) -> Option<Timestamp> {
         self.heartbeat(Process::Scheduler)
@@ -94,11 +99,12 @@ impl Graph {
             // Trying again doesn't solve these...
             Some(SyncFailure::Unauthorized | SyncFailure::Untrusted) => true,
             Some(SyncFailure::Unreachable | SyncFailure::Unexpected) | None => {
-                let overdue = (laravel::now() - UNREAD_AFTER_HOURS.hours()).timestamp();
-
-                self.scheduled_since()
-                    .is_some_and(|since| read_at.map_or(since, |read_at| read_at.max(since)) < overdue)
+                self.is_caught_up() && read_at.is_none_or(|read_at| read_at < unread_point())
             }
         }
     }
+}
+
+fn unread_point() -> Timestamp {
+    (laravel::now() - UNREAD_AFTER_HOURS.hours()).timestamp()
 }

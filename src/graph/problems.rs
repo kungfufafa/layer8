@@ -1227,11 +1227,16 @@ impl Graph {
 
     pub fn is_overdue(&self, plan: &BackupPlan) -> bool {
         let is_own = |backup: &&Backup| backup.backup_plan_id == plan.id;
-        let running = self.running_backups.iter().find(is_own);
-        let finished = self.finished_backups.iter().find(is_own);
 
-        self.scheduled_since()
-            .and_then(|since| plan.is_overdue(running, finished, since).ok())
+        if let Some(running) = self.running_backups.iter().find(is_own) {
+            return running.should_be_finished();
+        }
+
+        self.finished_backups
+            .iter()
+            .find(is_own)
+            .zip(self.scheduled_since())
+            .and_then(|(finished, since)| plan.is_overdue(finished, since).ok())
             .unwrap_or(false)
     }
 

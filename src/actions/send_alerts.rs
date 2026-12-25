@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
 
-use laravel::lang;
 use laravel::model::{row, update};
 use laravel::prelude::*;
 use laravel::time::Timestamp;
+use laravel::{cache, lang};
 use serde_json::Value;
 
 use crate::graph::{Graph, Interruption, Part, ProblemCode, Target};
@@ -19,6 +19,13 @@ const RECENT_HOURS: i64 = 24;
 /// Tells every channel what went down, came back, is about to expire, or is otherwise wrong until
 /// someone solves it. What couldn't be sent to any of them is tried again the next time.
 pub async fn send_alerts() -> laravel::Result<()> {
+    // The scheduler and the processes that watch it can do this at the same moment...
+    cache::lock("send-alerts", 5.minutes())?.get(send_new).await?;
+
+    Ok(())
+}
+
+async fn send_new() -> laravel::Result<()> {
     let channels = NotificationChannel::query()
         .filter(NotificationChannel::is_paused.eq(false))
         .order_by(NotificationChannel::id)
@@ -206,8 +213,15 @@ async fn warn_about_problems(channels: &[NotificationChannel], graph: &Graph) ->
     let conditions = conditions(graph, &channels[0].timezone)?;
     let told = Announcement::query().get().await?;
     let is_told = |condition: &Condition| told.iter().any(|row| condition.is(&row.subject, &row.stage));
+    // Right after a break nothing is late yet, which doesn't mean that it was solved...
+    let can_tell = |stage: &str| match stage {
+        "stopped" => Process::has_witness(&graph.heartbeats),
+        "unread" | "backup_overdue" => graph.is_caught_up(),
+        _ => true,
+    };
     let over: Vec<u64> = told
         .iter()
+        .filter(|row| can_tell(&row.stage))
         .filter(|row| {
             !conditions
                 .iter()

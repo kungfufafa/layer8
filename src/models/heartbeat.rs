@@ -61,12 +61,17 @@ impl Process {
         }
     }
 
-    /// The ones that stopped or never ran. Only another one that has been running for long enough can tell,
-    /// because all of them are silent at first when the computer was off.
-    pub fn stopped(heartbeats: &[Heartbeat]) -> Vec<Self> {
-        let has_witness = heartbeats
+    /// Whether one of them has been running for long enough to tell which others don't. All of them are silent
+    /// at first when the computer was off.
+    pub fn has_witness(heartbeats: &[Heartbeat]) -> bool {
+        heartbeats
             .iter()
-            .any(|heartbeat| heartbeat.is_recent() && heartbeat.running_since <= stopping_point());
+            .any(|heartbeat| heartbeat.is_recent() && heartbeat.running_since <= stopping_point())
+    }
+
+    /// The ones that stopped or never ran.
+    pub fn stopped(heartbeats: &[Heartbeat]) -> Vec<Self> {
+        let has_witness = Self::has_witness(heartbeats);
         let is_running = |process: Self| {
             heartbeats
                 .iter()

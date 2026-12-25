@@ -646,6 +646,13 @@ async fn a_worker_that_never_ran_is_told_by_the_scheduler(app: Application) -> l
         )]
     );
 
+    // Being off for a while solves nothing...
+    app.travel(8.hours());
+    for _ in 0..5 {
+        pass(&app, 2, &[Process::Scheduler, Process::Web]).await?;
+        assert!(told(&app).await?.is_empty());
+    }
+
     Ok(())
 }
 
@@ -681,6 +688,10 @@ async fn what_can_not_be_read_for_hours_is_told_until_it_can(app: Application) -
         })
         .await?;
     }
+    let mut connection = ServerConnection::query()
+        .filter(ServerConnection::compute_node_id.eq(server.id))
+        .first_or_fail()
+        .await?;
 
     pass(&app, 170, &ALL).await?;
     assert!(told(&app).await?.is_empty());
@@ -697,10 +708,12 @@ async fn what_can_not_be_read_for_hours_is_told_until_it_can(app: Application) -
     );
     assert!(told(&app).await?.is_empty());
 
-    // The scheduler gets the time to read everything again after it was off...
+    // Being off for a while solves nothing...
     app.travel(8.hours());
-    pass(&app, 60, &ALL).await?;
-    assert!(told(&app).await?.is_empty());
+    for _ in 0..4 {
+        pass(&app, 60, &ALL).await?;
+        assert!(told(&app).await?.is_empty());
+    }
 
     // Nobody has to wait for what doesn't solve itself...
     update!(account {
@@ -714,6 +727,19 @@ async fn what_can_not_be_read_for_hours_is_told_until_it_can(app: Application) -
              Terakhir dibaca 24/12/2026 10.00.\n\n{}",
             link("/syncs")
         )]
+    );
+
+    update!(connection {
+        read_at: laravel::now().timestamp()
+    })
+    .await?;
+    assert!(told(&app).await?.is_empty());
+    pass(&app, 190, &ALL).await?;
+    let again = told(&app).await?;
+    assert_eq!(again.len(), 1);
+    assert!(
+        again[0].starts_with("MASALAH vps-1 | vps-1 tidak dibaca lagi."),
+        "{again:?}"
     );
 
     Ok(())
@@ -760,6 +786,12 @@ async fn a_backup_that_did_not_happen_is_told_once_the_scheduler_had_its_chance(
             link("/backups")
         )]
     );
+
+    app.travel(8.hours());
+    for _ in 0..13 {
+        pass(&app, 60, &ALL).await?;
+        assert!(told(&app).await?.is_empty());
+    }
 
     Ok(())
 }

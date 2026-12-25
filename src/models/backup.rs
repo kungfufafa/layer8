@@ -176,26 +176,10 @@ impl BackupPlan {
         })
     }
 
-    /// Whether there should have been a newer backup by now. The scheduler gets the time to catch up on what
-    /// was missed before `scheduled_since`.
-    pub fn is_overdue(
-        &self,
-        running: Option<&Backup>,
-        finished: Option<&Backup>,
-        scheduled_since: Timestamp,
-    ) -> laravel::Result<bool> {
-        let now = laravel::now();
-
-        if let Some(running) = running {
-            let limit = (now - BACKUP_TIMEOUT_HOURS.hours()).timestamp();
-
-            return Ok(running.started_at.max(scheduled_since) < limit);
-        }
-
-        let Some(finished) = finished else {
-            return Ok(false);
-        };
-        let limit = now - START_WITHIN_HOURS.hours();
+    /// Whether there should have been a newer backup than the latest one by now. The scheduler gets the time to
+    /// catch up on what was missed before `scheduled_since`.
+    pub fn is_overdue(&self, finished: &Backup, scheduled_since: Timestamp) -> laravel::Result<bool> {
+        let limit = laravel::now() - START_WITHIN_HOURS.hours();
 
         Ok(scheduled_since < limit.timestamp() && finished.started_at < self.last_moment(&limit)?.timestamp())
     }
@@ -248,6 +232,11 @@ impl Engine {
 }
 
 impl Backup {
+    /// Whether it has been running for longer than its job may, so nothing works on it anymore.
+    pub fn should_be_finished(&self) -> bool {
+        self.started_at < (laravel::now() - BACKUP_TIMEOUT_HOURS.hours()).timestamp()
+    }
+
     /// The latest backup of every plan that is over.
     pub async fn latest_finished() -> laravel::Result<Vec<Self>> {
         db::query!(
