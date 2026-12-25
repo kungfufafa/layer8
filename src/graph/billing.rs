@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use laravel::numeric::Decimal;
 use laravel::prelude::*;
@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::graph::Graph;
 use crate::models::{
-    ComputeNode, Domain, EntityKey, EntityType, FieldState, Ownership, Provider, RelationType, ServiceKind,
-    Subscription,
+    BillingCycle, ComputeNode, Domain, EntityKey, EntityType, FieldState, Ownership, Provider, RelationType,
+    ServiceKind, Subscription,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Enum)]
@@ -51,6 +51,8 @@ pub struct Share {
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct ProjectCost {
     pub monthly: BTreeMap<String, Decimal>,
+    /// The IDs of subscriptions that aren't in the amounts, because what they cost in a month isn't filled in.
+    pub unpriced: BTreeSet<u64>,
     pub nearest_expiry: Option<Date>,
 }
 
@@ -147,17 +149,23 @@ impl Graph {
             }
         };
 
+        let mut shares = self.shares(subscription);
+
+        for share in &mut shares {
+            share.percent = share.percent.round(2);
+        }
+
         SubscriptionBilling {
             monthly: subscription.monthly_price().map(|price| price.round(2)),
             days_left,
             bucket,
-            shares: self.shares(subscription),
+            shares,
             needs_split: self.needs_split(subscription),
         }
     }
 
     /// The part of a subscription each project pays: its own percentage, or an equal part.
-    pub fn shares(&self, subscription: &Subscription) -> Vec<Share> {
+    fn shares(&self, subscription: &Subscription) -> Vec<Share> {
         let projects = self.effective_projects(subscription).ids;
         let equal = || Decimal::from(100) / Decimal::from(projects.len());
 
@@ -165,10 +173,7 @@ impl Graph {
             .iter()
             .map(|&project_id| Share {
                 project_id,
-                percent: self
-                    .agreed_share(subscription, project_id)
-                    .unwrap_or_else(equal)
-                    .round(2),
+                percent: self.agreed_share(subscription, project_id).unwrap_or_else(equal),
             })
             .collect()
     }
@@ -197,18 +202,58 @@ impl Graph {
     }
 
     pub fn project_cost(&self, project_id: u64) -> ProjectCost {
+        self.cost_of(|subscription| self.percent_for(subscription, |id| id == project_id))
+    }
+
+    pub fn client_cost(&self, client_id: u64) -> ProjectCost {
+        let projects: BTreeSet<u64> = self
+            .projects
+            .iter()
+            .filter(|project| project.client_id == client_id)
+            .map(|project| project.id)
+            .collect();
+
+        self.cost_of(|subscription| self.percent_for(subscription, |id| projects.contains(&id)))
+    }
+
+    /// What is paid for without a project that it belongs to.
+    pub fn cost_without_project(&self) -> ProjectCost {
+        self.cost_of(|subscription| self.shares(subscription).is_empty().then(|| Decimal::from(100)))
+    }
+
+    pub fn total_cost(&self) -> ProjectCost {
+        self.cost_of(|_| Some(Decimal::from(100)))
+    }
+
+    /// Whether a subscription costs something every month that nobody filled in yet.
+    fn lacks_price(&self, subscription: &Subscription) -> bool {
+        subscription.monthly_price().is_none()
+            && subscription.billing_cycle != Some(BillingCycle::OneTime)
+            && !self.not_applicable(subscription.into()).contains("price")
+    }
+
+    /// How much of a subscription some projects pay together, unless it isn't for any of them.
+    fn percent_for(&self, subscription: &Subscription, is_meant: impl Fn(u64) -> bool) -> Option<Decimal> {
+        self.shares(subscription)
+            .into_iter()
+            .filter(|share| is_meant(share.project_id))
+            .map(|share| share.percent)
+            .reduce(|sum, percent| sum + percent)
+    }
+
+    fn cost_of(&self, percent_of: impl Fn(&Subscription) -> Option<Decimal>) -> ProjectCost {
         let mut cost = ProjectCost::default();
 
         for subscription in self.running_subscriptions() {
-            let shares = self.shares(subscription);
-
-            let Some(share) = shares.iter().find(|share| share.project_id == project_id) else {
+            let Some(percent) = percent_of(subscription) else {
                 continue;
             };
 
             if let Some(price) = subscription.monthly_price() {
                 let total = cost.monthly.entry(subscription.currency.clone()).or_default();
-                *total += price * &share.percent / Decimal::from(100);
+                *total += price * percent / Decimal::from(100);
+            } else if self.lacks_price(subscription) {
+                cost.unpriced.insert(subscription.id);
             }
 
             if !subscription.skips_expiry() && subscription.expires_on.is_some() {
@@ -216,8 +261,9 @@ impl Graph {
             }
         }
 
+        // The parts of a shared bill are added up again elsewhere, which cents are too rough for...
         for total in cost.monthly.values_mut() {
-            *total = total.round(2);
+            *total = total.round(6);
         }
 
         cost

@@ -1,7 +1,8 @@
 import { Link } from '@inertiajs/react';
-import { IconAlertTriangle, IconArrowUpRight, IconMinus, IconPlus } from '@tabler/icons-react';
+import { IconAlertTriangle, IconArrowUpRight, IconFocus2, IconMinus, IconPlus } from '@tabler/icons-react';
 import { Handle, type Node, type NodeProps, Position } from '@xyflow/react';
 import { cn } from 'cn';
+import { createContext, useContext } from 'react';
 
 import { TopologyIcon } from '@/components/topology/icons';
 import { Badge } from '@/components/ui/badge';
@@ -11,7 +12,12 @@ import type { TopologyItem } from '@/types/topology';
 
 export type TopologyNode = Node<{ item: TopologyItem; isOpen: boolean; isDimmed: boolean }, 'item' | 'box'>;
 
+/** Puts an item in focus, for a group that opens on a click. */
+export const FocusContext = createContext<(item: TopologyItem) => void>(() => {});
+
 const dimmed = 'opacity-[0.28]';
+const corner =
+    'nopan absolute -top-2 flex size-5 items-center justify-center rounded-md border bg-background text-foreground-secondary opacity-0 shadow-sm transition-opacity group-hover/node:opacity-100 hover:text-foreground focus-visible:opacity-100 pointer-coarse:opacity-100';
 
 function Ends() {
     return (
@@ -40,11 +46,32 @@ function RecordLink({ item: { entityType, entityId, title } }: { item: TopologyI
             aria-label={`Buka data ${title}`}
             title="Buka datanya"
             data-export="skip"
-            className="nopan absolute -top-2 -right-2 flex size-5 items-center justify-center rounded-md border bg-background text-foreground-secondary opacity-0 shadow-sm transition-opacity group-hover/node:opacity-100 hover:text-foreground focus-visible:opacity-100 pointer-coarse:opacity-100"
+            className={cn(corner, '-right-2')}
             onClick={(event) => event.stopPropagation()}
         >
             <IconArrowUpRight className="size-3.5" />
         </Link>
+    );
+}
+
+/** Shows what stops working together with a group, because a click on the group itself opens it. */
+function FocusButton({ item }: { item: TopologyItem }) {
+    const focus = useContext(FocusContext);
+
+    return (
+        <button
+            type="button"
+            aria-label={`Lihat dampak ${item.title}`}
+            title="Lihat yang terdampak"
+            data-export="skip"
+            className={cn(corner, 'right-4 cursor-pointer')}
+            onClick={(event) => {
+                event.stopPropagation();
+                focus(item);
+            }}
+        >
+            <IconFocus2 className="size-3.5" />
+        </button>
     );
 }
 
@@ -125,6 +152,7 @@ export function GroupNode({ data: { item, isOpen, isDimmed } }: NodeProps<Topolo
                     <Toggle className="size-3" />
                 </span>
             </button>
+            {item.entityId !== null && <FocusButton item={item} />}
             <RecordLink item={item} />
             <Ends />
         </div>

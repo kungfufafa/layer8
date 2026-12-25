@@ -1,9 +1,10 @@
 use app::actions::relate;
 use app::graph::{Coverage, Graph, ProblemCode, Severity};
 use app::models::{
-    App, ComputeCategory, ComputeNode, DataResource, DataStore, Deployment, DnsRecord, Domain, Environment,
-    EnvironmentClass, FieldMeta, FieldState, Hop, HopCategory, HopListener, HopRule, HostType, Ip, Lifecycle, Network,
-    Person, Provider, Relation, RelationType, Subdomain, Subscription, Team, User, Workload,
+    App, Certificate, ComputeCategory, ComputeNode, DataResource, DataStore, Deployment, DnsRecord, Domain,
+    Environment, EnvironmentClass, Exposure, FieldMeta, FieldState, Hop, HopCategory, HopListener, HopRule, HostType,
+    Ip, Lifecycle, Network, Person, Project, Provider, Relation, RelationType, Subdomain, Subscription, Team, TlsMode,
+    User, Workload,
 };
 use app::seeders;
 use laravel::db;
@@ -79,6 +80,15 @@ async fn dns_that_leads_nowhere_is_reported(_app: Application) -> laravel::Resul
 
     create!(Ip { address: "192.0.2.10" }).await?;
     assert!(!has(ProblemCode::DnsDangling, "app.example.com A").await?);
+
+    // Only names below a domain of their own should be known, while others can lead anywhere...
+    create!(Domain::factory() { name: "example.com" }).await?;
+    update!(record {
+        record_type: "CNAME",
+        target: "shops.example.net"
+    })
+    .await?;
+    assert!(!has(ProblemCode::DnsDangling, "app.example.com CNAME").await?);
 
     update!(record {
         record_type: "CNAME",
@@ -309,10 +319,30 @@ async fn a_proof_of_ownership_leads_nowhere(_app: Application) -> laravel::Resul
     .await?;
     assert_eq!(count(ProblemCode::DnsDangling).await?, 0);
 
+    create!(Domain::factory() { name: "example.net" }).await?;
     update!(record {
         target: "www.example.net"
     })
     .await?;
+    assert_eq!(count(ProblemCode::DnsDangling).await?, 1);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_website_without_a_server_leads_nowhere_on_purpose(_app: Application) -> laravel::Result<()> {
+    let subdomain = create!(Subdomain::factory() { hostname: "api.example.com" }).await?;
+    let mut record = create!(DnsRecord {
+        subdomain: &subdomain,
+        record_type: "AAAA",
+        target: "100::",
+        proxied: true
+    })
+    .await?;
+    assert_eq!(count(ProblemCode::DnsDangling).await?, 0);
+
+    // Without Cloudflare in front of it, nobody answers...
+    update!(record { proxied: false }).await?;
     assert_eq!(count(ProblemCode::DnsDangling).await?, 1);
 
     Ok(())
@@ -426,8 +456,6 @@ async fn a_server_on_a_covered_machine_is_covered_too(_app: Application) -> lara
 
 #[laravel::test]
 async fn adaptive_rules_avoid_false_warnings_when_details_are_incomplete(_app: Application) -> laravel::Result<()> {
-    use app::models::Project;
-
     let project = Project::factory().create().await?;
     let domain = create!(Domain::factory() { name: "example.com" }).await?;
     relate(&domain, RelationType::BelongsToProject, &project).await?;
@@ -702,6 +730,353 @@ async fn a_replica_needs_no_backup_of_its_own(_app: Application) -> laravel::Res
 
     assert!(has(ProblemCode::BackupPolicyMissing, "primary").await?);
     assert!(!has(ProblemCode::BackupPolicyMissing, "replica").await?);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn data_that_may_get_lost_needs_no_backup(_app: Application) -> laravel::Result<()> {
+    let deployment = Deployment::factory().create().await?;
+
+    for (kind, resource_kind, needs_backup) in [
+        ("redis", "cache", false),
+        ("redis", "queue", false),
+        ("redis", "database", true),
+        ("memcached", "database", false),
+        ("rabbitmq", "database", false),
+        ("kafka", "queue", false),
+        ("postgresql", "database", true),
+        ("object_storage", "bucket", true),
+    ] {
+        let name = format!("{kind} with {resource_kind}");
+        let store = create!(DataStore { name: &name, kind }).await?;
+        let resource = create!(DataResource {
+            store: &store,
+            name: "main",
+            kind: resource_kind
+        })
+        .await?;
+        relate(&deployment, RelationType::BindsTo, &resource).await?;
+
+        assert_eq!(
+            has(ProblemCode::BackupPolicyMissing, &name).await?,
+            needs_backup,
+            "{name}"
+        );
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn only_production_has_to_keep_running(_app: Application) -> laravel::Result<()> {
+    let app = create!(App {
+        service_name: "api",
+        tier: 1
+    })
+    .await?;
+    let server = create!(ComputeNode {
+        name: "vm-1",
+        category: ComputeCategory::Host
+    })
+    .await?;
+    let person = create!(Person { name: "Rina" }).await?;
+
+    for (class, expected) in [(EnvironmentClass::Nonprod, 0), (EnvironmentClass::Prod, 1)] {
+        let environment = create!(Environment::factory() { class }).await?;
+        let deployment = create!(Deployment {
+            app: &app,
+            environment: &environment
+        })
+        .await?;
+        let workload = create!(Workload {
+            deployment: &deployment,
+            instance_count: 1
+        })
+        .await?;
+        relate(&workload, RelationType::RunsOn, &server).await?;
+        relate(&deployment, RelationType::AssignedTo, &person).await?;
+
+        for code in [
+            ProblemCode::SpofInstance,
+            ProblemCode::SpofHost,
+            ProblemCode::Tier1SinglePic,
+        ] {
+            assert_eq!(count(code).await?, expected, "{code:?} in {class:?}");
+        }
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_client_without_teams_of_its_own_isnt_told_to_pick_one(_app: Application) -> laravel::Result<()> {
+    let team = create!(Team { name: "Platform" }).await?;
+    let mut deployments = Vec::new();
+
+    for service_name in ["owned", "forgotten", "elsewhere"] {
+        let app = create!(App { service_name }).await?;
+        let deployment = create!(Deployment::factory() { app: &app }).await?;
+        deployments.push(deployment);
+    }
+
+    let [bank, warung] = [Project::factory().create().await?, Project::factory().create().await?];
+    relate(&deployments[0], RelationType::BelongsToProject, &bank).await?;
+    relate(&deployments[1], RelationType::BelongsToProject, &bank).await?;
+    relate(&deployments[2], RelationType::BelongsToProject, &warung).await?;
+
+    // Nobody picked one yet, so anyone still can...
+    assert_eq!(count(ProblemCode::ProfileOwner).await?, 3);
+
+    relate(&deployments[0], RelationType::OwnedBy, &team).await?;
+    let found = problems().await?;
+    let found: Vec<_> = found
+        .iter()
+        .filter(|(code, _)| *code == ProblemCode::ProfileOwner)
+        .map(|(_, label)| label.split(' ').next())
+        .collect();
+    assert_eq!(found, [Some("forgotten")]);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_certificate_is_only_paid_for_once(_app: Application) -> laravel::Result<()> {
+    let hop = create!(Hop {
+        name: "proxy",
+        category: HopCategory::Proxy
+    })
+    .await?;
+    let install = async |port: u16, hostnames: &str, issuer: &str| {
+        let listener = create!(HopListener { hop: &hop, port }).await?;
+
+        create!(Certificate {
+            listener: &listener,
+            hostnames,
+            issuer
+        })
+        .await
+    };
+
+    for (port, issuer) in [
+        (443, "Let's Encrypt"),
+        (444, "Amazon RSA 2048 M02"),
+        (445, "Google Trust Services"),
+        (446, "Cloudflare Inc ECC CA-3"),
+        (447, "cPanel, Inc. Certification Authority"),
+    ] {
+        install(port, "example.org", issuer).await?;
+        assert_eq!(count(ProblemCode::PaidWithoutSubscription).await?, 0, "{issuer}");
+    }
+
+    let bought = install(8443, "*.example.com, example.com", "DigiCert").await?;
+    install(9443, "example.com, *.example.com", "digicert").await?;
+    install(10443, "example.net", "DigiCert").await?;
+    assert_eq!(count(ProblemCode::PaidWithoutSubscription).await?, 3);
+
+    let subscription = create!(Subscription {
+        service_kind: app::models::ServiceKind::Certificate,
+        plan_name: "Wildcard"
+    })
+    .await?;
+    relate(&subscription, RelationType::Covers, &bought).await?;
+    assert_eq!(count(ProblemCode::PaidWithoutSubscription).await?, 1);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_platform_knows_itself_where_an_app_listens(_app: Application) -> laravel::Result<()> {
+    for (name, category, is_told) in [
+        ("Vercel", ComputeCategory::ManagedPlatform, false),
+        ("vm-1", ComputeCategory::Host, true),
+        ("k8s", ComputeCategory::Cluster, true),
+    ] {
+        let server = create!(ComputeNode { name, category }).await?;
+        let app = create!(App { service_name: name }).await?;
+        let deployment = create!(Deployment::factory() { app: &app }).await?;
+        let workload = create!(Workload {
+            deployment: &deployment,
+            role: "web"
+        })
+        .await?;
+        relate(&workload, RelationType::RunsOn, &server).await?;
+
+        let is_listed = problems()
+            .await?
+            .iter()
+            .any(|(code, label)| *code == ProblemCode::ProfileListen && label.starts_with(name));
+        assert_eq!(is_listed, is_told, "{name}");
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn requests_need_no_encryption_inside_one_server(_app: Application) -> laravel::Result<()> {
+    let mut servers = Vec::new();
+    for (name, category) in [
+        ("pve-1", ComputeCategory::Host),
+        ("vm-1", ComputeCategory::Host),
+        ("vm-2", ComputeCategory::Host),
+        ("k8s", ComputeCategory::Cluster),
+        ("vm-3", ComputeCategory::Host),
+    ] {
+        servers.push(create!(ComputeNode { name, category }).await?);
+    }
+    let [machine, vm, other_vm, cluster, guest] = [0, 1, 2, 3, 4].map(|index| &servers[index]);
+    for (guest, host) in [
+        (vm, machine),
+        (other_vm, machine),
+        (cluster, vm),
+        (cluster, other_vm),
+        (guest, cluster),
+    ] {
+        relate(guest, RelationType::RunsOn, host).await?;
+    }
+
+    let mut hops = Vec::new();
+    for (name, server, targets, port) in [
+        ("same VM", vm, vec![vm], 80u16),
+        ("its own machine", vm, vec![machine], 80),
+        ("next VM", vm, vec![other_vm], 80),
+        ("also the next VM", vm, vec![vm, other_vm], 80),
+        ("next VM with HTTPS", vm, vec![other_vm], 443),
+        // The network inside a cluster is its own, but not the one of the servers that it's spread over...
+        ("same cluster", cluster, vec![cluster], 80),
+        ("out of the cluster", cluster, vec![vm], 80),
+        ("out of a VM in the cluster", guest, vec![vm], 80),
+    ] {
+        let hop = create!(Hop {
+            name,
+            category: HopCategory::Proxy,
+            tls_mode: TlsMode::Terminate
+        })
+        .await?;
+        relate(&hop, RelationType::RunsOn, server).await?;
+        let listener = create!(HopListener {
+            hop: &hop,
+            port: 443u16
+        })
+        .await?;
+        let deployment = Deployment::factory().create().await?;
+        let workload = create!(Workload {
+            deployment: &deployment
+        })
+        .await?;
+        for target in targets {
+            relate(&workload, RelationType::RunsOn, target).await?;
+        }
+        create!(HopRule {
+            listener: &listener,
+            match_host: "app.example.com",
+            target_workload: &workload,
+            target_port: port
+        })
+        .await?;
+        hops.push(hop);
+    }
+
+    let found = problems().await?;
+    let reported: Vec<_> = found
+        .iter()
+        .filter(|(code, _)| *code == ProblemCode::HttpAfterTls)
+        .map(|(_, label)| label.as_str())
+        .collect();
+    assert_eq!(
+        reported,
+        [
+            "also the next VM",
+            "next VM",
+            "out of a VM in the cluster",
+            "out of the cluster"
+        ]
+    );
+
+    // Someone looked at it, and the network between them is their own...
+    FieldMeta::mark(&hops[2], "general", "encryption", FieldState::NotApplicable).await?;
+    assert_eq!(count(ProblemCode::HttpAfterTls).await?, 3);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_wildcard_only_needs_what_the_names_below_it_have(_app: Application) -> laravel::Result<()> {
+    let ip = create!(Ip {
+        address: "203.0.113.10",
+        exposure: Exposure::Public
+    })
+    .await?;
+    let hop = create!(Hop {
+        name: "traefik",
+        category: HopCategory::Proxy,
+        tls_mode: TlsMode::Terminate
+    })
+    .await?;
+    let listener = create!(HopListener {
+        hop: &hop,
+        ip: &ip,
+        port: 443u16
+    })
+    .await?;
+    for match_host in ["shop.example.com", "blog.example.com"] {
+        let deployment = Deployment::factory().create().await?;
+        let workload = create!(Workload {
+            deployment: &deployment,
+            role: "web"
+        })
+        .await?;
+        create!(HopRule {
+            listener: &listener,
+            match_host,
+            target_workload: &workload,
+            target_port: 8080u16
+        })
+        .await?;
+    }
+    let subdomain = create!(Subdomain::factory() { hostname: "*.example.com" }).await?;
+    create!(DnsRecord {
+        subdomain: &subdomain,
+        record_type: "A",
+        target: "203.0.113.10"
+    })
+    .await?;
+
+    assert_eq!(count(ProblemCode::PathIncomplete).await?, 0);
+    assert_eq!(count(ProblemCode::ProdWorkloadUnused).await?, 0);
+
+    for (hostnames, expected) in [
+        ("shop.example.com, blog.example.com", 0),
+        ("*.example.com", 0),
+        ("shop.example.com", 1),
+        ("old.example.com", 1),
+    ] {
+        let certificate = create!(Certificate {
+            listener: &listener,
+            hostnames,
+            issuer: "Let's Encrypt",
+            auto_renew: true
+        })
+        .await?;
+        assert_eq!(count(ProblemCode::CertHostname).await?, expected, "{hostnames}");
+        certificate.delete().await?;
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_app_can_do_without_a_hostname(_app: Application) -> laravel::Result<()> {
+    let deployment = Deployment::factory().create().await?;
+    let workload = create!(Workload {
+        deployment: &deployment,
+        role: "web"
+    })
+    .await?;
+    assert_eq!(count(ProblemCode::ProdWorkloadUnused).await?, 1);
+
+    FieldMeta::mark(&workload, "general", "subdomain", FieldState::NotApplicable).await?;
+    assert_eq!(count(ProblemCode::ProdWorkloadUnused).await?, 0);
 
     Ok(())
 }

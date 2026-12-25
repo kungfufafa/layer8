@@ -150,13 +150,18 @@ export function AttributeValue({ item, attribute, limit }: AttributeProps) {
     return attribute.tracked && <Unknown />;
 }
 
-export function CostText({ cost }: { cost: Cost }) {
-    const amounts = Object.entries(cost.monthly);
+export function CostText({ cost: { monthly, unpriced } }: { cost: Cost }) {
+    const amounts = Object.entries(monthly).map(([currency, amount]) => formatMoney(amount, currency));
 
-    return amounts.length > 0 ? (
-        amounts.map(([currency, amount]) => formatMoney(amount, currency)).join(' + ')
-    ) : (
-        <Unknown>Belum ada</Unknown>
+    if (unpriced.length === 0) {
+        return amounts.length > 0 ? amounts.join(' + ') : <Unknown>Belum ada</Unknown>;
+    }
+
+    return (
+        <>
+            {amounts.map((amount) => `${amount} + `)}
+            <Unknown>{unpriced.length} belum lengkap harganya</Unknown>
+        </>
     );
 }
 

@@ -26,10 +26,13 @@ pub async fn index() -> laravel::Result<Page> {
             })
         })
         .collect();
+    let rest = graph.cost_without_project();
+    let has_rest = !rest.monthly.is_empty() || !rest.unpriced.is_empty();
     let costs: Vec<Value> = graph
         .projects
         .iter()
         .map(|project| json!({ "project_id": project.id, "cost": graph.project_cost(project.id) }))
+        .chain(has_rest.then(|| json!({ "project_id": null, "cost": rest })))
         .collect();
 
     Ok(inertia::render(

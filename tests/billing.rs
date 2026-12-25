@@ -1,12 +1,13 @@
 use app::actions::relate;
 use app::graph::{ExpiryBucket, Graph};
 use app::models::{
-    App, BillingCycle, Deployment, Domain, EntityKey, EntityType, Project, RelationType, ServiceKind, Subscription,
-    User,
+    App, BillingCycle, Client, Deployment, Domain, EntityKey, EntityType, FieldMeta, FieldState, Project, RelationType,
+    ServiceKind, Subscription, User,
 };
 use laravel::model::create;
 use laravel::numeric::Decimal;
 use laravel::testing::prelude::*;
+use serde_json::Value;
 
 #[laravel::test]
 async fn prices_are_compared_per_month(_app: Application) -> laravel::Result<()> {
@@ -16,7 +17,7 @@ async fn prices_are_compared_per_month(_app: Application) -> laravel::Result<()>
         (BillingCycle::Yearly, Some("30000")),
         (BillingCycle::MultiYear, Some("10000")),
         (BillingCycle::Free, Some("0")),
-        (BillingCycle::UsageBased, None),
+        (BillingCycle::UsageBased, Some("360000")),
         (BillingCycle::OneTime, None),
     ] {
         let subscription = create!(Subscription {
@@ -93,6 +94,109 @@ async fn a_shared_subscription_is_split_between_its_projects(app: Application) -
     let graph = Graph::load().await?;
     assert!(!graph.billing(&subscription).needs_split);
     assert_eq!(graph.project_cost(first.id).monthly["IDR"], Decimal::from(150_000));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_parts_of_a_shared_bill_add_up_to_all_of_it(app: Application) -> laravel::Result<()> {
+    let client = Client::factory().create().await?;
+    let subscription = create!(Subscription {
+        service_kind: ServiceKind::CloudAccount,
+        plan_name: "Azure",
+        currency: "USD",
+        billing_cycle: BillingCycle::Monthly,
+        price: Decimal::from(21_500),
+    })
+    .await?;
+
+    for _ in 0..3 {
+        let project = create!(Project::factory() { client: &client }).await?;
+        relate(&subscription, RelationType::BelongsToProject, &project).await?;
+    }
+
+    let graph = Graph::load().await?;
+    assert_eq!(graph.client_cost(client.id).monthly["USD"], Decimal::from(21_500));
+
+    let total: f64 = costs(&app).await?.iter().map(dollars).sum();
+    assert_eq!(format!("{total:.2}"), "21500.00");
+
+    Ok(())
+}
+
+/// The costs per project, as the page with renewals gets them.
+async fn costs(app: &Application) -> laravel::Result<Vec<Value>> {
+    let user = User::factory().create().await?;
+    let page = app.get("/renewals").acting_as(&user).await.assert_ok().assert_inertia();
+
+    Ok(page
+        .prop("costs")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default())
+}
+
+fn dollars(costs: &Value) -> f64 {
+    let amount = costs["cost"]["monthly"]["USD"].as_str().unwrap_or("0");
+
+    amount.parse().expect("the amount is a number")
+}
+
+#[laravel::test]
+async fn a_bill_is_never_left_out_without_a_word(app: Application) -> laravel::Result<()> {
+    let project = Project::factory().create().await?;
+    let price = |price: u32| Some(Decimal::from(price));
+    let mut unknown = Vec::new();
+
+    for (plan_name, billing_cycle, price, is_unknown) in [
+        ("AWS", Some(BillingCycle::UsageBased), price(1_000), false),
+        ("Google Cloud", Some(BillingCycle::UsageBased), None, true),
+        ("VPS", None, price(10), true),
+        ("Setup", Some(BillingCycle::OneTime), price(500), false),
+        ("Trial", Some(BillingCycle::Free), None, false),
+        ("Sponsored", Some(BillingCycle::Monthly), None, false),
+    ] {
+        let subscription = create!(Subscription {
+            service_kind: ServiceKind::CloudAccount,
+            plan_name,
+            currency: "USD",
+            billing_cycle,
+            price,
+        })
+        .await?;
+        relate(&subscription, RelationType::BelongsToProject, &project).await?;
+
+        if plan_name == "Sponsored" {
+            FieldMeta::mark(&subscription, "general", "price", FieldState::NotApplicable).await?;
+        }
+        if is_unknown {
+            unknown.push(subscription.id);
+        }
+    }
+
+    // Nobody said who this one is for...
+    create!(Subscription {
+        service_kind: ServiceKind::License,
+        plan_name: "Office",
+        currency: "USD",
+        billing_cycle: BillingCycle::Monthly,
+        price: Decimal::from(99),
+    })
+    .await?;
+
+    let costs = costs(&app).await?;
+    let found: Vec<_> = costs
+        .iter()
+        .map(|costs| (&costs["project_id"], dollars(costs), &costs["cost"]["unpriced"]))
+        .collect();
+
+    assert_eq!(
+        found,
+        [
+            (&json!(project.id), 1_000.0, &json!(unknown)),
+            (&Value::Null, 99.0, &json!([])),
+        ]
+    );
 
     Ok(())
 }

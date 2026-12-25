@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::hash::Hash;
+use std::iter;
 use std::net::IpAddr;
 
 use laravel::ai::Schema;
@@ -12,9 +13,10 @@ use crate::graph::edge::{EdgeTarget, NO_SERVER};
 use crate::graph::paths::covers_host;
 use crate::graph::{Coverage, Graph, IssueKind, Path, StepNote, Target, ZoneIssue};
 use crate::models::{
-    App, Backup, BackupPlan, Certificate, ComputeCategory, DataResource, DataStore, Deployment, DnsRecord, Domain,
-    EntityKey, EntityType, Environment, EnvironmentClass, Exposure, FieldState, Hop, HopCategory, HopListener, HopRule,
-    Ip, Lifecycle, MonitorStatus, Network, Person, RelationType, ServiceKind, Subdomain, TlsMode, Workload,
+    App, Backup, BackupPlan, Certificate, ComputeCategory, ComputeNode, DataResource, DataStore, Deployment, DnsRecord,
+    Domain, EntityKey, EntityType, Environment, EnvironmentClass, Exposure, FieldState, Hop, HopCategory, HopListener,
+    HopRule, Ip, Lifecycle, MonitorStatus, Network, Person, Project, RelationType, ServiceKind, Subdomain, TlsMode,
+    Workload,
 };
 use crate::sources::{MailRecords, SpfFault, TunnelStatus, proves_ownership};
 use crate::support::cidr::Cidr;
@@ -26,7 +28,16 @@ const CRITICAL_DAYS: i64 = 7;
 /// Other mail servers wait this long for every email before they can even begin.
 const SLOW_GREETING_MS: i32 = 5_000;
 
-const FREE_ISSUERS: [&str; 3] = ["let's encrypt", "letsencrypt", "zerossl"];
+/// Who gives certificates away, of which some only do that with something else of theirs.
+const FREE_ISSUERS: [&str; 7] = [
+    "let's encrypt",
+    "letsencrypt",
+    "zerossl",
+    "amazon",
+    "cloudflare",
+    "cpanel",
+    "google trust services",
+];
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Problem {
@@ -276,7 +287,12 @@ impl Findings<'_> {
                 && !workload.is_at_edge()
                 && !self.graph.is_called(workload.deployment_id)
             {
-                self.add(Severity::Warning, ProblemCode::ProdWorkloadUnused, workload);
+                self.missing(
+                    Severity::Warning,
+                    ProblemCode::ProdWorkloadUnused,
+                    workload,
+                    "subdomain",
+                );
             }
         }
 
@@ -492,7 +508,9 @@ impl Findings<'_> {
         let edge = self.graph.edge_of(record, &host);
 
         // Nobody gets to the target when something at the edge answers instead...
-        if edge.is_some_and(|edge| target == NO_SERVER || self.graph.answer_at(edge, &host).is_some()) {
+        if (target == NO_SERVER && record.proxied != Some(false))
+            || edge.is_some_and(|edge| self.graph.answer_at(edge, &host).is_some())
+        {
             return;
         }
 
@@ -514,7 +532,8 @@ impl Findings<'_> {
                     (Severity::Error, "tunnel_missing")
                 }
                 (None, Some(EdgeTarget::Tunnel(_))) => (Severity::Info, "tunnel_unknown"),
-                (None, _) => (Severity::Warning, "outside_inventory"),
+                (None, _) if self.graph.is_below_own_domain(target) => (Severity::Warning, "outside_inventory"),
+                (None, _) => return,
             },
             _ => return,
         };
@@ -572,8 +591,21 @@ impl Findings<'_> {
                     .flat_map(|certificate| split_list(&certificate.hostnames))
                     .collect();
 
-                (!hostnames.is_empty() && !hostnames.iter().any(|name| covers_host(name, &path.host)))
-                    .then(|| hostnames.join(", "))
+                // Visitors come in at a wildcard with the names below it...
+                let mut visited: Vec<_> = self
+                    .graph
+                    .active_rules_at((*listener).into())
+                    .filter(|rule| self.graph.is_for(rule, &path.host))
+                    .filter_map(|rule| rule.match_host.as_deref())
+                    .collect();
+
+                if visited.is_empty() {
+                    visited.push(&path.host);
+                }
+
+                visited.retain(|host| !hostnames.iter().any(|name| covers_host(name, host)));
+
+                (!hostnames.is_empty() && !visited.is_empty()).then(|| (hostnames.join(", "), visited.join(", ")))
             });
 
             if !is_terminated {
@@ -581,10 +613,11 @@ impl Findings<'_> {
                     .on(&path.host);
             }
 
-            if let Some(hostnames) = uncovered {
+            if let Some((hostnames, missing)) = uncovered {
                 self.add(Severity::Error, ProblemCode::CertHostname, subdomain)
                     .on(&path.host)
-                    .with("hostnames", hostnames);
+                    .with("hostnames", hostnames)
+                    .with("missing", missing);
             }
         }
 
@@ -595,10 +628,11 @@ impl Findings<'_> {
                         .graph
                         .find::<HopListener>(rule.listener_id)
                         .is_some_and(|listener| listener.hop_id == hop.id && listener.port != Some(80))
+                    && !self.graph.stays_on_server(hop, rule)
             });
 
             if hop.tls_mode == Some(TlsMode::Terminate) && forwards_http {
-                self.add(Severity::Warning, ProblemCode::HttpAfterTls, hop);
+                self.missing(Severity::Warning, ProblemCode::HttpAfterTls, hop, "encryption");
             }
         }
     }
@@ -670,7 +704,7 @@ impl Findings<'_> {
     }
 
     fn check_resilience(&mut self) {
-        for deployment in self.graph.deployments.iter().filter(|it| self.graph.is_tier_1(it)) {
+        for deployment in self.graph.deployments.iter().filter(|it| self.graph.is_critical(it)) {
             for target in self.graph.related(deployment, RelationType::DependsOn) {
                 let is_hard = self
                     .graph
@@ -678,7 +712,7 @@ impl Findings<'_> {
                     .is_some_and(|relation| relation.fields["strength"] == "hard");
 
                 if let Some(target) = self.graph.find::<Deployment>(target.id).filter(|_| is_hard)
-                    && let Some(reason) = self.weaker(deployment, target)
+                    && let Some(reason) = self.weakness_of(target)
                 {
                     let label = self.graph.label(target.into());
 
@@ -706,15 +740,13 @@ impl Findings<'_> {
         }
     }
 
-    /// Why a tier-1 deployment shouldn't rely on another one, if there is a reason.
-    fn weaker(&self, deployment: &Deployment, target: &Deployment) -> Option<&'static str> {
-        let is_production =
-            |deployment: &Deployment| self.graph.class_of(EntityKey::from(deployment)) == Some(EnvironmentClass::Prod);
+    /// Why something critical shouldn't rely on a deployment, if there is a reason.
+    fn weakness_of(&self, target: &Deployment) -> Option<&'static str> {
         let tier = self.graph.find::<App>(target.app_id).and_then(|app| app.tier);
 
         if tier.is_some_and(|tier| tier > 1) {
             Some("tier")
-        } else if is_production(deployment) && !is_production(target) {
+        } else if self.graph.class_of(target.into()) != Some(EnvironmentClass::Prod) {
             Some("environment")
         } else if target.lifecycle == Lifecycle::Deprecated {
             Some("deprecated")
@@ -730,7 +762,7 @@ impl Findings<'_> {
             if store.backup_schedule.is_none() {
                 let is_replica = self.graph.related(store, RelationType::ReplicaOf).next().is_some();
 
-                if self.graph.is_used_in_production(store) && !is_replica {
+                if self.graph.keeps_production_data(store) && !is_replica {
                     self.missing(
                         Severity::Warning,
                         ProblemCode::BackupPolicyMissing,
@@ -830,7 +862,7 @@ impl Findings<'_> {
                     .with("person", person.name.as_str());
             }
 
-            if self.graph.is_tier_1(deployment) && people.len() == 1 {
+            if self.graph.is_critical(deployment) && people.len() == 1 {
                 self.add(Severity::Warning, ProblemCode::Tier1SinglePic, deployment)
                     .with("person", people[0].name.as_str());
             }
@@ -1094,13 +1126,25 @@ impl Findings<'_> {
             }
         }
 
+        let is_covered = |certificate: &Certificate| self.graph.subscriptions_covering(certificate).next().is_some();
+        let bought: HashSet<_> = self
+            .graph
+            .certificates
+            .iter()
+            .filter(|certificate| is_covered(certificate))
+            .filter_map(purchase_of)
+            .collect();
+
         for certificate in &self.graph.certificates {
             let is_free = certificate.issuer.as_deref().is_some_and(|issuer| {
                 let issuer = issuer.to_lowercase();
                 FREE_ISSUERS.iter().any(|free| issuer.contains(free))
             });
 
-            if !is_free && self.graph.subscriptions_covering(certificate).next().is_none() {
+            if !is_free
+                && !is_covered(certificate)
+                && !purchase_of(certificate).is_some_and(|purchase| bought.contains(&purchase))
+            {
                 self.missing(
                     Severity::Warning,
                     ProblemCode::PaidWithoutSubscription,
@@ -1127,6 +1171,19 @@ impl Findings<'_> {
     }
 
     fn check_profiles(&mut self) {
+        let clients_with = |rel_type| -> BTreeSet<u64> {
+            self.graph
+                .deployments
+                .iter()
+                .filter(|deployment| self.graph.related(*deployment, rel_type).next().is_some())
+                .flat_map(|deployment| self.graph.clients_of(deployment))
+                .collect()
+        };
+        let (with_teams, with_people) = (
+            clients_with(RelationType::OwnedBy),
+            clients_with(RelationType::AssignedTo),
+        );
+
         for deployment in &self.graph.deployments {
             let workloads: Vec<_> = self.graph.workloads_of(deployment).collect();
 
@@ -1138,24 +1195,31 @@ impl Findings<'_> {
                 continue;
             }
 
-            let ownership_severity = if self.graph.is_tier_1(deployment) {
+            let ownership_severity = if self.graph.is_critical(deployment) {
                 Severity::Warning
             } else {
                 Severity::Info
             };
-            for (rel_type, code, is_used) in [
+            let clients = self.graph.clients_of(deployment);
+
+            for (rel_type, code, exists, clients_with) in [
                 (
                     RelationType::OwnedBy,
                     ProblemCode::ProfileOwner,
                     !self.graph.teams.is_empty(),
+                    &with_teams,
                 ),
                 (
                     RelationType::AssignedTo,
                     ProblemCode::ProfilePic,
                     !self.graph.people.is_empty(),
+                    &with_people,
                 ),
             ] {
-                if is_used && self.graph.related(deployment, rel_type).next().is_none() {
+                // Another client's teams and people say nothing about this one...
+                let is_elsewhere = !clients.is_empty() && !clients_with.is_empty() && clients.is_disjoint(clients_with);
+
+                if exists && !is_elsewhere && self.graph.related(deployment, rel_type).next().is_none() {
                     self.missing(ownership_severity, code, deployment, rel_type.name());
                 }
             }
@@ -1165,7 +1229,7 @@ impl Findings<'_> {
                     .iter()
                     .any(|workload| !self.graph.data_of(workload).is_empty());
 
-            if self.graph.is_tier_1(deployment) && !has_data {
+            if self.graph.is_critical(deployment) && !has_data {
                 self.missing(
                     Severity::Info,
                     ProblemCode::ProfileData,
@@ -1176,12 +1240,7 @@ impl Findings<'_> {
         }
 
         for workload in &self.graph.workloads {
-            if workload.serves_requests()
-                && !workload.is_at_edge()
-                && workload.runtime_kind != "static"
-                && workload.listen_port.is_none()
-                && workload.socket.is_none()
-            {
+            if workload.serves_requests() && workload.listen_port.is_none() && self.graph.needs_port(workload) {
                 self.missing(Severity::Warning, ProblemCode::ProfileListen, workload, "listen_port");
             }
 
@@ -1271,8 +1330,55 @@ impl Graph {
                     || app.is_some() && rules.iter().all(|rule| app_of(rule) == app))
     }
 
-    fn is_tier_1(&self, deployment: &Deployment) -> bool {
-        self.find::<App>(deployment.app_id).and_then(|app| app.tier) == Some(1)
+    fn clients_of(&self, deployment: &Deployment) -> BTreeSet<u64> {
+        self.effective_projects(deployment)
+            .ids
+            .into_iter()
+            .filter_map(|id| self.find::<Project>(id))
+            .map(|project| project.client_id)
+            .collect()
+    }
+
+    /// Whether real work stops together with a deployment, unlike where a tier-1 app is only tried out.
+    fn is_critical(&self, deployment: &Deployment) -> bool {
+        self.class_of(deployment.into()) == Some(EnvironmentClass::Prod)
+            && self.find::<App>(deployment.app_id).and_then(|app| app.tier) == Some(1)
+    }
+
+    fn is_below_own_domain(&self, host: &str) -> bool {
+        let host = host.to_lowercase();
+
+        self.domains.iter().any(|domain| {
+            host.strip_suffix(&domain.name.to_lowercase())
+                .is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
+        })
+    }
+
+    /// Whether the requests of a rule never leave the server or cluster that its hop runs on. Two servers on
+    /// the same machine still have a network between them, and so do the servers of a cluster.
+    fn stays_on_server(&self, hop: &Hop, rule: &HopRule) -> bool {
+        let workload = rule.target_workload_id.map(|id| EntityType::Workload.key(id));
+        let target = workload.or(rule.target_hop_id.map(|id| EntityType::Hop.key(id)));
+        let from = self.hosts_of(hop);
+        let to = target.map(|target| self.hosts_of(target)).unwrap_or_default();
+
+        // What is spread over several servers isn't on any one of them...
+        let is_on = |guest: &ComputeNode, host: &ComputeNode| {
+            let above = self.servers_of(guest);
+            let below = iter::once(&guest).chain(&above);
+
+            above
+                .iter()
+                .zip(below)
+                .take_while(|(_, below)| self.hosts_of(**below).len() == 1)
+                .any(|(server, _)| server.id == host.id)
+        };
+        let is_same = |a: &ComputeNode, b: &ComputeNode| a.id == b.id || is_on(a, b) || is_on(b, a);
+        let are_among = |some: &[&ComputeNode], others: &[&ComputeNode]| {
+            !some.is_empty() && some.iter().all(|a| others.iter().any(|b| is_same(a, b)))
+        };
+
+        are_among(&from, &to) && are_among(&to, &from)
     }
 
     fn class_of(&self, key: EntityKey) -> Option<EnvironmentClass> {
@@ -1285,10 +1391,16 @@ impl Graph {
         environment.map(|environment: &Environment| environment.class)
     }
 
-    fn is_used_in_production(&self, store: &DataStore) -> bool {
+    /// Whether production has something in a store that is lost without a backup, unlike a cache or a queue.
+    fn keeps_production_data(&self, store: &DataStore) -> bool {
+        if matches!(store.kind.as_str(), "memcached" | "rabbitmq" | "kafka") {
+            return false;
+        }
+
         self.data_resources
             .iter()
             .filter(|resource: &&DataResource| resource.store_id == store.id)
+            .filter(|resource| !matches!(resource.kind.as_str(), "cache" | "queue"))
             .flat_map(|resource| self.relating(resource, RelationType::BindsTo))
             .any(|user| self.class_of(user) == Some(EnvironmentClass::Prod))
     }
@@ -1310,6 +1422,13 @@ fn needs_project(entity_type: EntityType) -> bool {
             | EntityType::Network
             | EntityType::ExternalService
     )
+}
+
+/// What tells which certificates are the same one at several listeners, which is only bought once.
+fn purchase_of(certificate: &Certificate) -> Option<(BTreeSet<String>, Option<String>)> {
+    let names: BTreeSet<_> = split_list(&certificate.hostnames).into_iter().collect();
+
+    (!names.is_empty()).then(|| (names, certificate.issuer.as_deref().map(str::to_lowercase)))
 }
 
 /// Groups the items that have the same key, leaving out the ones without a duplicate.

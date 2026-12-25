@@ -3,7 +3,7 @@ import { Controls, MiniMap, type NodeTypes, ReactFlow, useReactFlow } from '@xyf
 import { type CSSProperties, useEffect, useMemo } from 'react';
 
 import { edgesOf, edgeTypes } from '@/components/topology/lines';
-import { GroupNode, ItemNode, type TopologyNode } from '@/components/topology/nodes';
+import { FocusContext, GroupNode, ItemNode, type TopologyNode } from '@/components/topology/nodes';
 import type { Layout } from '@/lib/topology-layout';
 import type { TopologyItem, TopologyView } from '@/types/topology';
 
@@ -45,33 +45,35 @@ export function TopologyCanvas({ view, layout, onToggle, onFocus, onClear }: Pro
     }, [fitView, focused]);
 
     return (
-        <ReactFlow<TopologyNode>
-            nodes={nodes}
-            edges={edges}
-            nodeTypes={nodeTypes}
-            edgeTypes={edgeTypes}
-            nodesDraggable={false}
-            nodesConnectable={false}
-            nodesFocusable={false}
-            edgesFocusable={false}
-            elementsSelectable={false}
-            zoomOnDoubleClick={false}
-            minZoom={0.15}
-            maxZoom={1.8}
-            ariaLabelConfig={texts}
-            style={colors}
-            onNodeClick={(_, { data: { item } }) => (item.group ? onToggle(item.id) : onFocus(item))}
-            onPaneClick={onClear}
-        >
-            <Controls showInteractive={false} className="overflow-hidden rounded-md border" />
-            <MiniMap<TopologyNode>
-                pannable
-                zoomable
-                className="rounded-md border max-md:hidden"
-                nodeColor={({ data }) => (data.isOpen ? 'transparent' : 'var(--border-strong)')}
-                nodeStrokeColor="var(--border-strong)"
-            />
-        </ReactFlow>
+        <FocusContext value={onFocus}>
+            <ReactFlow<TopologyNode>
+                nodes={nodes}
+                edges={edges}
+                nodeTypes={nodeTypes}
+                edgeTypes={edgeTypes}
+                nodesDraggable={false}
+                nodesConnectable={false}
+                nodesFocusable={false}
+                edgesFocusable={false}
+                elementsSelectable={false}
+                zoomOnDoubleClick={false}
+                minZoom={0.15}
+                maxZoom={1.8}
+                ariaLabelConfig={texts}
+                style={colors}
+                onNodeClick={(_, { data: { item } }) => (item.group ? onToggle(item.id) : onFocus(item))}
+                onPaneClick={onClear}
+            >
+                <Controls showInteractive={false} className="overflow-hidden rounded-md border" />
+                <MiniMap<TopologyNode>
+                    pannable
+                    zoomable
+                    className="rounded-md border max-md:hidden"
+                    nodeColor={({ data }) => (data.isOpen ? 'transparent' : 'var(--border-strong)')}
+                    nodeStrokeColor="var(--border-strong)"
+                />
+            </ReactFlow>
+        </FocusContext>
     );
 }
 

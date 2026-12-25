@@ -45,7 +45,8 @@ interface Renewal {
 }
 
 interface ProjectCost {
-    project_id: number;
+    /** Empty for what doesn't belong to any project. */
+    project_id: number | null;
     cost: Cost;
 }
 
@@ -65,6 +66,8 @@ const renewalGroups: DataTableGroup<Renewal>[] = groups.map(({ label, buckets })
     match: (renewal) => buckets.includes(renewal.billing.bucket),
 }));
 
+const noProject = 'Belum masuk project';
+
 function sum(costs: Cost[]): Cost {
     const monthly: Record<string, number> = {};
 
@@ -76,6 +79,7 @@ function sum(costs: Cost[]): Cost {
 
     return {
         monthly: Object.fromEntries(Object.entries(monthly).map(([currency, amount]) => [currency, String(amount)])),
+        unpriced: [...new Set(costs.flatMap(({ unpriced }) => unpriced))],
         nearest_expiry: null,
     };
 }
@@ -195,9 +199,15 @@ function Costs({ costs, toolbarControls }: { costs: ProjectCost[]; toolbarContro
             {
                 id: 'project',
                 enableHiding: false,
-                accessorFn: ({ project_id }) => find({ entity_type: 'project', id: project_id })?.label ?? '',
+                accessorFn: ({ project_id }) =>
+                    project_id === null ? noProject : (find({ entity_type: 'project', id: project_id })?.label ?? ''),
                 meta: { label: 'Project', icon: IconFolder, cellClassName: 'max-w-64' },
-                cell: ({ row }) => <EntityChip entity={{ entity_type: 'project', id: row.original.project_id }} />,
+                cell: ({ row: { original } }) =>
+                    original.project_id === null ? (
+                        <Unknown>{noProject}</Unknown>
+                    ) : (
+                        <EntityChip entity={{ entity_type: 'project', id: original.project_id }} />
+                    ),
             },
             {
                 id: 'monthly',
@@ -251,7 +261,7 @@ function Costs({ costs, toolbarControls }: { costs: ProjectCost[]; toolbarContro
 }
 
 export default function Index({ subscriptions, costs }: { subscriptions: Renewal[]; costs: ProjectCost[] }) {
-    const { includes } = useScope();
+    const { scope, includes } = useScope();
     const [view, setView] = useState('renewals');
 
     const renewals = useMemo(
@@ -259,8 +269,11 @@ export default function Index({ subscriptions, costs }: { subscriptions: Renewal
         [subscriptions, includes],
     );
     const projects = useMemo(
-        () => costs.filter(({ project_id }) => includes({ entity_type: 'project', id: project_id })),
-        [costs, includes],
+        () =>
+            costs.filter(({ project_id }) =>
+                project_id === null ? !scope : includes({ entity_type: 'project', id: project_id }),
+            ),
+        [costs, includes, scope],
     );
 
     const tabs = (

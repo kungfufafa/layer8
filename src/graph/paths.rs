@@ -6,8 +6,8 @@ use serde::{Deserialize, Serialize};
 use crate::graph::Graph;
 use crate::graph::edge::{EdgeTarget, NO_SERVER};
 use crate::models::{
-    ComputeNode, DataStore, DnsRecord, EntityKey, EntityType, Environment, EnvironmentClass, Hop, HopCategory,
-    HopListener, HopRule, Lifecycle, Provider, RelationType, Subdomain, Workload,
+    ComputeCategory, ComputeNode, DataStore, DnsRecord, EntityKey, EntityType, Environment, EnvironmentClass, Hop,
+    HopCategory, HopListener, HopRule, Lifecycle, Provider, RelationType, Subdomain, Workload,
 };
 use crate::sources::Destination;
 
@@ -168,7 +168,7 @@ impl Graph {
             listeners: Vec::new(),
             address: None,
             servers: Vec::new(),
-            reached: self.reached_from(subdomain),
+            reached: self.reached_from(subdomain.into(), &subdomain.hostname),
         };
 
         match self.follow_dns(subdomain, &mut path) {
@@ -255,6 +255,16 @@ impl Graph {
             .collect()
     }
 
+    /// Whether requests only get to a workload at a port that is recorded. A platform finds its apps itself.
+    pub fn needs_port(&self, workload: &Workload) -> bool {
+        let is_on_platform = self
+            .hosts_of(workload)
+            .iter()
+            .any(|host| host.category == ComputeCategory::ManagedPlatform);
+
+        workload.socket.is_none() && workload.runtime_kind != "static" && !workload.is_at_edge() && !is_on_platform
+    }
+
     pub fn environment_of(&self, workload_id: u64) -> Option<&Environment> {
         let workload = self.find::<Workload>(workload_id)?;
         let deployment = self.find::<crate::models::Deployment>(workload.deployment_id)?;
@@ -267,13 +277,72 @@ impl Graph {
             .is_some_and(|environment| environment.class == EnvironmentClass::Prod)
     }
 
-    fn reached_from(&self, subdomain: &Subdomain) -> BTreeSet<EntityKey> {
+    /// What requests pass at the rules that none of the paths leads to: those for a name whose DNS isn't
+    /// here or leads out of the inventory, and those that take every request.
+    pub fn nameless_ways(&self, paths: &[Path]) -> BTreeSet<BTreeSet<EntityKey>> {
+        let named: BTreeSet<_> = paths.iter().flat_map(|path| self.names_found_by(path)).collect();
+        let mut ways = BTreeSet::new();
+
+        for listener in self.listeners.iter().filter(|it| it.lifecycle == Lifecycle::Active) {
+            for host in self.hosts_behind(listener).difference(&named) {
+                let mut way = self.reached_from(listener.into(), host);
+                way.extend(listener.ip_id.map(|id| EntityType::Ip.key(id)));
+                ways.insert(way);
+            }
+        }
+
+        ways
+    }
+
+    /// The names in the rules at a listener, and in those of the hops behind it.
+    fn hosts_behind(&self, listener: &HopListener) -> BTreeSet<String> {
+        let mut hosts = BTreeSet::new();
+        let mut seen = HashSet::new();
+        let mut waiting = vec![EntityKey::from(listener)];
+
+        while let Some(key) = waiting.pop() {
+            if key.entity_type == EntityType::HopListener && seen.insert(key) {
+                for rule in self.active_rules_at(key) {
+                    hosts.insert(host_in(rule));
+                    waiting.extend(self.targets_of(rule));
+                }
+            }
+        }
+
+        hosts
+    }
+
+    /// The names that the requests of a path find a rule for, which can be a wildcard that covers them.
+    fn names_found_by<'a>(&'a self, path: &'a Path) -> impl Iterator<Item = String> + 'a {
+        path.reached
+            .iter()
+            .filter(|key| key.entity_type == EntityType::HopListener)
+            .flat_map(|listener| self.active_rules_at(*listener))
+            .filter_map(|rule| {
+                let is_covered = covers_host(rule.match_host.as_deref()?, &path.host);
+
+                if is_covered {
+                    Some(path.host.to_lowercase())
+                } else {
+                    self.is_for(rule, &path.host).then(|| host_in(rule))
+                }
+            })
+    }
+
+    /// Whether a rule names a host, or one below it when it's a wildcard.
+    pub(super) fn is_for(&self, rule: &HopRule, host: &str) -> bool {
+        rule.match_host
+            .as_deref()
+            .is_some_and(|name| name.eq_ignore_ascii_case(host) || self.comes_in_at(name, host))
+    }
+
+    fn reached_from(&self, start: EntityKey, host: &str) -> BTreeSet<EntityKey> {
         let mut reached = BTreeSet::new();
-        let mut waiting = vec![EntityKey::from(subdomain)];
+        let mut waiting = vec![start];
 
         while let Some(key) = waiting.pop() {
             if reached.insert(key) {
-                waiting.extend(self.next_after(key, &subdomain.hostname));
+                waiting.extend(self.next_after(key, host));
             }
         }
 
@@ -327,15 +396,12 @@ impl Graph {
     }
 
     /// The rules that take the requests for a host. Every path has its own, which is the one that
-    /// names the host most closely, or several that share the requests.
+    /// names the host most closely, or several that share the requests. A wildcard also has those of the
+    /// names below it.
     fn rules_for(&self, listener: EntityKey, host: &str) -> Vec<&HopRule> {
+        let below = self.active_rules_at(listener).filter(|rule| self.is_below(rule, host));
         let ranked: Vec<_> = self
-            .edges_to(listener)
-            .filter_map(|edge| {
-                self.find::<HopRule>(edge.from.id)
-                    .filter(|rule| edge.from == (*rule).into())
-            })
-            .filter(|rule| rule.lifecycle == Lifecycle::Active)
+            .active_rules_at(listener)
             .filter_map(|rule| Some((specificity(rule, host)?, rule)))
             .collect();
         let is_overruled = |rank, rule: &HopRule| {
@@ -348,7 +414,17 @@ impl Graph {
             .iter()
             .filter(|(rank, rule)| !is_overruled(*rank, rule))
             .map(|(_, rule)| *rule)
+            .chain(below)
             .collect()
+    }
+
+    pub(super) fn active_rules_at(&self, listener: EntityKey) -> impl Iterator<Item = &HopRule> {
+        self.edges_to(listener)
+            .filter_map(|edge| {
+                self.find::<HopRule>(edge.from.id)
+                    .filter(|rule| edge.from == (*rule).into())
+            })
+            .filter(|rule| rule.lifecycle == Lifecycle::Active)
     }
 
     fn targets_of(&self, rule: &HopRule) -> Vec<EntityKey> {
@@ -561,7 +637,7 @@ impl Graph {
 
         // Several hops can share a public address behind one router. Then it's the one that knows the host...
         let knowing = self
-            .matching_rule(&listeners, &path.host)
+            .first_rule(&listeners, &path.host)
             .and_then(|rule| listeners.iter().find(|listener| listener.id == rule.listener_id));
 
         let Some(hop_id) = knowing.or(listeners.first()).map(|listener| listener.hop_id) else {
@@ -596,7 +672,7 @@ impl Graph {
                 return path.stuck(StepKind::Hop, StepStatus::Problem, StepNote::HopLoop, label);
             }
 
-            let rule = self.matching_rule(&listeners, &path.host);
+            let rule = self.first_rule(&listeners, &path.host);
             let listener = match rule {
                 Some(rule) => self.find::<HopListener>(rule.listener_id),
                 None => listeners.first().copied(),
@@ -751,6 +827,42 @@ impl Graph {
             .map(|(_, rule)| rule)
     }
 
+    /// The rule that the steps of a path follow. A wildcard without a rule of its own goes where the first
+    /// name below it does.
+    fn first_rule(&self, listeners: &[&HopListener], host: &str) -> Option<&HopRule> {
+        self.matching_rule(listeners, host).or_else(|| {
+            self.rules
+                .iter()
+                .filter(|rule| rule.lifecycle == Lifecycle::Active && self.is_below(rule, host))
+                .filter_map(|rule| {
+                    let place = listeners.iter().position(|listener| listener.id == rule.listener_id)?;
+
+                    Some(((place, rule.id), rule))
+                })
+                .min_by_key(|(rank, _)| *rank)
+                .map(|(_, rule)| rule)
+        })
+    }
+
+    fn is_below(&self, rule: &HopRule, wildcard: &str) -> bool {
+        rule.match_host
+            .as_deref()
+            .is_some_and(|host| self.comes_in_at(host, wildcard))
+    }
+
+    /// Whether requests for a host follow the DNS of a wildcard, because it has none of its own.
+    fn comes_in_at(&self, host: &str, wildcard: &str) -> bool {
+        let Some(parent) = wildcard.strip_prefix('*') else {
+            return false;
+        };
+
+        !host.eq_ignore_ascii_case(wildcard)
+            && host.to_lowercase().ends_with(&parent.to_lowercase())
+            && self
+                .subdomain_named(host)
+                .is_none_or(|subdomain| self.address_records(subdomain.id).next().is_none())
+    }
+
     fn recorded_workload(&self, host: &str) -> Option<&Workload> {
         let app = self
             .apps
@@ -799,6 +911,11 @@ pub fn covers_host(pattern: &str, host: &str) -> bool {
     };
 
     suffix.eq_ignore_ascii_case(parent)
+}
+
+/// The name in a rule, which is empty when it takes every request.
+fn host_in(rule: &HopRule) -> String {
+    rule.match_host.as_deref().unwrap_or_default().to_lowercase()
 }
 
 /// How closely a rule names a host, if it's for that host at all. The lowest number is the closest.

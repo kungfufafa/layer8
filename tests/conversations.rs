@@ -1,12 +1,15 @@
+use app::actions::relate;
 use app::ai::agents::Assistant;
 use app::models::{
-    AiConnection, AiProvider, ComputeCategory, ComputeNode, Conversation, ConversationMessage, Domain, EntityKey,
-    EntityType, HostType, LinkedAccount, Provider, Source, User, ZoneCheck, ZoneRecords,
+    AiConnection, AiProvider, BillingCycle, ComputeCategory, ComputeNode, Conversation, ConversationMessage, Domain,
+    EntityKey, EntityType, HostType, LinkedAccount, Project, Provider, RelationType, ServiceKind, Source, Subscription,
+    User, ZoneCheck, ZoneRecords,
 };
 use app::sources::{Observation, ZoneRecord};
 use laravel::ai::{Agent, Reply};
 use laravel::http::client::{self, Request};
 use laravel::model::create;
+use laravel::numeric::Decimal;
 use laravel::testing::prelude::*;
 use serde_json::Value;
 
@@ -234,6 +237,56 @@ async fn everything_that_the_ai_looks_up_can_be_looked_back_at(app: Application)
     assert_eq!(parts.len(), 10);
     assert!(parts[..9].iter().all(|step| step["is_failed"] == false), "{parts:?}");
     assert_eq!(chat["turns"][0]["is_answered"], true);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_ai_can_look_at_what_has_no_price_yet(app: Application) -> laravel::Result<()> {
+    let chatter = chatter(&app).await?;
+    create!(Subscription {
+        plan_name: "Domain",
+        service_kind: ServiceKind::Domain,
+        price: "100".parse::<Decimal>()?,
+        currency: "USD",
+        billing_cycle: BillingCycle::Yearly
+    })
+    .await?;
+    let cloud = create!(Subscription {
+        plan_name: "Cloud",
+        service_kind: ServiceKind::Other,
+        billing_cycle: BillingCycle::UsageBased
+    })
+    .await?;
+    let project = Project::factory().create().await?;
+    relate(&cloud, RelationType::BelongsToProject, &project).await?;
+    let _fake = Assistant::fake().script([
+        Reply::calls(vec![
+            call("get_overview", json!({})),
+            call("list_costs", json!({})),
+            call(
+                "look_at_items",
+                json!({ "keys": [EntityKey::from(&project).to_string()] }),
+            ),
+        ]),
+        Reply::text("US$8,33 per bulan."),
+    ]);
+
+    let id = chatter.start("berapa biayanya?").await;
+    chatter.say(&id, "berapa biayanya?", None).await;
+
+    let results = results().await?;
+    let cost = json!({
+        "monthly": { "USD": "8.33" },
+        "unpriced": [EntityKey::from(&cloud).to_string()],
+        "nearest_expiry": null,
+    });
+    assert_eq!(results[0]["cost"], cost);
+    assert_eq!(results[1]["total"], cost);
+    assert_eq!(
+        results[2][0]["cost"],
+        json!({ "monthly": {}, "unpriced": cost["unpriced"], "nearest_expiry": null })
+    );
 
     Ok(())
 }

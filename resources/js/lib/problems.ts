@@ -14,7 +14,8 @@ type Describe = (label: string, values: Problem['values'], type: EntityType) => 
 const dnsReasons: Record<string, string> = {
     ip_unknown: 'IP itu belum ada di inventaris. Tambahkan IP-nya, atau perbaiki target DNS.',
     ip_decommissioned: 'IP itu sudah dihentikan. Arahkan DNS ke IP yang masih dipakai.',
-    outside_inventory: 'Nama itu tidak ada di inventaris. Abaikan kalau memang milik pihak lain.',
+    outside_inventory:
+        'Nama itu di domain sendiri, tapi belum ada di inventaris. Tambahkan subdomain-nya, atau perbaiki target DNS.',
     subdomain_decommissioned: 'Subdomain itu sudah dihentikan. Arahkan CNAME ke yang masih dipakai.',
     tunnel_missing: 'Tunnel itu sudah tidak ada di Cloudflare, jadi alamat ini mati. Arahkan ke tunnel yang masih ada.',
     tunnel_unknown: 'Tunnel itu milik akun Cloudflare yang belum terhubung, atau tokennya belum boleh membaca tunnel.',
@@ -70,11 +71,11 @@ const describers: Record<string, Describe> = {
     }),
     prod_workload_unused: (label) => ({
         title: `${label}: workload produksi tidak dipakai subdomain mana pun`,
-        hint: 'Tambahkan aturan hop yang mengarah ke sini, atau hentikan workload-nya.',
+        hint: 'Catat subdomainnya, DNS-nya, dan aturan hop yang mengarah ke sini. Kalau memang hanya dipakai di dalam, centang “Subdomain” di “Memang tidak ada”.',
     }),
     hop_unused: (label) => ({
         title: `${label}: hop tidak dilewati subdomain mana pun`,
-        hint: 'Lengkapi listener dan aturannya, atau hentikan kalau sudah tidak dipakai.',
+        hint: 'Lengkapi listener, aturan, dan subdomainnya, atau hentikan kalau sudah tidak dipakai.',
     }),
     subdomain_orphan: (label) => ({
         title: `${label}: belum punya domain induk`,
@@ -107,13 +108,13 @@ const describers: Record<string, Describe> = {
         title: `${label}: belum jelas HTTPS-nya dibuka di mana`,
         hint: 'Isi mode HTTPS di hop yang dilewati, atau tambahkan sertifikat di listener-nya.',
     }),
-    cert_hostname: (label, { hostnames }) => ({
+    cert_hostname: (label, { hostnames, missing }) => ({
         title: `${label}: tidak tercakup sertifikat`,
-        hint: `Sertifikat di listener itu hanya untuk ${hostnames}.`,
+        hint: `Sertifikat di listener itu untuk ${hostnames}, belum untuk ${missing}.`,
     }),
     http_after_tls: (label) => ({
         title: `${label}: trafik diteruskan tanpa enkripsi`,
-        hint: 'HTTPS dibuka di sini lalu diteruskan ke port 80. Pastikan jaringannya memang internal.',
+        hint: 'HTTPS dibuka di sini lalu diteruskan ke port 80 di server lain. Kalau jaringannya memang internal, centang “Enkripsi ke aplikasi” di “Memang tidak ada”.',
     }),
     listen_conflict: (label, { address, count }) => ({
         title: `${label}: ${address} dipakai ${count} workload`,

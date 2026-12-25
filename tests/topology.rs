@@ -3,14 +3,14 @@ use std::collections::BTreeSet;
 use app::actions::relate;
 use app::graph::Graph;
 use app::models::{
-    App, Certificate, ComputeCategory, ComputeNode, DataStore, Deployment, DnsRecord, EntityType, Exposure,
-    ExternalService, Hop, HopCategory, HopListener, HopRule, HostType, Ip, Lifecycle, Network, Project, Provider,
-    RelationType, Subdomain, User, Workload,
+    App, Certificate, ComputeCategory, ComputeNode, DataResource, DataStore, Deployment, DnsRecord, EntityKey,
+    EntityType, Exposure, ExternalService, Hop, HopCategory, HopListener, HopRule, HostType, Ip, Lifecycle, Network,
+    Project, Provider, RelationType, Subdomain, User, Workload,
 };
 use app::seeders;
 use app::topology::{
-    Focus, Selection, TopologyEdge, TopologyKind, TopologyLayer, TopologyModel, View, build_topology, collapse_model,
-    path_through, to_mermaid, view,
+    Focus, Selection, TopologyEdge, TopologyItem, TopologyKind, TopologyLayer, TopologyModel, View, build_topology,
+    collapse_model, to_mermaid, view,
 };
 use laravel::model::{create, update};
 use laravel::testing::prelude::*;
@@ -112,6 +112,66 @@ async fn cluster(name: &str) -> laravel::Result<ComputeNode> {
         category: ComputeCategory::Cluster
     })
     .await
+}
+
+/// The titles of what is in focus together with a node.
+async fn in_focus<'a>(model: &'a TopologyModel, node: &str) -> laravel::Result<Vec<&'a str>> {
+    let focused = focused_items(model, node).await?;
+
+    Ok(focused.into_iter().map(|item| item.title.as_str()).collect())
+}
+
+async fn focused_items<'a>(model: &'a TopologyModel, node: &str) -> laravel::Result<Vec<&'a TopologyItem>> {
+    let focus = look_at(Selection {
+        focus: Some(Focus::Node(node.to_owned())),
+        ..Selection::default()
+    })
+    .await?
+    .focus
+    .unwrap_or_default();
+
+    Ok(model.items.iter().filter(|item| focus.contains(&item.id)).collect())
+}
+
+/// The hostnames that are in focus together with something.
+async fn hostnames_of(entity: impl Into<EntityKey>) -> laravel::Result<Vec<String>> {
+    let entity = entity.into();
+    let model = map().await?;
+    let node = model
+        .items
+        .iter()
+        .find(|item| item.entity_type == Some(entity.entity_type) && item.entity_id == Some(entity.id))
+        .expect("the entity is on the map");
+    let mut focused = focused_items(&model, &node.id).await?;
+    focused.retain(|item| item.entity_type == Some(EntityType::DnsRecord));
+
+    Ok(focused.into_iter().map(|item| item.title.clone()).collect())
+}
+
+/// Leads a hostname to an address, and from there to an app behind the proxy that listens at it.
+async fn publish(hostname: &str, address: &Ip, listener: &HopListener, workload: &Workload) -> laravel::Result<()> {
+    point(hostname, "A", &address.address).await?;
+    create!(HopRule {
+        listener,
+        match_host: hostname,
+        target_workload: workload,
+        target_port: 8080u16
+    })
+    .await?;
+
+    Ok(())
+}
+
+async fn point(hostname: &str, record_type: &str, target: &str) -> laravel::Result<()> {
+    let subdomain = create!(Subdomain::factory() { hostname }).await?;
+    create!(DnsRecord {
+        subdomain: &subdomain,
+        record_type,
+        target
+    })
+    .await?;
+
+    Ok(())
 }
 
 /// An app that runs on some servers, or somewhere unknown.
@@ -291,16 +351,9 @@ async fn a_node_is_followed_both_ways(_app: Application) -> laravel::Result<()> 
     seeders::inventory().await?;
 
     let model = map().await?;
-    let path = path_through(&model, &id_of(&model, TopologyLayer::Proxy, "proxy-staging"));
-    let on_path: Vec<_> = model
-        .items
-        .iter()
-        .filter(|item| path.contains(&item.id))
-        .map(|item| item.title.as_str())
-        .collect();
 
     assert_eq!(
-        on_path,
+        in_focus(&model, &id_of(&model, TopologyLayer::Proxy, "proxy-staging")).await?,
         [
             "Internet",
             "DNS",
@@ -315,7 +368,357 @@ async fn a_node_is_followed_both_ways(_app: Application) -> laravel::Result<()> 
             "portal_staging",
         ]
     );
-    assert!(path_through(&model, "nothing").is_empty());
+    assert!(in_focus(&model, "nothing").await?.is_empty());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn only_the_hostnames_that_need_something_are_in_focus_with_it(_app: Application) -> laravel::Result<()> {
+    let [front, back] = [host("vm-front").await?, host("vm-back").await?];
+    let router = create!(Ip {
+        address: "203.0.113.10",
+        exposure: Exposure::Public
+    })
+    .await?;
+    let spare = create!(Ip {
+        address: "203.0.113.11",
+        exposure: Exposure::Public
+    })
+    .await?;
+    let proxy = create!(Hop {
+        name: "proxy",
+        category: HopCategory::Proxy
+    })
+    .await?;
+    relate(&proxy, RelationType::RunsOn, &front).await?;
+    let mut listeners = Vec::new();
+
+    for ip in [&router, &spare] {
+        listeners.push(
+            create!(HopListener {
+                hop: &proxy,
+                ip,
+                port: 443u16
+            })
+            .await?,
+        );
+    }
+
+    let (shop, shop_web) = service("shop", &[&front]).await?;
+    let (blog, blog_web) = service("blog", &[&back]).await?;
+    let (stock, _) = service("stock", &[&back]).await?;
+    publish("shop.example.com", &router, &listeners[0], &shop_web).await?;
+    publish("blog.example.com", &spare, &listeners[1], &blog_web).await?;
+    relate(&shop, RelationType::DependsOn, &stock).await?;
+
+    let store = create!(DataStore {
+        name: "postgres",
+        kind: "postgresql"
+    })
+    .await?;
+    let goods = create!(DataResource {
+        store: &store,
+        name: "goods",
+        kind: "database"
+    })
+    .await?;
+    relate(&stock, RelationType::BindsTo, &goods).await?;
+
+    // A platform answers this one, without a rule that says so...
+    let platform = create!(ComputeNode {
+        name: "Vercel",
+        category: ComputeCategory::ManagedPlatform
+    })
+    .await?;
+    let (site, _) = service("www.example.com", &[&platform]).await?;
+    point("www.example.com", "CNAME", "cname.vercel-dns.com").await?;
+
+    let (shop_only, blog_only, both) = (
+        vec!["shop.example.com"],
+        vec!["blog.example.com"],
+        vec!["blog.example.com", "shop.example.com"],
+    );
+    for (entity, expected) in [
+        (EntityKey::from(&shop), &shop_only),
+        ((&blog).into(), &blog_only),
+        ((&stock).into(), &shop_only),
+        ((&goods).into(), &shop_only),
+        ((&store).into(), &shop_only),
+        ((&router).into(), &shop_only),
+        ((&spare).into(), &blog_only),
+        ((&proxy).into(), &both),
+        ((&front).into(), &both),
+        ((&back).into(), &both),
+        ((&site).into(), &vec!["www.example.com"]),
+        ((&platform).into(), &vec!["www.example.com"]),
+    ] {
+        assert_eq!(&hostnames_of(entity).await?, expected, "{entity}");
+    }
+
+    // The proxy sends requests for the blog elsewhere, so nothing of the blog comes with the shop...
+    let model = map().await?;
+    let found = in_focus(&model, &format!("deploy-{}", shop.id)).await?;
+    assert!(found.contains(&"proxy"));
+    assert!(found.contains(&"203.0.113.10"));
+    assert!(!found.contains(&"203.0.113.11"));
+    assert!(!found.contains(&"blog"));
+    let found = in_focus(&model, &format!("ip-{}", spare.id)).await?;
+    assert!(found.contains(&"blog"));
+    assert!(!found.contains(&"shop"));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_app_without_a_recorded_hostname_is_still_behind_its_proxy(_app: Application) -> laravel::Result<()> {
+    let ip = create!(Ip {
+        address: "203.0.113.10",
+        exposure: Exposure::Public
+    })
+    .await?;
+    let proxy = create!(Hop {
+        name: "proxy",
+        category: HopCategory::Proxy
+    })
+    .await?;
+    let listener = create!(HopListener {
+        hop: &proxy,
+        ip: &ip,
+        port: 443u16
+    })
+    .await?;
+    let (_, blog_web) = service("blog", &[]).await?;
+    let (shop, shop_web) = service("shop", &[]).await?;
+    publish("blog.example.com", &ip, &listener, &blog_web).await?;
+    create!(HopRule {
+        listener: &listener,
+        match_host: "shop.example.org",
+        target_workload: &shop_web,
+        target_port: 8080u16
+    })
+    .await?;
+
+    let model = map().await?;
+    let found = in_focus(&model, &format!("ip-{}", ip.id)).await?;
+    assert!(found.contains(&"blog") && found.contains(&"shop"), "{found:?}");
+    let mut found = in_focus(&model, &format!("deploy-{}", shop.id)).await?;
+    found.sort_unstable();
+    assert_eq!(found, ["203.0.113.10", "proxy", "shop"]);
+
+    // The blog also has a name that isn't recorded, at another address of the same proxy...
+    let spare = create!(Ip {
+        address: "203.0.113.11",
+        exposure: Exposure::Public
+    })
+    .await?;
+    let other = create!(HopListener {
+        hop: &proxy,
+        ip: &spare,
+        port: 443u16
+    })
+    .await?;
+    create!(HopRule {
+        listener: &other,
+        match_host: "blog.example.org",
+        target_workload: &blog_web,
+        target_port: 8080u16
+    })
+    .await?;
+    let model = map().await?;
+    let mut found = in_focus(&model, &format!("ip-{}", spare.id)).await?;
+    found.sort_unstable();
+    assert_eq!(found, ["203.0.113.11", "blog", "proxy"]);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_rule_counts_unless_dns_is_known_to_lead_elsewhere(_app: Application) -> laravel::Result<()> {
+    let mut entrances = Vec::new();
+    for (name, address) in [("front", "203.0.113.10"), ("back", "203.0.113.20")] {
+        let ip = create!(Ip {
+            address,
+            exposure: Exposure::Public
+        })
+        .await?;
+        let hop = create!(Hop {
+            name,
+            category: HopCategory::Proxy
+        })
+        .await?;
+        let listener = create!(HopListener {
+            hop: &hop,
+            ip: &ip,
+            port: 443u16
+        })
+        .await?;
+        entrances.push((ip, listener));
+    }
+    let [(front, at_front), (back, at_back)] = &entrances[..] else {
+        unreachable!()
+    };
+
+    // The load balancer that this one goes through isn't in the inventory...
+    point("shop.example.com", "CNAME", "lb.example.net").await?;
+    point("*.example.org", "A", &front.address).await?;
+    point("docs.example.com", "A", &front.address).await?;
+    point("wiki.example.net", "A", &front.address).await?;
+    for (match_host, listeners) in [
+        ("shop.example.com", vec![at_back]),
+        ("blog.example.org", vec![at_back]),
+        ("docs.example.com", vec![at_front, at_back]),
+        ("*.example.net", vec![at_front]),
+        ("wiki.example.net", vec![at_back]),
+    ] {
+        let (_, workload) = service(match_host, &[]).await?;
+        for listener in listeners {
+            create!(HopRule {
+                listener,
+                match_host,
+                target_workload: &workload,
+                target_port: 8080u16
+            })
+            .await?;
+        }
+    }
+
+    let model = map().await?;
+    let mut found = in_focus(&model, &format!("ip-{}", back.id)).await?;
+    found.sort_unstable();
+    assert_eq!(found, ["203.0.113.20", "back", "blog.example.org", "shop.example.com"]);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn what_answers_at_a_server_can_be_anything_on_it(_app: Application) -> laravel::Result<()> {
+    let nas = create!(ComputeNode {
+        name: "nas",
+        category: ComputeCategory::Host,
+        attributes: json!({ "recorded_public_ip": "192.168.88.10" }),
+    })
+    .await?;
+    service("files", &[&nas]).await?;
+    service("photos", &[&nas]).await?;
+    service("elsewhere", &[&host("vm-1").await?]).await?;
+    let ip = create!(Ip { address: "203.0.113.8" }).await?;
+    let router = create!(Hop {
+        name: "Kantor",
+        category: HopCategory::Forwarding,
+        kind: "nat"
+    })
+    .await?;
+    let listener = create!(HopListener {
+        hop: &router,
+        ip: &ip,
+        port: 443u16
+    })
+    .await?;
+    create!(HopRule {
+        listener: &listener,
+        attributes: json!({ "service": "tcp://192.168.88.10:443" }),
+    })
+    .await?;
+    let model = map().await?;
+
+    let found = look_at(Selection {
+        focus: Some(Focus::Node(format!("hop-{}", router.id))),
+        open: model
+            .items
+            .iter()
+            .filter(|item| item.group)
+            .map(|item| item.id.clone())
+            .collect(),
+        ..Selection::default()
+    })
+    .await?
+    .model;
+
+    assert_eq!(inside(&found, "nas"), ["files", "photos"]);
+    assert_eq!(
+        found
+            .item(&format!("group-host-{}", nas.id))
+            .and_then(|group| group.count),
+        Some(2)
+    );
+    assert!(!titles(&found).contains(&"vm-1"));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_machine_stands_for_the_clusters_and_servers_on_it(_app: Application) -> laravel::Result<()> {
+    let hypervisor = host("pve-1").await?;
+    let [first, second] = [host("node-1").await?, host("node-2").await?];
+    let k8s = cluster("k8s").await?;
+
+    relate(&second, RelationType::RunsOn, &hypervisor).await?;
+    for node in [&first, &second] {
+        relate(&k8s, RelationType::RunsOn, node).await?;
+    }
+
+    service("app.example.com", &[&k8s]).await?;
+    point("app.example.com", "CNAME", "lb.example.net").await?;
+
+    for entity in [&k8s, &first, &second, &hypervisor] {
+        assert_eq!(hostnames_of(entity).await?, ["app.example.com"], "{}", entity.name);
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_group_in_focus_stays_closed(_app: Application) -> laravel::Result<()> {
+    let [server, other] = [host("vm-1").await?, host("vm-2").await?];
+    let (app, _) = service("app.example.com", &[&server]).await?;
+    let (login, _) = service("login", &[&other]).await?;
+    relate(&app, RelationType::DependsOn, &login).await?;
+    point("app.example.com", "CNAME", "lb.example.net").await?;
+    point("www.example.org", "CNAME", "lb.example.net").await?;
+
+    let found = look_at(Selection {
+        focus: Some(Focus::Node(format!("group-host-{}", server.id))),
+        reveal: true,
+        ..Selection::default()
+    })
+    .await?;
+
+    assert_eq!(inside(&found.model, "DNS"), ["app.example.com"]);
+    assert_eq!(found.model.item("group-dns").and_then(|group| group.count), Some(1));
+    assert_eq!(inside(&found.model, "vm-2"), ["login"]);
+    assert!(titles(&found.model).contains(&"vm-1"));
+    assert!(inside(&found.model, "vm-1").is_empty());
+    assert_eq!(
+        lines(&found.model),
+        ["Internet -> app.example.com", "vm-1 -> login [memanggil]"]
+    );
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_closed_group_only_shows_what_is_in_focus(_app: Application) -> laravel::Result<()> {
+    let [server, other] = [host("vm-1").await?, host("vm-2").await?];
+    service("shop.example.com", &[&other]).await?;
+    service("blog.example.com", &[&server]).await?;
+    point("shop.example.com", "CNAME", "lb.example.net").await?;
+    point("blog.example.com", "CNAME", "lb.example.net").await?;
+    let blog = id_of(&map().await?, TopologyLayer::App, "blog.example.com");
+
+    let found = look_at(Selection {
+        focus: Some(Focus::Node(blog)),
+        ..Selection::default()
+    })
+    .await?;
+    let counts: Vec<_> = found
+        .model
+        .items
+        .iter()
+        .filter_map(|item| Some((item.title.as_str(), item.count?)))
+        .collect();
+
+    assert_eq!(counts, [("DNS", 1), ("LAN", 1)]);
 
     Ok(())
 }
@@ -538,8 +941,8 @@ async fn servers_are_grouped_by_where_they_are(_app: Application) -> laravel::Re
     assert_eq!(
         places,
         [
-            ("DC 1", "2 server", vec!["rack-1", "rack-2"]),
-            ("DC 2", "1 server", vec!["rack-3"]),
+            ("DC 1", "Server", vec!["rack-1", "rack-2"]),
+            ("DC 2", "Server", vec!["rack-3"]),
             ("Gudang", "10.0.1.0/24", vec!["mini-Gudang"]),
             ("Toko", "10.0.2.0/24", vec!["mini-Toko"]),
             ("Contoh Cloud", "ap-southeast-1", vec!["node-1", "node-2"]),
@@ -604,7 +1007,7 @@ async fn apps_are_connected_to_the_apps_and_services_they_call(_app: Application
     let [first, second] = [host("vm-1").await?, host("vm-2").await?];
     let (order, _) = service("order", &[&first, &second]).await?;
     let (payment, _) = service("payment", &[&second]).await?;
-    let (search, _) = service("search", &[&first]).await?;
+    service("search", &[&first]).await?;
     let gateway = create!(ExternalService {
         name: "Contoh Pay",
         kind: "payment"
@@ -614,7 +1017,6 @@ async fn apps_are_connected_to_the_apps_and_services_they_call(_app: Application
     relate(&payment, RelationType::DependsOn, &gateway).await?;
 
     let model = map().await?;
-    let node = |deployment: &Deployment| format!("deploy-{}", deployment.id);
 
     assert_eq!(
         lines(&model),
@@ -627,10 +1029,10 @@ async fn apps_are_connected_to_the_apps_and_services_they_call(_app: Application
     assert_eq!(inside(&model, "Layanan luar"), ["Contoh Pay"]);
 
     // Everything that an app needs is in focus with it, also what it needs only through another app...
-    let path = path_through(&model, &node(&order));
-    assert!(path.contains(&node(&payment)));
-    assert!(path.contains("group-external"));
-    assert!(!path.contains(&node(&search)));
+    let found = in_focus(&model, &format!("deploy-{}", order.id)).await?;
+    assert!(found.contains(&"payment"));
+    assert!(found.contains(&"Contoh Pay"));
+    assert!(!found.contains(&"search"));
 
     let project = Project::factory().create().await?;
     relate(&order, RelationType::BelongsToProject, &project).await?;

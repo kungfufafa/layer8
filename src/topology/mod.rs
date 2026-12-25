@@ -18,7 +18,7 @@ use crate::models::EntityType;
 
 pub use build::build_topology;
 pub use mermaid::to_mermaid;
-pub use view::{Focus, Selection, View, collapse_model, focus_ids, focus_visible, path_through, view};
+pub use view::{Focus, Selection, View, collapse_model, focus_ids, focus_visible, view};
 
 pub(crate) const INTERNET: &str = "internet";
 pub(crate) const DNS_GROUP: &str = "group-dns";
