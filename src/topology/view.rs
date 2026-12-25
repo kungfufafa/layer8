@@ -4,7 +4,7 @@ use serde::Serialize;
 
 use crate::graph::{Graph, Path, Problem};
 use crate::models::{ComputeNode, EntityKey, EntityType, RelationType, Workload};
-use crate::topology::build::{dns_id, host_id};
+use crate::topology::build::{count_items, dns_id, host_id};
 use crate::topology::draft::Draft;
 use crate::topology::scope::paths_in;
 use crate::topology::{
@@ -301,7 +301,7 @@ pub fn focus_visible(model: &TopologyModel, focus: &BTreeSet<String>) -> Topolog
     let items = Items::of(model);
     let is_beside = |id: &str| !focus.contains(id) && items.ancestors(id).any(|group| on_the_way.contains(&group.id));
 
-    TopologyModel {
+    let mut visible = TopologyModel {
         items: model
             .items
             .iter()
@@ -314,7 +314,10 @@ pub fn focus_visible(model: &TopologyModel, focus: &BTreeSet<String>) -> Topolog
             .filter(|edge| !is_beside(&edge.source) && !is_beside(&edge.target))
             .cloned()
             .collect(),
-    }
+    };
+    count_items(&mut visible, |item| on_the_way.contains(&item.id));
+
+    visible
 }
 
 /// The groups that hold something in focus.

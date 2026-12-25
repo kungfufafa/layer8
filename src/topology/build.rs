@@ -1123,31 +1123,36 @@ impl<'a> Builder<'a> {
             .edges
             .retain(|edge| ids.contains(&edge.source) && ids.contains(&edge.target));
 
-        let mut counts: HashMap<String, usize> = HashMap::new();
-        // What a server has to do with requests on their way isn't counted, only what it runs...
-        let is_counted = |item: &&TopologyItem| match item.kind {
-            TopologyKind::Proxy | TopologyKind::Certificate => false,
-            TopologyKind::Nat => item
-                .parent_id
-                .as_ref()
-                .is_some_and(|parent| parent.starts_with(ISP_GROUP)),
-            _ => true,
-        };
-
-        for parent in model
-            .items
-            .iter()
-            .filter(is_counted)
-            .filter_map(|item| item.parent_id.clone())
-        {
-            *counts.entry(parent).or_default() += 1;
-        }
-
-        for item in model.items.iter_mut().filter(|item| item.group) {
-            item.count = Some(counts.get(&item.id).copied().unwrap_or_default());
-        }
+        count_items(&mut model, |item| item.group);
 
         model
+    }
+}
+
+/// Puts on some of the groups how many items they hold.
+pub(super) fn count_items(model: &mut TopologyModel, is_meant: impl Fn(&TopologyItem) -> bool) {
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    // What a server has to do with requests on their way isn't counted, only what it runs...
+    let is_counted = |item: &&TopologyItem| match item.kind {
+        TopologyKind::Proxy | TopologyKind::Certificate => false,
+        TopologyKind::Nat => item
+            .parent_id
+            .as_ref()
+            .is_some_and(|parent| parent.starts_with(ISP_GROUP)),
+        _ => true,
+    };
+
+    for parent in model
+        .items
+        .iter()
+        .filter(is_counted)
+        .filter_map(|item| item.parent_id.clone())
+    {
+        *counts.entry(parent).or_default() += 1;
+    }
+
+    for item in model.items.iter_mut().filter(|item| is_meant(item)) {
+        item.count = Some(counts.get(&item.id).copied().unwrap_or_default());
     }
 }
 

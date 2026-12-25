@@ -508,6 +508,7 @@ async fn a_group_in_focus_stays_closed(_app: Application) -> laravel::Result<()>
     .await?;
 
     assert_eq!(inside(&found.model, "DNS"), ["app.example.com"]);
+    assert_eq!(found.model.item("group-dns").and_then(|group| group.count), Some(1));
     assert_eq!(inside(&found.model, "vm-2"), ["login"]);
     assert!(titles(&found.model).contains(&"vm-1"));
     assert!(inside(&found.model, "vm-1").is_empty());
