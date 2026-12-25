@@ -23,7 +23,8 @@ pub async fn publish_record(record: &DnsRecord, edit: RecordEdit<'_>) -> laravel
     let subdomain = Subdomain::find_or_fail(record.subdomain_id).await?;
     let name = format!("{} {}", subdomain.hostname, record.record_type);
     let mut hosts = LinkedAccount::dns_hosts().await?;
-    let host = zones::registrable_domain(&subdomain.hostname).and_then(|zone| hosts.remove_entry(zone));
+    let zone = zones::zone_of(&subdomain.hostname, hosts.keys().map(String::as_str)).map(str::to_owned);
+    let host = zone.and_then(|zone| hosts.remove_entry(&zone));
 
     let Some((zone, account)) = host.filter(|_| RECORD_TYPES.contains(&record.record_type.as_str())) else {
         invalid!(publish => lang::get!(":name can't be changed at a provider from here.", name = name));

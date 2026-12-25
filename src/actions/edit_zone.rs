@@ -214,7 +214,7 @@ impl<'a> Host<'a> {
             let summary = summary(self.domain, removed.len(), added.len());
             let change = Change::record(self.domain, ChangeAction::Update, summary).await?;
             self.update_observation(&removed, &added).await?;
-            forget(&removed).await?;
+            forget(&self.domain.name, &removed).await?;
 
             Some((change, edit))
         };
@@ -291,11 +291,15 @@ impl<'a> Host<'a> {
     }
 }
 
-/// Removes records from the inventory that aren't in DNS anymore, and names that nothing else knows.
-async fn forget(removed: &[ZoneRecord]) -> laravel::Result<()> {
+/// Removes records from the inventory that aren't in DNS anymore, and names that nothing else knows. A name
+/// below a part that the zone handed on stays, because the inventory has it for the zone that was handed it.
+async fn forget(zone: &str, removed: &[ZoneRecord]) -> laravel::Result<()> {
     for record in removed.iter().filter_map(ZoneRecord::for_visitors) {
         let graph = Graph::load().await?;
-        let Some(subdomain) = graph.subdomain_named(&record.hostname) else {
+        let Some(subdomain) = graph
+            .subdomain_named(&record.hostname)
+            .filter(|_| graph.dns_zone_of(&record.hostname) == Some(zone))
+        else {
             continue;
         };
         let (gone, others): (Vec<&DnsRecord>, Vec<&DnsRecord>) = graph

@@ -448,6 +448,12 @@ impl<'a> Comparing<'a> {
     }
 
     fn compare_domain(&mut self, observed: &ObservedDomain) {
+        // Nobody registers a zone that a domain hands on, so it's no domain of its own. Its records are
+        // still compared...
+        if zones::registrable_domain(&observed.name) != Some(observed.name.as_str()) {
+            return;
+        }
+
         let Some(domain) = self.graph.domains.iter().find(|domain| domain.name == observed.name) else {
             return self.missing(
                 EntityType::Domain,
@@ -539,22 +545,24 @@ impl<'a> Comparing<'a> {
     /// Compares all records of a zone. When a name has several records of one type, those with the
     /// same target belong together, and the others are paired up as changed.
     fn compare_records(&mut self, zone: &str, observed: &[ObservedRecord]) {
+        let graph = self.graph;
+        // What a zone still has below a part that it handed on is never asked for, so only the zone that
+        // was handed that part tells about it...
+        let is_here = |hostname: &str| graph.dns_zone_of(hostname) == Some(zone);
         let mut groups: BTreeMap<(&str, &str), RecordGroup> = BTreeMap::new();
 
-        for record in &self.graph.dns_records {
-            let Some(subdomain) = self.graph.find::<Subdomain>(record.subdomain_id) else {
+        for record in &graph.dns_records {
+            let Some(subdomain) = graph.find::<Subdomain>(record.subdomain_id) else {
                 continue;
             };
 
-            if zones::registrable_domain(&subdomain.hostname) == Some(zone)
-                && matches!(record.record_type.as_str(), "A" | "AAAA" | "CNAME")
-            {
+            if is_here(&subdomain.hostname) && matches!(record.record_type.as_str(), "A" | "AAAA" | "CNAME") {
                 let group = groups.entry((&subdomain.hostname, &record.record_type)).or_default();
                 group.recorded.push(record);
             }
         }
 
-        for record in observed {
+        for record in observed.iter().filter(|record| is_here(&record.hostname)) {
             if record.record_type != "CNAME" && !self.is_answered_at_edge(record) {
                 self.compare_address(&record.target);
             }

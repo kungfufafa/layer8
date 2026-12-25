@@ -11,6 +11,25 @@ pub fn registrable_domain(hostname: &str) -> Option<&str> {
     })
 }
 
+/// The zone out of these that has the records of a hostname. That is the closest one, because a zone can
+/// hand a part of itself on to another, such as `k8s.example.com` inside `example.com`.
+pub fn zone_of<'a>(hostname: &str, zones: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
+    zones
+        .into_iter()
+        .filter(|zone| is_in(hostname, zone))
+        .max_by_key(|zone| zone.len())
+}
+
+/// Whether a hostname is a zone itself or a name in it, which `notexample.com` isn't for `example.com`.
+fn is_in(hostname: &str, zone: &str) -> bool {
+    let (hostname, zone) = (hostname.as_bytes(), zone.as_bytes());
+    let Some(start) = hostname.len().checked_sub(zone.len()) else {
+        return false;
+    };
+
+    hostname[start..].eq_ignore_ascii_case(zone) && (start == 0 || hostname[start - 1] == b'.')
+}
+
 fn registry_suffix(hostname: &str) -> Option<&str> {
     let suffix = psl::suffix(hostname.as_bytes())?;
     let name = std::str::from_utf8(suffix.as_bytes()).ok()?;

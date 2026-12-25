@@ -7,6 +7,7 @@ use app::actions::{check_zones, refresh_inventory, relate, sync_accounts};
 use app::graph::{Graph, ProblemCode};
 use app::models::{DnsRecord, Domain, Lifecycle, LinkedAccount, Provider, RelationType, Source, Subdomain, User};
 use app::sources::{Observation, ObservedDomain, ObservedEdge, ZoneRecord};
+use app::support::zones::zone_of;
 use laravel::http::client::{self, HttpFake, Request};
 use laravel::model::create;
 use laravel::testing::prelude::*;
@@ -520,4 +521,28 @@ async fn a_tunnel_is_looked_for_where_the_zone_of_its_record_is(_app: Applicatio
     assert_eq!(reasons, [json!("tunnel_missing")]);
 
     Ok(())
+}
+
+#[test]
+fn hostnames_are_in_the_closest_zone() {
+    let zones = ["example.com", "k8s.example.com", "example.co.id"];
+
+    for (hostname, zone) in [
+        ("example.com", Some("example.com")),
+        ("www.example.com", Some("example.com")),
+        ("k8s.example.com", Some("k8s.example.com")),
+        ("api.k8s.example.com", Some("k8s.example.com")),
+        ("*.k8s.example.com", Some("k8s.example.com")),
+        ("*.example.com", Some("example.com")),
+        ("API.K8s.Example.COM", Some("k8s.example.com")),
+        ("notk8s.example.com", Some("example.com")),
+        ("notexample.com", None),
+        ("www.notexample.com", None),
+        ("app.example.co.id", Some("example.co.id")),
+        ("co.id", None),
+        ("example.org", None),
+    ] {
+        assert_eq!(zone_of(hostname, zones), zone, "{hostname}");
+        assert_eq!(zone_of(hostname, zones.into_iter().rev()), zone, "{hostname}");
+    }
 }

@@ -13,7 +13,6 @@ use crate::models::{
     BillingCycle, ComputeCategory, Domain, EntityKey, EntityType, EnvironmentClass, Exposure, HopCategory, HostType,
     Lifecycle, Ownership, RelationType, ServiceKind, SuggestedAction, Suggestion, TlsMode,
 };
-use crate::support::zones;
 
 /// What a field holds, and so what may be suggested for it.
 #[derive(Clone, Debug, PartialEq)]
@@ -396,12 +395,8 @@ impl Graph {
             Link::Existing(key) => Some(self.label(key)),
             Link::New { label, .. } => Some(label),
         });
-        let zone = host.as_deref().and_then(zones::registrable_domain);
 
-        self.accounts
-            .iter()
-            .flat_map(|account| &account.observation.domains)
-            .any(|domain| domain.records.is_some() && Some(domain.name.as_str()) == zone)
+        host.is_some_and(|host| self.dns_zone_of(&host).is_some())
     }
 
     /// What a source reports that goes against a suggestion. It would undo the change at the next sync.
