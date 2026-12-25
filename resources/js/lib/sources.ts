@@ -155,7 +155,7 @@ export const sources: Record<Source, SourceDetails> = {
         credentials: [secret('Personal access token')],
         tokenUrl: 'https://cloud.digitalocean.com/account/api/tokens/new',
         permissions:
-            'Pilih Custom Scopes: droplet (read) dan domain (read, create, delete). Read Only juga bisa, tapi DNS-nya tidak bisa diubah dari sini.',
+            'Pilih Custom Scopes: droplet (read), load_balancer (read), reserved_ip (read), dan domain (read, create, delete). Read Only juga bisa, tapi DNS-nya tidak bisa diubah dari sini.',
     },
     vultr: {
         label: 'Vultr',
@@ -170,7 +170,8 @@ export const sources: Record<Source, SourceDetails> = {
         aliases: ['Akamai'],
         credentials: [secret('Personal access token')],
         tokenUrl: 'https://cloud.linode.com/profile/tokens',
-        permissions: 'Linodes cukup Read Only. Domains pilih Read/Write supaya DNS-nya bisa diubah dari sini.',
+        permissions:
+            'Linodes, NodeBalancers, dan IPs cukup Read Only. Domains pilih Read/Write supaya DNS-nya bisa diubah dari sini.',
     },
     hetzner: {
         label: 'Hetzner',
@@ -197,7 +198,8 @@ export const sources: Record<Source, SourceDetails> = {
         group: 'VPS & cloud',
         credentials: [secret('Token API')],
         tokenUrl: 'https://console.idcloudhost.com',
-        permissions: 'Buat token API di console-nya. Yang terbaca cuma server, belum termasuk domain dan harga.',
+        permissions:
+            'Buat token API di console-nya. Yang terbaca server, load balancer, dan floating IP, belum termasuk domain dan harga.',
     },
     proxmox: {
         label: 'Proxmox',
