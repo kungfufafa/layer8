@@ -2,7 +2,9 @@ use laravel::task;
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
-use super::{Addresses, Aliases, ObservedGateway, Rule, filled_in};
+use super::{
+    Addresses, Aliases, Fields, ObservedFirewallRule, ObservedGateway, Rule, filled_in, place_of, ports_of, text_of,
+};
 use crate::sources::own_server::OwnServer;
 use crate::sources::server::without_prefix;
 use crate::sources::{Access, Observation, ObserveError};
@@ -78,6 +80,7 @@ pub async fn observe(access: &Access) -> Result<Observation, ObserveError> {
         .await
         .map(|answer: Rows<Alias>| answer.rows)
         .unwrap_or_default();
+    let filter: Option<Rows<Fields>> = router.get("/api/firewall/filter/search_rule", &everything).await.ok();
 
     let own = interfaces
         .rows
@@ -115,10 +118,97 @@ pub async fn observe(access: &Access) -> Result<Observation, ObserveError> {
         })
         .collect();
     let rules = rules.iter().map(|rule| rule.read(&addresses));
+    let outside = addresses.outside(|interface| interface == "wan");
+    // Before the rules of the pages for the interfaces were listed here too, along with automatic ones, only
+    // the ones made for the API were, so the others aren't known...
+    let filter = filter.filter(|answer| {
+        let is_complete = |row: &Fields| row.contains_key("is_automatic") || row.contains_key("legacy");
+
+        answer.rows.iter().any(is_complete)
+    });
+    let firewall = filter.map(|answer| {
+        let rules = answer.rows.iter();
+
+        rules
+            .filter_map(|rule| firewall_rule(rule, &addresses, &aliases, &outside))
+            .collect()
+    });
 
     Ok(Observation {
-        gateway: Some(ObservedGateway::new(&system.name, &addresses, rules)),
+        gateway: Some(ObservedGateway {
+            firewall,
+            ..ObservedGateway::new(&system.name, &addresses, rules)
+        }),
         ..Observation::default()
+    })
+}
+
+/// Reads a rule of an interface that faces the internet, and leaves out the others. Automatic rules come
+/// from settings elsewhere, and floating ones are checked before the others in an order of their own.
+fn firewall_rule(
+    rule: &Fields,
+    addresses: &Addresses,
+    aliases: &Aliases,
+    outside: &[&str],
+) -> Option<ObservedFirewallRule> {
+    let text = |key: &str| text_of(rule, key);
+    let interface = text("interface");
+    let is_floating = interface.is_empty() || interface.contains(',') || text("interfacenot") == "1";
+    let is_automatic = ["true", "1"].contains(&text("is_automatic").as_str());
+    let allows = match text("action").as_str() {
+        "pass" => true,
+        "block" | "reject" => false,
+        // Such as `match`, which only marks the requests...
+        _ => return None,
+    };
+
+    if text("enabled") != "1"
+        || is_automatic
+        || is_floating
+        || text("direction") == "out"
+        || text("ipprotocol") == "inet6"
+        || !outside.contains(&interface.as_str())
+    {
+        return None;
+    }
+
+    let inverted = |place: String, is_not: &str| match is_not {
+        "1" if !place.is_empty() && !place.starts_with('!') => format!("!{place}"),
+        _ => place,
+    };
+    let destination = text("destination_net");
+    // Such as `(self)`, or `wanip` for the address of an interface...
+    let is_for_router = destination == "(self)"
+        || addresses
+            .own
+            .iter()
+            .any(|(interface, _)| destination == format!("{interface}ip"));
+    let mut conditions: Vec<String> = ["source_port", "sched", "tagged"]
+        .into_iter()
+        .filter(|key| !text(key).is_empty())
+        .map(|key| format!("{key}={}", text(key)))
+        .collect();
+    // Without it, a later rule that matches decides instead...
+    if text("quick") == "0" {
+        conditions.push("quick=0".to_owned());
+    }
+
+    Some(ObservedFirewallRule {
+        reference: Some(text("uuid")).filter(|uuid| !uuid.is_empty())?,
+        allows,
+        protocol: Some(text("protocol").to_lowercase())
+            .filter(|protocol| protocol != "any")
+            .unwrap_or_default(),
+        ports: ports_of(&text("destination_port"), aliases),
+        source: inverted(place_of(&text("source_net"), aliases), &text("source_not")),
+        destination: if is_for_router {
+            String::new()
+        } else {
+            inverted(place_of(&destination, aliases), &text("destination_not"))
+        },
+        is_for_router,
+        conditions,
+        note: text("description"),
     })
 }
 

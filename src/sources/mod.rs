@@ -49,7 +49,7 @@ pub use mail::{MailRecords, MailServer, Spf, SpfFault, greet, has_key, read_mail
 pub use panels::{ObservedHost, ObservedNode};
 pub use publish::{PublishError, RecordChange};
 pub use registry::{Lookup, Registration, Registries, RegistryError, ask_whois, look_up_address, parse_whois};
-pub use routers::{ObservedForward, ObservedGateway};
+pub use routers::{ObservedFirewallRule, ObservedForward, ObservedGateway};
 pub use server::{Disk, Reading, Specs, read_server};
 pub use website::Page;
 pub use zone::{ZoneRecord, edit_zone, find_dead_ends, read_public_zone, read_zone};

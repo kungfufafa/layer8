@@ -1,7 +1,9 @@
 use laravel::task;
 use serde::Deserialize;
 
-use super::{Addresses, Aliases, ObservedGateway, Rule, filled_in};
+use super::{
+    Addresses, Aliases, Fields, ObservedFirewallRule, ObservedGateway, Rule, filled_in, place_of, ports_of, text_of,
+};
 use crate::sources::own_server::OwnServer;
 use crate::sources::{Access, Observation, ObserveError};
 
@@ -59,6 +61,7 @@ pub async fn observe(access: &Access) -> Result<Observation, ObserveError> {
         .await
         .map(|answer: Answer<Vec<Alias>>| answer.data)
         .unwrap_or_default();
+    let filter: Option<Answer<Vec<Fields>>> = router.get("/api/v2/firewall/rules", &[]).await.ok();
 
     let own = interfaces
         .data
@@ -86,10 +89,77 @@ pub async fn observe(access: &Access) -> Result<Observation, ObserveError> {
         })
         .collect();
     let rules = rules.iter().map(|rule| rule.read(&addresses));
+    let outside = addresses.outside(|interface| interface == "wan");
+    let firewall = filter.map(|answer| {
+        let rules = answer.data.iter();
+
+        rules
+            .filter_map(|rule| firewall_rule(rule, &addresses, &aliases, &outside))
+            .collect()
+    });
 
     Ok(Observation {
-        gateway: Some(ObservedGateway::new(&name.join("."), &addresses, rules)),
+        gateway: Some(ObservedGateway {
+            firewall,
+            ..ObservedGateway::new(&name.join("."), &addresses, rules)
+        }),
         ..Observation::default()
+    })
+}
+
+/// Reads a rule of an interface that faces the internet, and leaves out the others. Floating rules are
+/// checked before the others in an order of their own.
+fn firewall_rule(
+    rule: &Fields,
+    addresses: &Addresses,
+    aliases: &Aliases,
+    outside: &[&str],
+) -> Option<ObservedFirewallRule> {
+    let text = |key: &str| text_of(rule, key);
+    let allows = match text("type").as_str() {
+        "pass" => true,
+        "block" | "reject" => false,
+        _ => return None,
+    };
+    let interfaces = text("interface");
+    let is_outside = interfaces.split(',').any(|interface| outside.contains(&interface));
+
+    if text("disabled") == "true" || text("floating") == "true" || text("ipprotocol") == "inet6" || !is_outside {
+        return None;
+    }
+
+    let destination = text("destination");
+    // Such as `(self)`, or `wan:ip` for the address of an interface...
+    let is_for_router = destination == "(self)"
+        || destination
+            .strip_suffix(":ip")
+            .is_some_and(|named| addresses.own.iter().any(|(interface, _)| interface == named));
+    let mut conditions: Vec<String> = ["source_port", "sched", "tcp_flags_set"]
+        .into_iter()
+        .filter(|key| !text(key).is_empty())
+        .map(|key| format!("{key}={}", text(key)))
+        .collect();
+    let icmp_types = text("icmptype");
+    if !["", "any"].contains(&icmp_types.as_str()) {
+        conditions.push(format!("icmptype={icmp_types}"));
+    }
+
+    Some(ObservedFirewallRule {
+        reference: Some(text("tracker")).filter(|tracker| !tracker.is_empty())?,
+        allows,
+        protocol: Some(text("protocol"))
+            .filter(|protocol| protocol != "any")
+            .unwrap_or_default(),
+        ports: ports_of(&text("destination_port"), aliases),
+        source: place_of(&text("source"), aliases),
+        destination: if is_for_router {
+            String::new()
+        } else {
+            place_of(&destination, aliases)
+        },
+        is_for_router,
+        conditions,
+        note: text("descr"),
     })
 }
 

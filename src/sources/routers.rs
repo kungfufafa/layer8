@@ -1,4 +1,5 @@
-//! Routers between the internet and a private network, which pass some ports on to a server inside.
+//! Routers between the internet and a private network, which pass some ports on to a server inside, and
+//! let in or block the rest.
 
 pub(super) mod mikrotik;
 pub(super) mod opnsense;
@@ -8,6 +9,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::net::Ipv4Addr;
 
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 use crate::sources::own_server::address_of;
 use crate::sources::{Access, is_public};
@@ -41,6 +43,30 @@ pub struct ObservedGateway {
     pub forwards: Vec<ObservedForward>,
     /// How many rules don't lead one port to one server, such as a long range of ports.
     pub left_out: usize,
+    /// What its firewall lets in from the internet or blocks, in the order that it checks that, or `None`
+    /// when that couldn't be read.
+    pub firewall: Option<Vec<ObservedFirewallRule>>,
+}
+
+/// A rule of the firewall for requests from the internet.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ObservedFirewallRule {
+    /// The router's own ID for it, which stays the same when other rules come and go.
+    pub reference: String,
+    pub allows: bool,
+    /// Such as `tcp`, or nothing for every protocol.
+    pub protocol: String,
+    /// Such as `80,443` or `8000-8010`, or nothing for every port.
+    pub ports: String,
+    /// Such as `198.51.100.0/24`, or `!10.0.0.0/8` for everywhere else, or nothing for anywhere.
+    pub source: String,
+    /// Where in the network behind the router the requests go, written like the source.
+    pub destination: String,
+    /// Whether it's about requests for the router itself, rather than for the network behind it.
+    pub is_for_router: bool,
+    /// What else it checks, as the router writes it, which isn't put in words.
+    pub conditions: Vec<String>,
+    pub note: String,
 }
 
 /// A port that is passed on to a server in the private network.
@@ -83,6 +109,9 @@ struct Rule<'a> {
 
 /// What a router calls lists of addresses or ports.
 type Aliases = HashMap<String, Vec<String>>;
+
+/// A rule of a firewall as the router answers it. Any property can be one more thing that the rule checks.
+type Fields = Map<String, Value>;
 
 impl ObservedForward {
     /// Whether this is only for what doesn't need a connection, which websites do.
@@ -157,6 +186,24 @@ impl Addresses {
         };
 
         Self { own, outside }
+    }
+
+    /// The interfaces that face the internet: the ones with a public address, or else the ones that the
+    /// router calls so itself.
+    fn outside(&self, is_called_so: impl Fn(&str) -> bool) -> Vec<&str> {
+        let public: Vec<&str> = self
+            .own
+            .iter()
+            .filter(|(_, address)| is_public(address))
+            .map(|(interface, _)| interface.as_str())
+            .collect();
+
+        if !public.is_empty() {
+            return public;
+        }
+
+        let own = self.own.iter().map(|(interface, _)| interface.as_str());
+        own.filter(|interface| is_called_so(interface)).collect()
     }
 
     fn public(&self) -> Vec<String> {
@@ -268,6 +315,27 @@ fn numbers(ports: &str) -> Option<Vec<u16>> {
     (numbers.len() <= MOST_PORTS).then_some(numbers)
 }
 
+/// Writes ports such as `https` or `8000:8010` as `443` and `8000-8010`, after filling in the lists. What
+/// isn't a port, such as a list that couldn't be read, stays as it's written.
+fn ports_of(written: &str, aliases: &Aliases) -> String {
+    let filled = filled_in(written.trim(), aliases);
+    let parts = filled
+        .split(',')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .map(|part| {
+            let (first, last) = part.split_once(['-', ':']).unwrap_or((part, part));
+
+            match (number(first), number(last)) {
+                (Some(first), Some(last)) if first == last => first.to_string(),
+                (Some(first), Some(last)) => format!("{first}-{last}"),
+                _ => part.to_owned(),
+            }
+        });
+
+    parts.collect::<Vec<_>>().join(",")
+}
+
 fn number(port: &str) -> Option<u16> {
     let port = port.trim();
     let named = PORT_NAMES.iter().find(|(name, _)| *name == port);
@@ -296,6 +364,34 @@ fn covers(range: &str, address: &str) -> bool {
     let mask = u32::MAX.checked_shl(32 - bits).unwrap_or(0);
 
     number(network).is_some_and(|network| network & mask == address & mask)
+}
+
+/// A property of a rule as text, which is empty when it isn't there.
+fn text_of(fields: &Fields, key: &str) -> String {
+    match fields.get(key) {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(text)) => text.trim().to_owned(),
+        Some(Value::Array(items)) => {
+            let items = items
+                .iter()
+                .map(|item| item.as_str().map_or_else(|| item.to_string(), str::to_owned));
+            items.collect::<Vec<_>>().join(",")
+        }
+        Some(other) => other.to_string(),
+    }
+}
+
+/// Where requests come from or go to, with the lists filled in, or nothing for anywhere.
+fn place_of(written: &str, aliases: &Aliases) -> String {
+    let written = written.trim();
+    let (not, place) = written
+        .strip_prefix('!')
+        .map_or(("", written), |place| ("!", place.trim()));
+
+    match place {
+        "" | "any" => String::new(),
+        place => format!("{not}{}", filled_in(place, aliases)),
+    }
 }
 
 /// Fills in what a list stands for, which can hold other lists again.
