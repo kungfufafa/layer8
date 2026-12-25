@@ -23,6 +23,7 @@ mod traefik;
 mod website;
 mod zone;
 
+use std::collections::BTreeSet;
 use std::net::IpAddr;
 
 use laravel::db;
@@ -106,6 +107,8 @@ pub struct Observation {
     pub balancers: Option<Vec<ObservedBalancer>>,
     /// The public addresses that are kept apart from any server, whether or not one has them now.
     pub reserved_addresses: Vec<String>,
+    /// The records that the provider made for its own programs, which the inventory leaves out.
+    pub made_by_host: Vec<ObservedRecord>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -254,9 +257,18 @@ pub async fn route_mail(access: &Access, domain: &str, is_local: bool) -> Result
     }
 }
 
-/// Whether a provider gives a name to its own programs, which aren't part of anyone's infrastructure.
-pub fn is_made_by_host(source: Source, label: &str) -> bool {
-    matches!(source, Source::Cpanel | Source::Whm) && cpanel::OWN_NAMES.contains(&label)
+/// The records of a zone that a provider made for its own programs, which aren't part of anyone's
+/// infrastructure. `domains` are the other domains of the account.
+pub fn made_by_host<'a>(
+    source: Source,
+    zone: &str,
+    records: &'a [ZoneRecord],
+    domains: &BTreeSet<String>,
+) -> Vec<&'a ZoneRecord> {
+    match source {
+        Source::Cpanel | Source::Whm => cpanel::split_records(zone, records, domains).0,
+        _ => Vec::new(),
+    }
 }
 
 /// An ALIAS is a CNAME that is also allowed on the domain itself.

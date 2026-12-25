@@ -39,6 +39,11 @@ fn server() -> (Zones, HttpFake) {
                 ("app.example.com", "A", "192.0.2.10"),
                 ("cpanel.example.com", "A", "192.0.2.10"),
                 ("example-org.example.com", "A", "192.0.2.10"),
+                ("autoconfig.app.example.com", "A", "192.0.2.10"),
+                ("www.app.example.com", "CNAME", "app.example.com"),
+                ("cpcontacts.example-org.example.com", "A", "192.0.2.10"),
+                ("localhost.example.com", "A", "127.0.0.1"),
+                ("blog.example.com", "A", "192.0.2.10"),
             ]),
         ),
         (
@@ -100,6 +105,7 @@ fn answer(function: &str, sent: &dyn Fn(&str) -> Vec<String>, zones: &mut BTreeM
             { "domain": "example.com", "domain_type": "main", "user": "alice", "ipv4": "192.0.2.10" },
             { "domain": "app.example.com", "domain_type": "sub", "user": "alice", "ipv4": "192.0.2.10" },
             { "domain": "example.org", "domain_type": "addon", "user": "alice", "ipv4": "192.0.2.10" },
+            { "domain": "blog.cprapid.com", "domain_type": "parked", "user": "alice", "ipv4": "192.0.2.10" },
             { "domain": "example.net", "domain_type": "main", "user": "bob", "ipv4": "192.0.2.10" },
         ] })),
         "getdomainowner" => accepted(json!({ "user": "alice" })),
@@ -205,13 +211,20 @@ async fn one_token_reads_every_account_on_a_server(app: Application) -> laravel:
     link(&app, &user).await.assert_redirect().assert_valid(&[]);
 
     http.assert_sent(|request| request.header("authorization") == Some("whm root:TOKEN"));
-    // The names that cPanel makes up itself aren't part of the infrastructure...
+    // The names that cPanel makes up itself aren't part of the infrastructure, also below a subdomain, but
+    // a temporary domain doesn't hide a name that starts like it...
     assert_eq!(
         Subdomain::query()
             .order_by(Subdomain::hostname)
             .pluck(Subdomain::hostname)
             .await?,
-        ["app.example.com", "example.com", "example.org", "shop.example.org"]
+        [
+            "app.example.com",
+            "blog.example.com",
+            "example.com",
+            "example.org",
+            "shop.example.org",
+        ]
     );
     let observation = LinkedAccount::query().first_or_fail().await?.observation;
     let domains: Vec<_> = observation

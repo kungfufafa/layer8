@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 use laravel::context;
 use laravel::lang;
@@ -11,7 +11,7 @@ use crate::graph::{Graph, ZoneIssue};
 use crate::models::{
     Change, ChangeAction, DeadEnds, DnsRecord, Domain, EntityType, LinkedAccount, ZoneCheck, ZoneEdit, ZoneRecords,
 };
-use crate::sources::{self, Access, ObservedDomain, ZoneRecord, normalize_target};
+use crate::sources::{self, Access, ObservedDomain, ObservedRecord, ZoneRecord, normalize_target};
 
 /// What a person wants to have settled in the DNS of a domain.
 pub struct ZoneWish {
@@ -269,7 +269,16 @@ impl<'a> Host<'a> {
     ) -> laravel::Result<()> {
         let mut observation = self.account.observation.clone();
         let zone = &self.domain.name;
-        let source = self.account.source;
+        let others: BTreeSet<String> = observation
+            .domains
+            .iter()
+            .map(|domain| domain.name.clone())
+            .filter(|name| name != zone)
+            .collect();
+        let own: Vec<_> = sources::made_by_host(self.account.source, zone, after, &others)
+            .into_iter()
+            .filter_map(ZoneRecord::for_visitors)
+            .collect();
         let domain = observation.domains.iter_mut().find(|domain| domain.name == *zone);
 
         if let Some(ObservedDomain {
@@ -279,19 +288,24 @@ impl<'a> Host<'a> {
         }) = domain
         {
             let removed: Vec<_> = removed.iter().filter_map(ZoneRecord::for_visitors).collect();
-            records.retain(|record| {
-                !removed.iter().any(|gone| {
+            let is_kept = |record: &ObservedRecord| {
+                let is_removed = removed.iter().any(|gone| {
                     (&gone.hostname, &gone.record_type, &gone.target)
                         == (&record.hostname, &record.record_type, &record.target)
-                })
-            });
+                });
+
+                !is_removed && !own.contains(record)
+            };
+            records.retain(is_kept);
             records.extend(
                 added
                     .iter()
-                    .filter(|record| !sources::is_made_by_host(source, record.label(zone)))
-                    .filter_map(ZoneRecord::for_visitors),
+                    .filter_map(ZoneRecord::for_visitors)
+                    .filter(|record| !own.contains(record)),
             );
             *delegated = sources::delegated_in(zone, after);
+            observation.made_by_host.retain(is_kept);
+            observation.made_by_host.extend(own);
         }
 
         let account = &mut self.account;

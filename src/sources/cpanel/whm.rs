@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use laravel::task;
 use serde::Deserialize;
 
-use super::{CONCURRENCY, Panel, Routing, observe_domain};
+use super::{CONCURRENCY, Panel, Routing, is_temporary, observation_of, observe_domain};
 use crate::sources::{Access, Observation, ObserveError, clean};
 
 /// A domain on the server, whichever account it's in.
@@ -30,7 +30,7 @@ pub async fn observe(access: &Access) -> Result<Observation, ObserveError> {
     let found: Vec<Domain> = answer
         .domains
         .into_iter()
-        .filter(|domain| domain.role != "sub")
+        .filter(|domain| domain.role != "sub" && !is_temporary(&clean(&domain.domain)))
         .collect();
 
     if found.is_empty() {
@@ -68,8 +68,7 @@ pub async fn observe(access: &Access) -> Result<Observation, ObserveError> {
     .await?;
 
     Ok(Observation {
-        domains,
         mail_routings: mail_routings.iter().flatten().map(Routing::observed).collect(),
-        ..Observation::default()
+        ..observation_of(domains)
     })
 }
