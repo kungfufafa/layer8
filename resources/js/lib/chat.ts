@@ -1,6 +1,7 @@
 import { entities } from '@/lib/entities';
 import { request } from '@/lib/http';
-import type { Chat, ChatConnection, ChatEvent, ChatPart, ChatSummary, Turn } from '@/types/chat';
+import type { Chat, ChatEvent, ChatPart, ChatSummary, Turn } from '@/types/chat';
+import type { AiConnection, DefaultModels } from '@/types/evaluations';
 import type { EntityKey, EntityType } from '@/types/inventory';
 
 export const blankChat: Chat = { id: null, turns: [], items: {} };
@@ -16,10 +17,17 @@ interface Message extends ChatContext {
     ai_connection_id: number;
 }
 
+/** What can be chatted with, and what was said before. */
+export interface ChatOverview {
+    connections: AiConnection[];
+    default_models: DefaultModels;
+    conversations: ChatSummary[];
+}
+
 export async function loadChats() {
     const response = await request('GET', '/conversations');
 
-    return (await response.json()) as { connections: ChatConnection[]; conversations: ChatSummary[] };
+    return (await response.json()) as ChatOverview;
 }
 
 export async function loadChat(id: string) {

@@ -7,8 +7,9 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::graph::{CheckedDraft, CheckedSuggestion, Draft, Graph};
+use crate::http::handlers::ai_connections::{connections, default_models};
 use crate::http::inventory::changeable;
-use crate::models::{AiConnection, Conversation, ConversationMessage, Suggestion, User};
+use crate::models::{Conversation, ConversationMessage, Suggestion, User};
 
 /// How many chats can be looked back at.
 const SHOWN: u64 = 50;
@@ -59,7 +60,6 @@ enum Part {
 }
 
 pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<Json<Value>> {
-    let connections = AiConnection::query().order_by(AiConnection::name).get().await?;
     let conversations = Conversation::query()
         .filter(Conversation::is_of(&user))
         .latest(Conversation::updated_at)
@@ -68,10 +68,8 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
         .await?;
 
     Ok(Json(json!({
-        "connections": connections
-            .iter()
-            .map(|connection| json!({ "id": connection.id, "name": connection.name, "model": connection.model }))
-            .collect::<Vec<_>>(),
+        "connections": connections().await?,
+        "default_models": default_models(),
         "conversations": conversations
             .iter()
             .map(|conversation| {

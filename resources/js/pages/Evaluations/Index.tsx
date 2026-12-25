@@ -11,7 +11,7 @@ import {
 import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
 
-import { ConnectionForm, type DefaultModels } from '@/components/evaluations/connection-form';
+import { ConnectionForm } from '@/components/evaluations/connection-form';
 import { ConnectionRow } from '@/components/evaluations/connection-row';
 import { FindingCard } from '@/components/evaluations/finding-card';
 import { Page, Section, Sections } from '@/components/page';
@@ -30,7 +30,14 @@ import { useScope } from '@/hooks/use-scope';
 import { findingCategories, isRunning } from '@/lib/evaluations';
 import { formatDateTime, severities } from '@/lib/inventory';
 import { saveSuggestions, showOutcome } from '@/lib/proposals';
-import type { AiConnection, Evaluation, Finding, FindingCategory, Suggestion } from '@/types/evaluations';
+import type {
+    AiConnection,
+    DefaultModels,
+    Evaluation,
+    Finding,
+    FindingCategory,
+    Suggestion,
+} from '@/types/evaluations';
 import type { Item } from '@/types/inventory';
 
 const severityOrder = Object.keys(severities);

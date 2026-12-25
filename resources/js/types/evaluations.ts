@@ -12,6 +12,9 @@ export interface AiConnection {
     runs_weekly: boolean;
 }
 
+/** The model that is filled in for each provider at first. */
+export type DefaultModels = Partial<Record<AiProvider, string>>;
+
 export interface AiModel {
     id: string;
     name: string;

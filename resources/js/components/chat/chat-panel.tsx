@@ -1,10 +1,11 @@
-import { Link, usePage } from '@inertiajs/react';
+import { usePage } from '@inertiajs/react';
 import { IconCheck, IconHistory, IconPlus, IconSparkles, IconTrash, IconX } from '@tabler/icons-react';
 import { cn } from 'cn';
 import { Fragment, useEffect, useState } from 'react';
 
 import { ChatComposer } from '@/components/chat/chat-composer';
 import { ChatAnswer, ChatQuestion } from '@/components/chat/chat-turn';
+import { ConnectionForm } from '@/components/evaluations/connection-form';
 import {
     AlertDialog,
     AlertDialogAction,
@@ -35,7 +36,8 @@ import { useChat } from '@/hooks/use-chat';
 import { useDirectory } from '@/hooks/use-directory';
 import { useRole } from '@/hooks/use-role';
 import { formatDateTime } from '@/lib/inventory';
-import { connectLinks, whereIs } from '@/lib/navigation';
+import { whereIs } from '@/lib/navigation';
+import type { AiConnection } from '@/types/evaluations';
 import type { EntityKey } from '@/types/inventory';
 
 const questions = [
@@ -53,6 +55,8 @@ export default function ChatPanel({ isOpen, onClose }: { isOpen: boolean; onClos
     const page = usePage();
     const chat = useChat();
     const [isRemoving, setIsRemoving] = useState(false);
+    /** The connection that the form is open for, without one when it's for a new one. */
+    const [setUp, setSetUp] = useState<{ connection?: AiConnection } | null>(null);
     const { overview, connection, refresh } = chat;
     const { turns } = chat.chat;
 
@@ -135,7 +139,7 @@ export default function ChatPanel({ isOpen, onClose }: { isOpen: boolean; onClos
                     }
                 }}
             >
-                {overview && !connection && <NotConnected />}
+                {overview && !connection && <NotConnected onConnect={() => setSetUp({})} />}
                 {connection && (
                     <>
                         {turns.length === 0 ? (
@@ -183,13 +187,22 @@ export default function ChatPanel({ isOpen, onClose }: { isOpen: boolean; onClos
                             connections={overview!.connections}
                             connection={connection}
                             isAnswering={chat.isAnswering}
-                            onConnect={chat.setConnectionId}
+                            onPick={chat.setConnectionId}
+                            onSetUp={(connection) => setSetUp({ connection })}
                             onSend={send}
                             onStop={chat.stop}
                         />
                     </>
                 )}
             </div>
+            {setUp && overview && (
+                <ConnectionForm
+                    connection={setUp.connection}
+                    connections={overview.connections}
+                    defaultModels={overview.default_models}
+                    onClose={() => setSetUp(null)}
+                />
+            )}
             <AlertDialog open={isRemoving} onOpenChange={setIsRemoving}>
                 <AlertDialogContent>
                     <AlertDialogHeader>
@@ -263,17 +276,19 @@ function aboutItem({ entity_type }: EntityKey, name: string) {
     }
 }
 
-function NotConnected() {
+function NotConnected({ onConnect }: { onConnect: () => void }) {
     const { isAdmin } = useRole();
 
     return (
         <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
             <p className="text-muted-foreground">
-                Belum ada AI yang terhubung. Pakai API key Anda sendiri dari Anthropic, Gemini, atau yang kompatibel
-                dengan OpenAI.
+                Belum ada AI yang terhubung.{' '}
+                {isAdmin
+                    ? 'Pakai API key Anda sendiri dari Anthropic, Gemini, atau yang kompatibel dengan OpenAI.'
+                    : 'Minta admin untuk menghubungkannya.'}
             </p>
             {isAdmin && (
-                <Button size="sm" render={<Link href={connectLinks.ai.href} />} nativeButton={false}>
+                <Button size="sm" onClick={onConnect}>
                     Hubungkan AI
                 </Button>
             )}
