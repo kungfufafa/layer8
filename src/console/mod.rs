@@ -10,6 +10,7 @@ use crate::actions::{
     start_weekly_evaluations,
 };
 
+// Being turned off in the middle of a task leaves its lock behind, which shouldn't stop it for a day...
 #[schedule::tasks]
 fn schedule(schedule: &mut Schedule) {
     schedule.command("inspire").hourly();
@@ -17,13 +18,12 @@ fn schedule(schedule: &mut Schedule) {
         .call(refresh_inventory)
         .name("refresh-inventory")
         .hourly()
-        .without_overlapping();
+        .without_overlapping_for(55.minutes());
     schedule
         .call(start_due_backups)
         .name("start-due-backups")
         .every_minute()
-        .without_overlapping();
-    // Being turned off in the middle of a check shouldn't stop them for a day...
+        .without_overlapping_for(5.minutes());
     schedule
         .call(watch)
         .name("watch")
@@ -33,12 +33,12 @@ fn schedule(schedule: &mut Schedule) {
         .call(async || check_mail().await.map(drop))
         .name("check-mail")
         .hourly()
-        .without_overlapping();
+        .without_overlapping_for(55.minutes());
     schedule
         .call(async || check_zones().await.map(drop))
         .name("check-zones")
         .hourly()
-        .without_overlapping();
+        .without_overlapping_for(55.minutes());
     // Early on Monday in Indonesia, before the week starts...
     schedule
         .call(start_weekly_evaluations)
