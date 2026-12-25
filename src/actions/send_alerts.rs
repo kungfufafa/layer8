@@ -294,11 +294,6 @@ fn conditions(graph: &Graph) -> Vec<Condition> {
                     _ => "warning",
                 };
 
-                // It renews by itself, so it only matters when that didn't happen...
-                if subscription.auto_renew == Some(true) && stage != "past" {
-                    continue;
-                }
-
                 let time = date.strftime("%d/%m/%Y").to_string();
                 let detail = if stage == "past" {
                     lang::get!("Its subscription expired on :time.", time = time)

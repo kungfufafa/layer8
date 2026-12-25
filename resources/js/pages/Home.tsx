@@ -155,7 +155,9 @@ function Glances({ problems, monitors, backed_up, renewals, sync }: Omit<Props, 
             href: '/renewals',
             tone: !first ? 'good' : first.days_left <= URGENT_DAYS ? 'error' : 'warning',
             value: first ? `${ending.length} langganan` : 'Belum ada',
-            note: first ? `${first.label}: ${formatDaysLeft(first.days_left).toLowerCase()}` : 'Semua masih lama',
+            note: first
+                ? `${first.label}: ${formatDaysLeft(first.days_left).toLowerCase()}`
+                : 'Tidak ada yang perlu diperpanjang',
         });
     }
 

@@ -774,11 +774,12 @@ async fn auto_renewals() -> laravel::Result<Vec<(String, Option<bool>)>> {
 async fn is_warned(domain: &str) -> laravel::Result<bool> {
     let graph = Graph::load().await?;
     let label = format!("Domain {domain}");
+    let about_renewing = [ProblemCode::SubscriptionExpiry, ProblemCode::SubscriptionAutoRenew];
 
     Ok(graph
         .problems(&graph.paths())
         .iter()
-        .any(|problem| problem.code == ProblemCode::SubscriptionAutoRenew && problem.label == label))
+        .any(|problem| about_renewing.contains(&problem.code) && problem.label == label))
 }
 
 /// Syncs a registrar every hour, and expects the renewal of a domain to be warned about only when the
