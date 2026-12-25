@@ -12,9 +12,10 @@ use crate::graph::edge::{EdgeTarget, NO_SERVER};
 use crate::graph::paths::covers_host;
 use crate::graph::{Coverage, Graph, IssueKind, Path, StepNote, Target, ZoneIssue};
 use crate::models::{
-    App, Backup, BackupPlan, Certificate, ComputeCategory, DataResource, DataStore, Deployment, DnsRecord, Domain,
-    EntityKey, EntityType, Environment, EnvironmentClass, Exposure, FieldState, Hop, HopCategory, HopListener, HopRule,
-    Ip, Lifecycle, MonitorStatus, Network, Person, Project, RelationType, ServiceKind, Subdomain, TlsMode, Workload,
+    App, Backup, BackupPlan, Certificate, ComputeCategory, ComputeNode, DataResource, DataStore, Deployment, DnsRecord,
+    Domain, EntityKey, EntityType, Environment, EnvironmentClass, Exposure, FieldState, Hop, HopCategory, HopListener,
+    HopRule, Ip, Lifecycle, MonitorStatus, Network, Person, Project, RelationType, ServiceKind, Subdomain, TlsMode,
+    Workload,
 };
 use crate::sources::{MailRecords, SpfFault, TunnelStatus, proves_ownership};
 use crate::support::cidr::Cidr;
@@ -1110,18 +1111,25 @@ impl Findings<'_> {
             }
         }
 
+        let is_covered = |certificate: &Certificate| self.graph.subscriptions_covering(certificate).next().is_some();
+        let bought: HashSet<_> = self
+            .graph
+            .certificates
+            .iter()
+            .filter(|certificate| is_covered(certificate))
+            .filter_map(purchase_of)
+            .collect();
+
         for certificate in &self.graph.certificates {
             let is_free = certificate.issuer.as_deref().is_some_and(|issuer| {
                 let issuer = issuer.to_lowercase();
                 FREE_ISSUERS.iter().any(|free| issuer.contains(free))
             });
 
-            let is_covered = self
-                .graph
-                .copies_of(certificate)
-                .any(|copy| self.graph.subscriptions_covering(copy).next().is_some());
-
-            if !is_free && !is_covered {
+            if !is_free
+                && !is_covered(certificate)
+                && !purchase_of(certificate).is_some_and(|purchase| bought.contains(&purchase))
+            {
                 self.missing(
                     Severity::Warning,
                     ProblemCode::PaidWithoutSubscription,
@@ -1331,30 +1339,21 @@ impl Graph {
         })
     }
 
-    /// Whether the requests of a rule never leave the machine that its hop runs on.
+    /// Whether the requests of a rule never leave the server that its hop runs on. Two servers on the same
+    /// machine still have a network between them.
     fn stays_on_server(&self, hop: &Hop, rule: &HopRule) -> bool {
-        let servers = self.servers_of(hop);
         let workload = rule.target_workload_id.map(|id| EntityType::Workload.key(id));
         let target = workload.or(rule.target_hop_id.map(|id| EntityType::Hop.key(id)));
+        let from = self.hosts_of(hop);
+        let to = target.map(|target| self.hosts_of(target)).unwrap_or_default();
 
-        target
-            .into_iter()
-            .flat_map(|target| self.servers_of(target))
-            .any(|server| servers.iter().any(|other| other.id == server.id))
-    }
-
-    /// A certificate, together with the same one at other listeners. It's only bought once.
-    fn copies_of<'a>(&'a self, certificate: &'a Certificate) -> impl Iterator<Item = &'a Certificate> {
-        let names = |certificate: &Certificate| {
-            let names: BTreeSet<_> = split_list(&certificate.hostnames).into_iter().collect();
-
-            (!names.is_empty()).then(|| (names, certificate.issuer.as_deref().map(str::to_lowercase)))
+        let is_on = |guest: &ComputeNode, host: &ComputeNode| self.servers_of(guest).iter().any(|it| it.id == host.id);
+        let is_same = |a: &ComputeNode, b: &ComputeNode| a.id == b.id || is_on(a, b) || is_on(b, a);
+        let are_among = |some: &[&ComputeNode], others: &[&ComputeNode]| {
+            !some.is_empty() && some.iter().all(|a| others.iter().any(|b| is_same(a, b)))
         };
-        let bought = names(certificate);
 
-        self.certificates
-            .iter()
-            .filter(move |other| other.id == certificate.id || (bought.is_some() && names(other) == bought))
+        are_among(&from, &to) && are_among(&to, &from)
     }
 
     fn class_of(&self, key: EntityKey) -> Option<EnvironmentClass> {
@@ -1398,6 +1397,13 @@ fn needs_project(entity_type: EntityType) -> bool {
             | EntityType::Network
             | EntityType::ExternalService
     )
+}
+
+/// What tells which certificates are the same one at several listeners, which is only bought once.
+fn purchase_of(certificate: &Certificate) -> Option<(BTreeSet<String>, Option<String>)> {
+    let names: BTreeSet<_> = split_list(&certificate.hostnames).into_iter().collect();
+
+    (!names.is_empty()).then(|| (names, certificate.issuer.as_deref().map(str::to_lowercase)))
 }
 
 /// Groups the items that have the same key, leaving out the ones without a duplicate.

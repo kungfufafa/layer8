@@ -915,7 +915,7 @@ async fn a_platform_knows_itself_where_an_app_listens(_app: Application) -> lara
 #[laravel::test]
 async fn requests_need_no_encryption_inside_one_server(_app: Application) -> laravel::Result<()> {
     let mut servers = Vec::new();
-    for name in ["vm-1", "vm-2"] {
+    for name in ["pve-1", "vm-1", "vm-2"] {
         servers.push(
             create!(ComputeNode {
                 name,
@@ -924,41 +924,59 @@ async fn requests_need_no_encryption_inside_one_server(_app: Application) -> lar
             .await?,
         );
     }
+    let [machine, vm, other_vm] = [0, 1, 2].map(|index| &servers[index]);
+    relate(vm, RelationType::RunsOn, machine).await?;
+    relate(other_vm, RelationType::RunsOn, machine).await?;
 
-    let hop = create!(Hop {
-        name: "proxy",
-        category: HopCategory::Proxy,
-        tls_mode: TlsMode::Terminate
-    })
-    .await?;
-    let listener = create!(HopListener {
-        hop: &hop,
-        port: 443u16
-    })
-    .await?;
-    relate(&hop, RelationType::RunsOn, &servers[0]).await?;
-
-    for (server, expected) in servers.iter().zip([0, 1]) {
+    let mut hops = Vec::new();
+    for (name, targets, port) in [
+        ("same VM", vec![vm], 80u16),
+        ("its own machine", vec![machine], 80),
+        ("next VM", vec![other_vm], 80),
+        ("also the next VM", vec![vm, other_vm], 80),
+        ("next VM with HTTPS", vec![other_vm], 443),
+    ] {
+        let hop = create!(Hop {
+            name,
+            category: HopCategory::Proxy,
+            tls_mode: TlsMode::Terminate
+        })
+        .await?;
+        relate(&hop, RelationType::RunsOn, vm).await?;
+        let listener = create!(HopListener {
+            hop: &hop,
+            port: 443u16
+        })
+        .await?;
         let deployment = Deployment::factory().create().await?;
         let workload = create!(Workload {
             deployment: &deployment
         })
         .await?;
-        relate(&workload, RelationType::RunsOn, server).await?;
+        for target in targets {
+            relate(&workload, RelationType::RunsOn, target).await?;
+        }
         create!(HopRule {
             listener: &listener,
-            match_host: &server.name,
+            match_host: "app.example.com",
             target_workload: &workload,
-            target_port: 80u16
+            target_port: port
         })
         .await?;
-
-        assert_eq!(count(ProblemCode::HttpAfterTls).await?, expected, "{}", server.name);
+        hops.push(hop);
     }
 
+    let found = problems().await?;
+    let reported: Vec<_> = found
+        .iter()
+        .filter(|(code, _)| *code == ProblemCode::HttpAfterTls)
+        .map(|(_, label)| label.as_str())
+        .collect();
+    assert_eq!(reported, ["also the next VM", "next VM"]);
+
     // Someone looked at it, and the network between them is their own...
-    FieldMeta::mark(&hop, "general", "encryption", FieldState::NotApplicable).await?;
-    assert_eq!(count(ProblemCode::HttpAfterTls).await?, 0);
+    FieldMeta::mark(&hops[2], "general", "encryption", FieldState::NotApplicable).await?;
+    assert_eq!(count(ProblemCode::HttpAfterTls).await?, 1);
 
     Ok(())
 }

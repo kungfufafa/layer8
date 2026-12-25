@@ -186,7 +186,7 @@ export function ItemFacts({ item, isDomain }: { item: Item; isDomain: boolean })
                         <CostText cost={cost} />
                     </Row>
                     {cost.unpriced.length > 0 && (
-                        <Row label="Belum ada harganya">
+                        <Row label="Harga belum lengkap">
                             <EntityChips entities={cost.unpriced.map((id) => ({ entity_type: 'subscription', id }))} />
                         </Row>
                     )}

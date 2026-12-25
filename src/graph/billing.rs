@@ -51,7 +51,7 @@ pub struct Share {
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct ProjectCost {
     pub monthly: BTreeMap<String, Decimal>,
-    /// The IDs of subscriptions that aren't in the amounts, because nobody knows what they cost.
+    /// The IDs of subscriptions that aren't in the amounts, because what they cost in a month isn't filled in.
     pub unpriced: BTreeSet<u64>,
     pub nearest_expiry: Option<Date>,
 }

@@ -11,7 +11,7 @@ use crate::ai::briefing::{
     describe, describe_difference, describe_fields, describe_path, describe_problem, describe_zone, explain_problem,
 };
 use crate::ai::proposal::{NewItem, Proposal};
-use crate::graph::{Coverage, Graph, Path};
+use crate::graph::{Coverage, Graph, Path, ProjectCost};
 use crate::models::{
     Change, ComputeNode, DataStore, Domain, EntityKey, EntityType, Evaluation, EvaluationStatus, Finding, Monitor,
     MonitorStatus, Outage, RelationType, Subscription,
@@ -55,7 +55,7 @@ pub async fn get_overview(assistant: &Assistant) -> Value {
         "problems": count(problems.iter().map(|problem| problem.severity)),
         "differences_with_providers": differences.iter().filter(|difference| difference.ignored_id.is_none()).count(),
         "monitors": count(targets.iter().map(|target| target.monitor.status)),
-        "cost": graph.total_cost(),
+        "cost": sum_up(&graph.total_cost()),
     })
 }
 
@@ -225,7 +225,7 @@ pub async fn review_dns(
 
 /// List all subscriptions with their price, when they expire, and what they pay for, together with the
 /// costs per month in total, per project, and per client. Those in unpriced aren't in the amounts, because
-/// nobody filled in what they cost.
+/// their price or billing cycle isn't filled in.
 #[ai::tool]
 pub async fn list_costs(assistant: &Assistant) -> Value {
     let graph = &assistant.graph();
@@ -233,15 +233,15 @@ pub async fn list_costs(assistant: &Assistant) -> Value {
     subscriptions.sort_by_key(|subscription| (subscription.expires_on.is_none(), subscription.expires_on));
 
     let projects = graph.projects.iter().map(|project| {
-        json!({ "item": EntityKey::from(project).to_string(), "name": project.name, "cost": graph.project_cost(project.id) })
+        json!({ "item": EntityKey::from(project).to_string(), "name": project.name, "cost": sum_up(&graph.project_cost(project.id)) })
     });
     let clients = graph.clients.iter().map(|client| {
-        json!({ "item": EntityKey::from(client).to_string(), "name": client.name, "cost": graph.client_cost(client.id) })
+        json!({ "item": EntityKey::from(client).to_string(), "name": client.name, "cost": sum_up(&graph.client_cost(client.id)) })
     });
 
     json!({
         "today": graph.today,
-        "total": graph.total_cost(),
+        "total": sum_up(&graph.total_cost()),
         "projects": projects.collect::<Vec<_>>(),
         "clients": clients.collect::<Vec<_>>(),
         "subscriptions": shorten(subscriptions.into_iter().map(|subscription| bill(graph, subscription)).collect()),
@@ -514,6 +514,24 @@ fn health(assistant: &Assistant, monitor: &Monitor) -> Value {
         "failure": monitor.failure,
         "response_ms": monitor.response_ms,
         "certificate_expires_at": monitor.certificate_expires_at.and_then(|at| assistant.time(at)),
+    })
+}
+
+fn sum_up(cost: &ProjectCost) -> Value {
+    let monthly: BTreeMap<_, _> = cost
+        .monthly
+        .iter()
+        .map(|(currency, sum)| (currency, sum.round(2)))
+        .collect();
+    let unpriced = cost
+        .unpriced
+        .iter()
+        .map(|id| EntityType::Subscription.key(*id).to_string());
+
+    json!({
+        "monthly": monthly,
+        "unpriced": unpriced.collect::<Vec<_>>(),
+        "nearest_expiry": cost.nearest_expiry,
     })
 }
 

@@ -160,7 +160,7 @@ export function CostText({ cost: { monthly, unpriced } }: { cost: Cost }) {
     return (
         <>
             {amounts.map((amount) => `${amount} + `)}
-            <Unknown>{unpriced.length} belum ada harganya</Unknown>
+            <Unknown>{unpriced.length} belum lengkap harganya</Unknown>
         </>
     );
 }
