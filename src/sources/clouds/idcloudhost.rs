@@ -52,6 +52,8 @@ struct LoadBalancer {
     display_name: Option<String>,
     private_address: Option<String>,
     #[serde(default)]
+    is_deleted: bool,
+    #[serde(default)]
     forwarding_rules: Vec<ForwardingRule>,
     #[serde(default)]
     targets: Vec<Target>,
@@ -114,7 +116,7 @@ pub async fn observe(access: &Access) -> Result<Observation, ObserveError> {
         addresses.extend(kept.into_iter().filter(|address| !address.is_deleted));
         // What one place couldn't tell isn't known for all of them...
         balancers = balancers.zip(offered).map(|(mut all, offered)| {
-            all.extend(offered);
+            all.extend(offered.into_iter().filter(|balancer| !balancer.is_deleted));
             all
         });
     }
