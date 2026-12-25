@@ -40,7 +40,7 @@ export interface WatchedMonitor extends Monitor {
     outages: Outage[];
 }
 
-export type AlertKind = 'down' | 'up' | 'certificate';
+export type AlertKind = 'down' | 'up' | 'certificate' | 'problem';
 
 export interface Channel {
     id: number;
@@ -54,6 +54,7 @@ export interface Channel {
     down_message: string;
     up_message: string;
     certificate_message: string;
+    problem_message: string;
     sent_at: string | null;
     failure: string | null;
 }

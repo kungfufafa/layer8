@@ -32,6 +32,8 @@ pub struct ChannelInput {
     up_message: String,
     #[validate(max_length(2000), label = "message")]
     certificate_message: String,
+    #[validate(max_length(2000), label = "message")]
+    problem_message: String,
 }
 
 pub async fn store(Valid(input): Valid<ChannelInput>) -> laravel::Result<Redirect> {
@@ -48,6 +50,7 @@ pub async fn store(Valid(input): Valid<ChannelInput>) -> laravel::Result<Redirec
         down_message: &input.down_message,
         up_message: &input.up_message,
         certificate_message: &input.certificate_message,
+        problem_message: &input.problem_message,
     })
     .await?;
 
@@ -81,6 +84,7 @@ pub async fn update(
         down_message: &input.down_message,
         up_message: &input.up_message,
         certificate_message: &input.certificate_message,
+        problem_message: &input.problem_message,
     })
     .await?;
 

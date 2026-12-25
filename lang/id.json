@@ -2,7 +2,9 @@
     "(and :count more errors)": {
         "other": "(dan :count kesalahan lain)"
     },
+    ":count accounts refuse their tokens": ":count akun menolak tokennya",
     ":count addresses": ":count alamat",
+    ":count backups failed": ":count backup gagal",
     ":count days": {
         "other": ":count hari"
     },
@@ -22,6 +24,8 @@
         "other": ":count menit"
     },
     ":count services on :place": ":count layanan di :place",
+    ":count subscriptions expire soon": ":count langganan hampir habis",
+    ":count tunnels are disconnected": ":count tunnel terputus",
     ":engine didn't let Layer8 in on :server.": ":engine di :server tidak mengizinkan Layer8 masuk. Hubungkan servernya sebagai root, atau dengan user yang boleh sudo tanpa password.",
     ":engine wasn't found on :server.": ":engine tidak ditemukan di :server. Mungkin sedang mati, atau container-nya berganti nama.",
     ":name can't be changed at a provider from here.": ":name tidak bisa diubah langsung dari sini, karena DNS-nya tidak diatur di akun yang terhubung.",
@@ -65,9 +69,11 @@
     ":source gave an answer that couldn't be read.": "Jawaban :source tidak bisa dibaca. Rinciannya ada di log aplikasi.",
     ":source refused the change: :reason": ":source menolak perubahan ini: :reason",
     ":source refused this token: :reason": ":source menolak token ini: :reason",
+    ":source refuses its token.": ":source menolak tokennya.",
     ":source refuses this login, or what is asked with it. Check its permissions, and from which addresses it may be used.": ":source menolak login ini, atau data yang diminta dengannya. Periksa izinnya, dan dari alamat mana saja login ini boleh dipakai.",
     ":source shows another certificate than before. Link it again under Sync if you trust it.": "Sertifikat :source bukan yang dulu dicocokkan. Kalau memang benar servernya, hubungkan lagi di Sinkronisasi.",
     ":source refused this token. Check that it was copied completely and has the right permissions.": ":source menolak token ini. Pastikan tersalin utuh dan izinnya sesuai.",
+    "A backup couldn't be restored: :reason": "Backup-nya gagal dipulihkan: :reason",
     "A policy can't be attached to this item.": "Policy tidak bisa dipasang di item ini.",
     "A provider can't rename a record or change its type. Add a new one, then delete this one.": "Subdomain dan jenis record tidak bisa diganti langsung di penyedia DNS. Tambahkan yang baru, lalu hapus yang ini.",
     "All rights reserved.": "Hak cipta dilindungi.",
@@ -111,6 +117,8 @@
     "It was interrupted before it was finished.": "Terhenti sebelum selesai.",
     "Its address couldn't be found in DNS.": "Alamatnya tidak ditemukan di DNS.",
     "Its server couldn't be reached.": "Servernya tidak bisa dihubungi.",
+    "Its subscription expired on :time.": "Langganannya sudah habis sejak :time.",
+    "Its subscription expires on :time, :days days from now.": "Langganannya habis :time, :days hari lagi.",
     "Link the account that hosts the DNS of :domain under Sync first.": "Hubungkan dulu akun tempat DNS :domain diatur di Sinkronisasi.",
     "Its SSL certificate has expired.": "Sertifikat SSL-nya sudah habis.",
     "Its SSL certificate is for another address.": "Sertifikat SSL-nya untuk alamat lain.",
@@ -281,6 +289,7 @@
     "The finding was dismissed. The AI won't bring it up again.": "Temuan diabaikan. AI tidak akan membahasnya lagi.",
     "The first backup was started.": "Backup pertama dimulai.",
     "The given data was invalid.": "Data yang dikirim tidak valid.",
+    "The latest backup failed: :reason": "Backup terakhir gagal: :reason",
     "The inventory is too large for this model. Choose one that can read more at once.": "Inventarisnya terlalu besar untuk model ini. Pilih model yang bisa membaca lebih banyak sekaligus.",
     "The login was refused.": "Loginnya ditolak.",
     "The message was sent.": "Pesannya terkirim.",
@@ -292,6 +301,8 @@
     "The server doesn't let :username in yet. Run the command above on the server as :username, then try again.": "Server belum mengizinkan user :username. Jalankan perintah di atas di server sebagai :username, lalu coba lagi.",
     "The server identified itself differently than before.": "Kunci servernya berbeda dari sebelumnya.",
     "The settings were saved.": "Pengaturan disimpan.",
+    "The tunnel is disconnected.": "Tunnel-nya terputus.",
+    "The tunnel was never connected.": "Tunnel-nya belum pernah tersambung.",
     "The shares must add up to 100%, not :total%.": "Jumlah persennya harus 100%, sekarang :total%.",
     "There are no databases to back up.": "Tidak ada database yang bisa di-backup.",
     "There's already a destination with this name.": "Sudah ada penyimpanan dengan nama ini.",

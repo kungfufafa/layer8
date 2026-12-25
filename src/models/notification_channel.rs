@@ -26,6 +26,7 @@ pub struct NotificationChannel {
     pub down_message: String,
     pub up_message: String,
     pub certificate_message: String,
+    pub problem_message: String,
     pub sent_at: Option<Timestamp>,
     /// Why the latest message didn't arrive.
     pub failure: Option<String>,
@@ -37,6 +38,7 @@ impl NotificationChannel {
             AlertKind::Down => &self.down_message,
             AlertKind::Up => &self.up_message,
             AlertKind::Certificate => &self.certificate_message,
+            AlertKind::Problem => &self.problem_message,
         }
     }
 

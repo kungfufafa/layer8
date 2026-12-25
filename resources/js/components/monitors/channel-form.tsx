@@ -44,6 +44,7 @@ export function ChannelForm({ channel, channels, onClose }: Props) {
         down_message: channel?.down_message ?? alertKinds.down.initial,
         up_message: channel?.up_message ?? alertKinds.up.initial,
         certificate_message: channel?.certificate_message ?? alertKinds.certificate.initial,
+        problem_message: channel?.problem_message ?? alertKinds.problem.initial,
     }));
     const isGroup = data.chat_id.startsWith('-') || data.topic_id !== '';
     const topic_id = isGroup && data.topic_id ? Number(data.topic_id) : null;
