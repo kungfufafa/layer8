@@ -279,9 +279,10 @@ pub fn describe_zone(domain: &Domain, review: &ZoneReview) -> Value {
 pub fn explain_problem(code: ProblemCode) -> Option<&'static str> {
     use ProblemCode::{
         CertHostname, DiffersFromProvider, DkimMissing, DnsConflict, DnsDangling, DnsLeftover, DnsMissing,
-        DomainNsMismatch, HopUnused, ListenConflict, ListenerConflict, MailDetour, MailSplit, PaidWithoutSubscription,
-        PathIncomplete, PortMismatch, ProdWorkloadUnused, ProfileListen, ProfileRunsOn, ProjectMissing, SpfBroken,
-        SpfIncomplete, SpfMissing, SubscriptionCoversNothing, SubscriptionSplitMissing, TlsTerminationUnknown,
+        DomainNsMismatch, HopUnused, HttpAfterTls, ListenConflict, ListenerConflict, MailDetour, MailSplit,
+        PaidWithoutSubscription, PathIncomplete, PortMismatch, ProdWorkloadUnused, ProfileListen, ProfileRunsOn,
+        ProjectMissing, SpfBroken, SpfIncomplete, SpfMissing, SubscriptionCoversNothing, SubscriptionSplitMissing,
+        TlsTerminationUnknown,
     };
 
     Some(match code {
@@ -300,7 +301,11 @@ pub fn explain_problem(code: ProblemCode) -> Option<&'static str> {
         ListenerConflict => "Two listeners have the same address and port, and at most one is right.",
         ListenConflict => "Two processes on one server can't listen at the same address and port.",
         DnsMissing => "There is an app with this name, but no DNS record. Add the record that public DNS has.",
-        DnsDangling => "A DNS record leads to an address or name that isn't in the inventory.",
+        DnsDangling => "A DNS record leads to an address, or a name of their own, that isn't in the inventory.",
+        HttpAfterTls => {
+            "Requests go on to another server without encryption. When that network is their own, propose \
+             not_applicable for encryption of the hop."
+        }
         DomainNsMismatch => {
             "The nameservers of the domain don't end with any of the endings in ns_hint of the provider in \
              dns_hosted_at. Either the provider is wrong, or ns_hint lacks an ending. Several go with commas."
@@ -327,7 +332,8 @@ pub fn explain_problem(code: ProblemCode) -> Option<&'static str> {
         SubscriptionSplitMissing => "It pays for several projects, and nobody said how much of it goes to each.",
         ProdWorkloadUnused => {
             "No recorded host leads to this app. Often its subdomain and DNS record are missing in the inventory, \
-             because the DNS isn't at a linked provider. Look its name up in public DNS, and propose those."
+             because the DNS isn't at a linked provider. Look its name up in public DNS, and propose those. When \
+             it's only used inside the company, propose not_applicable for subdomain."
         }
         HopUnused => "No recorded host goes through this proxy. It has the same causes as prod_workload_unused.",
         ProfileListen => "Its port or socket isn't recorded.",

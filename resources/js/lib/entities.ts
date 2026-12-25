@@ -315,6 +315,7 @@ export const entities: Record<EntityType, EntityConfig> = {
             },
             optionalProject,
         ],
+        gaps: { encryption: 'Enkripsi ke aplikasi' },
         columns: ['kind', 'tls_mode', 'runs_on'],
         children: { hop_listener: 'hop_id' },
     },
@@ -559,6 +560,7 @@ export const entities: Record<EntityType, EntityConfig> = {
             { rel: 'binds_to', label: 'Memakai data', to: ['data_resource'] },
             project,
         ],
+        gaps: { subdomain: 'Subdomain' },
         columns: ['runtime_kind', 'listen_port', 'runs_on'],
     },
     data_store: {

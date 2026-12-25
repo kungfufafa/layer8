@@ -992,9 +992,8 @@ impl<'a> Builder<'a> {
                 } else {
                     from.into_iter().chain(to).collect::<Vec<_>>().join(" → ")
                 };
-                let needs_port =
-                    workload.socket.is_none() && workload.runtime_kind != "static" && !workload.is_at_edge();
-                let is_wrong = (rule.target_port.is_none() && needs_port) || self.has_problem(rule);
+                let is_wrong =
+                    (rule.target_port.is_none() && self.graph.needs_port(workload)) || self.has_problem(rule);
                 let own = self.spots_of(hop).to_vec();
 
                 for (source, target) in pairs.iter().filter(|(source, _)| own.contains(source)) {

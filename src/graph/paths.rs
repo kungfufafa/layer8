@@ -6,8 +6,8 @@ use serde::{Deserialize, Serialize};
 use crate::graph::Graph;
 use crate::graph::edge::{EdgeTarget, NO_SERVER};
 use crate::models::{
-    ComputeNode, DataStore, DnsRecord, EntityKey, EntityType, Environment, EnvironmentClass, Hop, HopCategory,
-    HopListener, HopRule, Lifecycle, Provider, RelationType, Subdomain, Workload,
+    ComputeCategory, ComputeNode, DataStore, DnsRecord, EntityKey, EntityType, Environment, EnvironmentClass, Hop,
+    HopCategory, HopListener, HopRule, Lifecycle, Provider, RelationType, Subdomain, Workload,
 };
 use crate::sources::Destination;
 
@@ -253,6 +253,16 @@ impl Graph {
             .and_then(|id| self.find(id))
             .into_iter()
             .collect()
+    }
+
+    /// Whether requests only get to a workload at a port that is recorded. A platform finds its apps itself.
+    pub fn needs_port(&self, workload: &Workload) -> bool {
+        let is_on_platform = self
+            .hosts_of(workload)
+            .iter()
+            .any(|host| host.category == ComputeCategory::ManagedPlatform);
+
+        workload.socket.is_none() && workload.runtime_kind != "static" && !workload.is_at_edge() && !is_on_platform
     }
 
     pub fn environment_of(&self, workload_id: u64) -> Option<&Environment> {

@@ -14,7 +14,8 @@ type Describe = (label: string, values: Problem['values'], type: EntityType) => 
 const dnsReasons: Record<string, string> = {
     ip_unknown: 'IP itu belum ada di inventaris. Tambahkan IP-nya, atau perbaiki target DNS.',
     ip_decommissioned: 'IP itu sudah dihentikan. Arahkan DNS ke IP yang masih dipakai.',
-    outside_inventory: 'Nama itu tidak ada di inventaris. Abaikan kalau memang milik pihak lain.',
+    outside_inventory:
+        'Nama itu di domain sendiri, tapi belum ada di inventaris. Tambahkan subdomain-nya, atau perbaiki target DNS.',
     subdomain_decommissioned: 'Subdomain itu sudah dihentikan. Arahkan CNAME ke yang masih dipakai.',
     tunnel_missing: 'Tunnel itu sudah tidak ada di Cloudflare, jadi alamat ini mati. Arahkan ke tunnel yang masih ada.',
     tunnel_unknown: 'Tunnel itu milik akun Cloudflare yang belum terhubung, atau tokennya belum boleh membaca tunnel.',
@@ -70,7 +71,7 @@ const describers: Record<string, Describe> = {
     }),
     prod_workload_unused: (label) => ({
         title: `${label}: workload produksi tidak dipakai subdomain mana pun`,
-        hint: 'Tambahkan aturan hop yang mengarah ke sini, atau hentikan workload-nya.',
+        hint: 'Tambahkan aturan hop yang mengarah ke sini. Kalau memang hanya dipakai di dalam, centang “Subdomain” di “Memang tidak ada”.',
     }),
     hop_unused: (label) => ({
         title: `${label}: hop tidak dilewati subdomain mana pun`,
@@ -113,7 +114,7 @@ const describers: Record<string, Describe> = {
     }),
     http_after_tls: (label) => ({
         title: `${label}: trafik diteruskan tanpa enkripsi`,
-        hint: 'HTTPS dibuka di sini lalu diteruskan ke port 80. Pastikan jaringannya memang internal.',
+        hint: 'HTTPS dibuka di sini lalu diteruskan ke port 80 di server lain. Kalau jaringannya memang internal, centang “Enkripsi ke aplikasi” di “Memang tidak ada”.',
     }),
     listen_conflict: (label, { address, count }) => ({
         title: `${label}: ${address} dipakai ${count} workload`,
