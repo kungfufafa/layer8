@@ -3,14 +3,14 @@ use std::collections::BTreeSet;
 use app::actions::relate;
 use app::graph::Graph;
 use app::models::{
-    App, Certificate, ComputeCategory, ComputeNode, DataStore, Deployment, DnsRecord, EntityType, Exposure,
-    ExternalService, Hop, HopCategory, HopListener, HopRule, HostType, Ip, Lifecycle, Network, Project, Provider,
-    RelationType, Subdomain, User, Workload,
+    App, Certificate, ComputeCategory, ComputeNode, DataResource, DataStore, Deployment, DnsRecord, EntityKey,
+    EntityType, Exposure, ExternalService, Hop, HopCategory, HopListener, HopRule, HostType, Ip, Lifecycle, Network,
+    Project, Provider, RelationType, Subdomain, User, Workload,
 };
 use app::seeders;
 use app::topology::{
     Focus, Selection, TopologyEdge, TopologyKind, TopologyLayer, TopologyModel, View, build_topology, collapse_model,
-    path_through, to_mermaid, view,
+    to_mermaid, view,
 };
 use laravel::model::{create, update};
 use laravel::testing::prelude::*;
@@ -112,6 +112,66 @@ async fn cluster(name: &str) -> laravel::Result<ComputeNode> {
         category: ComputeCategory::Cluster
     })
     .await
+}
+
+/// The titles of what is in focus together with a node.
+async fn in_focus<'a>(model: &'a TopologyModel, node: &str) -> laravel::Result<Vec<&'a str>> {
+    let focus = look_at(Selection {
+        focus: Some(Focus::Node(node.to_owned())),
+        ..Selection::default()
+    })
+    .await?
+    .focus
+    .unwrap_or_default();
+
+    Ok(model
+        .items
+        .iter()
+        .filter(|item| focus.contains(&item.id))
+        .map(|item| item.title.as_str())
+        .collect())
+}
+
+/// The hostnames that are in focus together with something.
+async fn hostnames_of(entity: impl Into<EntityKey>) -> laravel::Result<Vec<String>> {
+    let entity = entity.into();
+    let model = map().await?;
+    let node = model
+        .items
+        .iter()
+        .find(|item| item.entity_type == Some(entity.entity_type) && item.entity_id == Some(entity.id))
+        .expect("the entity is on the map");
+    let mut found = in_focus(&model, &node.id).await?;
+    let hostnames = inside(&model, "DNS");
+    found.retain(|title| hostnames.contains(title));
+
+    Ok(found.into_iter().map(str::to_owned).collect())
+}
+
+/// Leads a hostname to an address, and from there to an app behind the proxy that listens at it.
+async fn publish(hostname: &str, address: &Ip, listener: &HopListener, workload: &Workload) -> laravel::Result<()> {
+    point(hostname, "A", &address.address).await?;
+    create!(HopRule {
+        listener,
+        match_host: hostname,
+        target_workload: workload,
+        target_port: 8080u16
+    })
+    .await?;
+
+    Ok(())
+}
+
+async fn point(hostname: &str, record_type: &str, target: &str) -> laravel::Result<()> {
+    let subdomain = create!(Subdomain::factory() { hostname }).await?;
+    create!(DnsRecord {
+        subdomain: &subdomain,
+        record_type,
+        target
+    })
+    .await?;
+
+    Ok(())
 }
 
 /// An app that runs on some servers, or somewhere unknown.
@@ -291,16 +351,9 @@ async fn a_node_is_followed_both_ways(_app: Application) -> laravel::Result<()> 
     seeders::inventory().await?;
 
     let model = map().await?;
-    let path = path_through(&model, &id_of(&model, TopologyLayer::Proxy, "proxy-staging"));
-    let on_path: Vec<_> = model
-        .items
-        .iter()
-        .filter(|item| path.contains(&item.id))
-        .map(|item| item.title.as_str())
-        .collect();
 
     assert_eq!(
-        on_path,
+        in_focus(&model, &id_of(&model, TopologyLayer::Proxy, "proxy-staging")).await?,
         [
             "Internet",
             "DNS",
@@ -315,7 +368,153 @@ async fn a_node_is_followed_both_ways(_app: Application) -> laravel::Result<()> 
             "portal_staging",
         ]
     );
-    assert!(path_through(&model, "nothing").is_empty());
+    assert!(in_focus(&model, "nothing").await?.is_empty());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn only_the_hostnames_that_need_something_are_in_focus_with_it(_app: Application) -> laravel::Result<()> {
+    let [front, back] = [host("vm-front").await?, host("vm-back").await?];
+    let router = create!(Ip {
+        address: "203.0.113.10",
+        exposure: Exposure::Public
+    })
+    .await?;
+    let spare = create!(Ip {
+        address: "203.0.113.11",
+        exposure: Exposure::Public
+    })
+    .await?;
+    let proxy = create!(Hop {
+        name: "proxy",
+        category: HopCategory::Proxy
+    })
+    .await?;
+    relate(&proxy, RelationType::RunsOn, &front).await?;
+    let mut listeners = Vec::new();
+
+    for ip in [&router, &spare] {
+        listeners.push(
+            create!(HopListener {
+                hop: &proxy,
+                ip,
+                port: 443u16
+            })
+            .await?,
+        );
+    }
+
+    let (shop, shop_web) = service("shop", &[&front]).await?;
+    let (blog, blog_web) = service("blog", &[&back]).await?;
+    let (stock, _) = service("stock", &[&back]).await?;
+    publish("shop.example.com", &router, &listeners[0], &shop_web).await?;
+    publish("blog.example.com", &spare, &listeners[1], &blog_web).await?;
+    relate(&shop, RelationType::DependsOn, &stock).await?;
+
+    let store = create!(DataStore {
+        name: "postgres",
+        kind: "postgresql"
+    })
+    .await?;
+    let goods = create!(DataResource {
+        store: &store,
+        name: "goods",
+        kind: "database"
+    })
+    .await?;
+    relate(&stock, RelationType::BindsTo, &goods).await?;
+
+    // A platform answers this one, without a rule that says so...
+    let platform = create!(ComputeNode {
+        name: "Vercel",
+        category: ComputeCategory::ManagedPlatform
+    })
+    .await?;
+    let (site, _) = service("www.example.com", &[&platform]).await?;
+    point("www.example.com", "CNAME", "cname.vercel-dns.com").await?;
+
+    let (shop_only, blog_only, both) = (
+        vec!["shop.example.com"],
+        vec!["blog.example.com"],
+        vec!["blog.example.com", "shop.example.com"],
+    );
+    for (entity, expected) in [
+        (EntityKey::from(&shop), &shop_only),
+        ((&blog).into(), &blog_only),
+        ((&stock).into(), &shop_only),
+        ((&goods).into(), &shop_only),
+        ((&store).into(), &shop_only),
+        ((&router).into(), &shop_only),
+        ((&spare).into(), &blog_only),
+        ((&proxy).into(), &both),
+        ((&front).into(), &both),
+        ((&back).into(), &both),
+        ((&site).into(), &vec!["www.example.com"]),
+        ((&platform).into(), &vec!["www.example.com"]),
+    ] {
+        assert_eq!(&hostnames_of(entity).await?, expected, "{entity}");
+    }
+
+    // The proxy sends requests for the blog elsewhere, so nothing of the blog comes with the shop...
+    let model = map().await?;
+    let found = in_focus(&model, &format!("deploy-{}", shop.id)).await?;
+    assert!(found.contains(&"proxy"));
+    assert!(found.contains(&"203.0.113.10"));
+    assert!(!found.contains(&"203.0.113.11"));
+    assert!(!found.contains(&"blog"));
+    let found = in_focus(&model, &format!("ip-{}", spare.id)).await?;
+    assert!(found.contains(&"blog"));
+    assert!(!found.contains(&"shop"));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_machine_stands_for_the_clusters_and_servers_on_it(_app: Application) -> laravel::Result<()> {
+    let hypervisor = host("pve-1").await?;
+    let [first, second] = [host("node-1").await?, host("node-2").await?];
+    let k8s = cluster("k8s").await?;
+
+    relate(&second, RelationType::RunsOn, &hypervisor).await?;
+    for node in [&first, &second] {
+        relate(&k8s, RelationType::RunsOn, node).await?;
+    }
+
+    service("app.example.com", &[&k8s]).await?;
+    point("app.example.com", "CNAME", "lb.example.net").await?;
+
+    for entity in [&k8s, &first, &second, &hypervisor] {
+        assert_eq!(hostnames_of(entity).await?, ["app.example.com"], "{}", entity.name);
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_group_in_focus_stays_closed(_app: Application) -> laravel::Result<()> {
+    let [server, other] = [host("vm-1").await?, host("vm-2").await?];
+    let (app, _) = service("app.example.com", &[&server]).await?;
+    let (login, _) = service("login", &[&other]).await?;
+    relate(&app, RelationType::DependsOn, &login).await?;
+    point("app.example.com", "CNAME", "lb.example.net").await?;
+    point("www.example.org", "CNAME", "lb.example.net").await?;
+
+    let found = look_at(Selection {
+        focus: Some(Focus::Node(format!("group-host-{}", server.id))),
+        reveal: true,
+        ..Selection::default()
+    })
+    .await?;
+
+    assert_eq!(inside(&found.model, "DNS"), ["app.example.com"]);
+    assert_eq!(inside(&found.model, "vm-2"), ["login"]);
+    assert!(titles(&found.model).contains(&"vm-1"));
+    assert!(inside(&found.model, "vm-1").is_empty());
+    assert_eq!(
+        lines(&found.model),
+        ["Internet -> app.example.com", "vm-1 -> login [memanggil]"]
+    );
 
     Ok(())
 }
@@ -604,7 +803,7 @@ async fn apps_are_connected_to_the_apps_and_services_they_call(_app: Application
     let [first, second] = [host("vm-1").await?, host("vm-2").await?];
     let (order, _) = service("order", &[&first, &second]).await?;
     let (payment, _) = service("payment", &[&second]).await?;
-    let (search, _) = service("search", &[&first]).await?;
+    service("search", &[&first]).await?;
     let gateway = create!(ExternalService {
         name: "Contoh Pay",
         kind: "payment"
@@ -614,7 +813,6 @@ async fn apps_are_connected_to_the_apps_and_services_they_call(_app: Application
     relate(&payment, RelationType::DependsOn, &gateway).await?;
 
     let model = map().await?;
-    let node = |deployment: &Deployment| format!("deploy-{}", deployment.id);
 
     assert_eq!(
         lines(&model),
@@ -627,10 +825,10 @@ async fn apps_are_connected_to_the_apps_and_services_they_call(_app: Application
     assert_eq!(inside(&model, "Layanan luar"), ["Contoh Pay"]);
 
     // Everything that an app needs is in focus with it, also what it needs only through another app...
-    let path = path_through(&model, &node(&order));
-    assert!(path.contains(&node(&payment)));
-    assert!(path.contains("group-external"));
-    assert!(!path.contains(&node(&search)));
+    let found = in_focus(&model, &format!("deploy-{}", order.id)).await?;
+    assert!(found.contains(&"payment"));
+    assert!(found.contains(&"Contoh Pay"));
+    assert!(!found.contains(&"search"));
 
     let project = Project::factory().create().await?;
     relate(&order, RelationType::BelongsToProject, &project).await?;
