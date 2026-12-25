@@ -24,6 +24,7 @@ import {
     DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { useConnecting } from '@/hooks/use-connecting';
 import { useScope } from '@/hooks/use-scope';
 import { findingCategories, isRunning } from '@/lib/evaluations';
 import { formatDateTime, severities } from '@/lib/inventory';
@@ -74,7 +75,6 @@ export default function Index({ connections, default_models, evaluations, shown_
         <Page
             icon={IconSparkles}
             title="Evaluasi AI"
-            parents={[{ label: 'Ringkasan' }]}
             actions={
                 connections.length > 0 && (
                     <StartButton
@@ -301,7 +301,7 @@ function Findings({ findings, items }: { findings: Finding[]; items: Record<stri
 }
 
 function Connections({ connections, defaultModels }: { connections: AiConnection[]; defaultModels: DefaultModels }) {
-    const [isAdding, setIsAdding] = useState(false);
+    const [isAdding, setIsAdding] = useConnecting('ai');
 
     return (
         <Card>

@@ -20,6 +20,7 @@ pub mod environments;
 pub mod evaluations;
 pub mod external_services;
 pub mod findings;
+pub mod home;
 pub mod hop_listeners;
 pub mod hop_rules;
 pub mod hops;

@@ -10,7 +10,9 @@ import { PlanRow } from '@/components/backups/plan-row';
 import { Page, Section, Sections } from '@/components/page';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardFooter } from '@/components/ui/card';
+import { useConnecting } from '@/hooks/use-connecting';
 import { destinationKinds, isBusy } from '@/lib/backups';
+import { connectLinks } from '@/lib/navigation';
 import type { Destination, DestinationKind, Plan } from '@/types/backups';
 
 interface Props {
@@ -39,7 +41,6 @@ export default function Index({ plans, destinations, has_servers, google_callbac
         <Page
             icon={IconDatabaseExport}
             title="Backup"
-            parents={[{ label: 'Ringkasan' }]}
             panel={open && <PlanPanel plan={open} onClose={closePanel} />}
             onClosePanel={closePanel}
         >
@@ -66,7 +67,7 @@ interface PlansProps {
 }
 
 function Plans({ plans, destinations, hasServers, onOpen }: PlansProps) {
-    const [isAdding, setIsAdding] = useState(false);
+    const [isAdding, setIsAdding] = useConnecting('backup');
     const canAdd = hasServers && destinations.some(({ checked_at }) => checked_at);
 
     return (
@@ -88,7 +89,7 @@ function Plans({ plans, destinations, hasServers, onOpen }: PlansProps) {
                         {!hasServers ? (
                             <>
                                 Hubungkan dulu servernya lewat SSH di{' '}
-                                <Link href="/syncs" className="text-primary hover:underline">
+                                <Link href={connectLinks.server.href} className="text-primary hover:underline">
                                     Sinkronisasi
                                 </Link>
                                 .
@@ -106,7 +107,7 @@ function Plans({ plans, destinations, hasServers, onOpen }: PlansProps) {
                     <IconPlus /> Tambah database
                 </Button>
             </CardFooter>
-            {isAdding && <AddPlans destinations={destinations} onClose={() => setIsAdding(false)} />}
+            {isAdding && canAdd && <AddPlans destinations={destinations} onClose={() => setIsAdding(false)} />}
         </Card>
     );
 }
@@ -118,7 +119,8 @@ interface DestinationsProps {
 }
 
 function Destinations({ destinations, plans, googleCallback }: DestinationsProps) {
-    const [adding, setAdding] = useState<DestinationKind | null>(null);
+    const [isAsked] = useConnecting('storage');
+    const [adding, setAdding] = useState<DestinationKind | null>(isAsked ? 'drive' : null);
 
     return (
         <Card>

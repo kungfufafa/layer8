@@ -34,7 +34,7 @@ import {
 import { useChat } from '@/hooks/use-chat';
 import { useDirectory } from '@/hooks/use-directory';
 import { formatDateTime } from '@/lib/inventory';
-import { whereIs } from '@/lib/navigation';
+import { connectLinks, whereIs } from '@/lib/navigation';
 import type { EntityKey } from '@/types/inventory';
 
 const questions = [
@@ -269,7 +269,7 @@ function NotConnected() {
                 Belum ada AI yang terhubung. Pakai API key Anda sendiri dari Anthropic, Gemini, atau yang kompatibel
                 dengan OpenAI.
             </p>
-            <Button size="sm" render={<Link href="/evaluations" />} nativeButton={false}>
+            <Button size="sm" render={<Link href={connectLinks.ai.href} />} nativeButton={false}>
                 Hubungkan AI
             </Button>
         </div>

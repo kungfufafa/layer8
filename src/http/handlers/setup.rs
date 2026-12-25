@@ -4,7 +4,7 @@ use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
 
 use crate::actions::create_first_user;
-use crate::http::handlers::subdomains;
+use crate::http::handlers::home;
 use crate::models::User;
 
 #[laravel::input]
@@ -32,5 +32,5 @@ pub async fn store(auth: Auth<User>, Valid(input): Valid<FirstAccount>) -> larav
 
     auth.login(&user).await?;
 
-    Ok(redirect!(subdomains::index))
+    Ok(redirect!(home::index))
 }

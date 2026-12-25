@@ -7,6 +7,7 @@ async fn every_page_needs_a_login(app: Application) -> laravel::Result<()> {
     User::factory().create().await?;
 
     for path in [
+        "/",
         "/subdomains",
         "/problems",
         "/renewals",
@@ -34,7 +35,7 @@ async fn someone_logs_in_and_out(app: Application) -> laravel::Result<()> {
     app.post("/login")
         .json(json!({ "email": "Rani@example.com", "password": "password" }))
         .await
-        .assert_redirect_to("/subdomains");
+        .assert_redirect_to("/");
 
     Ok(())
 }
@@ -66,7 +67,7 @@ async fn a_password_is_changed_with_the_current_one(app: Application) -> laravel
     app.post("/login")
         .json(json!({ "email": user.email, "password": "kata sandi baru" }))
         .await
-        .assert_redirect_to("/subdomains");
+        .assert_redirect_to("/");
 
     Ok(())
 }

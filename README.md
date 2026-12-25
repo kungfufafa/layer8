@@ -4,6 +4,7 @@ Layer8 mencatat semua infrastruktur Anda di satu tempat: domain, DNS, server, ap
 
 ## Yang bisa dilakukan
 
+- **Beranda:** halaman pertama setelah masuk. Isinya langkah penyiapan yang belum selesai, kondisi singkat, dan yang paling perlu dibereskan. Tiap masalah punya tombol ke tempat memperbaikinya, dan sesudah disimpan Anda kembali ke daftarnya.
 - **Inventaris:** 24 jenis data yang saling terhubung, dengan pencarian, riwayat perubahan, dan pengembalian data yang terhapus.
 - **Topologi:** peta jalur request dari internet sampai ke aplikasi dan database, tersusun sendiri dari data inventaris. Bisa diunduh sebagai PNG, SVG, atau Mermaid.
 - **Sinkronisasi:** domain, DNS, server, dan langganan dibaca tiap jam dari Hostinger, Cloudflare, dan cPanel. DNS-nya bisa diubah langsung dari Layer8. Satu penyedia boleh lebih dari satu akun.
@@ -59,7 +60,7 @@ npm run dev
 
 Kunjungan pertama membuka halaman penyiapan. Buat akun pertama di sana. Setelah akun itu ada, halaman penyiapan tidak bisa dibuka lagi, dan masuk memakai email serta password tadi.
 
-Akun Hostinger, Cloudflare, cPanel, dan Proxmox dihubungkan dari halaman **Sinkronisasi**, tempat backup dari halaman **Backup**, bot Telegram dari halaman **Status**, dan AI dari halaman **Evaluasi AI**. Semua token dan kuncinya diisi di sana, bukan di `.env`.
+Sesudah itu **Beranda** menunjukkan langkah berikutnya: menghubungkan akun Hostinger, Cloudflare, cPanel, atau Proxmox, server lewat SSH, bot Telegram, backup, dan AI. Mulai dari akun, karena domain, DNS, server, dan langganannya langsung terisi sendiri. Semua token dan kuncinya diisi di Layer8, bukan di `.env`. Formulirnya juga bisa dibuka kapan saja lewat **Cari** (⌘K atau Ctrl+K), misalnya dengan mengetik "hubungkan".
 
 ## Memasang di server
 

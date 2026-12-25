@@ -24,7 +24,7 @@ async fn setup_creates_exactly_one_admin(app: Application) -> laravel::Result<()
             ("password_confirmation", "kata sandi aman"),
         ])
         .await
-        .assert_redirect_to("/subdomains")
+        .assert_redirect_to("/")
         .assert_authenticated();
 
     app.assert_database_count("users", 1).await;
@@ -50,7 +50,7 @@ async fn setup_is_locked_once_an_account_exists(app: Application) -> laravel::Re
             ("password_confirmation", "kata sandi aman"),
         ])
         .await
-        .assert_redirect_to("/subdomains");
+        .assert_redirect_to("/");
 
     app.post("/logout").await.assert_redirect_to("/login");
 
@@ -75,7 +75,7 @@ async fn setup_is_locked_once_an_account_exists(app: Application) -> laravel::Re
     app.post("/login")
         .json(json!({ "email": "rani@example.com", "password": "kata sandi aman" }))
         .await
-        .assert_redirect_to("/subdomains");
+        .assert_redirect_to("/");
 
     Ok(())
 }

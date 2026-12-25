@@ -1,5 +1,7 @@
 import { describeValue, labelOfField } from '@/lib/differences';
-import { stepNotes } from '@/lib/inventory';
+import { entities } from '@/lib/entities';
+import { keyOf, stepNotes } from '@/lib/inventory';
+import { hrefOf } from '@/lib/navigation';
 import type { EntityType, Problem } from '@/types/inventory';
 
 interface Text {
@@ -285,4 +287,84 @@ export function describeProblem({ code, entity, label, host, values }: Problem):
     const name = host && code !== 'dns_dangling' ? host : label;
 
     return describers[code]?.(name, values, entity.entity_type) ?? { title: label, hint: code };
+}
+
+/** What to fill in or correct, for the problems that are about one field of an item. */
+const fieldsToFix: Record<string, string> = {
+    compute_placement_unknown: 'site',
+    compute_type_unknown: 'host_type',
+    dns_dangling: 'target',
+    domain_dns_host_unknown: 'dns_hosted_at',
+    domain_ns_mismatch: 'nameservers',
+    domain_registrar_unknown: 'registered_at',
+    http_after_tls: 'tls_mode',
+    ip_outside_cidr: 'network_id',
+    pic_inactive: 'assigned_to',
+    port_mismatch: 'target_port',
+    profile_data: 'binds_to',
+    profile_listen: 'listen_port',
+    profile_owner: 'owned_by',
+    profile_pic: 'assigned_to',
+    profile_runs_on: 'runs_on',
+    project_missing: 'belongs_to_project',
+    restore_stale: 'last_restore_test',
+    subdomain_orphan: 'hostname',
+    subscription_auto_renew: 'auto_renew',
+    subscription_covers_nothing: 'covers',
+    subscription_expiry_unknown: 'expires_on',
+    subscription_split_missing: 'belongs_to_project',
+    tier1_single_pic: 'assigned_to',
+};
+
+interface NextStep {
+    label: string;
+    href: string;
+}
+
+const seeStatus = ({ entity }: Problem) => ({ label: 'Lihat status', href: `/monitors?entity=${keyOf(entity)}` });
+const seeMail = ({ entity }: Problem) => ({ label: 'Lihat rute email', href: `/mail-checks?domain=${entity.id}` });
+const tidyDns = ({ entity }: Problem) => ({ label: 'Rapikan DNS', href: `/zone-checks?domain=${entity.id}` });
+const seePath = ({ entity }: Problem) => ({ label: 'Lihat jalur', href: hrefOf(entity) });
+const seeBackups = () => ({ label: 'Buka Backup', href: '/backups' });
+const add = (type: EntityType, query: string) => ({
+    label: `Tambah ${entities[type].label}`,
+    href: `${entities[type].path}?add&${query}`,
+});
+
+const nextSteps: Record<string, (problem: Problem) => NextStep> = {
+    backup_failed: seeBackups,
+    backup_policy_missing: seeBackups,
+    certificate_expiring: seeStatus,
+    dkim_missing: seeMail,
+    dmarc_missing: tidyDns,
+    dns_conflict: tidyDns,
+    dns_leftover: tidyDns,
+    dns_missing: ({ entity }) => add('dns_record', `subdomain_id=${entity.id}`),
+    mail_detour: seeMail,
+    mail_server_slow: seeMail,
+    mail_split: tidyDns,
+    mail_undeliverable: seeMail,
+    nameservers_silent: seeMail,
+    not_answering: seeStatus,
+    path_incomplete: seePath,
+    path_loop: seePath,
+    paid_without_subscription: ({ entity }) => add('subscription', `covers=${keyOf(entity)}`),
+    profile_workload: ({ entity }) => add('workload', `deployment_id=${entity.id}`),
+    restore_failed: seeBackups,
+    restore_untested: seeBackups,
+    spf_broken: tidyDns,
+    spf_incomplete: tidyDns,
+    spf_missing: tidyDns,
+};
+
+/** Where to go to settle a problem. */
+export function nextStepOf(problem: Problem): NextStep {
+    const { code, entity } = problem;
+    const field = fieldsToFix[code];
+
+    if (field) {
+        return { label: 'Perbaiki', href: `${hrefOf(entity)}&edit&focus=${field}` };
+    }
+
+    return nextSteps[code]?.(problem) ?? { label: 'Buka', href: hrefOf(entity) };
 }

@@ -202,7 +202,6 @@ export default function Index({ templates }: { templates: Template[] }) {
         <Page
             icon={IconTemplate}
             title="Template"
-            parents={[{ label: 'Aplikasi' }]}
             onClosePanel={chosen ? () => guard(close) : undefined}
             panel={
                 chosen && (

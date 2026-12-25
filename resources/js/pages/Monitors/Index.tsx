@@ -9,9 +9,11 @@ import { MonitorsTable } from '@/components/monitors/monitors-table';
 import { Page, Section, Sections } from '@/components/page';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardFooter } from '@/components/ui/card';
+import { useConnecting } from '@/hooks/use-connecting';
 import { useNow } from '@/hooks/use-now';
-import { formatDateTime } from '@/lib/inventory';
+import { formatDateTime, keyOf } from '@/lib/inventory';
 import { isStale, stateOf } from '@/lib/monitors';
+import { queryOf } from '@/lib/navigation';
 import type { Channel, WatchedMonitor } from '@/types/monitors';
 
 interface Props {
@@ -22,7 +24,12 @@ interface Props {
 
 export default function Index({ monitors, channels, checked_at }: Props) {
     const { url } = usePage();
-    const [openId, setOpenId] = useState(() => Number(new URLSearchParams(url.split('?')[1]).get('monitor')) || null);
+    const [openId, setOpenId] = useState(() => {
+        const query = queryOf(url);
+        const asked = monitors.find(({ entity }) => entity && keyOf(entity) === query.get('entity'));
+
+        return asked?.id ?? (Number(query.get('monitor')) || null);
+    });
     const now = useNow();
     const open = monitors.find(({ id }) => id === openId);
     const closePanel = () => setOpenId(null);
@@ -33,7 +40,6 @@ export default function Index({ monitors, channels, checked_at }: Props) {
         <Page
             icon={IconHeartbeat}
             title="Status"
-            parents={[{ label: 'Ringkasan' }]}
             panel={open && <MonitorPanel key={open.id} monitor={open} now={now} onClose={closePanel} />}
             onClosePanel={closePanel}
         >
@@ -89,7 +95,7 @@ function describeCounts(monitors: WatchedMonitor[]) {
 }
 
 function Channels({ channels }: { channels: Channel[] }) {
-    const [isAdding, setIsAdding] = useState(false);
+    const [isAdding, setIsAdding] = useConnecting('telegram');
 
     return (
         <Card>

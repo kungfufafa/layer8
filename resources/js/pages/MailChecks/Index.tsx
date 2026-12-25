@@ -143,7 +143,6 @@ export default function Index({ domains, services }: Props) {
         <Page
             icon={IconMail}
             title="Email"
-            parents={[{ label: 'Ringkasan' }]}
             actions={
                 <>
                     <Button variant="outline" size="sm" onClick={() => setIsTracing(true)}>

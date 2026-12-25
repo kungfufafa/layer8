@@ -12,6 +12,7 @@ import { SourceIcon } from '@/components/inventory/source-icon';
 import { Page, Section, Sections } from '@/components/page';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardFooter } from '@/components/ui/card';
+import { useConnecting } from '@/hooks/use-connecting';
 import { sources } from '@/lib/differences';
 import type { Difference, LinkedAccount, ServerConnection, Source } from '@/types/inventory';
 
@@ -40,7 +41,6 @@ export default function Index({ accounts, connections, differences, auto_apply_s
         <Page
             icon={IconRefresh}
             title="Sinkronisasi"
-            parents={[{ label: 'Ringkasan' }]}
             actions={
                 (accounts.length > 0 || connections.length > 0) && (
                     <Button size="sm" disabled={isChecking} onClick={check}>
@@ -94,7 +94,8 @@ export default function Index({ accounts, connections, differences, auto_apply_s
 }
 
 function Accounts({ accounts }: { accounts: LinkedAccount[] }) {
-    const [linking, setLinking] = useState<Source | null>(null);
+    const [isAsked] = useConnecting('account');
+    const [linking, setLinking] = useState<Source | null>(isAsked ? 'hostinger' : null);
 
     return (
         <Card>
@@ -131,7 +132,7 @@ function Accounts({ accounts }: { accounts: LinkedAccount[] }) {
 }
 
 function Connections({ connections }: { connections: ServerConnection[] }) {
-    const [isConnecting, setIsConnecting] = useState(false);
+    const [isConnecting, setIsConnecting] = useConnecting('server');
 
     return (
         <Card>

@@ -108,7 +108,6 @@ function Overview({ kinds, days, autoApplySync }: { kinds: Kind[]; days: Limits;
         <Page
             icon={IconSettings}
             title="Pengaturan"
-            parents={[{ label: 'Sistem' }]}
             actions={
                 <>
                     {isDirty && (
@@ -262,7 +261,7 @@ function Kinds({ category, kinds }: { category: string; kinds: Kind[] }) {
     };
 
     return (
-        <Page icon={icon} title={label} parents={[{ label: 'Sistem' }, { label: 'Pengaturan', href: path }]}>
+        <Page icon={icon} title={label} parents={[{ label: 'Pengaturan', href: path }]}>
             <Sections>
                 <Section
                     title={label}

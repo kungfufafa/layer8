@@ -4,7 +4,7 @@ use laravel::inertia::{self, Inertia, Page, props};
 use laravel::prelude::*;
 use laravel::rate_limit::Limit;
 
-use crate::http::handlers::subdomains;
+use crate::http::handlers::home;
 use crate::models::User;
 
 #[laravel::input]
@@ -30,7 +30,7 @@ pub async fn store(auth: Auth<User>, input: Valid<Credentials>) -> laravel::Resu
         .throttle(Limit::per_minute(5))
         .await?;
 
-    Ok(Redirect::intended(subdomains::index, ()))
+    Ok(Redirect::intended(home::index, ()))
 }
 
 pub async fn destroy(auth: Auth<User>, inertia: Inertia) -> laravel::Result<Redirect> {

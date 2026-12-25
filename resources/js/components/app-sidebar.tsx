@@ -37,7 +37,7 @@ import {
 } from '@/components/ui/sidebar';
 import { useChatPanel } from '@/hooks/use-chat-panel';
 import { useSearch } from '@/hooks/use-search';
-import { pageGroups } from '@/lib/navigation';
+import { holds, menu, pathOf } from '@/lib/navigation';
 
 export function AppSidebar() {
     const { theme, setTheme } = useTheme();
@@ -45,7 +45,7 @@ export function AppSidebar() {
     const { setOpenMobile } = useSidebar();
     const { setIsSearching } = useSearch();
     const { setIsChatting } = useChatPanel();
-    const path = url.split('?')[0];
+    const path = pathOf(url);
 
     return (
         <Sidebar>
@@ -94,23 +94,21 @@ export function AppSidebar() {
                                 Tanya AI
                             </SidebarMenuButton>
                         </SidebarMenuItem>
-                        <SidebarMenuItem>
-                            <ScopePicker />
-                        </SidebarMenuItem>
+                        <ScopePicker />
                     </SidebarMenu>
                 </SidebarGroup>
-                {pageGroups.map((group) => (
-                    <SidebarGroup key={group.label}>
-                        <SidebarGroupLabel>{group.label}</SidebarGroupLabel>
+                {menu.map((group, index) => (
+                    <SidebarGroup key={index}>
+                        {group.label && <SidebarGroupLabel>{group.label}</SidebarGroupLabel>}
                         <SidebarMenu>
-                            {group.pages.map(({ label, href, icon: Icon }) => (
-                                <SidebarMenuItem key={href}>
+                            {group.items.map((item) => (
+                                <SidebarMenuItem key={item.label}>
                                     <SidebarMenuButton
-                                        isActive={path === href}
-                                        render={<Link href={href} onClick={() => setOpenMobile(false)} />}
+                                        isActive={holds(item, path)}
+                                        render={<Link href={item.pages[0].href} onClick={() => setOpenMobile(false)} />}
                                     >
-                                        <Icon />
-                                        {label}
+                                        <item.icon />
+                                        {item.label}
                                     </SidebarMenuButton>
                                 </SidebarMenuItem>
                             ))}

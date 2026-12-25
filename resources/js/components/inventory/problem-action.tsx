@@ -1,51 +1,53 @@
-import { Link } from '@inertiajs/react';
+import { Link, usePage } from '@inertiajs/react';
 import { cn } from 'cn';
 
 import { Button } from '@/components/ui/button';
 import { actionOf, applyDifferences } from '@/lib/differences';
+import { hrefOf, pathOf, whereIs } from '@/lib/navigation';
+import { nextStepOf } from '@/lib/problems';
 import type { Problem } from '@/types/inventory';
 
-/** What is settled by tidying up the DNS of a domain. */
-const inDns = [
-    'dns_conflict',
-    'dns_leftover',
-    'dmarc_missing',
-    'mail_split',
-    'spf_broken',
-    'spf_incomplete',
-    'spf_missing',
-];
+/** The pages with a list of problems, where people go on with the next one. */
+const lists = ['/', '/problems'];
 
-/** Solves a problem where that takes a single step. */
+/** Solves a problem right away where that takes a single step, or leads to where it's solved. */
 export function ProblemAction({ problem, className }: { problem: Problem; className?: string }) {
+    const { url } = usePage();
     const { code, entity, values } = problem;
 
-    if (inDns.includes(code)) {
+    if (code === 'differs_from_provider') {
         return (
             <Button
                 variant="outline"
                 size="sm"
                 className={cn('shrink-0', className)}
-                nativeButton={false}
-                render={<Link href={`/zone-checks?domain=${entity.id}`} />}
+                onClick={() => applyDifferences([String(values.key)])}
             >
-                Rapikan DNS
+                {actionOf({ kind: values.field ? 'changed' : 'gone', entity_type: entity.entity_type })}
             </Button>
         );
     }
 
-    if (code !== 'differs_from_provider') {
+    const { label, href } = nextStepOf(problem);
+    const path = pathOf(url);
+    const { item } = whereIs(url);
+    const isOpen = item?.id === entity.id && item.entity_type === entity.entity_type;
+
+    if (isOpen && href === hrefOf(entity)) {
         return null;
     }
+
+    const back = lists.includes(path) ? `${href.includes('?') ? '&' : '?'}back=${path}` : '';
 
     return (
         <Button
             variant="outline"
             size="sm"
             className={cn('shrink-0', className)}
-            onClick={() => applyDifferences([String(values.key)])}
+            nativeButton={false}
+            render={<Link href={`${href}${back}`} />}
         >
-            {actionOf({ kind: values.field ? 'changed' : 'gone', entity_type: entity.entity_type })}
+            {label}
         </Button>
     );
 }

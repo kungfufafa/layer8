@@ -1,0 +1,91 @@
+use laravel::inertia::{self, Page, props};
+use serde_json::{Value, json};
+
+use crate::graph::{Graph, Target};
+use crate::models::{AiConnection, BackupDestination, EntityType, NotificationChannel};
+
+/// The first page: what needs attention, how things are going, and what isn't set up yet.
+pub async fn index() -> laravel::Result<Page> {
+    let graph = Graph::load().await?;
+    let problems = graph.problems(&graph.paths());
+    let monitors: Vec<Value> = graph
+        .targets()
+        .iter()
+        .map(|Target { monitor, entity, .. }| {
+            json!({
+                "entity": entity,
+                "status": monitor.status,
+                "is_paused": monitor.is_paused,
+                "checked_at": monitor.checked_at,
+            })
+        })
+        .collect();
+    let backed_up: Vec<_> = graph
+        .backup_plans
+        .iter()
+        .map(|plan| EntityType::DataStore.key(plan.data_store_id))
+        .collect();
+
+    Ok(inertia::render(
+        "Home",
+        props! {
+            problems,
+            monitors,
+            backed_up,
+            "renewals" => renewals(&graph),
+            "sync" => sync(&graph),
+            "setup" => setup(&graph).await?,
+            "directory" => graph.directory(),
+        },
+    ))
+}
+
+/// The subscriptions that end soon or already did, with the first one to end at the top.
+fn renewals(graph: &Graph) -> Vec<Value> {
+    let mut ending: Vec<_> = graph
+        .running_subscriptions()
+        .filter(|subscription| !subscription.skips_expiry())
+        .filter_map(|subscription| Some((graph.days_left(subscription.expires_on?), subscription)))
+        .filter(|(days, _)| *days <= graph.expiry_warn_days)
+        .collect();
+    ending.sort_by_key(|(days, _)| *days);
+
+    ending
+        .into_iter()
+        .map(|(days, subscription)| {
+            json!({ "id": subscription.id, "label": graph.label(subscription.into()), "days_left": days })
+        })
+        .collect()
+}
+
+/// Whether the linked accounts and servers could be read, and what they say that isn't settled yet.
+fn sync(graph: &Graph) -> Value {
+    let accounts = graph
+        .accounts
+        .iter()
+        .map(|account| (account.synced_at, account.failure));
+    let servers = graph
+        .connections
+        .iter()
+        .map(|connection| (connection.read_at, connection.failure));
+    let reads: Vec<_> = accounts.chain(servers).collect();
+    let differences = graph.compare().differences;
+
+    json!({
+        "sources": reads.len(),
+        "failures": reads.iter().filter(|(_, failure)| failure.is_some()).count(),
+        "checked_at": reads.iter().filter_map(|(at, _)| *at).max(),
+        "differences": differences.iter().filter(|difference| difference.ignored_id.is_none()).count(),
+    })
+}
+
+async fn setup(graph: &Graph) -> laravel::Result<Value> {
+    Ok(json!({
+        "account": !graph.accounts.is_empty(),
+        "server": !graph.connections.is_empty(),
+        "telegram": NotificationChannel::query().exists().await?,
+        "storage": BackupDestination::query().exists().await?,
+        "backup": !graph.backup_plans.is_empty(),
+        "ai": AiConnection::query().exists().await?,
+    }))
+}

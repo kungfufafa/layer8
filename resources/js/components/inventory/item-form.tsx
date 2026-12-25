@@ -123,7 +123,14 @@ function TargetList({
                 exclude={exclude}
                 closeOnPick={single}
                 onPick={toggle}
-                trigger={<Button id={id} variant="outline" size="sm" className="self-start" />}
+                trigger={
+                    <Button
+                        id={id}
+                        variant="outline"
+                        size="sm"
+                        className="self-start focus:outline-2 focus:outline-offset-1 focus:outline-ring"
+                    />
+                }
             >
                 <IconPlus /> {single && targets.length > 0 ? 'Ganti' : 'Pilih'}
             </PickerPopover>
@@ -163,6 +170,16 @@ export function ItemForm({ type, item, query, onCancel, onSaved, onHasChanges }:
 
         return () => onHasChanges(false);
     }, [isDirty, onHasChanges]);
+
+    useEffect(() => {
+        const name = query.get('focus');
+        const control = name && (document.getElementById(`field-${name}`) ?? document.getElementById(`link-${name}`));
+
+        if (control) {
+            control.focus({ preventScroll: true });
+            control.scrollIntoView({ block: 'center' });
+        }
+    }, []);
 
     const mark = (name: string, isMarked: boolean) =>
         setData((current) => ({

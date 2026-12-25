@@ -1,15 +1,20 @@
 import {
     IconAlertTriangle,
+    IconBrandTelegram,
     IconCalendarDue,
+    IconCloudUpload,
     IconDatabaseExport,
     IconHeartbeat,
     IconHistory,
+    IconHome,
     IconMail,
+    IconPlugConnected,
     IconRefresh,
     IconSettings,
     IconSitemap,
     IconSparkles,
     IconTemplate,
+    IconTerminal2,
     IconWand,
     type Icon as TablerIcon,
 } from '@tabler/icons-react';
@@ -26,61 +31,145 @@ export interface PageLink {
 const entityPages = (...types: EntityType[]): PageLink[] =>
     types.map((type) => ({ label: entities[type].label, href: entities[type].path, icon: entities[type].icon }));
 
-export const pageGroups: { label: string; pages: PageLink[] }[] = [
+/** What the sidebar links to. The first page opens, and the others are tabs next to it. */
+export interface MenuItem {
+    label: string;
+    icon: TablerIcon;
+    pages: PageLink[];
+}
+
+const single = (label: string, href: string, icon: TablerIcon): MenuItem => ({
+    label,
+    icon,
+    pages: [{ label, href, icon }],
+});
+
+export const menu: { label?: string; items: MenuItem[] }[] = [
     {
-        label: 'Ringkasan',
-        pages: [
-            { label: 'Status', href: '/monitors', icon: IconHeartbeat },
-            { label: 'Topologi', href: '/topology', icon: IconSitemap },
-            { label: 'Email', href: '/mail-checks', icon: IconMail },
-            { label: 'Rapikan DNS', href: '/zone-checks', icon: IconWand },
-            { label: 'Masalah', href: '/problems', icon: IconAlertTriangle },
-            { label: 'Evaluasi AI', href: '/evaluations', icon: IconSparkles },
-            { label: 'Sinkronisasi', href: '/syncs', icon: IconRefresh },
-            { label: 'Backup', href: '/backups', icon: IconDatabaseExport },
-            { label: 'Segera habis', href: '/renewals', icon: IconCalendarDue },
-            { label: 'Riwayat', href: '/changes', icon: IconHistory },
+        items: [
+            single('Beranda', '/', IconHome),
+            {
+                label: 'Masalah',
+                icon: IconAlertTriangle,
+                pages: [
+                    { label: 'Masalah', href: '/problems', icon: IconAlertTriangle },
+                    { label: 'Evaluasi AI', href: '/evaluations', icon: IconSparkles },
+                ],
+            },
+            single('Status', '/monitors', IconHeartbeat),
+            single('Topologi', '/topology', IconSitemap),
         ],
     },
     {
-        label: 'Jaringan',
-        pages: entityPages(
-            'subdomain',
-            'domain',
-            'dns_record',
-            'ip',
-            'network',
-            'hop',
-            'hop_listener',
-            'hop_rule',
-            'certificate',
-        ),
-    },
-    {
-        label: 'Aplikasi',
-        pages: [
-            ...entityPages('app', 'deployment', 'workload', 'compute_node', 'environment'),
-            { label: 'Template', href: '/templates', icon: IconTemplate },
+        label: 'Inventaris',
+        items: [
+            {
+                label: 'Domain & email',
+                icon: entities.domain.icon,
+                pages: [
+                    ...entityPages('domain', 'subdomain', 'dns_record'),
+                    { label: 'Rapikan DNS', href: '/zone-checks', icon: IconWand },
+                    { label: 'Email', href: '/mail-checks', icon: IconMail },
+                ],
+            },
+            {
+                label: 'Server & jaringan',
+                icon: entities.compute_node.icon,
+                pages: entityPages('compute_node', 'ip', 'network', 'policy'),
+            },
+            {
+                label: 'Proxy & firewall',
+                icon: entities.hop.icon,
+                pages: entityPages('hop', 'hop_listener', 'hop_rule', 'certificate'),
+            },
+            {
+                label: 'Aplikasi',
+                icon: entities.app.icon,
+                pages: [
+                    ...entityPages('app', 'deployment', 'workload', 'environment', 'external_service'),
+                    { label: 'Template', href: '/templates', icon: IconTemplate },
+                ],
+            },
+            {
+                label: 'Database & backup',
+                icon: entities.data_store.icon,
+                pages: [
+                    ...entityPages('data_store', 'data_resource'),
+                    { label: 'Backup', href: '/backups', icon: IconDatabaseExport },
+                ],
+            },
         ],
     },
-    { label: 'Data', pages: entityPages('data_store', 'data_resource', 'external_service', 'policy') },
-    { label: 'Bisnis', pages: entityPages('client', 'project', 'provider', 'subscription') },
-    { label: 'Orang', pages: entityPages('team', 'person') },
-    { label: 'Sistem', pages: [{ label: 'Pengaturan', href: '/settings/edit', icon: IconSettings }] },
+    {
+        label: 'Bisnis',
+        items: [
+            {
+                label: 'Klien & project',
+                icon: entities.client.icon,
+                pages: entityPages('client', 'project', 'team', 'person'),
+            },
+            {
+                label: 'Langganan & biaya',
+                icon: entities.subscription.icon,
+                pages: [
+                    { label: 'Segera habis', href: '/renewals', icon: IconCalendarDue },
+                    ...entityPages('subscription', 'provider'),
+                ],
+            },
+        ],
+    },
+    {
+        label: 'Sistem',
+        items: [
+            single('Sinkronisasi', '/syncs', IconRefresh),
+            single('Riwayat', '/changes', IconHistory),
+            single('Pengaturan', '/settings/edit', IconSettings),
+        ],
+    },
 ];
 
-export const pages = pageGroups.flatMap((group) => group.pages);
+const items = menu.flatMap((group) => group.items);
+
+export const pages = items.flatMap((item) => item.pages);
+
+export const pathOf = (url: string) => url.split('?')[0];
+
+export const queryOf = (url: string) => new URLSearchParams(url.split('?')[1]);
+
+export const holds = (item: MenuItem, path: string) => item.pages.some(({ href }) => href === path);
+
+/** The menu item that a page is under, with the pages next to it. */
+export const menuItemOf = (path: string) => items.find((item) => holds(item, path));
+
+/** What can be connected. Each link opens the form for it right away. */
+export const connectLinks = {
+    account: { label: 'Hubungkan akun', href: '/syncs?connect=account', icon: IconPlugConnected },
+    server: { label: 'Hubungkan server lewat SSH', href: '/syncs?connect=server', icon: IconTerminal2 },
+    telegram: { label: 'Tambah Telegram', href: '/monitors?connect=telegram', icon: IconBrandTelegram },
+    storage: { label: 'Tambah penyimpanan backup', href: '/backups?connect=storage', icon: IconCloudUpload },
+    backup: { label: 'Backup database', href: '/backups?connect=backup', icon: IconDatabaseExport },
+    ai: { label: 'Hubungkan AI', href: '/evaluations?connect=ai', icon: IconSparkles },
+} satisfies Record<string, PageLink>;
+
+export type Connectable = keyof typeof connectLinks;
 
 /** The name of the page that someone is on, and the entity whose panel is open there. */
 export function whereIs(url: string): { page: string; item: EntityKey | null } {
-    const [path, query] = url.split('?');
-    const id = Number(new URLSearchParams(query).get('item'));
+    const path = pathOf(url);
+    const id = Number(queryOf(url).get('item'));
     const type = (Object.keys(entities) as EntityType[]).find((type) => entities[type].path === path);
 
     return {
         page: pages.find(({ href }) => href === path)?.label ?? path,
         item: type && id ? { entity_type: type, id } : null,
     };
+}
+
+/** Links to the form for a new entity. */
+export function addLinkOf(type: EntityType): PageLink {
+    const { label, path, icon } = entities[type];
+
+    return { label, href: `${path}?add`, icon };
 }
 
 /** Links to an entity with its panel open. */

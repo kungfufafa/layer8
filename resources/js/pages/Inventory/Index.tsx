@@ -1,4 +1,4 @@
-import { router, usePage } from '@inertiajs/react';
+import { Link, router, usePage } from '@inertiajs/react';
 import { IconCircleDot, IconPlugConnected, IconPlus, IconTag, IconTrash } from '@tabler/icons-react';
 import type { RowSelectionState, SortingState } from '@tanstack/react-table';
 import { useMemo, useState } from 'react';
@@ -30,11 +30,13 @@ import {
     DropdownMenuSeparator,
     DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { useBackLink } from '@/hooks/use-back-link';
 import { useDirectory } from '@/hooks/use-directory';
 import { useScope } from '@/hooks/use-scope';
 import { useUnsavedChanges } from '@/hooks/use-unsaved-changes';
 import { entities } from '@/lib/entities';
 import { lifecycleKeys, lifecycles, splitTags } from '@/lib/inventory';
+import { connectLinks, queryOf } from '@/lib/navigation';
 import type { EntityType, Item, Kind, Problem, Severity } from '@/types/inventory';
 
 interface Props {
@@ -43,6 +45,23 @@ interface Props {
     problems: Problem[];
     kinds: Kind[];
 }
+
+/** What fills in by itself, and what has to be connected for that. */
+const filledFrom: Partial<Record<EntityType, 'account' | 'server'>> = {
+    domain: 'account',
+    subdomain: 'account',
+    dns_record: 'account',
+    subscription: 'account',
+    compute_node: 'account',
+    hop: 'server',
+    hop_listener: 'server',
+    hop_rule: 'server',
+    app: 'server',
+    deployment: 'server',
+    workload: 'server',
+    data_store: 'server',
+    data_resource: 'server',
+};
 
 const expiryOf = ({ values, facts }: Item) =>
     facts?.care?.expires_on ?? (values.expires_on as string | null | undefined) ?? '9999';
@@ -89,11 +108,16 @@ function Inventory({ type, items, problems }: Props) {
     const [deleting, setDeleting] = useState<Item[]>([]);
     const [isConnecting, setIsConnecting] = useState(false);
 
-    const query = new URLSearchParams(url.split('?')[1]);
+    const query = queryOf(url);
     const openItem = items.find(({ id }) => id === Number(query.get('item')));
     const openItemId = openItem?.id;
     const isAdding = query.has('add');
     const isEditing = isAdding || (openItem !== undefined && query.has('edit'));
+    const back = useBackLink();
+    const [firstItem] = useState(() => query.get('item'));
+    /** Where the item came from that is open now. Any other item was opened here. */
+    const backOf = Number(firstItem) === (openItemId ?? 0) ? back : undefined;
+    const source = filledFrom[type];
 
     const hasExpiry = type === 'domain' || type === 'subscription';
     const canHaveProject = links.some(({ rel }) => rel === 'belongs_to_project');
@@ -201,13 +225,14 @@ function Inventory({ type, items, problems }: Props) {
 
     const show = (search: string) =>
         router.push({ url: `${path}${search}`, preserveState: true, preserveScroll: true });
-    const close = () => guard(() => show(''));
+    const leave = (search: string) => (backOf ? router.visit(backOf.href) : show(search));
+    const close = () => guard(() => leave(''));
 
     const showSaved = (saved: Item[]) => {
         const id = openItem?.id ?? Math.max(...saved.map((item) => item.id));
 
         setHasChanges(false);
-        show(`?item=${id}`);
+        leave(`?item=${id}`);
     };
 
     const handleSortMenu = (value: keyof typeof sorts) => {
@@ -250,7 +275,7 @@ function Inventory({ type, items, problems }: Props) {
                         type={type}
                         item={openItem}
                         query={query}
-                        onCancel={() => guard(() => show(openItem ? `?item=${openItem.id}` : ''))}
+                        onCancel={() => guard(() => leave(openItem ? `?item=${openItem.id}` : ''))}
                         onSaved={showSaved}
                         onHasChanges={setHasChanges}
                     />
@@ -364,6 +389,17 @@ function Inventory({ type, items, problems }: Props) {
                             <>
                                 <p className="max-w-sm">{description}</p>
                                 {addButtons()}
+                                {source && (
+                                    <p>
+                                        Atau{' '}
+                                        <Link href={connectLinks[source].href} className="text-primary hover:underline">
+                                            {source === 'account'
+                                                ? 'hubungkan akun penyedianya'
+                                                : 'hubungkan servernya'}
+                                        </Link>{' '}
+                                        supaya terisi sendiri.
+                                    </p>
+                                )}
                             </>
                         ) : (
                             <p>Tidak ada yang cocok dengan filter ini.</p>

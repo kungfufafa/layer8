@@ -17,12 +17,20 @@ import {
 import { useDirectory } from '@/hooks/use-directory';
 import { entities } from '@/lib/entities';
 import { keyOf } from '@/lib/inventory';
-import { hrefOf, pages } from '@/lib/navigation';
+import { addLinkOf, connectLinks, hrefOf, pages } from '@/lib/navigation';
+import type { EntityType } from '@/types/inventory';
 
 const themes = [
     { value: 'system', label: 'Tema sistem', icon: IconDeviceDesktop },
     { value: 'light', label: 'Tema terang', icon: IconSun },
     { value: 'dark', label: 'Tema gelap', icon: IconMoon },
+];
+
+const actions = [
+    ...Object.values(connectLinks),
+    ...(Object.keys(entities) as EntityType[])
+        .map(addLinkOf)
+        .map((link) => ({ ...link, label: `Tambah ${link.label}` })),
 ];
 
 export function SearchPanel({ onClose }: { onClose: () => void }) {
@@ -75,6 +83,14 @@ export function SearchPanel({ onClose }: { onClose: () => void }) {
                                 <IconBox icon={icon} />
                                 <span className="truncate">{label}</span>
                                 <CommandShortcut className="shrink-0">{type}</CommandShortcut>
+                            </CommandItem>
+                        ))}
+                    </CommandGroup>
+                    <CommandGroup heading="Tambah dan hubungkan">
+                        {actions.map(({ label, href, icon }) => (
+                            <CommandItem key={href} value={label} onSelect={() => visit(href)}>
+                                <IconBox icon={icon} />
+                                {label}
                             </CommandItem>
                         ))}
                     </CommandGroup>

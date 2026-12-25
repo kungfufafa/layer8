@@ -1,14 +1,17 @@
-import { Head, Link } from '@inertiajs/react';
-import { IconSearch, IconSparkles, type Icon as TablerIcon } from '@tabler/icons-react';
+import { Head, Link, usePage } from '@inertiajs/react';
+import { IconArrowLeft, IconSearch, IconSparkles, type Icon as TablerIcon } from '@tabler/icons-react';
 import { cn } from 'cn';
 import { type ReactNode, useEffect } from 'react';
 
+import { PageTabs } from '@/components/page-tabs';
 import { SearchPanel } from '@/components/search-panel';
 import { Button } from '@/components/ui/button';
 import { Kbd } from '@/components/ui/kbd';
-import { SidebarTrigger } from '@/components/ui/sidebar';
+import { SidebarTrigger, useSidebar } from '@/components/ui/sidebar';
+import { useBackLink } from '@/hooks/use-back-link';
 import { useChatPanel } from '@/hooks/use-chat-panel';
 import { useSearch } from '@/hooks/use-search';
+import { menuItemOf, pathOf } from '@/lib/navigation';
 
 interface Props {
     icon: TablerIcon;
@@ -24,6 +27,12 @@ interface Props {
 export function Page({ icon: Icon, title, parents = [], actions, panel, onClosePanel, children }: Props) {
     const { isSearching, setIsSearching } = useSearch();
     const { isChatting, setIsChatting } = useChatPanel();
+    const { state } = useSidebar();
+    const back = useBackLink();
+    const menuItem = menuItemOf(pathOf(usePage().url));
+    const hasTabs = menuItem !== undefined && menuItem.pages.length > 1;
+    /** What the sidebar offers already, as long as it's there. */
+    const besidesSidebar = cn(state === 'expanded' && 'md:hidden');
 
     useEffect(() => {
         const onKeyDown = (event: KeyboardEvent) => {
@@ -46,9 +55,20 @@ export function Page({ icon: Icon, title, parents = [], actions, panel, onCloseP
     return (
         <>
             <Head title={`${title} - Layer8`} />
-            <header className="flex h-12 shrink-0 items-center gap-2">
-                <SidebarTrigger className="md:hidden" />
-                <Icon className={cn('size-4 text-foreground-secondary', parents.length > 0 && 'md:hidden')} />
+            <header className="flex min-h-12 shrink-0 items-center gap-2 max-md:flex-wrap max-md:gap-y-0 max-md:pb-1.5">
+                <SidebarTrigger className={besidesSidebar} />
+                {back && (
+                    <Button variant="ghost" size="sm" nativeButton={false} render={<Link href={back.href} />}>
+                        <IconArrowLeft /> {back.label}
+                    </Button>
+                )}
+                <Icon
+                    className={cn(
+                        'size-4 shrink-0 text-foreground-secondary',
+                        (parents.length > 0 || hasTabs) && 'md:hidden',
+                        back && hasTabs && 'max-md:hidden',
+                    )}
+                />
                 {parents.map(({ label, href }) => (
                     <span
                         key={label}
@@ -64,14 +84,36 @@ export function Page({ icon: Icon, title, parents = [], actions, panel, onCloseP
                         <span aria-hidden>/</span>
                     </span>
                 ))}
-                <h1 className="truncate text-sm font-medium">{title}</h1>
-                <div className="ml-auto flex items-center gap-2">
+                <h1
+                    className={cn(
+                        'truncate text-sm font-medium',
+                        hasTabs && 'md:sr-only',
+                        back && hasTabs && 'max-md:sr-only',
+                    )}
+                >
+                    {title}
+                </h1>
+                {hasTabs && (
+                    <PageTabs item={menuItem} className="max-md:order-last max-md:w-full md:min-w-0 md:flex-1" />
+                )}
+                <div className="ml-auto flex shrink-0 items-center gap-2 max-md:h-12">
                     {actions}
-                    <Button variant="outline" size="sm" onClick={() => setIsSearching(!isSearching)}>
-                        <IconSearch /> Cari <Kbd className="max-md:hidden">⌘K</Kbd>
+                    <Button
+                        variant="outline"
+                        size="sm"
+                        className={besidesSidebar}
+                        onClick={() => setIsSearching(!isSearching)}
+                    >
+                        <IconSearch /> <span className="max-md:sr-only">Cari</span>{' '}
+                        <Kbd className="max-md:hidden">⌘K</Kbd>
                     </Button>
                     {!isChatting && (
-                        <Button variant="outline" size="sm" onClick={() => setIsChatting(true)}>
+                        <Button
+                            variant="outline"
+                            size="sm"
+                            className={besidesSidebar}
+                            onClick={() => setIsChatting(true)}
+                        >
                             <IconSparkles /> <span className="max-md:sr-only">Tanya AI</span>
                         </Button>
                     )}
@@ -128,12 +170,22 @@ export function Sections({ isWide = false, children }: SectionsProps) {
     );
 }
 
-export function Section({ title, description, children }: { title: string; description: string; children: ReactNode }) {
+interface SectionProps {
+    title: string;
+    description: string;
+    action?: ReactNode;
+    children: ReactNode;
+}
+
+export function Section({ title, description, action, children }: SectionProps) {
     return (
         <section aria-label={title} className="flex flex-col gap-4">
-            <div className="flex flex-col gap-1">
-                <h2 className="font-semibold">{title}</h2>
-                <p className="text-muted-foreground">{description}</p>
+            <div className="flex items-start gap-2">
+                <div className="flex min-w-0 flex-1 flex-col gap-1">
+                    <h2 className="font-semibold">{title}</h2>
+                    <p className="text-muted-foreground">{description}</p>
+                </div>
+                {action}
             </div>
             {children}
         </section>

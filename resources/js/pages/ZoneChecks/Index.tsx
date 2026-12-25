@@ -140,7 +140,6 @@ export default function Index({ domains, zone }: Props) {
         <Page
             icon={IconWand}
             title="Rapikan DNS"
-            parents={[{ label: 'Ringkasan' }]}
             actions={
                 domains.length > 0 && (
                     <Button size="sm" disabled={isChecking} onClick={check}>

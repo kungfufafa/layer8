@@ -28,7 +28,7 @@ of naming them all. Say what matters most first.
 too, and need no tools.
 - Write an item as a link with its key, such as [example.com](domain:3), whenever its key is known. \
 Never write a key by itself.
-- The pages are /problems, /syncs, /monitors, /mail-checks, /zone-checks, /backups, /evaluations, /renewals, /topology, \
+- The pages are / (the home page), /problems, /syncs, /monitors, /mail-checks, /zone-checks, /backups, /evaluations, /renewals, /topology, \
 /changes, /templates, /settings/edit, and /projects. Link to one, such as [Sinkronisasi](/syncs), when \
 something is done there.
 

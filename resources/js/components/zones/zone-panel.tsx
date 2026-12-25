@@ -11,6 +11,7 @@ import { EditList } from '@/components/zones/edit-list';
 import { FindingItem } from '@/components/zones/finding-item';
 import { RecordList } from '@/components/zones/record-list';
 import { formatDateTime } from '@/lib/inventory';
+import { connectLinks } from '@/lib/navigation';
 import { describeRouting, idOf, issueKinds, isWhole, nameOfPlace, startWithPlace } from '@/lib/zones';
 import type { IssueKind, Zone, ZoneDomain, ZoneFinding, ZoneRecord } from '@/types/zones';
 
@@ -217,7 +218,12 @@ function NotLinked({ domain: { dns_host } }: { domain: ZoneDomain }) {
                     perubahannya harus Anda ketik sendiri di sana. Setelah dihubungkan, semuanya terbaca dan cukup
                     diklik.
                 </p>
-                <Button variant="outline" size="sm" nativeButton={false} render={<Link href="/syncs" />}>
+                <Button
+                    variant="outline"
+                    size="sm"
+                    nativeButton={false}
+                    render={<Link href={connectLinks.account.href} />}
+                >
                     Hubungkan akunnya
                 </Button>
             </div>
