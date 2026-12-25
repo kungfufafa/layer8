@@ -81,11 +81,7 @@ impl Graph {
     /// The hop at the provider that takes the requests for a record, before they get to its target.
     pub fn edge_of(&self, record: &DnsRecord, host: &str) -> Option<&Hop> {
         if record.proxied == Some(true) {
-            let subdomain = self.find::<Subdomain>(record.subdomain_id)?;
-            let domain = self.find::<Domain>(subdomain.domain_id?)?;
-            let provider = self
-                .related(domain, RelationType::DnsHostedAt)
-                .find_map(|key| self.find::<Provider>(key.id))?;
+            let provider = self.dns_provider_of(record)?;
 
             return self.edge_at(provider);
         }
@@ -129,19 +125,27 @@ impl Graph {
 
     /// Whether every tunnel that could have a certain ID is known.
     pub(super) fn knows_all_tunnels(&self, record: &DnsRecord) -> bool {
-        let provider = self
-            .find::<Subdomain>(record.subdomain_id)
-            .and_then(|subdomain| self.find::<Domain>(subdomain.domain_id?))
-            .and_then(|domain| self.related(domain, RelationType::DnsHostedAt).next());
+        let provider = self.dns_provider_of(record).map(|provider| provider.id);
 
         self.accounts
             .iter()
-            .filter(|account| {
-                let own = account.provider_id.map(|id| EntityType::Provider.key(id));
-
-                own.is_some() && own == provider
-            })
+            .filter(|account| account.provider_id.is_some() && account.provider_id == provider)
             .filter_map(|account| account.observation.edge.as_ref())
             .any(|edge| edge.has_read(EdgePart::Tunnels))
+    }
+
+    /// Where the records of a name are kept: at the account with its zone, which can be another one than its
+    /// domain has, or else where its domain says.
+    fn dns_provider_of(&self, record: &DnsRecord) -> Option<&Provider> {
+        let subdomain = self.find::<Subdomain>(record.subdomain_id)?;
+
+        self.dns_host_of(&subdomain.hostname)
+            .and_then(|account| self.provider_of(account))
+            .or_else(|| {
+                let domain = self.find::<Domain>(subdomain.domain_id?)?;
+
+                self.related(domain, RelationType::DnsHostedAt)
+                    .find_map(|key| self.find::<Provider>(key.id))
+            })
     }
 }
