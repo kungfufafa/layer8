@@ -6,6 +6,7 @@ import { toast } from 'sonner';
 import { Toaster } from '@/components/ui/sonner';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { AppLayout } from '@/layouts/app-layout';
+import { savedToast } from '@/lib/proposals';
 
 const pagesWithoutLayout = ['Login', 'Setup', 'Error'];
 
@@ -41,6 +42,7 @@ if (typeof document !== 'undefined') {
             const { message, undo: change } = flash.toast;
 
             toast.success(message, {
+                id: change ? undefined : savedToast,
                 action: change ? { label: 'Urungkan', onClick: () => undo(change) } : undefined,
                 duration: change ? 10_000 : undefined,
             });

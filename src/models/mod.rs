@@ -24,6 +24,7 @@ mod relation;
 mod server_connection;
 mod team;
 mod user;
+mod zone;
 
 pub use ai_connection::{AiConnection, AiProvider};
 pub use alert::{Alert, AlertKind, format_time};
@@ -58,3 +59,4 @@ pub use relation::{Relation, RelationType};
 pub use server_connection::{ServerConnection, SshKey};
 pub use team::{Person, Team};
 pub use user::{User, UserFactory};
+pub use zone::{DeadEnds, ZoneCheck, ZoneEdit, ZoneRecords};

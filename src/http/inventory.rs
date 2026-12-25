@@ -9,10 +9,8 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use crate::actions::{Details, delete_entities, describe};
-use crate::graph::{Graph, Path, Problem};
-use crate::models::{
-    Change, ChangeAction, EntityKey, EntityType, GraphKind, LinkedAccount, RelationType, SshKey, Suggestion,
-};
+use crate::graph::{CheckedSuggestion, Graph, Path, Problem};
+use crate::models::{Change, ChangeAction, EntityKey, EntityType, GraphKind, LinkedAccount, RelationType, SshKey};
 
 #[laravel::query]
 pub struct DeleteOptions {
@@ -85,11 +83,10 @@ pub fn items(graph: &Graph, keys: impl Iterator<Item = EntityKey>, paths: &[Path
 }
 
 /// The items that a suggestion would still change, by key, for the forms that make those changes.
-pub fn changeable<'a>(graph: &Graph, suggestions: impl Iterator<Item = &'a Suggestion>) -> Map<String, Value> {
+pub fn changeable<'a>(graph: &Graph, suggestions: impl Iterator<Item = &'a CheckedSuggestion>) -> Map<String, Value> {
     let paths = graph.paths();
     let problems = graph.problems(&paths);
     let keys: BTreeSet<EntityKey> = suggestions
-        .filter_map(|suggestion| graph.check(suggestion))
         .filter(|checked| !checked.is_done)
         .map(|checked| checked.suggestion.entity)
         .collect();

@@ -6,7 +6,7 @@ use serde_json::{Map, Value, json};
 
 use crate::actions::start_evaluation;
 use crate::ai::default_model;
-use crate::graph::Graph;
+use crate::graph::{CheckedSuggestion, Graph};
 use crate::http::inventory::{changeable, toast};
 use crate::models::{AiConnection, AiProvider, Evaluation, EvaluationStatus, Finding};
 
@@ -49,7 +49,12 @@ pub async fn index(Query(query): Query<EvaluationQuery>) -> laravel::Result<Page
     };
 
     let graph = Graph::load().await?;
-    let items = changeable(&graph, findings.iter().flat_map(|finding| &finding.suggestions.0));
+    let suggestions: Vec<Vec<CheckedSuggestion>> = findings
+        .iter()
+        .map(|finding| finding.suggestions.0.iter().cloned())
+        .map(|suggestions| suggestions.filter_map(|suggestion| graph.check(suggestion)).collect())
+        .collect();
+    let items = changeable(&graph, suggestions.iter().flatten());
     let connections: Vec<Value> = AiConnection::query()
         .order_by(AiConnection::name)
         .get()
@@ -78,7 +83,7 @@ pub async fn index(Query(query): Query<EvaluationQuery>) -> laravel::Result<Page
             connections,
             default_models,
             "shown_id" => shown.map(|evaluation| evaluation.id),
-            "findings" => findings.iter().map(|finding| describe(&graph, finding)).collect::<Vec<_>>(),
+            "findings" => findings.iter().zip(&suggestions).map(|(finding, suggestions)| describe(&graph, finding, suggestions)).collect::<Vec<_>>(),
             evaluations,
             items,
             "kinds" => &graph.kinds,
@@ -100,9 +105,8 @@ pub async fn store(Valid(input): Valid<EvaluationInput>) -> laravel::Result<Redi
 }
 
 /// A finding without what has disappeared from the inventory since.
-fn describe(graph: &Graph, finding: &Finding) -> Value {
+fn describe(graph: &Graph, finding: &Finding, suggestions: &[CheckedSuggestion]) -> Value {
     let entities = finding.entities.0.iter().filter(|key| graph.row(**key).is_some());
-    let suggestions = finding.suggestions.0.iter();
 
     json!({
         "id": finding.id,
@@ -111,7 +115,7 @@ fn describe(graph: &Graph, finding: &Finding) -> Value {
         "title": finding.title,
         "explanation": finding.explanation,
         "entities": entities.collect::<Vec<_>>(),
-        "suggestions": suggestions.filter_map(|suggestion| graph.check(suggestion)).collect::<Vec<_>>(),
+        "suggestions": suggestions,
         "dismissed_at": finding.dismissed_at,
     })
 }

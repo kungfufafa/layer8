@@ -1,5 +1,5 @@
 import type { Suggestion } from '@/types/evaluations';
-import type { EntityType, Item } from '@/types/inventory';
+import type { EntityKey, EntityType, Item } from '@/types/inventory';
 
 export interface ChatConnection {
     id: number;
@@ -31,10 +31,12 @@ export interface StepPart {
     /** What the AI filled in for the tool, as far as the panel says something about it. */
     arguments: {
         item_type?: string;
+        item_types?: string[];
         text?: string;
         keys?: string[];
         item?: string;
         names?: string[];
+        domains?: string[];
         hosts?: string[];
     };
     is_failed?: boolean;
@@ -48,8 +50,13 @@ export type ChatEvent = ChatPart | { type: 'failure'; message: string };
 
 /** A new item that the AI filled in, for someone to check and save. */
 export interface Draft {
+    /** What others point at it with. */
+    name: string | null;
     entity_type: EntityType;
     values: { field: string; value: Suggestion['value'] }[];
+    saved: EntityKey | null;
+    /** Whether it's also added at a provider, which is decided in the form. */
+    is_published: boolean;
 }
 
 export interface Turn {

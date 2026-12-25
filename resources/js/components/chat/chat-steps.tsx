@@ -98,6 +98,7 @@ function useStepLabels() {
 
     return ({ name, arguments: given }: StepPart) => {
         const type = entities[given.item_type as EntityType]?.label;
+        const types = given.item_types?.map((name) => entities[name as EntityType]?.label ?? name).join(', ');
         const text = given.text ? `“${given.text}”` : '';
 
         switch (name) {
@@ -115,6 +116,8 @@ function useStepLabels() {
                 return `Menelusuri jalur ${text || 'semua subdomain'}`;
             case 'list_problems':
                 return 'Memeriksa daftar masalah';
+            case 'review_dns':
+                return `Memeriksa isi DNS ${given.domains?.join(', ') ?? ''}`;
             case 'list_costs':
                 return 'Melihat biaya dan masa berlaku';
             case 'list_monitors':
@@ -132,7 +135,7 @@ function useStepLabels() {
             case 'read_accounts_and_servers':
                 return 'Membaca ulang akun provider dan server';
             case 'list_fields':
-                return `Melihat isian ${type ?? ''}`;
+                return `Melihat isian ${types ?? type ?? ''}`;
             case 'propose_changes':
                 return 'Menyiapkan usulan perubahan';
             case 'propose_item':

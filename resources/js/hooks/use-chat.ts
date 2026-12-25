@@ -1,3 +1,4 @@
+import { router } from '@inertiajs/react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
@@ -10,11 +11,11 @@ import {
     deleteChat,
     loadChat,
     loadChats,
-    RefusedMessage,
     startChat,
 } from '@/lib/chat';
-import { applySuggestions } from '@/lib/evaluations';
-import type { Chat, ChatConnection, ChatSummary, Turn } from '@/types/chat';
+import { Refusal } from '@/lib/http';
+import { saveProposals, showOutcome } from '@/lib/proposals';
+import type { Chat, ChatConnection, ChatSummary, Draft, Turn } from '@/types/chat';
 import type { Suggestion } from '@/types/evaluations';
 
 interface Overview {
@@ -36,7 +37,7 @@ export function useChat() {
     const [opened, setOpened] = useState(0);
     const [connectionId, setConnectionId] = useState<number | null>(null);
     const [isAnswering, setIsAnswering] = useState(false);
-    const [isApplying, setIsApplying] = useState(false);
+    const [isSaving, setIsSaving] = useState(false);
     const answering = useRef<AbortController | null>(null);
 
     const connections = overview?.connections ?? [];
@@ -119,7 +120,7 @@ export function useChat() {
 
             change(() => ({ ...saved, turns: replaceLast(saved.turns, (turn) => ({ ...turn, failure })) }));
         } catch (error) {
-            if (error instanceof RefusedMessage) {
+            if (error instanceof Refusal) {
                 change((current) => ({ ...current, turns: previous }));
 
                 return error.message;
@@ -142,18 +143,32 @@ export function useChat() {
         return null;
     };
 
-    const apply = (suggestions: Suggestion[]) => {
-        setIsApplying(true);
-        applySuggestions(suggestions, chat.items, () => {
-            setIsApplying(false);
+    /** Saves what was proposed in an answer, which goes on while someone visits other pages. */
+    const save = async (index: number, drafts: Draft[], suggestions: Suggestion[]) => {
+        const { id, turns } = chat;
 
-            if (chat.id) {
-                loadChat(chat.id).then(
-                    (saved) => setChat((current) => (current.id === saved.id ? saved : current)),
-                    showError,
-                );
-            }
-        });
+        if (!id) {
+            return;
+        }
+
+        const load = async () => {
+            const saved = await loadChat(id);
+            setChat((current) => (current.id === id ? saved : current));
+
+            return { chat: saved, turn: saved.turns[index] };
+        };
+
+        setIsSaving(true);
+
+        try {
+            const outcome = await saveProposals(turns[index], drafts, suggestions, load);
+            router.reload({ onFinish: () => showOutcome(outcome) });
+            await load();
+        } catch (error) {
+            showError(error);
+        } finally {
+            setIsSaving(false);
+        }
     };
 
     return {
@@ -163,13 +178,13 @@ export function useChat() {
         connection,
         setConnectionId,
         isAnswering,
-        isApplying,
+        isSaving,
         refresh,
         open,
         startOver: () => show(blankChat),
         remove,
         send,
         stop,
-        apply,
+        save,
     };
 }

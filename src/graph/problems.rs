@@ -5,17 +5,17 @@ use std::net::IpAddr;
 use laravel::ai::Schema;
 use laravel::prelude::*;
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 use crate::graph::billing::split_list;
 use crate::graph::paths::covers_host;
-use crate::graph::{Coverage, Graph, Path, StepNote, Target};
+use crate::graph::{Coverage, Graph, IssueKind, Path, StepNote, Target, ZoneIssue};
 use crate::models::{
     App, Backup, Certificate, DataResource, DataStore, Deployment, DnsRecord, Domain, EntityKey, EntityType,
     Environment, EnvironmentClass, Exposure, FieldState, Hop, HopCategory, HopListener, HopRule, Ip, Lifecycle,
     MonitorStatus, Network, Person, RelationType, ServiceKind, Subdomain, TlsMode, Workload,
 };
-use crate::sources::{MailRecords, SpfFault};
+use crate::sources::{MailRecords, SpfFault, proves_ownership};
 use crate::support::cidr::Cidr;
 use crate::support::mail_services::MailService;
 
@@ -76,6 +76,8 @@ pub enum ProblemCode {
     SpfIncomplete,
     DkimMissing,
     DmarcMissing,
+    DnsConflict,
+    DnsLeftover,
     TlsTerminationUnknown,
     CertHostname,
     HttpAfterTls,
@@ -137,6 +139,7 @@ impl Graph {
         findings.check_people();
         findings.check_domains();
         findings.check_mail();
+        findings.check_zones(paths);
         findings.check_subscriptions(paths);
         findings.check_coverage();
         findings.check_profiles();
@@ -280,9 +283,13 @@ impl Findings<'_> {
         for rule in &self.graph.rules {
             let target = rule.target_workload_id.and_then(|id| self.graph.find::<Workload>(id));
 
+            // A path such as /ws can go to another process of the same app, which isn't found by itself...
+            let is_own_process = rule.match_path.is_some() && rule.attributes["discovered"] == json!(true);
+
             if let (Some(target_port), Some(listen_port)) =
                 (rule.target_port, target.and_then(|workload| workload.listen_port))
                 && target_port != listen_port
+                && !is_own_process
             {
                 self.add(Severity::Error, ProblemCode::PortMismatch, rule)
                     .with("target_port", target_port)
@@ -311,6 +318,18 @@ impl Findings<'_> {
                 .filter(|listener| active(listener.lifecycle)),
             |listener| Some((listener.ip_id?, listener.port?, listener.protocol.to_lowercase())),
         ) {
+            // Servers behind one router share its public address, and only the router decides who gets what...
+            let server_of = |listener: &&HopListener| {
+                let hop = EntityType::Hop.key(listener.hop_id);
+
+                self.graph.servers_of(hop).first().map(|server| server.id)
+            };
+            let servers: HashSet<Option<u64>> = listeners.iter().map(server_of).collect();
+
+            if servers.len() == listeners.len() && !servers.contains(&None) {
+                continue;
+            }
+
             let address = listeners[0]
                 .ip_id
                 .map(|id| self.graph.label(EntityType::Ip.key(id)))
@@ -344,6 +363,14 @@ impl Findings<'_> {
                 ))
             },
         ) {
+            // What was read from a server is what runs there, such as one PHP-FPM for several websites...
+            if workloads
+                .iter()
+                .all(|workload| workload.attributes["discovered"] == json!(true))
+            {
+                continue;
+            }
+
             let address = workloads[0].listen_address.clone().unwrap_or_default();
 
             self.add(Severity::Warning, ProblemCode::ListenConflict, workloads[0])
@@ -433,6 +460,7 @@ impl Findings<'_> {
                     (Severity::Error, "subdomain_decommissioned")
                 }
                 Some(_) => return,
+                None if proves_ownership(&target.to_lowercase()) => return,
                 None => (Severity::Warning, "outside_inventory"),
             },
             _ => return,
@@ -874,6 +902,37 @@ impl Findings<'_> {
 
         if records.dmarc.is_none() {
             self.add(Severity::Info, ProblemCode::DmarcMissing, domain);
+        }
+    }
+
+    fn check_zones(&mut self, paths: &[Path]) {
+        for domain in &self.graph.domains {
+            let Some(review) = self.graph.review_zone(domain, None, paths) else {
+                continue;
+            };
+            // What is wrong with where email arrives and who sends it is already told in more detail...
+            let conflicts = review
+                .findings
+                .iter()
+                .filter(|finding| finding.kind == IssueKind::Conflict)
+                .filter(|finding| !matches!(finding.code, ZoneIssue::MailSplit | ZoneIssue::SpfBroken))
+                .count();
+            let leftovers: usize = review
+                .findings
+                .iter()
+                // A hosting makes a new proof whenever it renews a certificate, so those come back...
+                .filter(|finding| finding.kind == IssueKind::Useless && finding.code != ZoneIssue::TemporaryProof)
+                .map(|finding| finding.remove.len())
+                .sum();
+
+            if conflicts > 0 {
+                self.add(Severity::Warning, ProblemCode::DnsConflict, domain)
+                    .with("count", conflicts);
+            }
+            if leftovers > 0 {
+                self.add(Severity::Info, ProblemCode::DnsLeftover, domain)
+                    .with("count", leftovers);
+            }
         }
     }
 

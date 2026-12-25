@@ -1,7 +1,7 @@
 //! Reads from public DNS where the email of a domain goes, and who may send email in its name.
 
 use std::collections::BTreeSet;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::IpAddr;
 use std::time::Instant;
 
 use laravel::prelude::*;
@@ -12,10 +12,8 @@ use tokio::net::{TcpStream, ToSocketAddrs};
 
 use crate::sources::clean;
 use crate::sources::dns::{A, AAAA, DnsError, MX, NS, TXT, resolve, resolve_if_any};
-use crate::support::mail_services::MAIL_SERVICES;
-
-/// The DKIM key that cPanel creates.
-const CPANEL_DKIM: &str = "default";
+use crate::support::mail_services::dkim_keys;
+use crate::support::spf::{self, SpfTerm, has_version, is_spf};
 
 /// Receivers give up on an SPF record that takes more lookups.
 const MAX_SPF_LOOKUPS: usize = 10;
@@ -109,14 +107,6 @@ pub async fn read_mail_records(domain: &str) -> Result<MailRecords, DnsError> {
     })
 }
 
-fn dkim_keys() -> Vec<&'static str> {
-    MAIL_SERVICES
-        .iter()
-        .filter_map(|service| service.dkim)
-        .chain([CPANEL_DKIM])
-        .collect()
-}
-
 /// Finds a mail server, and says hello to it.
 pub async fn read_mail_server(host: &str) -> Result<MailServer, DnsError> {
     let (mut addresses, newer) = task::try_join!(resolve_if_any(host, A), resolve_if_any(host, AAAA))?;
@@ -194,11 +184,11 @@ async fn read_spf(domain: &str) -> Result<Option<Spf>, DnsError> {
     let mut pending = vec![spf.text.clone()];
 
     while let Some(text) = pending.pop() {
-        let terms = SpfTerms::parse(&text);
-        lookups += terms.lookups;
+        let terms: Vec<(&str, SpfTerm)> = spf::terms(&text).map(|term| (term, SpfTerm::parse(term))).collect();
+        lookups += terms.iter().filter(|(_, meaning)| meaning.takes_lookup()).count();
 
-        if let Some(term) = terms.invalid {
-            spf.fault.get_or_insert(SpfFault::InvalidTerm(term));
+        if let Some((term, _)) = terms.iter().find(|(_, meaning)| *meaning == SpfTerm::Invalid) {
+            spf.fault.get_or_insert(SpfFault::InvalidTerm((*term).to_owned()));
         }
 
         if lookups > MAX_SPF_LOOKUPS {
@@ -206,19 +196,19 @@ async fn read_spf(domain: &str) -> Result<Option<Spf>, DnsError> {
             break;
         }
 
-        for include in terms.includes {
-            if spf.includes.contains(&include) {
+        for include in terms.iter().filter_map(|(_, meaning)| meaning.includes()) {
+            if spf.includes.contains(include) {
                 continue;
             }
 
-            match spf_records(&include).await?.pop() {
+            match spf_records(include).await?.pop() {
                 Some(text) => pending.push(text),
                 None => {
-                    spf.fault.get_or_insert(SpfFault::EmptyInclude(include.clone()));
+                    spf.fault.get_or_insert(SpfFault::EmptyInclude(include.to_owned()));
                 }
             }
 
-            spf.includes.insert(include);
+            spf.includes.insert(include.to_owned());
         }
     }
 
@@ -227,85 +217,13 @@ async fn read_spf(domain: &str) -> Result<Option<Spf>, DnsError> {
 
 async fn spf_records(domain: &str) -> Result<Vec<String>, DnsError> {
     let mut texts = resolve_if_any(domain, TXT).await?;
-    texts.retain(|text| has_version(text, "v=spf1"));
+    texts.retain(|text| is_spf(text));
 
     Ok(texts)
 }
 
-#[derive(Debug, Default, PartialEq)]
-struct SpfTerms {
-    includes: Vec<String>,
-    lookups: usize,
-    invalid: Option<String>,
-}
-
-impl SpfTerms {
-    fn parse(text: &str) -> Self {
-        let mut terms = Self::default();
-
-        for term in text.split_whitespace().skip(1) {
-            let lower = term.to_lowercase();
-            let mechanism = lower.strip_prefix(['+', '-', '~', '?']).unwrap_or(&lower);
-            let (name, value) = mechanism.split_at(mechanism.find([':', '/', '=']).unwrap_or(mechanism.len()));
-            let has_value = value.len() > 1;
-
-            let is_valid = match name {
-                "include" if value.starts_with(':') => terms.include(&value[1..]),
-                "redirect" if value.starts_with('=') => terms.include(&value[1..]),
-                "a" | "mx" | "ptr" => {
-                    terms.lookups += 1;
-                    value.is_empty() || has_value
-                }
-                "exists" => {
-                    terms.lookups += 1;
-                    has_value
-                }
-                "ip4" => is_range::<Ipv4Addr>(value),
-                "ip6" => is_range::<Ipv6Addr>(value),
-                "all" => value.is_empty(),
-                // Receivers skip settings that they don't know, but nothing else...
-                _ => value.starts_with('=') && mechanism.len() == lower.len(),
-            };
-
-            if !is_valid {
-                terms.invalid.get_or_insert(term.to_owned());
-            }
-        }
-
-        terms
-    }
-
-    fn include(&mut self, domain: &str) -> bool {
-        self.lookups += 1;
-
-        // A domain with a macro depends on who sends the email...
-        if !domain.is_empty() && !domain.contains('%') {
-            self.includes.push(clean(domain));
-        }
-
-        !domain.is_empty()
-    }
-}
-
-/// Whether this is an address such as `:192.0.2.1`, or a range such as `:192.0.2.0/24`.
-fn is_range<T: std::str::FromStr>(value: &str) -> bool {
-    let Some(value) = value.strip_prefix(':') else {
-        return false;
-    };
-    let (address, length) = value.split_once('/').unwrap_or((value, "0"));
-
-    address.parse::<T>().is_ok() && length.parse::<u8>().is_ok()
-}
-
-fn has_version(text: &str, version: &str) -> bool {
-    let text = text.trim_start().to_lowercase();
-
-    text.strip_prefix(version)
-        .is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', ';']))
-}
-
 /// Whether a DKIM record holds a key, which is empty once it was taken back.
-fn has_key(text: &str) -> bool {
+pub fn has_key(text: &str) -> bool {
     text.split(';')
         .filter_map(|tag| tag.split_once('='))
         .any(|(name, value)| name.trim() == "p" && !value.trim().is_empty())

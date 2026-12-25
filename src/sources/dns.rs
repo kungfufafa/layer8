@@ -14,10 +14,12 @@ const RESOLVERS: [&str; 2] = ["https://cloudflare-dns.com/dns-query", "https://d
 
 pub const A: u16 = 1;
 pub const NS: u16 = 2;
-const CNAME: u16 = 5;
+pub const CNAME: u16 = 5;
 pub const MX: u16 = 15;
 pub const TXT: u16 = 16;
 pub const AAAA: u16 = 28;
+pub const SRV: u16 = 33;
+pub const CAA: u16 = 257;
 
 #[derive(Debug, thiserror::Error)]
 pub enum DnsError {
@@ -120,7 +122,7 @@ async fn ask(resolver: &str, name: &str, record_type: u16) -> Result<Reply, Erro
 }
 
 /// Joins the parts that a long text is split into. Not every resolver writes them in quotes.
-fn unquote(data: &str) -> String {
+pub(super) fn unquote(data: &str) -> String {
     if !data.starts_with('"') {
         return data.to_owned();
     }

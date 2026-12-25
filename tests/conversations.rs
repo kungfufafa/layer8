@@ -1,8 +1,9 @@
 use app::ai::agents::Assistant;
 use app::models::{
     AiConnection, AiProvider, ComputeCategory, ComputeNode, Conversation, ConversationMessage, Domain, EntityKey,
-    EntityType, HostType, LinkedAccount, Provider, Source, User,
+    EntityType, HostType, LinkedAccount, Provider, Source, User, ZoneCheck, ZoneRecords,
 };
+use app::sources::{Observation, ZoneRecord};
 use laravel::ai::{Agent, Reply};
 use laravel::http::client::{self, Request};
 use laravel::model::create;
@@ -102,6 +103,48 @@ async fn server(name: &str) -> laravel::Result<ComputeNode> {
 }
 
 #[laravel::test]
+async fn the_dns_of_a_domain_is_explained(app: Application) -> laravel::Result<()> {
+    let chatter = chatter(&app).await?;
+    let domain = create!(Domain { name: "example.com" }).await?;
+    let records = [
+        ("example.com", "MX", "1 smtp.google.com"),
+        ("webmail.example.com", "A", "192.0.2.10"),
+    ];
+    create!(ZoneCheck {
+        domain_id: domain.id,
+        records: ZoneRecords(
+            records
+                .map(|(name, kind, content)| ZoneRecord::new(name, kind, content))
+                .into()
+        ),
+        checked_at: laravel::now().timestamp(),
+    })
+    .await?;
+    let _fake = Assistant::fake().script([
+        Reply::calls(vec![call(
+            "review_dns",
+            json!({ "domains": ["Example.com.", "example.org"] }),
+        )]),
+        Reply::text("Webmail-nya sisa hosting lama."),
+    ]);
+
+    let id = chatter.start("dns example.com ada yang bentrok?").await;
+    chatter.say(&id, "dns example.com ada yang bentrok?", None).await;
+
+    let results = results().await?;
+    let review = &results[0][0];
+    assert_eq!(review["mailboxes_at"], "Google");
+    assert_eq!(review["findings"][0]["code"], "old_webmail");
+    assert_eq!(
+        review["findings"][0]["remove"],
+        json!(["webmail.example.com A 192.0.2.10"])
+    );
+    assert_eq!(results[0][1]["failure"], "This domain isn't in the inventory.");
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn an_answer_is_found_in_the_inventory(app: Application) -> laravel::Result<()> {
     let chatter = chatter(&app).await?;
     let server = EntityKey::from(&server("vm-app-1").await?);
@@ -160,7 +203,7 @@ async fn everything_that_the_ai_looks_up_can_be_looked_back_at(app: Application)
             call("list_monitors", json!({})),
             call("list_backups", json!({})),
             call("list_changes", json!({ "item": server })),
-            call("list_fields", json!({ "item_type": "compute_node" })),
+            call("list_fields", json!({ "item_types": ["compute_node", "provider"] })),
         ]),
         Reply::text("Aman."),
     ]);
@@ -191,21 +234,21 @@ async fn changes_and_new_items_are_only_proposed(app: Application) -> laravel::R
             Reply::calls(vec![
                 call(
                     "propose_changes",
-                    json!({ "changes": [
-                        change(EntityKey::from(&server).to_string(), "provider_id", EntityKey::from(&provider).to_string()),
-                        change(EntityKey::from(&domain).to_string(), "renewal.price", "150000.00".to_owned()),
-                        change(EntityKey::from(&domain).to_string(), "renewal.expires_on", "besok".to_owned()),
-                        change("compute_node:999".to_owned(), "name", "vm-lain".to_owned()),
-                    ] }),
-                ),
-                call(
-                    "propose_item",
-                    json!({ "item_type": "dns_record", "values": [
-                        value("record_type", "A"),
-                        value("target", "192.0.2.10"),
-                        value("proxied", "true"),
-                        value("password", "rahasia"),
-                    ] }),
+                    json!({
+                        "new_items": [{ "name": "new:record", "item_type": "dns_record", "values": [
+                            value("record_type", "A"),
+                            value("target", "192.0.2.10"),
+                            value("proxied", "true"),
+                            value("password", "rahasia"),
+                        ] }],
+                        "changes": [
+                            change(EntityKey::from(&server).to_string(), "provider_id", EntityKey::from(&provider).to_string()),
+                            change(EntityKey::from(&domain).to_string(), "renewal.price", "150000.00".to_owned()),
+                            change(EntityKey::from(&domain).to_string(), "renewal.price", "160000".to_owned()),
+                            change(EntityKey::from(&domain).to_string(), "renewal.expires_on", "besok".to_owned()),
+                            change("compute_node:999".to_owned(), "name", "vm-lain".to_owned()),
+                        ],
+                    }),
                 ),
             ]),
             Reply::text("Tinggal klik Terapkan."),
@@ -233,6 +276,15 @@ async fn changes_and_new_items_are_only_proposed(app: Application) -> laravel::R
     );
     assert_eq!(ComputeNode::find_or_fail(server.id).await?.provider_id, None);
 
+    let refused = results().await?[0]["refused"].clone();
+    let about: Vec<&str> = refused
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|refusal| refusal["field"].as_str().or(refusal["change"]["value"].as_str()))
+        .collect();
+    assert_eq!(about, ["password", "subdomain_id", "160000", "besok", "vm-lain"]);
+
     // Someone applies it, in whichever way...
     let mut server = server;
     laravel::model::update!(server {
@@ -242,6 +294,126 @@ async fn changes_and_new_items_are_only_proposed(app: Application) -> laravel::R
     let chat = chatter.read(&id).await;
     assert_eq!(chat["turns"][0]["suggestions"][0]["is_done"], true);
     assert_eq!(chat["items"].as_object().map(serde_json::Map::len), Some(1));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn new_items_can_point_at_each_other(app: Application) -> laravel::Result<()> {
+    let chatter = chatter(&app).await?;
+    let known = create!(Provider::factory() { name: "Contoh Cloud" }).await?;
+    let domain = EntityKey::from(&create!(Domain { name: "example.com" }).await?);
+    let value = |field: &str, value: &str| json!({ "field": field, "value": value });
+    let link = |field: &str, value: &str| json!({ "item": domain.to_string(), "field": field, "action": "set", "value": value });
+
+    let _fake = Assistant::fake()
+        .script([
+            Reply::call(
+                "propose_changes",
+                json!({
+                    "new_items": [
+                        { "name": "new:renewal", "item_type": "subscription", "values": [
+                            value("plan_name", "Domain example.com"),
+                            value("provider_id", "new:registrar"),
+                            value("covers", &domain.to_string()),
+                        ] },
+                        { "name": "new:registrar", "item_type": "provider", "values": [
+                            value("name", "Contoh Registrar"),
+                            value("kinds", "registrar, dns_host"),
+                        ] },
+                        { "name": "new:cloud", "item_type": "provider", "values": [value("name", "contoh cloud")] },
+                    ],
+                    "changes": [link("registered_at", "new:registrar"), link("hosted_at", "new:cloud")],
+                }),
+            ),
+            Reply::call(
+                "propose_changes",
+                json!({ "changes": [link("dns_hosted_at", "new:registrar"), link("mail_at", "new:unknown")] }),
+            ),
+            Reply::text("Tinggal klik Terapkan semua."),
+        ])
+        .prevent_stray_prompts();
+
+    let id = chatter.start("lengkapi ya").await;
+    chatter.say(&id, "lengkapi ya", None).await;
+
+    let chat = chatter.read(&id).await;
+    let turn = &chat["turns"][0];
+    let new = json!({ "new": "registrar", "entity_type": "provider", "label": "Contoh Registrar" });
+    assert_eq!(turn["drafts"].as_array().map(Vec::len), Some(2));
+    assert_eq!(turn["drafts"][0]["values"][1]["value"], new);
+    assert_eq!(turn["drafts"][0]["saved"], Value::Null);
+    assert_eq!(turn["drafts"][1]["values"][1]["value"], "registrar,dns_host");
+    assert_eq!(turn["suggestions"].as_array().map(Vec::len), Some(3));
+    assert_eq!(turn["suggestions"][0]["value"], new);
+    assert_eq!(turn["suggestions"][1]["value"], json!(EntityKey::from(&known)));
+    assert_eq!(turn["suggestions"][2]["field"], "dns_hosted_at");
+
+    // Once it's saved, the others point at it...
+    let registrar = create!(Provider::factory() { name: "Contoh Registrar" }).await?;
+    let registrar = json!(EntityKey::from(&registrar));
+    let chat = chatter.read(&id).await;
+    let turn = &chat["turns"][0];
+    assert_eq!(turn["drafts"][0]["saved"], Value::Null);
+    assert_eq!(turn["drafts"][0]["values"][1]["value"], registrar);
+    assert_eq!(turn["drafts"][1]["saved"], registrar);
+    assert_eq!(turn["suggestions"][0]["value"], registrar);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn what_a_provider_reports_is_not_changed_here(app: Application) -> laravel::Result<()> {
+    let chatter = chatter(&app).await?;
+    let reported = json!({ "domains": [{
+        "name": "example.com",
+        "is_registered": true,
+        "expires_on": "2030-01-31",
+        "nameservers": ["ns1.example.net", "ns2.example.net"],
+        "records": null,
+    }] });
+    create!(LinkedAccount::factory() {
+        source: Source::Hostinger,
+        name: "Hostinger",
+        observation: serde_json::from_value::<Observation>(reported)?,
+        synced_at: laravel::now().timestamp(),
+    })
+    .await?;
+    let domain = EntityKey::from(&create!(Domain { name: "example.com" }).await?);
+    let change = |field: &str, value: &str| json!({ "item": domain.to_string(), "field": field, "action": "set", "value": value });
+
+    let _fake = Assistant::fake()
+        .script([
+            Reply::call(
+                "propose_changes",
+                json!({ "changes": [
+                    change("nameservers", "ns8.example.net, ns9.example.net"),
+                    change("nameservers", "ns1.example.net, ns2.example.net, ns3.example.net"),
+                    change("renewal.expires_on", "2031-01-31"),
+                    change("renewal.starts_on", "2020-01-31"),
+                    { "item": domain.to_string(), "field": "covers", "action": "not_applicable", "value": "" },
+                ] }),
+            ),
+            Reply::text("Sebagian mengikuti Hostinger."),
+        ])
+        .prevent_stray_prompts();
+
+    let id = chatter.start("betulkan ya").await;
+    chatter.say(&id, "betulkan ya", None).await;
+
+    let result = &results().await?[0];
+    let fields = |list: &Value| -> Vec<Value> {
+        let list = list.as_array().into_iter().flatten();
+
+        list.map(|entry| entry.get("change").unwrap_or(entry)["field"].clone())
+            .collect()
+    };
+    assert_eq!(
+        fields(&result["proposed"]),
+        ["nameservers", "renewal.starts_on", "covers"]
+    );
+    assert_eq!(fields(&result["refused"]), ["nameservers", "renewal.expires_on"]);
+    assert!(result["refused"][1]["reason"].to_string().contains("Hostinger reports"));
 
     Ok(())
 }
@@ -539,6 +711,12 @@ async fn dns_and_websites_are_looked_at_right_now(app: Application) -> laravel::
     let _internet = client::fake()
         .with("cloudflare-dns.com/dns-query*", |request: &Request| {
             let answers = match request.url() {
+                url if url.contains("name=example.org") && url.ends_with("type=15") => {
+                    json!([{ "type": 15, "data": "10 mail.example.org." }])
+                }
+                url if url.contains("name=mail.example.org") && url.ends_with("type=1") => {
+                    json!([{ "type": 1, "data": "10.0.0.25" }, { "type": 1, "data": "198.51.100.25" }])
+                }
                 url if !url.contains("name=www.example.com") => json!([]),
                 url if url.ends_with("type=5") => json!([{ "type": 5, "data": "web.example.net." }]),
                 url if url.ends_with("type=1") => json!([
@@ -564,6 +742,11 @@ async fn dns_and_websites_are_looked_at_right_now(app: Application) -> laravel::
                     <script src=\"/build/app.js\"></script></head></html>",
                 ),
         )
+        .with(
+            "rdap.arin.net/registry/ip/198.51.100.25",
+            json!({ "objectClassName": "ip network", "name": "CONTOH-MAIL" }),
+        )
+        .with("rdap.arin.net/*", client::response().status(404))
         .with("*down.example.com*", client::failed_connection())
         .with("*generate_204", client::response().status(204))
         .prevent_stray_requests();
@@ -572,7 +755,7 @@ async fn dns_and_websites_are_looked_at_right_now(app: Application) -> laravel::
             Reply::calls(vec![
                 call(
                     "look_up_dns",
-                    json!({ "names": ["www.example.com", "example.com/path"] }),
+                    json!({ "names": ["www.example.com", "example.com/path", "example.org"] }),
                 ),
                 call(
                     "visit_websites",
@@ -589,10 +772,18 @@ async fn dns_and_websites_are_looked_at_right_now(app: Application) -> laravel::
 
     let results = results().await?;
     assert_eq!(
-        results[0][0]["records"],
+        results[0]["names"][0]["records"],
         json!({ "A": ["192.0.2.10"], "CNAME": ["web.example.net"] })
     );
-    assert!(results[0][1]["failure"].is_string());
+    assert!(results[0]["names"][1]["failure"].is_string());
+    assert_eq!(
+        results[0]["mail_servers_and_nameservers"],
+        json!({ "mail.example.org": ["10.0.0.25", "198.51.100.25"] })
+    );
+    assert_eq!(
+        results[0]["addresses_registered_to"],
+        json!({ "198.51.100.25": "CONTOH-MAIL" })
+    );
 
     let visits = &results[1]["visits"];
     assert_eq!(visits[0]["status"], 503);

@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::graph::Graph;
 use crate::models::{
     ComputeNode, DataStore, DnsRecord, EntityKey, EntityType, Environment, EnvironmentClass, Hop, HopListener, HopRule,
-    Lifecycle, RelationType, Subdomain, Workload,
+    Lifecycle, Provider, RelationType, Subdomain, Workload,
 };
 
 const MAX_CNAMES: usize = 8;
@@ -58,6 +58,7 @@ pub enum StepKind {
     Hop,
     Workload,
     Server,
+    Hosting,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Enum)]
@@ -418,7 +419,12 @@ impl Graph {
         // HTTPS is what visitors end up on when a hop also listens on port 80...
         listeners.sort_by_key(|listener| listener.port != Some(443));
 
-        let Some(hop_id) = listeners.first().map(|listener| listener.hop_id) else {
+        // Several hops can share a public address behind one router. Then it's the one that knows the host...
+        let knowing = self
+            .matching_rule(&listeners, &path.host)
+            .and_then(|rule| listeners.iter().find(|listener| listener.id == rule.listener_id));
+
+        let Some(hop_id) = knowing.or(listeners.first()).map(|listener| listener.hop_id) else {
             if let Some(server) = self.server_at(address) {
                 let server_has_hop = self.hops.iter().any(|hop| {
                     hop.lifecycle == Lifecycle::Active
@@ -438,6 +444,8 @@ impl Graph {
                     }
                     return;
                 }
+            } else if let Some(provider) = self.hosting_of(&path.host) {
+                return path.found(StepKind::Hosting, provider.into(), provider.name.clone(), None);
             }
 
             return path.stuck(StepKind::Hop, StepStatus::Unknown, StepNote::NoListener, address);
@@ -494,6 +502,15 @@ impl Graph {
 
             next = Some((target.id, listeners));
         }
+    }
+
+    /// Who hosts the website of a domain, which is what the domain itself and `www` in front of it open.
+    fn hosting_of(&self, host: &str) -> Option<&Provider> {
+        let name = host.strip_prefix("www.").unwrap_or(host);
+        let domain = self.domains.iter().find(|domain| domain.name == name)?;
+
+        self.related(domain, RelationType::HostedAt)
+            .find_map(|key| self.find(key.id))
     }
 
     /// The most specific active rule for a host: its own name, then a wildcard, then any host.

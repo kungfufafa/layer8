@@ -2,6 +2,8 @@ use std::fmt::{self, Display};
 
 use laravel::http::client::Error;
 
+use crate::sources::ObserveError;
+
 /// One record to add, change, or remove at the provider that hosts a domain's DNS.
 #[derive(Clone, Debug)]
 pub struct RecordChange {
@@ -31,6 +33,10 @@ pub enum PublishError {
     Outdated(Vec<String>),
     /// The provider doesn't have the domain anymore.
     NoZone,
+    /// The provider showed another certificate than the one that was trusted.
+    Untrusted,
+    /// The provider answered with what it didn't like.
+    Refused(String),
     Request(Error),
 }
 
@@ -59,11 +65,24 @@ impl From<Error> for PublishError {
     }
 }
 
+impl From<ObserveError> for PublishError {
+    fn from(error: ObserveError) -> Self {
+        match error {
+            ObserveError::Request(error) => Self::Request(error),
+            ObserveError::Untrusted(_) => Self::Untrusted,
+            ObserveError::Refused(reason) => Self::Refused(reason),
+            ObserveError::NothingVisible => Self::NoZone,
+        }
+    }
+}
+
 impl Display for PublishError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Outdated(targets) => write!(formatter, "the provider has {}", targets.join(", ")),
             Self::NoZone => write!(formatter, "the provider doesn't have this domain"),
+            Self::Untrusted => write!(formatter, "the certificate isn't trusted"),
+            Self::Refused(reason) => write!(formatter, "{reason}"),
             Self::Request(error) => error.fmt(formatter),
         }
     }

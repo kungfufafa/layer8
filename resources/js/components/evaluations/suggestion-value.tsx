@@ -1,8 +1,8 @@
 import { EntityChip } from '@/components/inventory/entity-chip';
 import { KindName, Unknown } from '@/components/inventory/attributes';
 import { entities } from '@/lib/entities';
-import { isEntityKey } from '@/lib/evaluations';
-import { formatDate, formatMoney, lifecycles } from '@/lib/inventory';
+import { isEntityKey, isNewKey } from '@/lib/evaluations';
+import { formatDate, formatMoney, lifecycles, splitTags } from '@/lib/inventory';
 import type { Suggestion } from '@/types/evaluations';
 import type { EntityType, Lifecycle } from '@/types/inventory';
 
@@ -24,6 +24,10 @@ export function SuggestionValue({ type, field: name, value }: Props) {
         return <EntityChip entity={value} />;
     }
 
+    if (isNewKey(value)) {
+        return <span className="font-medium wrap-anywhere">{value.label} (baru)</span>;
+    }
+
     if (typeof value === 'boolean') {
         return value ? 'Ya' : 'Tidak';
     }
@@ -37,6 +41,10 @@ export function SuggestionValue({ type, field: name, value }: Props) {
             return field.choices[String(value)] ?? value;
         case 'kind':
             return <KindName category={field.category} kind={String(value)} />;
+        case 'kinds':
+            return splitTags(String(value)).map((kind) => (
+                <KindName key={kind} category={field.category} kind={kind} />
+            ));
         case 'price':
             return type === 'domain' ? formatMoney(String(value)) : value;
         case 'date':

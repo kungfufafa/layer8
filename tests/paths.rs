@@ -1,6 +1,8 @@
+use app::actions::relate;
 use app::graph::{Graph, Path, PathStatus, StepKind, StepNote};
 use app::models::{
-    Deployment, DnsRecord, EntityKey, EntityType, Hop, HopCategory, HopListener, HopRule, Ip, Subdomain, Workload,
+    Deployment, DnsRecord, Domain, EntityKey, EntityType, Hop, HopCategory, HopListener, HopRule, Ip, Provider,
+    RelationType, Subdomain, Workload,
 };
 use app::seeders;
 use laravel::model::create;
@@ -117,6 +119,72 @@ async fn paths_that_go_in_circles_end(_app: Application) -> laravel::Result<()> 
     .await?;
 
     assert_eq!(notes(&path_of("c.example.com").await?), [StepNote::HopLoop]);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_website_can_end_at_whoever_hosts_it(_app: Application) -> laravel::Result<()> {
+    let provider = create!(Provider::factory() { name: "Contoh Hosting" }).await?;
+    let domain = create!(Domain::factory() { name: "example.com" }).await?;
+    create!(Ip { address: "192.0.2.10" }).await?;
+
+    for hostname in ["example.com", "www.example.com", "mail.example.com"] {
+        let subdomain = create!(Subdomain::factory() { hostname, domain: &domain }).await?;
+        create!(DnsRecord {
+            subdomain: &subdomain,
+            record_type: "A",
+            target: "192.0.2.10"
+        })
+        .await?;
+    }
+    assert_eq!(notes(&path_of("example.com").await?), [StepNote::NoListener]);
+
+    relate(&domain, RelationType::HostedAt, &provider).await?;
+
+    for hostname in ["example.com", "www.example.com"] {
+        let path = path_of(hostname).await?;
+        assert_eq!(kinds(&path), [StepKind::Dns, StepKind::Ip, StepKind::Hosting]);
+        assert_eq!(path.status, PathStatus::Complete);
+    }
+    assert_eq!(notes(&path_of("mail.example.com").await?), [StepNote::NoListener]);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_shared_address_leads_to_the_proxy_that_knows_the_host(_app: Application) -> laravel::Result<()> {
+    let ip = create!(Ip { address: "192.0.2.10" }).await?;
+
+    for (name, match_host) in [("proxy-1", "a.example.com"), ("proxy-2", "b.example.com")] {
+        let subdomain = create!(Subdomain::factory() { hostname: match_host }).await?;
+        create!(DnsRecord {
+            subdomain: &subdomain,
+            record_type: "A",
+            target: "192.0.2.10"
+        })
+        .await?;
+        let hop = create!(Hop {
+            name,
+            category: HopCategory::Proxy
+        })
+        .await?;
+        let listener = create!(HopListener {
+            hop: &hop,
+            ip: &ip,
+            port: 80u16
+        })
+        .await?;
+        create!(HopRule {
+            listener: &listener,
+            match_host
+        })
+        .await?;
+    }
+
+    for (hostname, proxy) in [("a.example.com", "proxy-1"), ("b.example.com", "proxy-2")] {
+        assert_eq!(path_of(hostname).await?.steps[2].label, proxy);
+    }
 
     Ok(())
 }

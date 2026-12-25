@@ -2,10 +2,10 @@ use laravel::http::client::{Error, PendingRequest};
 use laravel::task;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::sources::publish::{PublishError, RecordChange, Step};
-use crate::sources::{Observation, ObservedDomain, ObservedRecord, api, normalize_target, writing_api};
+use crate::sources::{Observation, ObservedDomain, ObservedRecord, ZoneRecord, api, normalize_target, writing_api};
 
 const URL: &str = "https://api.cloudflare.com/client/v4";
 
@@ -40,6 +40,9 @@ struct Record {
     content: String,
     proxied: Option<bool>,
     ttl: Option<u32>,
+    priority: Option<u16>,
+    /// The parts of a record that has several, such as SRV.
+    data: Option<Value>,
 }
 
 pub async fn observe(token: &str) -> Result<Observation, Error> {
@@ -49,12 +52,7 @@ pub async fn observe(token: &str) -> Result<Observation, Error> {
     let zones = zones.into_iter().filter(|zone| zone.setup == "full");
 
     let domains = task::map(zones, 4, async |zone: Zone| {
-        let records: Vec<Record> = all_pages(
-            &api.get("/zones/{zone}/dns_records")
-                .url_parameters([("zone", zone.id.as_str())])
-                .query([("per_page", "1000")]),
-        )
-        .await?;
+        let records = records_of(&api, &zone).await?;
 
         Ok::<_, Error>(ObservedDomain {
             name: zone.name.to_lowercase(),
@@ -81,8 +79,7 @@ pub async fn observe(token: &str) -> Result<Observation, Error> {
 
 pub async fn publish(token: &str, change: &RecordChange) -> Result<(), PublishError> {
     let api = writing_api(URL, token);
-    let zones: Vec<Zone> = all_pages(&api.get("/zones").query([("name", &change.zone)])).await?;
-    let zone = zones.first().ok_or(PublishError::NoZone)?;
+    let zone = find_zone(&api, &change.zone).await?;
 
     let records: Vec<Record> = all_pages(
         &api.get("/zones/{zone}/dns_records")
@@ -130,6 +127,118 @@ pub async fn publish(token: &str, change: &RecordChange) -> Result<(), PublishEr
     }
 
     Ok(())
+}
+
+pub async fn read_zone(token: &str, zone: &str) -> Result<Vec<ZoneRecord>, PublishError> {
+    let api = api(URL, token);
+    let zone = find_zone(&api, zone).await?;
+
+    Ok(records_of(&api, &zone).await?.iter().map(Record::in_zone).collect())
+}
+
+pub async fn edit_zone(token: &str, zone: &str, remove: &[ZoneRecord], add: &[ZoneRecord]) -> Result<(), PublishError> {
+    let api = writing_api(URL, token);
+    let zone = find_zone(&api, zone).await?;
+    let deletes: Vec<_> = records_of(&api, &zone)
+        .await?
+        .iter()
+        .filter(|record| remove.iter().any(|removed| removed.is_same(&record.in_zone())))
+        .map(|record| json!({ "id": record.id }))
+        .collect();
+    let posts: Vec<_> = add.iter().map(fields_of).collect();
+
+    // All of it is carried out, or nothing...
+    api.post("/zones/{zone}/dns_records/batch")
+        .url_parameters([("zone", zone.id.as_str())])
+        .json(json!({ "deletes": deletes, "posts": posts }))
+        .await?;
+
+    Ok(())
+}
+
+impl Record {
+    fn in_zone(&self) -> ZoneRecord {
+        let part = |name: &str| match &self.data.as_ref()?[name] {
+            Value::String(text) => Some(text.clone()),
+            Value::Number(number) => Some(number.to_string()),
+            _ => None,
+        };
+        let parts = |names: &[&str]| {
+            Some(
+                names
+                    .iter()
+                    .map(|name| part(name))
+                    .collect::<Option<Vec<_>>>()?
+                    .join(" "),
+            )
+        };
+
+        let content = match self.record_type.as_str() {
+            "MX" => self.priority.map(|priority| format!("{priority} {}", self.content)),
+            "SRV" => parts(&["priority", "weight", "port", "target"]),
+            "CAA" => parts(&["flags", "tag", "value"]),
+            _ => None,
+        };
+
+        ZoneRecord {
+            proxied: self.proxied,
+            ..ZoneRecord::new(
+                &self.name,
+                &self.record_type,
+                content.as_deref().unwrap_or(&self.content),
+            )
+        }
+        .with_ttl(self.ttl)
+    }
+}
+
+fn fields_of(record: &ZoneRecord) -> Value {
+    let parts: Vec<&str> = record.content.split(' ').collect();
+    // A TTL of 1 leaves it up to Cloudflare...
+    let mut fields = json!({ "type": record.record_type, "name": record.name, "ttl": record.ttl.unwrap_or(1) });
+
+    match (record.record_type.as_str(), parts.as_slice()) {
+        ("MX", [priority, host]) => {
+            fields["content"] = json!(host);
+            fields["priority"] = json!(priority.parse::<u16>().unwrap_or_default());
+        }
+        ("SRV", [priority, weight, port, target]) => {
+            let number = |text: &str| text.parse::<u16>().unwrap_or_default();
+            fields["data"] = json!({
+                "priority": number(priority),
+                "weight": number(weight),
+                "port": number(port),
+                "target": target,
+            });
+        }
+        ("CAA", [flags, tag, value @ ..]) => {
+            fields["data"] =
+                json!({ "flags": flags.parse::<u8>().unwrap_or_default(), "tag": tag, "value": value.join(" ") });
+        }
+        ("TXT", _) => fields["content"] = json!(format!("\"{}\"", record.content.replace('"', "\\\""))),
+        _ => fields["content"] = json!(record.content),
+    }
+
+    if let Some(proxied) = record.proxied {
+        fields["proxied"] = json!(proxied);
+    }
+
+    fields
+}
+
+async fn find_zone(api: &PendingRequest, name: &str) -> Result<Zone, PublishError> {
+    let zones: Vec<Zone> = all_pages(&api.get("/zones").query([("name", name)])).await?;
+
+    zones.into_iter().next().ok_or(PublishError::NoZone)
+}
+
+async fn records_of(api: &PendingRequest, zone: &Zone) -> Result<Vec<Record>, Error> {
+    all_pages(
+        &api.get("/zones/{zone}/dns_records")
+            .url_parameters([("zone", zone.id.as_str())])
+            .query([("per_page", "1000")]),
+    )
+    .await
 }
 
 async fn all_pages<T: DeserializeOwned>(request: &PendingRequest) -> Result<Vec<T>, Error> {

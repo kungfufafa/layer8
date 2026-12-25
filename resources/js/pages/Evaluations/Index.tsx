@@ -25,8 +25,9 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useScope } from '@/hooks/use-scope';
-import { applySuggestions, findingCategories, isRunning } from '@/lib/evaluations';
+import { findingCategories, isRunning } from '@/lib/evaluations';
 import { formatDateTime, severities } from '@/lib/inventory';
+import { saveSuggestions, showOutcome } from '@/lib/proposals';
 import type { AiConnection, Evaluation, Finding, FindingCategory, Suggestion } from '@/types/evaluations';
 import type { Item } from '@/types/inventory';
 
@@ -228,7 +229,7 @@ type Shown = FindingCategory | 'all' | 'dismissed';
 function Findings({ findings, items }: { findings: Finding[]; items: Record<string, Item> }) {
     const { scope, includes } = useScope();
     const [shown, setShown] = useState<Shown>('all');
-    const [isApplying, setIsApplying] = useState(false);
+    const [isSaving, setIsSaving] = useState(false);
 
     const inScope = findings
         .filter(({ entities }) => !scope || entities.some(includes))
@@ -241,9 +242,16 @@ function Findings({ findings, items }: { findings: Finding[]; items: Record<stri
     const isEmptied = shown !== 'all' && inTab(shown).length === 0;
     const active = isEmptied ? 'all' : shown;
 
-    const apply = (suggestions: Suggestion[]) => {
-        setIsApplying(true);
-        applySuggestions(suggestions, items, () => setIsApplying(false));
+    const save = async (suggestions: Suggestion[]) => {
+        setIsSaving(true);
+        const outcome = await saveSuggestions(suggestions, items);
+
+        router.reload({
+            onFinish: () => {
+                showOutcome(outcome);
+                setIsSaving(false);
+            },
+        });
     };
 
     if (inScope.length === 0) {
@@ -282,7 +290,7 @@ function Findings({ findings, items }: { findings: Finding[]; items: Record<stri
             {inTab(active).length > 0 ? (
                 <ul className="flex flex-col gap-3">
                     {inTab(active).map((finding) => (
-                        <FindingCard key={finding.id} finding={finding} isApplying={isApplying} onApply={apply} />
+                        <FindingCard key={finding.id} finding={finding} isSaving={isSaving} onSave={save} />
                     ))}
                 </ul>
             ) : (

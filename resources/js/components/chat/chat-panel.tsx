@@ -159,8 +159,10 @@ export default function ChatPanel({ isOpen, onClose }: { isOpen: boolean; onClos
                                                             <ChatAnswer
                                                                 turn={turn}
                                                                 isAnswering={isLast && chat.isAnswering}
-                                                                isApplying={chat.isApplying}
-                                                                onApply={chat.apply}
+                                                                isSaving={chat.isSaving}
+                                                                onSave={(drafts, suggestions) =>
+                                                                    void chat.save(index, drafts, suggestions)
+                                                                }
                                                                 onRetry={
                                                                     isLast ? () => void send(turn.question) : undefined
                                                                 }

@@ -4,9 +4,9 @@ use laravel::ai::{ContentPart, Message, Role, ToolOutput};
 use laravel::auth::Authenticated;
 use laravel::prelude::*;
 use serde::Serialize;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
-use crate::graph::{CheckedSuggestion, Draft, Graph};
+use crate::graph::{CheckedDraft, CheckedSuggestion, Draft, Graph};
 use crate::http::inventory::changeable;
 use crate::models::{AiConnection, Conversation, ConversationMessage, Suggestion, User};
 
@@ -27,6 +27,16 @@ struct Turn {
     parts: Vec<Part>,
     suggestions: Vec<Suggestion>,
     drafts: Vec<Draft>,
+    is_answered: bool,
+}
+
+/// A turn with what became of the proposals, without those about what has disappeared since.
+#[derive(Serialize)]
+struct CheckedTurn {
+    question: String,
+    parts: Vec<Part>,
+    suggestions: Vec<CheckedSuggestion>,
+    drafts: Vec<CheckedDraft>,
     is_answered: bool,
 }
 
@@ -93,13 +103,10 @@ pub async fn show(
 
     let turns = turns(&conversation.messages().await?)?;
     let graph = Graph::load().await?;
-    let items: Map<String, Value> = changeable(&graph, turns.iter().flat_map(|turn| &turn.suggestions));
+    let turns: Vec<CheckedTurn> = turns.into_iter().map(|turn| turn.check(&graph)).collect();
+    let items = changeable(&graph, turns.iter().flat_map(|turn| &turn.suggestions));
 
-    Ok(Json(json!({
-        "id": conversation.id,
-        "turns": turns.iter().map(|turn| describe(&graph, turn)).collect::<Vec<_>>(),
-        "items": items,
-    })))
+    Ok(Json(json!({ "id": conversation.id, "turns": turns, "items": items })))
 }
 
 pub async fn destroy(
@@ -118,23 +125,6 @@ fn ensure_own(user: &User, conversation: &Conversation) -> laravel::Result<()> {
     } else {
         Err(laravel::abort(404))
     }
-}
-
-/// A turn without the proposals about what has disappeared from the inventory since.
-fn describe(graph: &Graph, turn: &Turn) -> Value {
-    let suggestions: Vec<CheckedSuggestion> = turn
-        .suggestions
-        .iter()
-        .filter_map(|suggestion| graph.check(suggestion))
-        .collect();
-
-    json!({
-        "question": turn.question,
-        "parts": turn.parts,
-        "suggestions": suggestions,
-        "drafts": turn.drafts,
-        "is_answered": turn.is_answered,
-    })
 }
 
 fn turns(messages: &[ConversationMessage]) -> laravel::Result<Vec<Turn>> {
@@ -157,6 +147,19 @@ fn turns(messages: &[ConversationMessage]) -> laravel::Result<Vec<Turn>> {
 }
 
 impl Turn {
+    fn check(mut self, graph: &Graph) -> CheckedTurn {
+        let drafts = graph.check_drafts(self.drafts, &mut self.suggestions);
+        let suggestions = self.suggestions.into_iter();
+
+        CheckedTurn {
+            question: self.question,
+            parts: self.parts,
+            suggestions: suggestions.filter_map(|suggestion| graph.check(suggestion)).collect(),
+            drafts,
+            is_answered: self.is_answered,
+        }
+    }
+
     fn add(&mut self, message: Message) {
         self.is_answered =
             message.role == Role::Assistant && message.tool_calls().next().is_none() && !message.text().is_empty();
@@ -190,7 +193,7 @@ impl Turn {
         }
     }
 
-    /// Keeps what a tool proposed, if that is what it did.
+    /// Keeps what a tool proposed, if that is what it did. An AI can correct itself with another proposal.
     fn propose(&mut self, output: ToolOutput) {
         let ToolOutput::Json(Value::Object(mut output)) = output else {
             return;
@@ -199,12 +202,19 @@ impl Turn {
 
         if let Ok(suggestions) = serde_json::from_value::<Vec<Suggestion>>(take("proposed")) {
             for suggestion in suggestions {
-                if !self.suggestions.contains(&suggestion) {
-                    self.suggestions.push(suggestion);
-                }
+                self.suggestions
+                    .retain(|other| *other != suggestion && !suggestion.replaces(other));
+                self.suggestions.push(suggestion);
             }
         }
-        if let Ok(draft) = serde_json::from_value::<Draft>(take("draft")) {
+
+        let drafts = serde_json::from_value::<Vec<Draft>>(take("new_items")).unwrap_or_default();
+        // Before, new items were proposed one by one...
+        let draft = serde_json::from_value::<Draft>(take("draft")).ok();
+
+        for draft in drafts.into_iter().chain(draft) {
+            self.drafts
+                .retain(|other| draft.name.is_none() || other.name != draft.name);
             self.drafts.push(draft);
         }
     }

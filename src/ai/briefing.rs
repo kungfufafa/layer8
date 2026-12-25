@@ -5,8 +5,9 @@ use laravel::prelude::*;
 use laravel::time::Timestamp;
 use serde_json::{Map, Value, json};
 
-use crate::graph::{Difference, FieldKind, Graph, Path, Problem};
+use crate::graph::{Difference, FieldKind, Graph, Path, Problem, ProblemCode, ZoneReview};
 use crate::models::{ComputeNode, Domain, EntityKey, EntityType, Finding, Lifecycle};
+use crate::sources::ZoneRecord;
 
 /// What an AI has no use for, or has no business knowing.
 const WITHHELD: [&str; 10] = [
@@ -104,7 +105,13 @@ pub fn describe_fields(graph: &Graph, fields: &[(&str, FieldKind)]) -> Map<Strin
         .collect()
 }
 
-fn describe_kind(graph: &Graph, kind: &FieldKind) -> Value {
+pub fn describe_kind(graph: &Graph, kind: &FieldKind) -> Value {
+    let kinds = |category| {
+        let known = graph.kinds.iter().filter(move |known| known.category == category);
+
+        known.map(|known| known.kind.as_str())
+    };
+
     match kind {
         FieldKind::Text => json!("text"),
         FieldKind::Number(range) => json!(format!("number from {} to {}", range.start(), range.end())),
@@ -112,12 +119,11 @@ fn describe_kind(graph: &Graph, kind: &FieldKind) -> Value {
         FieldKind::Date => json!("date, such as 2027-01-31"),
         FieldKind::YesNo => json!("true or false"),
         FieldKind::Choice(choices) => json!(choices),
-        FieldKind::Kind(category) => graph
-            .kinds
-            .iter()
-            .filter(|known| known.category == *category)
-            .map(|known| known.kind.as_str())
-            .collect(),
+        FieldKind::Kind(category) => kinds(*category).collect(),
+        FieldKind::Kinds(category) => json!(format!(
+            "one or more of these with commas between them: {}",
+            kinds(*category).collect::<Vec<_>>().join(", ")
+        )),
         FieldKind::Entity(entity_type) => json!(format!("key of {}", entity_type.name())),
     }
 }
@@ -219,6 +225,105 @@ pub fn describe_problem(problem: &Problem) -> Value {
         "name": problem.label,
         "host": problem.host,
         "about": problem.values,
+    })
+}
+
+/// What is wrong with the DNS of a domain, and what every record in it is for.
+pub fn describe_zone(domain: &Domain, review: &ZoneReview) -> Value {
+    let line = |record: &ZoneRecord| format!("{} {} {}", record.name, record.record_type, record.content);
+    let findings = review.findings.iter().map(|finding| {
+        let remove = review
+            .records
+            .iter()
+            .filter(|reviewed| finding.remove.contains(&reviewed.key))
+            .map(|reviewed| line(reviewed.record));
+
+        json!({
+            "code": finding.code,
+            "kind": finding.kind,
+            "about": finding.about,
+            "faults": finding.faults,
+            "remove": remove.collect::<Vec<_>>(),
+            "add": finding.add.iter().map(line).collect::<Vec<_>>(),
+        })
+    });
+    let records = review.records.iter().map(|reviewed| {
+        json!({
+            "record": line(reviewed.record),
+            "for": reviewed.purpose,
+            "about": reviewed.about,
+            "has_to_stay": reviewed.kept_id.is_some(),
+        })
+    });
+
+    json!({
+        "domain": EntityKey::from(domain).to_string(),
+        "name": domain.name,
+        "changed_at_account": review.account.map(|account| &account.name),
+        "mailboxes_at": review.mail.place,
+        "mail_servers_of": review.mail.choices,
+        "findings": findings.collect::<Vec<_>>(),
+        "records": records.collect::<Vec<_>>(),
+    })
+}
+
+/// What a problem means and how the inventory settles it, where its name doesn't say that.
+pub fn explain_problem(code: ProblemCode) -> Option<&'static str> {
+    use ProblemCode::{
+        CertHostname, DiffersFromProvider, DkimMissing, DnsConflict, DnsDangling, DnsLeftover, DnsMissing,
+        DomainNsMismatch, HopUnused, ListenConflict, ListenerConflict, MailDetour, MailSplit, PaidWithoutSubscription,
+        PathIncomplete, PortMismatch, ProdWorkloadUnused, ProfileListen, ProfileRunsOn, ProjectMissing, SpfBroken,
+        SpfIncomplete, SpfMissing, SubscriptionCoversNothing, SubscriptionSplitMissing, TlsTerminationUnknown,
+    };
+
+    Some(match code {
+        DiffersFromProvider => {
+            "A linked provider or server reports something else. Someone takes that over or ignores it on /syncs."
+        }
+        PathIncomplete => {
+            "The way of this host ends too early. no_listener: nothing is recorded at the address. When a company \
+             hosts the website of the domain there, link the domain to it with hosted_at. When it's a server of \
+             their own, that server has to be connected, or recorded with this address. no_matching_rule: the proxy \
+             has no rule for this name, so visitors get its default website."
+        }
+        PortMismatch => "A rule sends requests to another port than the one that the app listens at.",
+        ListenerConflict => "Two listeners have the same address and port, and at most one is right.",
+        ListenConflict => "Two processes on one server can't listen at the same address and port.",
+        DnsMissing => "There is an app with this name, but no DNS record. Add the record that public DNS has.",
+        DnsDangling => "A DNS record leads to an address or name that isn't in the inventory.",
+        DomainNsMismatch => {
+            "The nameservers of the domain don't end with any of the endings in ns_hint of the provider in \
+             dns_hosted_at. Either the provider is wrong, or ns_hint lacks an ending. Several go with commas."
+        }
+        TlsTerminationUnknown => "It isn't known where HTTPS ends. Set tls_mode of the hop, or add the certificate.",
+        CertHostname => "The certificate that is recorded at the listener doesn't have this name.",
+        MailDetour => "Email arrives at a service that only passes it on to where the mailboxes are.",
+        MailSplit => "The MX records lead to different services, so some email can get lost.",
+        DnsConflict => {
+            "Records in the DNS of the domain contradict each other, such as settings for mail programs that lead to \
+             the hosting while the mailboxes are at Google. review_dns tells which."
+        }
+        DnsLeftover => "The DNS of the domain has records that nothing uses anymore. review_dns tells which.",
+        SpfBroken | SpfMissing | SpfIncomplete | DkimMissing => {
+            "This is about the DNS records of the domain, and is solved at its DNS provider. Give the exact record."
+        }
+        PaidWithoutSubscription => {
+            "Nothing is recorded that pays for this. Link a subscription to it with covers. When it's free, propose \
+             not_applicable for covers. self_owned is only for a machine that they bought themselves."
+        }
+        SubscriptionCoversNothing => {
+            "Link the subscription to what it pays for with covers, which can be several items."
+        }
+        SubscriptionSplitMissing => "It pays for several projects, and nobody said how much of it goes to each.",
+        ProdWorkloadUnused => {
+            "No recorded host leads to this app. Often its subdomain and DNS record are missing in the inventory, \
+             because the DNS isn't at a linked provider. Look its name up in public DNS, and propose those."
+        }
+        HopUnused => "No recorded host goes through this proxy. It has the same causes as prod_workload_unused.",
+        ProfileListen => "Its port or socket isn't recorded.",
+        ProfileRunsOn => "The server that it runs on isn't recorded.",
+        ProjectMissing => "It isn't linked to a project with belongs_to_project, and nothing that it belongs to is.",
+        _ => return None,
     })
 }
 

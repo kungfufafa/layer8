@@ -5,7 +5,8 @@ use serde::Serialize;
 #[derive(Debug, PartialEq, Serialize)]
 pub struct MailService {
     pub name: &'static str,
-    /// Its mail servers are in these domains, and so are the lists of servers that send its email.
+    /// Its mail servers are in these domains, and so are the lists of servers that send its email and
+    /// what programs connect to.
     pub domains: &'static [&'static str],
     /// Whether it only passes email on to a mailbox somewhere else.
     pub is_relay: bool,
@@ -23,21 +24,21 @@ pub struct MailService {
 pub const MAIL_SERVICES: [MailService; 11] = [
     mailboxes(
         "Google",
-        &["google.com", "googlemail.com"],
+        &["google.com", "googlemail.com", "gmail.com", "googlehosted.com"],
         &["google", "gmail"],
         "_spf.google.com",
         Some("google"),
     ),
     mailboxes(
         "Microsoft 365",
-        &["outlook.com", "mx.microsoft"],
+        &["outlook.com", "mx.microsoft", "office365.com"],
         &["microsoft", "outlook", "office 365"],
         "spf.protection.outlook.com",
         Some("selector1"),
     ),
     mailboxes(
         "iCloud",
-        &["icloud.com"],
+        &["icloud.com", "me.com"],
         &["icloud", "apple"],
         "icloud.com",
         Some("sig1"),
@@ -67,7 +68,7 @@ pub const MAIL_SERVICES: [MailService; 11] = [
     ),
     mailboxes(
         "Fastmail",
-        &["messagingengine.com"],
+        &["messagingengine.com", "fastmail.com"],
         &["fastmail"],
         "spf.messagingengine.com",
         Some("fm1"),
@@ -76,6 +77,17 @@ pub const MAIL_SERVICES: [MailService; 11] = [
     relay("ImprovMX", &["improvmx.com"]),
     relay("SpamExperts", &["antispamcloud.com", "spamexperts.com"]),
 ];
+
+/// The DKIM key that cPanel creates.
+pub const CPANEL_DKIM: &str = "default";
+
+/// The names of the DKIM keys that domains can have, as far as they aren't picked by hand.
+pub fn dkim_keys() -> impl Iterator<Item = &'static str> {
+    MAIL_SERVICES
+        .iter()
+        .filter_map(|service| service.dkim)
+        .chain([CPANEL_DKIM])
+}
 
 const fn mailboxes(
     name: &'static str,
@@ -116,6 +128,16 @@ impl MailService {
     /// The service that a mail server belongs to.
     pub fn of_host(host: &str) -> Option<&'static Self> {
         MAIL_SERVICES.iter().find(|service| service.owns(host))
+    }
+
+    /// The service that names its DKIM keys like this. They often come in pairs, such as `selector1` and
+    /// `selector2`.
+    pub fn of_key(selector: &str) -> Option<&'static Self> {
+        let stem = |key: &str| key.split(['-', '1', '2', '3']).next().map(str::to_owned);
+
+        MAIL_SERVICES
+            .iter()
+            .find(|service| service.dkim.is_some_and(|key| stem(key) == stem(selector)))
     }
 
     /// The service whose mailboxes a provider in the inventory stands for.

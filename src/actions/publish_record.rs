@@ -126,7 +126,7 @@ async fn remember(mut account: LinkedAccount, change: &RecordChange) -> laravel:
     update!(account { observation }).await
 }
 
-fn refused(source: &str) -> String {
+pub(super) fn refused(source: &str) -> String {
     lang::get!(":source doesn't let this token change DNS records.", source = source)
 }
 
@@ -138,7 +138,26 @@ fn explain(error: &PublishError, source: &str, name: &str) -> String {
             name = name,
             targets = targets.join(", ")
         ),
+        error => explain_failure(error, source),
+    }
+}
+
+pub(super) fn explain_failure(error: &PublishError, source: &str) -> String {
+    match error {
         PublishError::NoZone => lang::get!(":source doesn't have this domain anymore.", source = source),
+        PublishError::Untrusted => lang::get!(
+            ":source shows another certificate than before. Link it again under Sync if you trust it.",
+            source = source
+        ),
+        PublishError::Outdated(_) => {
+            lang::get!(
+                ":source has something else by now. Check again under Sync.",
+                source = source
+            )
+        }
+        PublishError::Refused(reason) => {
+            lang::get!(":source refused the change: :reason", source = source, reason = reason)
+        }
         PublishError::Request(error) => match (SyncFailure::from(error), reason(error)) {
             (SyncFailure::Unauthorized, _) => refused(source),
             (SyncFailure::Unexpected, Some(reason)) => {

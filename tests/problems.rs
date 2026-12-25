@@ -233,6 +233,73 @@ async fn nameservers_are_compared_with_the_dns_host(_app: Application) -> larave
     .await?;
     assert!(!has(ProblemCode::DomainNsMismatch, "example.com").await?);
 
+    let mut provider = provider;
+    update!(provider {
+        ns_hint: "ns1.hosting.example, .ns.cloudflare.com"
+    })
+    .await?;
+    assert!(!has(ProblemCode::DomainNsMismatch, "example.com").await?);
+
+    update!(domain {
+        nameservers: "ns1.hosting.example, ns3.hosting.example"
+    })
+    .await?;
+    assert!(has(ProblemCode::DomainNsMismatch, "example.com").await?);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn servers_behind_one_router_can_listen_at_the_same_address(_app: Application) -> laravel::Result<()> {
+    let ip = create!(Ip { address: "192.0.2.10" }).await?;
+    let mut hops = Vec::new();
+
+    for name in ["proxy-1", "proxy-2"] {
+        let hop = create!(Hop {
+            name,
+            category: HopCategory::Proxy
+        })
+        .await?;
+        create!(HopListener {
+            hop: &hop,
+            ip: &ip,
+            port: 80u16
+        })
+        .await?;
+        hops.push(hop);
+    }
+    assert_eq!(count(ProblemCode::ListenerConflict).await?, 1);
+
+    for hop in &hops {
+        let server = create!(ComputeNode {
+            name: &hop.name,
+            category: ComputeCategory::Host
+        })
+        .await?;
+        relate(hop, RelationType::RunsOn, &server).await?;
+    }
+    assert_eq!(count(ProblemCode::ListenerConflict).await?, 0);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_proof_of_ownership_leads_nowhere(_app: Application) -> laravel::Result<()> {
+    let subdomain = create!(Subdomain::factory() { hostname: "abc123.example.com" }).await?;
+    let mut record = create!(DnsRecord {
+        subdomain: &subdomain,
+        record_type: "CNAME",
+        target: "gv-abc.dv.googlehosted.com"
+    })
+    .await?;
+    assert_eq!(count(ProblemCode::DnsDangling).await?, 0);
+
+    update!(record {
+        target: "www.example.net"
+    })
+    .await?;
+    assert_eq!(count(ProblemCode::DnsDangling).await?, 1);
+
     Ok(())
 }
 

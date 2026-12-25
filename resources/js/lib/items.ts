@@ -97,6 +97,8 @@ export function prefilledItem(type: EntityType, query: URLSearchParams): ItemDat
             data.values[name] = Number(query.get(name));
         } else if (fieldType === 'yes_no' || fieldType === 'active') {
             data.values[name] = query.get(name) === 'true';
+        } else if (fieldType === 'kinds') {
+            data.values[name] = splitTags(query.get(name)!);
         } else {
             data.values[name] = query.get(name);
         }

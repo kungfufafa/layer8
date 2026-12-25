@@ -219,6 +219,35 @@ async fn an_empty_inventory_can_be_filled_from_the_providers(_app: Application) 
 }
 
 #[laravel::test]
+async fn nameservers_that_hostinger_leaves_out_are_kept(_app: Application) -> laravel::Result<()> {
+    link(Source::Hostinger, "Hostinger").await?;
+    let _http = with_hostinger(client::fake());
+    sync_accounts().await?;
+    apply_all().await?;
+
+    let mut domain = Domain::query()
+        .filter(Domain::name.eq("example.net"))
+        .first_or_fail()
+        .await?;
+    update!(domain {
+        nameservers: "ns1.dns-parking.com, ns2.dns-parking.com, ns3.dns-parking.com"
+    })
+    .await?;
+    assert_eq!(summary(&differences().await?), []);
+
+    update!(domain {
+        nameservers: "ns1.dns-parking.com, ns3.dns-parking.com"
+    })
+    .await?;
+    assert_eq!(
+        summary(&differences().await?),
+        [(DifferenceKind::Changed, "example.net", Some("nameservers"))]
+    );
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_domain_that_left_the_provider_is_passed_over(_app: Application) -> laravel::Result<()> {
     let mut account = link(Source::Hostinger, "Hostinger").await?;
     // Hostinger still lists a domain that was transferred to someone else...

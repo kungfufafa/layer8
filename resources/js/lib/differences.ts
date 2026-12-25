@@ -16,6 +16,10 @@ export const sources: Record<Source, { label: string; tokenUrl?: string; permiss
         tokenUrl: 'https://dash.cloudflare.com/profile/api-tokens',
         permissions: 'Izin yang dibutuhkan: Zone Read dan DNS Edit. Kalau cuma mau membaca, cukup DNS Read.',
     },
+    cpanel: {
+        label: 'cPanel',
+        permissions: 'Di cPanel, buka Manage API Tokens, lalu Create. Tokennya cuma muncul sekali.',
+    },
     proxmox: {
         label: 'Proxmox',
         permissions: 'Cukup izin baca. Tempel “full-tokenid” dan “value” dari hasil perintah tadi.',
@@ -46,12 +50,12 @@ export const differenceKinds = {
 const commonFields: Record<string, string> = { lifecycle: 'Status', notes: 'Catatan', tags: 'Tag' };
 
 export function labelOfField(type: EntityType, field: string) {
-    const { fields, links } = entities[type];
+    const { fields, links, gaps } = entities[type];
     const found =
         fields.find(({ name }) => name === field || name.endsWith(`.${field}`)) ??
         links.find(({ rel }) => rel === field);
 
-    return found?.label ?? commonFields[field] ?? field;
+    return found?.label ?? gaps?.[field] ?? commonFields[field] ?? field;
 }
 
 export function describeValue(field: string, value: Value) {

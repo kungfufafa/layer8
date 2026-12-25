@@ -3,7 +3,7 @@ use laravel::model::update;
 use laravel::prelude::*;
 use laravel::validation::invalid;
 
-use crate::actions::{change_access, link_account};
+use crate::actions::{change_access, check_zones_at, link_account};
 use crate::http::inventory::toast;
 use crate::models::{LinkedAccount, Source};
 use crate::sources::Access;
@@ -11,6 +11,9 @@ use crate::support::urls;
 
 /// Where Proxmox listens, unless someone puts it behind something else.
 const PROXMOX_PORT: u16 = 8006;
+
+/// Where cPanel listens on every server.
+const CPANEL_PORT: u16 = 2083;
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -20,7 +23,7 @@ pub struct NewAccountInput {
     name: String,
     #[validate(max_length(1000), label = "token")]
     token: String,
-    #[validate(max_length(255), required_if(source, "proxmox"), label = "address")]
+    #[validate(max_length(255), required_if(source, ["proxmox", "cpanel"]), label = "address")]
     address: Option<String>,
     #[validate(max_length(100))]
     fingerprint: Option<String>,
@@ -49,6 +52,7 @@ pub async fn store(Valid(input): Valid<NewAccountInput>) -> laravel::Result<Redi
     };
     let account = link_account(&input.name, &access).await?;
     Box::pin(crate::actions::apply_safe_differences()).await?;
+    check_zones_at(&account).await?;
 
     toast(&lang::get!(":name was linked.", name = account.name))
 }
@@ -91,12 +95,15 @@ pub async fn destroy(linked_account: LinkedAccount) -> laravel::Result<Redirect>
 }
 
 fn address_of(source: Source, address: Option<&str>) -> laravel::Result<Option<String>> {
-    let Some(address) = address.filter(|_| source == Source::Proxmox) else {
-        return Ok(None);
+    let (port, example) = match source {
+        Source::Proxmox => (PROXMOX_PORT, "https://192.0.2.10:8006"),
+        Source::Cpanel => (CPANEL_PORT, "https://cpanel.example.com:2083"),
+        Source::Cloudflare | Source::Hostinger => return Ok(None),
     };
+    let Some(address) = address else { return Ok(None) };
 
-    match urls::secure_origin(address, PROXMOX_PORT) {
+    match urls::secure_origin(address, port) {
         Some(origin) => Ok(Some(origin)),
-        None => invalid!(address => lang::get!("Enter an address such as https://192.0.2.10:8006.")),
+        None => invalid!(address => lang::get!("Enter an address such as :example.", example = example)),
     }
 }

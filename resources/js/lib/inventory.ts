@@ -64,6 +64,7 @@ export const stepKinds: Record<StepKind, string> = {
     hop: 'Hop',
     workload: 'Workload',
     server: 'Server',
+    hosting: 'Hosting',
 };
 
 export const stepNotes: Record<StepNote, string> = {

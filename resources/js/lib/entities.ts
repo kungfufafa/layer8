@@ -676,7 +676,7 @@ export const entities: Record<EntityType, EntityConfig> = {
                 label: 'Akhiran nameserver',
                 type: 'text',
                 placeholder: 'ns.example.com',
-                hint: 'Untuk mengecek nameserver domain sudah benar.',
+                hint: 'Untuk mengecek nameserver domain sudah benar. Kalau ada beberapa, pisahkan dengan koma.',
             },
         ],
         links: [project],

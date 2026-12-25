@@ -2,13 +2,16 @@
 
 use std::collections::BTreeMap;
 
-use laravel::ai::{self, Schema};
+use laravel::ai;
 use laravel::numeric::Decimal;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::ai::agents::{Assistant, ProposedChange};
-use crate::ai::briefing::{describe, describe_difference, describe_fields, describe_path, describe_problem};
+use crate::ai::briefing::{
+    describe, describe_difference, describe_fields, describe_path, describe_problem, describe_zone, explain_problem,
+};
+use crate::ai::proposal::{NewItem, Proposal};
 use crate::graph::{Coverage, Graph, Path};
 use crate::models::{
     Change, ComputeNode, DataStore, Domain, EntityKey, EntityType, Evaluation, EvaluationStatus, Finding, Monitor,
@@ -19,18 +22,10 @@ use crate::models::{
 const MOST: usize = 100;
 
 /// When at most this many items are found, everything about them is told right away.
-const FEW: usize = 8;
+const FEW: usize = 30;
 
 /// How many changes and outages an AI can look back at.
 const REMEMBERED: u64 = 50;
-
-/// A field of a new item with its value, or a link with the key of the item that it leads to.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Schema)]
-pub struct NewValue {
-    /// The name of one of the fields or links that this type of item has.
-    pub field: String,
-    pub value: String,
-}
 
 /// See which page the person has open right now, which item is open on it, and what day it is.
 #[ai::tool]
@@ -118,7 +113,7 @@ pub async fn find_items(
 pub async fn look_at_items(
     assistant: &Assistant,
     /// The keys of the items, such as compute_node:3.
-    #[validate(min_items(1), max_items(10))]
+    #[validate(min_items(1), max_items(30))]
     keys: Vec<String>,
 ) -> Vec<Value> {
     let paths = assistant.graph().paths();
@@ -175,7 +170,13 @@ pub async fn list_problems(assistant: &Assistant) -> laravel::Result<Value> {
         None => Vec::new(),
     };
 
+    let meanings: BTreeMap<String, &str> = problems
+        .iter()
+        .filter_map(|problem| Some((json!(problem.code).as_str()?.to_owned(), explain_problem(problem.code)?)))
+        .collect();
+
     Ok(json!({
+        "what_problems_mean": meanings,
         "problems": shorten(problems.iter().map(describe_problem).collect()),
         "differences": shorten(open.map(describe_difference).collect()),
         "evaluated_at": evaluation.and_then(|evaluation| assistant.time(evaluation.started_at)),
@@ -191,6 +192,36 @@ pub async fn list_problems(assistant: &Assistant) -> laravel::Result<Value> {
             })
             .collect::<Vec<_>>(),
     }))
+}
+
+/// Read the DNS of domains, with what every record is for, which ones contradict each other, and which ones
+/// are left over. Without a changed_at_account, only the usual names were looked up in public DNS. A
+/// place called server is a mail server of their own, such as the one of their hosting. The person
+/// carries the clean-up out on /zone-checks?domain= with the number of the domain, where it can be undone.
+#[ai::tool]
+pub async fn review_dns(
+    assistant: &Assistant,
+    /// Registered domains such as example.com.
+    #[validate(min_items(1), max_items(5))]
+    domains: Vec<String>,
+) -> Vec<Value> {
+    let graph = &assistant.graph();
+    let paths = graph.paths();
+
+    domains
+        .iter()
+        .map(|name| {
+            let name = name.trim().trim_end_matches('.').to_lowercase();
+            let Some(domain) = graph.domains.iter().find(|domain| domain.name == name) else {
+                return json!({ "name": name, "failure": "This domain isn't in the inventory." });
+            };
+
+            match graph.review_zone(domain, None, &paths) {
+                Some(review) => describe_zone(domain, &review),
+                None => json!({ "name": name, "failure": "Its DNS wasn't read yet. That's done on /zone-checks." }),
+            }
+        })
+        .collect()
 }
 
 /// List all subscriptions with their price, when they expire, and what they pay for, together with the
@@ -305,67 +336,60 @@ pub async fn list_changes(
         .collect())
 }
 
-/// List the fields and links that items of a type have, with what each of them takes. Do this before
-/// proposing a change or a new item.
+/// List the fields and links that items of these types have, with what each of them takes. Do this before
+/// proposing changes or new items.
 #[ai::tool]
-pub async fn list_fields(assistant: &Assistant, item_type: EntityType) -> Value {
-    let fields = item_type.new_fields();
-    let required = fields.iter().filter(|(name, _)| item_type.needs(name));
+pub async fn list_fields(
+    assistant: &Assistant,
+    #[validate(min_items(1), max_items(24))] item_types: Vec<EntityType>,
+) -> BTreeMap<EntityType, Value> {
+    let describe = |item_type: EntityType| {
+        let fields = item_type.new_fields();
+        let needed = fields.iter().filter(|(name, _)| item_type.needs_to_know(name));
+        let links = item_type.suggestible_relations().into_iter().map(
+            |(link, targets)| json!({ "name": link, "leads_to": targets, "can_have_several": !link.is_exclusive() }),
+        );
 
-    json!({
-        "required": required.map(|(name, _)| *name).collect::<Vec<_>>(),
-        "fields": describe_fields(&assistant.graph(), &fields),
-        "links": item_type.suggestible_relations(),
-    })
+        json!({
+            "needed_for_a_new_one": needed.map(|(name, _)| *name).collect::<Vec<_>>(),
+            "fields": describe_fields(&assistant.graph(), &fields),
+            "links": links.collect::<Vec<_>>(),
+            "can_also_be_not_applicable": item_type.gaps(),
+        })
+    };
+
+    item_types
+        .into_iter()
+        .map(|item_type| (item_type, describe(item_type)))
+        .collect()
 }
 
-/// Propose changes to items that exist. Nothing is saved: the person sees each change with a button to
-/// apply it.
+/// Propose new items and changes to items that exist, all together. Nothing is saved: the person sees them
+/// under your answer, with a button for each and one for everything at once. Tells you what was refused and
+/// why, so that you can correct just that part with another call.
 #[ai::tool]
 pub async fn propose_changes(
     assistant: &Assistant,
-    #[validate(min_items(1), max_items(50))] changes: Vec<ProposedChange>,
+    /// Items that aren't in the inventory yet. They can point at each other.
+    #[validate(max_items(100))]
+    new_items: Option<Vec<NewItem>>,
+    /// Changes to items that are in the inventory. They can point at new items.
+    #[validate(max_items(100))]
+    changes: Option<Vec<ProposedChange>>,
 ) -> Value {
     let graph = &assistant.graph();
-    let mut proposed = Vec::new();
-    let mut refused = Vec::new();
+    let mut proposal = Proposal::new(graph, &assistant.drafts());
+    let (drafts, mut refused) = proposal.add(&new_items.unwrap_or_default());
 
-    for change in changes {
-        let key = graph.key(&change.item);
-        let suggestion = key.and_then(|key| graph.suggest(key, &change.field, change.action, &change.value));
-
-        match (key, suggestion) {
-            (_, Some(suggestion)) if proposed.contains(&suggestion) => {}
-            (_, Some(suggestion)) => proposed.push(suggestion),
-            (None, _) => refused.push(json!({ "change": change, "reason": "There is no item with this key." })),
-            (Some(_), None) => refused.push(json!({
-                "change": change,
-                "reason": "It already is like this, or this type of item has no such field, or not with this value.",
-            })),
+    for change in changes.unwrap_or_default() {
+        if let Err(rejection) = proposal.change(&change) {
+            refused.push(json!({ "change": change, "reason": rejection.explain(graph) }));
         }
     }
 
-    json!({ "proposed": proposed, "refused": refused })
-}
+    assistant.remember(&drafts);
 
-/// Prepare the form of a new item. Nothing is saved: the person gets a button that opens the form with
-/// these values filled in.
-#[ai::tool]
-pub async fn propose_item(
-    assistant: &Assistant,
-    item_type: EntityType,
-    #[validate(min_items(1), max_items(50))] values: Vec<NewValue>,
-) -> Value {
-    let given = values.iter().map(|new| (new.field.as_str(), new.value.as_str()));
-    let draft = assistant.graph().draft(item_type, given);
-    let is_used = |field: &str| draft.values.iter().any(|value| value.field == field);
-    let refused: Vec<&str> = values
-        .iter()
-        .map(|new| new.field.as_str())
-        .filter(|field| !is_used(field))
-        .collect();
-
-    json!({ "draft": draft, "refused_fields": refused })
+    json!({ "new_items": drafts, "proposed": proposal.suggestions, "refused": refused })
 }
 
 fn look_at(assistant: &Assistant, key: EntityKey, paths: &[Path]) -> Option<Value> {

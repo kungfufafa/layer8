@@ -1,4 +1,4 @@
-import type { EntityKey, Severity, Value } from '@/types/inventory';
+import type { EntityKey, EntityType, Severity, Value } from '@/types/inventory';
 
 export type AiProvider = 'anthropic' | 'gemini' | 'openai_compatible';
 
@@ -32,12 +32,19 @@ export interface Evaluation {
 
 export type FindingCategory = 'wrong_data' | 'missing_data' | 'structure' | 'advice';
 
+/** A new item that isn't saved yet, which others can already point at. */
+export interface NewKey {
+    new: string;
+    entity_type: EntityType;
+    label: string;
+}
+
 export interface Suggestion {
     entity: EntityKey;
     /** The name of a field, or of a relation. */
     field: string;
-    action: 'set' | 'remove';
-    value: Value | EntityKey;
+    action: 'set' | 'remove' | 'not_applicable';
+    value: Value | EntityKey | NewKey;
     current: Value | EntityKey;
     is_done: boolean;
 }

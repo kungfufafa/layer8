@@ -251,18 +251,26 @@ fn nameservers_match(domain: &Domain, provider: &Provider) -> Option<bool> {
         return None;
     }
 
-    let all_end_with = |suffix: &str| nameservers.iter().all(|nameserver| nameserver.ends_with(suffix));
+    let all_end_with = |suffixes: &[&str]| {
+        nameservers
+            .iter()
+            .all(|nameserver| suffixes.iter().any(|suffix| nameserver.ends_with(suffix)))
+    };
     let mentions = |text: &str, word: &str| text.to_lowercase().contains(word);
 
-    if let Some(hint) = provider.ns_hint.as_deref().filter(|hint| !hint.is_empty()) {
-        return Some(all_end_with(&hint.trim_matches('.').to_lowercase()));
+    let hints = split_list(provider.ns_hint.as_deref().unwrap_or_default());
+
+    if !hints.is_empty() {
+        let suffixes: Vec<&str> = hints.iter().map(|hint| hint.trim_start_matches('.')).collect();
+
+        return Some(all_end_with(&suffixes));
     }
 
     if [&provider.name, &provider.kinds, &provider.kind]
         .iter()
         .any(|text| mentions(text, "cloudflare"))
     {
-        return Some(all_end_with(".ns.cloudflare.com"));
+        return Some(all_end_with(&[".ns.cloudflare.com"]));
     }
 
     let is_cpanel = provider.manage_url.as_deref().is_some_and(|url| url.contains(":2083"))

@@ -9,8 +9,8 @@ use serde_json::{Value, json};
 use crate::models::{BillingCycle, HostType, Ownership, ServiceKind};
 use crate::sources::publish::{PublishError, RecordChange, Step};
 use crate::sources::{
-    Disk, Observation, ObservedDomain, ObservedRecord, ObservedServer, ObservedSubscription, Specs, api, clean,
-    general_type, normalize_target, writing_api,
+    Disk, Observation, ObservedDomain, ObservedRecord, ObservedServer, ObservedSubscription, Specs, ZoneRecord, api,
+    clean, general_type, normalize_target, writing_api,
 };
 
 const URL: &str = "https://developers.hostinger.com";
@@ -38,6 +38,7 @@ struct RecordGroup {
     #[serde(rename = "type")]
     record_type: String,
     records: Vec<Record>,
+    ttl: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -119,6 +120,7 @@ pub async fn observe(token: &str) -> Result<Observation, Error> {
     match_domains(&mut subscriptions, &domains);
 
     Ok(Observation {
+        mail_routings: Vec::new(),
         domains,
         servers,
         subscriptions,
@@ -271,6 +273,58 @@ pub async fn publish(token: &str, change: &RecordChange) -> Result<(), PublishEr
     Ok(())
 }
 
+pub async fn read_zone(token: &str, domain: &str) -> Result<Vec<ZoneRecord>, PublishError> {
+    let groups = zone(&api(URL, token), domain).await?;
+
+    Ok(groups
+        .iter()
+        .flat_map(|group| group.in_zone(domain))
+        .map(|(_, record)| record)
+        .collect())
+}
+
+pub async fn edit_zone(
+    token: &str,
+    domain: &str,
+    remove: &[ZoneRecord],
+    add: &[ZoneRecord],
+) -> Result<(), PublishError> {
+    let api = writing_api(URL, token);
+    let groups = zone(&api, domain).await?;
+    let filters: Vec<Value> = groups
+        .iter()
+        .flat_map(|group| group.in_zone(domain).map(move |(record, found)| (group, record, found)))
+        .filter(|(_, _, found)| remove.iter().any(|removed| removed.is_same(found)))
+        .map(|(group, record, _)| json!({ "name": group.name, "type": group.record_type, "content": record.content }))
+        .collect();
+
+    if !filters.is_empty() {
+        api.delete("/api/dns/v1/zones/{domain}")
+            .url_parameters([("domain", domain)])
+            .json(json!({ "filters": filters }))
+            .await?;
+    }
+
+    for record in add {
+        let label = record.label(domain);
+        let mut fields = json!({
+            "name": if label.is_empty() { "@" } else { label },
+            "type": record.record_type,
+            "content": record.absolute_content(),
+        });
+        if let Some(ttl) = record.ttl {
+            fields["ttl"] = json!(ttl);
+        }
+
+        api.post("/api/dns/v1/zones/{domain}/records")
+            .url_parameters([("domain", domain)])
+            .json(fields)
+            .await?;
+    }
+
+    Ok(())
+}
+
 async fn zone(api: &PendingRequest, domain: &str) -> Result<Vec<RecordGroup>, Error> {
     api.get("/api/dns/v1/zones/{domain}")
         .url_parameters([("domain", domain)])
@@ -284,6 +338,20 @@ impl RecordGroup {
             "@" | "" => domain.to_owned(),
             name => clean(&format!("{name}.{domain}")),
         }
+    }
+
+    /// Every record that is in use, next to how it's written for all providers.
+    fn in_zone(&self, domain: &str) -> impl Iterator<Item = (&Record, ZoneRecord)> {
+        let hostname = self.hostname(domain);
+
+        self.records
+            .iter()
+            .filter(|record| !record.is_disabled)
+            .map(move |record| {
+                let found = ZoneRecord::new(&hostname, &self.record_type, &record.content).with_ttl(self.ttl);
+
+                (record, found)
+            })
     }
 }
 

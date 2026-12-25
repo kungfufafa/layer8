@@ -1,7 +1,7 @@
 //! What an AI can ask the outside world while it chats, because what is recorded can be old. It only
 //! reads, and gets no way to run commands of its own: the texts that it reads can come from anyone.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 
 use laravel::{ai, task};
@@ -13,14 +13,17 @@ use crate::ai::briefing::describe_difference;
 use crate::graph::Graph;
 use crate::models::{Change, Domain, EntityKey, EntityType, Lifecycle};
 use crate::rules::is_host_name;
-use crate::sources::{Lookup, Prober, Registries, RegistryError, is_public, look_up_address, read_records};
+use crate::sources::{A, Lookup, Prober, Registries, RegistryError, is_public, look_up_address, read_records, resolve};
 use crate::support::zones::registrable_domain;
 
 /// How many domains are looked up when an AI asks about all of them.
 const MOST_DOMAINS: usize = 50;
 
+/// How many mail servers and nameservers are looked up along with the names that use them.
+const MOST_SERVERS: usize = 30;
+
 /// How many questions are asked at the same time.
-const AT_ONCE: usize = 5;
+const AT_ONCE: usize = 8;
 
 /// Ask the registries right now since when domains are registered, when they expire, with which registrar,
 /// and which nameservers they have, next to what is recorded. For a public IP address, it tells which
@@ -57,7 +60,8 @@ pub async fn look_up_registrations(
     json!({ "today": graph.today, "checked": checked, "not_checked": not_checked })
 }
 
-/// Ask public DNS right now which records names have: A, AAAA, CNAME, MX, NS, and TXT.
+/// Ask public DNS right now which records names have: A, AAAA, CNAME, MX, NS, and TXT. Also tells the
+/// addresses of their mail servers and nameservers, and which company every address is registered to.
 #[ai::tool]
 pub async fn look_up_dns(
     _: &Assistant,
@@ -69,16 +73,56 @@ pub async fn look_up_dns(
         let name = clean(&name);
 
         if !is_host_name(&name) {
-            return Ok::<_, ()>(json!({ "name": name, "failure": "This isn't a full name, such as www.example.com." }));
+            return Ok::<_, ()>((name, Err("This isn't a full name, such as www.example.com.".to_owned())));
         }
 
-        Ok(match read_records(&name).await {
-            Ok(records) => json!({ "name": name, "records": records }),
-            Err(error) => json!({ "name": name, "failure": error.to_string() }),
-        })
+        let records = read_records(&name).await.map_err(|error| error.to_string());
+
+        Ok((name, records))
+    };
+    let found = task::map(names, AT_ONCE, read).await.unwrap_or_default();
+    let all = |types: &[&str]| -> BTreeSet<String> {
+        let records = found.iter().filter_map(|(_, records)| records.as_ref().ok());
+        let records = records.flat_map(|records| types.iter().filter_map(|name| records.get(name)));
+
+        records.flatten().cloned().collect()
     };
 
-    task::map(names, AT_ONCE, read).await.unwrap_or_default().into()
+    // An MX record begins with its priority...
+    let servers = all(&["MX", "NS"]).into_iter();
+    let servers: BTreeSet<String> = servers
+        .filter_map(|record| record.split_whitespace().last().map(clean))
+        .filter(|server| is_host_name(server))
+        .take(MOST_SERVERS)
+        .collect();
+    let located = task::map(servers, AT_ONCE, async |server| {
+        let addresses = resolve(&server, A).await.unwrap_or_default();
+
+        Ok::<_, ()>((server, addresses))
+    });
+    let located: BTreeMap<String, Vec<String>> = located.await.unwrap_or_default().into_iter().collect();
+
+    let mut addresses = all(&["A", "AAAA"]);
+    addresses.extend(located.values().flatten().cloned());
+    let owners = task::map(addresses, AT_ONCE, async |address| {
+        let owner = match address.parse() {
+            Ok(ip) if is_public(&address) => holder(look_up_address(ip).await),
+            _ => None,
+        };
+
+        Ok::<_, ()>(owner.map(|owner| (address, owner)))
+    });
+    let owners: BTreeMap<String, String> = owners.await.unwrap_or_default().into_iter().flatten().collect();
+    let names = found.into_iter().map(|(name, records)| match records {
+        Ok(records) => json!({ "name": name, "records": records }),
+        Err(failure) => json!({ "name": name, "failure": failure }),
+    });
+
+    json!({
+        "names": names.collect::<Vec<_>>(),
+        "mail_servers_and_nameservers": located,
+        "addresses_registered_to": owners,
+    })
 }
 
 /// Visit websites right now, as anyone on the internet can: whether they answer, how fast, where they
@@ -197,6 +241,13 @@ fn answer(name: &str, found: Result<Lookup, RegistryError>) -> Value {
         Ok(Lookup::NotRegistered) => json!({ "name": name, "registry": "not registered" }),
         Ok(Lookup::Text(text)) => json!({ "name": name, "registry_says": text }),
         Err(error) => json!({ "name": name, "failure": error.to_string() }),
+    }
+}
+
+fn holder(found: Result<Lookup, RegistryError>) -> Option<String> {
+    match found {
+        Ok(Lookup::Registered(registration)) => registration.holder,
+        _ => None,
     }
 }
 

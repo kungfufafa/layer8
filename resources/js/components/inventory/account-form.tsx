@@ -37,6 +37,34 @@ const proxmoxCommand = [
     'pveum user token add layer8@pve baca --privsep 0',
 ].join(' && ');
 
+/** What a provider needs besides a token, when everyone runs it at an address of their own. */
+const ownServers = {
+    proxmox: {
+        address: 'https://192.0.2.10:8006',
+        addressHint: 'Yang biasa dibuka di browser.',
+        user: 'ID token (full-tokenid)',
+        userExample: 'layer8@pve!baca',
+        token: 'Isi token (value)',
+        separator: '=',
+        unknownCertificate:
+            'Sertifikatnya buatan Proxmox sendiri, jadi cuma Anda yang bisa memastikan ini memang servernya. Tokennya belum dikirim.',
+        whereToCompare:
+            'Di Proxmox, klik node-nya, lalu System → Certificates, dan bandingkan dengan kolom Fingerprint.',
+    },
+    cpanel: {
+        address: 'https://server.example.net:2083',
+        addressHint: 'Alamat cPanel yang biasa dibuka di browser, cukup nama servernya.',
+        user: 'Username cPanel',
+        userExample: 'namaakun',
+        token: 'Token API',
+        separator: ':',
+        unknownCertificate:
+            'Sertifikat di alamat itu tidak cocok dengan namanya atau tidak dikenal. Tokennya belum dikirim.',
+        whereToCompare:
+            'Kalau tadi yang diisi alamat IP atau nama domain Anda, kembali dan isi nama server dari penyedia hostingnya. Lanjutkan hanya kalau sidik jari ini memang milik server mereka.',
+    },
+};
+
 interface Props {
     /** The account to change, or nothing to link a new one. */
     account?: LinkedAccount;
@@ -54,21 +82,21 @@ export function AccountForm({ account, initialSource = 'hostinger', accounts, on
             source,
             name: account?.name ?? suggestName(sources[source].label, accounts),
             address: account?.address ?? '',
-            tokenId: '',
+            user: '',
             token: '',
             fingerprint: '',
         };
     });
     const { label, tokenUrl, permissions } = sources[data.source];
-    const isProxmox = data.source === 'proxmox';
+    const server = data.source === 'proxmox' || data.source === 'cpanel' ? ownServers[data.source] : null;
     /** The certificate that only a person can recognize, which takes a step of its own. */
     const fingerprint = errors.fingerprint;
     const [trusted, setTrusted] = useState('');
 
-    transform(({ tokenId, ...input }) => ({
+    transform(({ user, ...input }) => ({
         ...input,
-        address: isProxmox ? input.address : '',
-        token: isProxmox && (tokenId || input.token) ? `${tokenId.trim()}=${input.token.trim()}` : input.token,
+        address: server ? input.address : '',
+        token: server && (user || input.token) ? `${user.trim()}${server.separator}${input.token.trim()}` : input.token,
         fingerprint: fingerprint ?? trusted,
     }));
 
@@ -103,7 +131,7 @@ export function AccountForm({ account, initialSource = 'hostinger', accounts, on
                     </DialogTitle>
                     <DialogDescription>
                         {fingerprint
-                            ? 'Sertifikatnya buatan Proxmox sendiri, jadi cuma Anda yang bisa memastikan ini memang servernya. Tokennya belum dikirim.'
+                            ? server?.unknownCertificate
                             : 'Tokennya disimpan terenkripsi di database dan tidak ditampilkan lagi.'}
                     </DialogDescription>
                 </DialogHeader>
@@ -113,10 +141,7 @@ export function AccountForm({ account, initialSource = 'hostinger', accounts, on
                             <code className="rounded-md border bg-background-secondary p-2.5 font-mono text-xs break-all">
                                 {fingerprint}
                             </code>
-                            <p className="text-xs text-foreground-light">
-                                Di Proxmox, klik node-nya, lalu System → Certificates, dan bandingkan dengan kolom
-                                Fingerprint.
-                            </p>
+                            <p className="text-xs text-foreground-light">{server?.whereToCompare}</p>
                         </div>
                     ) : (
                         <>
@@ -144,24 +169,24 @@ export function AccountForm({ account, initialSource = 'hostinger', accounts, on
                                     onChange={(event) => setData('name', event.target.value)}
                                 />
                             </FormField>
-                            {isProxmox && (
+                            {server && (
                                 <>
                                     <FormField
                                         id="address"
                                         label="Alamat"
-                                        hint="Yang biasa dibuka di browser."
+                                        hint={server.addressHint}
                                         error={errors.address}
                                     >
                                         <Input
                                             id="address"
                                             autoComplete="off"
-                                            placeholder="https://192.0.2.10:8006"
+                                            placeholder={server.address}
                                             value={data.address}
                                             aria-invalid={Boolean(errors.address)}
                                             onChange={(event) => setData('address', event.target.value)}
                                         />
                                     </FormField>
-                                    {!account && (
+                                    {!account && data.source === 'proxmox' && (
                                         <div className="flex flex-col gap-1.5">
                                             <Label>Buat token</Label>
                                             <CopyBlock label="Perintah untuk Proxmox" text={proxmoxCommand} />
@@ -170,23 +195,20 @@ export function AccountForm({ account, initialSource = 'hostinger', accounts, on
                                             </p>
                                         </div>
                                     )}
-                                    <FormField
-                                        id="token-id"
-                                        label={account ? 'ID token baru' : 'ID token (full-tokenid)'}
-                                    >
+                                    <FormField id="user" label={server.user}>
                                         <Input
-                                            id="token-id"
+                                            id="user"
                                             autoComplete="off"
-                                            placeholder="layer8@pve!baca"
-                                            value={data.tokenId}
-                                            onChange={(event) => setData('tokenId', event.target.value)}
+                                            placeholder={server.userExample}
+                                            value={data.user}
+                                            onChange={(event) => setData('user', event.target.value)}
                                         />
                                     </FormField>
                                 </>
                             )}
                             <FormField
                                 id="token"
-                                label={isProxmox ? 'Isi token (value)' : account ? 'Token baru' : 'Token API'}
+                                label={account ? 'Token baru' : (server?.token ?? 'Token API')}
                                 hint={account ? 'Kosongkan kalau tokennya tidak diganti.' : permissions}
                                 error={errors.token}
                                 action={

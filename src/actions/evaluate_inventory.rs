@@ -3,7 +3,7 @@ use laravel::model::{create, update};
 use laravel::prelude::*;
 
 use crate::ai::agents::{InventoryReviewer, Observation};
-use crate::ai::{Refusal, brief};
+use crate::ai::{Proposal, Refusal, brief};
 use crate::graph::Graph;
 use crate::jobs::EvaluateInventory;
 use crate::models::{AiConnection, Change, EntityKeys, Evaluation, EvaluationStatus, Finding, Suggestions};
@@ -111,16 +111,14 @@ pub async fn fail_evaluation(evaluation: Evaluation, error: &laravel::Error) -> 
 
 /// Keeps a finding with only the items that exist and the changes that are possible.
 async fn record(graph: &Graph, evaluation: &Evaluation, observation: &Observation) -> laravel::Result<()> {
-    let mut suggestions = Vec::new();
+    let mut proposal = Proposal::new(graph, &[]);
 
     for change in &observation.changes {
-        let suggestion = graph
-            .key(&change.item)
-            .and_then(|key| graph.suggest(key, &change.field, change.action, &change.value));
-
-        suggestions.extend(suggestion.filter(|suggestion| !suggestions.contains(suggestion)));
+        // The AI can't do anything about it anymore when a change isn't possible...
+        let _ = proposal.change(change);
     }
 
+    let suggestions = proposal.suggestions;
     let mut entities = Vec::new();
     let mentioned = observation.items.iter().filter_map(|item| graph.key(item));
 

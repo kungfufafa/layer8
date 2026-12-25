@@ -781,6 +781,7 @@ async fn add_provider(account: &LinkedAccount) -> laravel::Result<Provider> {
         ),
         Source::Cloudflare => ("dns_host,cdn", Some("https://dash.cloudflare.com")),
         Source::Proxmox => ("cloud", account.address.as_deref()),
+        Source::Cpanel => ("dns_host,web_hosting,email", account.address.as_deref()),
     };
     let provider = create!(Provider {
         name: &account.name,

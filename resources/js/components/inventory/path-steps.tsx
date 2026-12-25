@@ -13,6 +13,7 @@ const stepTypes: Record<StepKind, EntityType> = {
     hop: 'hop',
     workload: 'workload',
     server: 'compute_node',
+    hosting: 'provider',
 };
 
 const tones = {

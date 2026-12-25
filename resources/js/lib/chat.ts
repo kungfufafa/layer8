@@ -1,7 +1,6 @@
 import { entities } from '@/lib/entities';
-import { isEntityKey } from '@/lib/evaluations';
-import { keyOf } from '@/lib/inventory';
-import type { Chat, ChatConnection, ChatEvent, ChatPart, ChatSummary, Draft, Turn } from '@/types/chat';
+import { request } from '@/lib/http';
+import type { Chat, ChatConnection, ChatEvent, ChatPart, ChatSummary, Turn } from '@/types/chat';
 import type { EntityKey, EntityType } from '@/types/inventory';
 
 export const blankChat: Chat = { id: null, turns: [], items: {} };
@@ -15,46 +14,6 @@ export interface ChatContext {
 interface Message extends ChatContext {
     text: string;
     ai_connection_id: number;
-}
-
-/** A message that wasn't accepted, such as one with a password in it. */
-export class RefusedMessage extends Error {}
-
-function readCookie(name: string) {
-    const cookie = document.cookie.split('; ').find((part) => part.startsWith(`${name}=`));
-
-    return cookie ? decodeURIComponent(cookie.slice(name.length + 1)) : '';
-}
-
-async function request(method: string, url: string, body?: object, signal?: AbortSignal) {
-    // Without the first two headers, the server takes this for a page and goes back to it after the next save...
-    const response = await fetch(url, {
-        method,
-        headers: {
-            Accept: 'application/json',
-            'X-Requested-With': 'XMLHttpRequest',
-            'X-XSRF-TOKEN': readCookie('XSRF-TOKEN'),
-            ...(body && { 'Content-Type': 'application/json' }),
-        },
-        body: body && JSON.stringify(body),
-        signal,
-    });
-
-    if (response.status === 422) {
-        const { errors } = (await response.json()) as { errors: Record<string, string[]> };
-
-        throw new RefusedMessage(Object.values(errors).flat().join(' '));
-    }
-
-    if (!response.ok) {
-        throw new Error(
-            response.status === 401 || response.status === 419
-                ? 'Sesi login Anda sudah habis. Muat ulang halaman ini, lalu login lagi.'
-                : 'Layer8 tidak bisa menjawab sekarang. Coba lagi sebentar lagi.',
-        );
-    }
-
-    return response;
 }
 
 export async function loadChats() {
@@ -153,22 +112,4 @@ export function readKey(text: string): EntityKey | null {
     const [type, id] = text.split(':');
 
     return type in entities && Number(id) > 0 ? { entity_type: type as EntityType, id: Number(id) } : null;
-}
-
-/** Links to the form of a new item with what the AI filled in. */
-export function hrefOfDraft({ entity_type, values }: Draft) {
-    const { path, links } = entities[entity_type];
-    const query = new URLSearchParams();
-
-    for (const { field, value } of values) {
-        if (!isEntityKey(value)) {
-            query.append(field, String(value));
-        } else if (links.some(({ rel }) => rel === field)) {
-            query.append(field, keyOf(value));
-        } else {
-            query.append(field, String(value.id));
-        }
-    }
-
-    return `${path}?add&${query}`;
 }

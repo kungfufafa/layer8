@@ -2,6 +2,7 @@
 //! read-only SSH script.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::net::IpAddr;
 
 use laravel::db;
 use serde::{Deserialize, Serialize};
@@ -1502,6 +1503,7 @@ fn clean_hostname(raw: &str) -> Option<String> {
         || !host.contains('.')
         || host.starts_with('~')
         || host.contains('$')
+        || host.parse::<IpAddr>().is_ok()
     {
         return None;
     }

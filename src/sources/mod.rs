@@ -2,6 +2,7 @@
 //! and changes DNS records at providers.
 
 mod cloudflare;
+mod cpanel;
 mod databases;
 mod discovery;
 mod dns;
@@ -13,6 +14,7 @@ mod publish;
 mod registry;
 mod server;
 mod website;
+mod zone;
 
 use std::net::IpAddr;
 
@@ -29,13 +31,14 @@ pub use databases::{FoundDatabase, FoundStore, Place, dump_script, find_database
 pub use discovery::{
     ObservedProxy, ObservedResource, ObservedRule, ObservedStore, ObservedWorkload, ServerDiscovery, parse_discovery,
 };
-pub use dns::{DnsError, read_records};
+pub use dns::{A, DnsError, read_records, resolve};
 pub use health::{Answer, Finding, Probe, Prober, explain_status};
-pub use mail::{MailRecords, MailServer, Spf, SpfFault, greet, read_mail_records, read_mail_server};
+pub use mail::{MailRecords, MailServer, Spf, SpfFault, greet, has_key, read_mail_records, read_mail_server};
 pub use publish::{PublishError, RecordChange};
 pub use registry::{Lookup, Registration, Registries, RegistryError, ask_whois, look_up_address, parse_whois};
 pub use server::{Disk, Reading, Specs, read_server};
 pub use website::Page;
+pub use zone::{ZoneRecord, edit_zone, find_dead_ends, read_public_zone, read_zone};
 
 /// The types of records that lead visitors to a server.
 pub const RECORD_TYPES: [&str; 3] = ["A", "AAAA", "CNAME"];
@@ -60,6 +63,9 @@ pub enum ObserveError {
     Untrusted(String),
     #[error("the token isn't allowed to see anything")]
     NothingVisible,
+    /// The provider answered with what it didn't like.
+    #[error("{0}")]
+    Refused(String),
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, db::Json)]
@@ -68,6 +74,7 @@ pub struct Observation {
     pub domains: Vec<ObservedDomain>,
     pub servers: Vec<ObservedServer>,
     pub subscriptions: Vec<ObservedSubscription>,
+    pub mail_routings: Vec<ObservedRouting>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -118,6 +125,14 @@ pub struct ObservedSubscription {
     pub auto_renew: bool,
 }
 
+/// What a hosting server does with email to a domain that it hosts, which can differ from what DNS says.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ObservedRouting {
+    pub domain: String,
+    /// Whether it keeps the email, instead of handing it to the mail servers in DNS.
+    pub is_local: bool,
+}
+
 impl ObservedRecord {
     /// Returns `None` for records that don't lead visitors to a server, such as mail settings and
     /// proofs of ownership.
@@ -142,11 +157,17 @@ impl ObservedRecord {
     }
 }
 
+/// Whether an alias only proves to a service who a domain belongs to, and so leads nobody anywhere.
+pub fn proves_ownership(target: &str) -> bool {
+    target.ends_with(".dv.googlehosted.com") || matches!(target, "verify.bing.com" | "zmverify.zoho.com")
+}
+
 pub async fn observe(access: &Access) -> Result<Observation, ObserveError> {
     match access.source {
         Source::Cloudflare => Ok(cloudflare::observe(&access.token).await?),
         Source::Hostinger => Ok(hostinger::observe(&access.token).await?),
         Source::Proxmox => proxmox::observe(access).await,
+        Source::Cpanel => cpanel::observe(access).await,
     }
 }
 
@@ -154,8 +175,22 @@ pub async fn publish(access: &Access, change: &RecordChange) -> Result<(), Publi
     match access.source {
         Source::Cloudflare => cloudflare::publish(&access.token, change).await,
         Source::Hostinger => hostinger::publish(&access.token, change).await,
+        Source::Cpanel => cpanel::publish(access, change).await,
         Source::Proxmox => Err(PublishError::NoZone),
     }
+}
+
+/// Makes a hosting server keep the email of a domain, or hand it to the mail servers in DNS.
+pub async fn route_mail(access: &Access, domain: &str, is_local: bool) -> Result<(), PublishError> {
+    match access.source {
+        Source::Cpanel => cpanel::route_mail(access, domain, is_local).await,
+        _ => Err(PublishError::NoZone),
+    }
+}
+
+/// Whether a provider gives a name to its own programs, which aren't part of anyone's infrastructure.
+pub fn is_made_by_host(source: Source, label: &str) -> bool {
+    source == Source::Cpanel && cpanel::OWN_NAMES.contains(&label)
 }
 
 /// An ALIAS is a CNAME that is also allowed on the domain itself.
@@ -195,8 +230,13 @@ fn api(url: &str, token: &str) -> PendingRequest {
 
 /// Only repeats requests that the provider certainly didn't carry out.
 fn writing_api(url: &str, token: &str) -> PendingRequest {
+    retrying_later(client::base_url(url).token(token).accept_json())
+}
+
+/// Tries again when there were too many requests, and otherwise leaves it at the first one.
+fn retrying_later(request: PendingRequest) -> PendingRequest {
     retrying_when(
-        client::base_url(url).token(token).accept_json(),
+        request,
         |error| matches!(error, Error::Status(response) if response.status() == 429),
     )
 }

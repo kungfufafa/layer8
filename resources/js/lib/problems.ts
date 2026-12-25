@@ -217,6 +217,14 @@ const describers: Record<string, Describe> = {
         title: `${label}: belum punya catatan DMARC`,
         hint: `Tambahkan TXT “v=DMARC1; p=none” di _dmarc.${label}.`,
     }),
+    dns_conflict: (label, { count }) => ({
+        title: `${label}: ada ${count} pengaturan DNS yang bentrok`,
+        hint: 'Biasanya sisa email hosting, padahal kotak suratnya sudah pindah. Aplikasi email jadi salah alamat.',
+    }),
+    dns_leftover: (label, { count }) => ({
+        title: `${label}: ${count} record DNS sudah tidak dipakai`,
+        hint: 'Aman dihapus sekaligus.',
+    }),
     paid_without_subscription: (label) => ({
         title: `${label}: belum ada langganannya`,
         hint: 'Tambahkan langganannya, atau tandai tidak berlaku kalau memang gratis.',

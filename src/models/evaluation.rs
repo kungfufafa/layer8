@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::graph::Severity;
-use crate::models::EntityKey;
+use crate::models::{EntityKey, RelationType};
 
 /// One time that an AI looked at the whole inventory.
 #[model]
@@ -79,6 +79,16 @@ pub struct Suggestion {
     pub value: Value,
 }
 
+impl Suggestion {
+    /// Whether this can't go together with another suggestion, because both are about the only value of
+    /// a field.
+    pub fn replaces(&self, other: &Self) -> bool {
+        let is_only_value = RelationType::named(&self.field).is_none_or(RelationType::is_exclusive);
+
+        is_only_value && self.entity == other.entity && self.field == other.field && self != other
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum, Schema)]
 #[serde(rename_all = "snake_case")]
 pub enum SuggestedAction {
@@ -86,4 +96,6 @@ pub enum SuggestedAction {
     Set,
     /// Clear a field, or remove the link to this item.
     Remove,
+    /// Say that nothing belongs in this field or link, such as the price of something that is free.
+    NotApplicable,
 }

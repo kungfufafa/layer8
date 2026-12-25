@@ -349,3 +349,78 @@ approot	/var/www/shop	nextjs
 
     Ok(())
 }
+
+#[laravel::test]
+async fn what_a_server_shows_itself_is_no_mistake(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let websites = r#"---layer8-discovery---
+===listeners===
+LISTEN 0 511 127.0.0.1:9000 0.0.0.0:* users:(("php-fpm",pid=201,fd=18))
+===docker===
+===nginx===
+>>>source:/etc/nginx
+server {
+    listen 443 ssl;
+    server_name shop.example.com;
+    root /var/www/shop/public;
+    location ~ \.php$ {
+        fastcgi_pass 127.0.0.1:9000;
+    }
+    location /ws {
+        proxy_pass http://127.0.0.1:6001;
+    }
+}
+server {
+    listen 443 ssl;
+    server_name docs.example.com;
+    root /var/www/docs/public;
+    location ~ \.php$ {
+        fastcgi_pass 127.0.0.1:9000;
+    }
+}
+server {
+    listen 80;
+    server_name 127.0.0.1;
+    location / {
+        proxy_pass http://127.0.0.1:9000;
+    }
+}
+===caddy===
+===apache===
+===approots===
+approot	/var/www/shop	laravel	
+approot	/var/www/docs	laravel	
+===databases===
+"#;
+    let output = Arc::new(Mutex::new(format!("{BASE_SPECS}{websites}")));
+    let _ssh = ssh_with(output);
+
+    app.post("/server-connections")
+        .json(connect_payload())
+        .acting_as(&user)
+        .await
+        .assert_valid(&[]);
+
+    let names = App::query()
+        .order_by(App::service_name)
+        .pluck(App::service_name)
+        .await?;
+    assert_eq!(names, ["docs.example.com", "shop.example.com"]);
+
+    let rule = HopRule::query()
+        .filter(HopRule::match_path.eq("/ws"))
+        .first_or_fail()
+        .await?;
+    assert_eq!(rule.target_port, Some(6001));
+
+    let graph = Graph::load().await?;
+    let codes: Vec<_> = graph
+        .problems(&graph.paths())
+        .iter()
+        .map(|problem| problem.code)
+        .collect();
+    assert!(!codes.contains(&ProblemCode::PortMismatch), "{codes:?}");
+    assert!(!codes.contains(&ProblemCode::ListenConflict), "{codes:?}");
+
+    Ok(())
+}

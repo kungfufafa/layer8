@@ -6,10 +6,11 @@ Layer8 mencatat semua infrastruktur Anda di satu tempat: domain, DNS, server, ap
 
 - **Inventaris:** 24 jenis data yang saling terhubung, dengan pencarian, riwayat perubahan, dan pengembalian data yang terhapus.
 - **Topologi:** peta jalur request dari internet sampai ke aplikasi dan database, tersusun sendiri dari data inventaris. Bisa diunduh sebagai PNG, SVG, atau Mermaid.
-- **Sinkronisasi:** domain, DNS, server, dan langganan dibaca tiap jam dari Hostinger dan Cloudflare. DNS-nya bisa diubah langsung dari Layer8. Satu penyedia boleh lebih dari satu akun.
+- **Sinkronisasi:** domain, DNS, server, dan langganan dibaca tiap jam dari Hostinger, Cloudflare, dan cPanel. DNS-nya bisa diubah langsung dari Layer8. Satu penyedia boleh lebih dari satu akun.
 - **Spesifikasi server:** CPU, memori, disk, dan alamat dibaca lewat SSH, atau dari Proxmox.
 - **Status:** semua subdomain dicek tiap menit, juga server dan database yang bisa dijangkau. Kabar mati, nyala lagi, dan SSL hampir habis dikirim ke Telegram, dengan isi pesan yang bisa diubah.
 - **Email:** rute email tiap domain, dari tempat mengatur DNS sampai ke kotak suratnya, dibaca tiap jam dari DNS publik. Kelihatan kalau email mampir dulu di tempat lain, atau SPF, DKIM, dan DMARC-nya bermasalah. Email yang lambat bisa dilacak tertahan di server mana.
+- **Rapikan DNS:** semua record tiap domain dijelaskan kegunaannya. Yang bentrok, misalnya sisa email cPanel padahal kotak suratnya sudah di Google Workspace, dan yang sudah tidak dipakai bisa dibereskan sekali klik di Cloudflare, Hostinger, atau cPanel. Setiap perubahan bisa dikembalikan.
 - **Backup database:** PostgreSQL, MySQL, dan MariaDB disalin terjadwal ke Google Drive, S3, R2, SFTP, FTP, atau tempat lain yang didukung rclone. Hasilnya dicoba dipulihkan supaya ketahuan kalau rusak.
 - **Tanya AI:** ngobrol dengan AI dari halaman mana saja. Jawabannya dicari di inventaris, atau langsung ke sumbernya: registry domain dan IP, DNS publik, situsnya, dan akun provider serta server yang terhubung. Langkah mencarinya bisa dilihat. AI juga bisa menyiapkan perubahan atau data baru, yang baru disimpan setelah Anda setujui.
 - **Evaluasi AI:** Claude, Gemini, atau layanan lain yang cocok dengan OpenAI membaca seluruh inventaris, lalu menunjukkan data yang salah, basi, atau belum terhubung, dan saran untuk susunannya. Usulan perbaikannya baru disimpan setelah Anda menekan **Terapkan**.
@@ -58,7 +59,7 @@ npm run dev
 
 Kunjungan pertama membuka halaman penyiapan. Buat akun pertama di sana. Setelah akun itu ada, halaman penyiapan tidak bisa dibuka lagi, dan masuk memakai email serta password tadi.
 
-Akun Hostinger, Cloudflare, dan Proxmox dihubungkan dari halaman **Sinkronisasi**, tempat backup dari halaman **Backup**, bot Telegram dari halaman **Status**, dan AI dari halaman **Evaluasi AI**. Semua token dan kuncinya diisi di sana, bukan di `.env`.
+Akun Hostinger, Cloudflare, cPanel, dan Proxmox dihubungkan dari halaman **Sinkronisasi**, tempat backup dari halaman **Backup**, bot Telegram dari halaman **Status**, dan AI dari halaman **Evaluasi AI**. Semua token dan kuncinya diisi di sana, bukan di `.env`.
 
 ## Memasang di server
 

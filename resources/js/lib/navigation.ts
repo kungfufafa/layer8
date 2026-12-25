@@ -10,6 +10,7 @@ import {
     IconSitemap,
     IconSparkles,
     IconTemplate,
+    IconWand,
     type Icon as TablerIcon,
 } from '@tabler/icons-react';
 
@@ -32,6 +33,7 @@ export const pageGroups: { label: string; pages: PageLink[] }[] = [
             { label: 'Status', href: '/monitors', icon: IconHeartbeat },
             { label: 'Topologi', href: '/topology', icon: IconSitemap },
             { label: 'Email', href: '/mail-checks', icon: IconMail },
+            { label: 'Rapikan DNS', href: '/zone-checks', icon: IconWand },
             { label: 'Masalah', href: '/problems', icon: IconAlertTriangle },
             { label: 'Evaluasi AI', href: '/evaluations', icon: IconSparkles },
             { label: 'Sinkronisasi', href: '/syncs', icon: IconRefresh },

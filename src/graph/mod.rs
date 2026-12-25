@@ -12,6 +12,7 @@ mod problems;
 mod projects;
 mod suggestions;
 mod trace;
+mod zones;
 
 use std::collections::HashMap;
 
@@ -24,19 +25,20 @@ use crate::models::{
     Domain, EntityKey, EntityType, Environment, ExternalService, FieldMeta, FieldState, GraphKind, GraphSetting, Hop,
     HopListener, HopRule, IgnoredDifference, Ip, Lifecycle, LinkedAccount, MailCheck, Monitor, Network, Person, Policy,
     PolicyAttachment, Project, Provider, Relation, RelationType, ServerConnection, Subdomain, Subscription, Team,
-    Workload, for_each_entity,
+    Workload, ZoneCheck, for_each_entity,
 };
 
 pub use billing::{Coverage, DomainCare, ExpiryBucket, ProjectCost, SubscriptionBilling};
-pub use differences::{Comparison, Confirmation, Difference, DifferenceKind, DifferenceOrigin, Fix};
+pub use differences::{Comparison, Confirmation, Difference, DifferenceKind, DifferenceOrigin, Fix, Report, Reports};
 pub use facts::{Connection, Listing};
 pub use mail::MailRoute;
 pub use monitoring::Target;
 pub use paths::{Path, PathStatus, Step, StepKind, StepNote, StepStatus};
 pub use problems::{Problem, ProblemCode, Severity};
 pub use projects::EffectiveProjects;
-pub use suggestions::{CheckedSuggestion, Draft, FieldKind};
+pub use suggestions::{CheckedDraft, CheckedSuggestion, Draft, DraftValue, FieldKind, Link, amount, link_of};
 pub use trace::Trace;
+pub use zones::{IssueKind, ZoneIssue, ZoneReview};
 
 pub trait Entity: Sized + 'static {
     const TYPE: EntityType;
@@ -78,6 +80,7 @@ macro_rules! graph {
             pub tested_backups: Vec<Backup>,
             pub monitors: Vec<Monitor>,
             pub mail_checks: Vec<MailCheck>,
+            pub zone_checks: Vec<ZoneCheck>,
             pub ignored: HashMap<String, u64>,
             pub today: Date,
             pub expiry_warn_days: i64,
@@ -103,7 +106,7 @@ macro_rules! graph {
                 let mut graph = Self {
                     $($list,)*
                     relations,
-                    kinds: GraphKind::query().get().await?,
+                    kinds: GraphKind::query().order_by(GraphKind::id).get().await?,
                     field_meta: FieldMeta::query().get().await?,
                     attachments: PolicyAttachment::query().order_by(PolicyAttachment::id).get().await?,
                     accounts: LinkedAccount::query().order_by(LinkedAccount::id).get().await?,
@@ -113,6 +116,7 @@ macro_rules! graph {
                     tested_backups: Backup::latest_tested().await?,
                     monitors: Monitor::query().order_by(Monitor::id).get().await?,
                     mail_checks: MailCheck::query().get().await?,
+                    zone_checks: ZoneCheck::query().get().await?,
                     ignored: IgnoredDifference::query()
                         .get()
                         .await?

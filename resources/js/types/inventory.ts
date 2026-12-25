@@ -137,7 +137,7 @@ export interface ServerConnection {
     failure: SyncFailure | null;
 }
 
-export type StepKind = 'dns' | 'ip' | 'hop' | 'workload' | 'server';
+export type StepKind = 'dns' | 'ip' | 'hop' | 'workload' | 'server' | 'hosting';
 export type PathStatus = 'complete' | 'incomplete' | 'error' | 'no_dns';
 export type StepNote =
     | 'dns_unknown'
@@ -218,7 +218,7 @@ export interface Kind {
     label: string;
 }
 
-export type Source = 'hostinger' | 'cloudflare' | 'proxmox';
+export type Source = 'hostinger' | 'cloudflare' | 'cpanel' | 'proxmox';
 export type DifferenceKind = 'missing' | 'changed' | 'gone';
 
 export interface Difference {

@@ -69,6 +69,10 @@ impl RelationType {
         }
     }
 
+    pub fn named(name: &str) -> Option<Self> {
+        Self::VARIANTS.iter().copied().find(|rel_type| rel_type.name() == name)
+    }
+
     pub fn allows(self, from: EntityType, to: EntityType) -> bool {
         use EntityType::{
             Certificate, Client, ComputeNode, DataResource, DataStore, Deployment, Domain, Environment,

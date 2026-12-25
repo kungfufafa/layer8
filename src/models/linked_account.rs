@@ -43,6 +43,7 @@ pub enum Source {
     Hostinger,
     Cloudflare,
     Proxmox,
+    Cpanel,
 }
 
 /// Why a provider or a server couldn't be read.
@@ -88,6 +89,7 @@ impl Source {
             Self::Hostinger => "Hostinger",
             Self::Cloudflare => "Cloudflare",
             Self::Proxmox => "Proxmox",
+            Self::Cpanel => "cPanel",
         }
     }
 }
@@ -109,6 +111,7 @@ impl From<&ObserveError> for SyncFailure {
             ObserveError::Request(error) => error.into(),
             ObserveError::Untrusted(_) => Self::Untrusted,
             ObserveError::NothingVisible => Self::Unauthorized,
+            ObserveError::Refused(_) => Self::Unexpected,
         }
     }
 }

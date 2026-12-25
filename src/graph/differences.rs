@@ -16,7 +16,7 @@ use crate::models::{
 };
 use crate::sources::{
     Observation, ObservedDomain, ObservedProxy, ObservedRecord, ObservedRule, ObservedServer, ObservedStore,
-    ObservedSubscription, ObservedWorkload, normalize_target,
+    ObservedSubscription, ObservedWorkload, normalize_target, proves_ownership,
 };
 use crate::support::zones;
 
@@ -26,6 +26,17 @@ pub struct Comparison {
     pub differences: Vec<Difference>,
     /// The entities that a provider reported exactly as they were recorded.
     pub confirmed: BTreeMap<EntityKey, Confirmation>,
+    /// What sources say about fields, whether or not that is what was recorded.
+    pub reports: Reports,
+}
+
+pub type Reports = HashMap<(EntityKey, &'static str), Report>;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Report {
+    /// The name of the account or server.
+    pub source: String,
+    pub value: Value,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -159,6 +170,7 @@ impl Graph {
                 provider: self.provider_of(account),
                 differences: Vec::new(),
                 recognized: HashSet::new(),
+                reports: HashMap::new(),
             };
             // Two accounts can have access to the same domain...
             let domains = account
@@ -169,6 +181,7 @@ impl Graph {
             comparing.compare(domains, &account.observation);
 
             comparison.differences.extend(comparing.differences);
+            comparison.reports.extend(comparing.reports);
             comparison
                 .confirmed
                 .extend(comparing.recognized.into_iter().map(|entity| {
@@ -196,10 +209,12 @@ impl Graph {
                 server,
                 differences: Vec::new(),
                 recognized: HashSet::new(),
+                reports: HashMap::new(),
             };
             comparing.compare();
 
             comparison.differences.extend(comparing.differences);
+            comparison.reports.extend(comparing.reports);
             for entity in comparing.recognized {
                 comparison.confirmed.entry(entity).or_insert_with(|| Confirmation {
                     source: server.name.clone(),
@@ -299,6 +314,7 @@ struct Comparing<'a> {
     provider: Option<&'a Provider>,
     differences: Vec<Difference>,
     recognized: HashSet<EntityKey>,
+    reports: Reports,
 }
 
 /// The records with one name and type.
@@ -402,11 +418,16 @@ impl<'a> Comparing<'a> {
                 nameservers.sort();
                 nameservers.join(", ")
             };
-            let recorded = domain
-                .nameservers
-                .as_deref()
-                .map(|nameservers| list(split_list(nameservers)));
-            let nameservers = list(split_list(&observed.nameservers.join(",")));
+            let recorded = domain.nameservers.as_deref().map(split_list);
+            let nameservers = split_list(&observed.nameservers.join(","));
+            // Hostinger only tells the first two of them...
+            let recorded = recorded.map(|mut recorded| {
+                if self.account.source == Source::Hostinger && nameservers.iter().all(|name| recorded.contains(name)) {
+                    recorded.retain(|name| nameservers.contains(name));
+                }
+                list(recorded)
+            });
+            let nameservers = list(nameservers);
 
             self.field(
                 domain,
@@ -484,6 +505,7 @@ impl<'a> Comparing<'a> {
                         self.field(record, "target", json!(record.target), json!(observed.target), target);
                         self.compare_proxied(record, observed);
                     }
+                    None if proves_ownership(&observed.target) => {}
                     None => self.missing(
                         EntityType::DnsRecord,
                         &format!("{} {}", observed.hostname, observed.record_type),
@@ -707,7 +729,7 @@ impl<'a> Comparing<'a> {
         let is_reported = |server: &ComputeNode| match source {
             Source::Hostinger => server.host_type == Some(HostType::Vps),
             Source::Proxmox => server.provider_ref.is_some(),
-            Source::Cloudflare => false,
+            Source::Cloudflare | Source::Cpanel => false,
         };
 
         for server in &self.graph.compute_nodes {
@@ -761,6 +783,7 @@ impl<'a> Comparing<'a> {
     fn field(&mut self, entity: impl Into<EntityKey>, field: &'static str, recorded: Value, observed: Value, fix: Fix) {
         let entity = entity.into();
         self.recognized.insert(entity);
+        self.report(entity, field, observed.clone());
 
         if recorded != observed {
             self.add(Difference {
@@ -776,6 +799,11 @@ impl<'a> Comparing<'a> {
                 )
             });
         }
+    }
+
+    fn report(&mut self, entity: EntityKey, field: &'static str, value: Value) {
+        let source = self.account.name.clone();
+        self.reports.insert((entity, field), Report { source, value });
     }
 
     fn missing(&mut self, entity_type: EntityType, label: &str, observed: Value, fix: Fix) {
@@ -827,6 +855,7 @@ struct ComparingServer<'a> {
     server: &'a ComputeNode,
     differences: Vec<Difference>,
     recognized: HashSet<EntityKey>,
+    reports: Reports,
 }
 
 impl<'a> ComparingServer<'a> {
@@ -1025,9 +1054,7 @@ impl<'a> ComparingServer<'a> {
             self.recognized.insert(deployment.into());
             self.recognized.insert(workload.into());
 
-            if let Some(framework) = &observed.framework_kind
-                && app.framework_kind.as_deref() != Some(framework.as_str())
-            {
+            if let Some(framework) = &observed.framework_kind {
                 self.field(
                     app,
                     "framework_kind",
@@ -1037,7 +1064,7 @@ impl<'a> ComparingServer<'a> {
                 );
             }
 
-            if !observed.runtime_kind.is_empty() && workload.runtime_kind != observed.runtime_kind {
+            if !observed.runtime_kind.is_empty() {
                 self.field(
                     workload,
                     "runtime_kind",
@@ -1048,27 +1075,31 @@ impl<'a> ComparingServer<'a> {
             }
 
             if observed.listen_port.is_some() || observed.socket.is_some() {
-                let port_changed = workload.listen_port != observed.listen_port;
-                let socket_changed = workload.socket != observed.socket;
-                let address_changed =
-                    observed.listen_address.is_some() && workload.listen_address != observed.listen_address;
-                if port_changed || socket_changed || address_changed {
-                    let (field_name, recorded, expected) = if observed.socket.is_some() {
-                        ("socket", json!(workload.socket), json!(observed.socket))
-                    } else if port_changed {
-                        ("listen_port", json!(workload.listen_port), json!(observed.listen_port))
-                    } else {
-                        (
-                            "listen_address",
-                            json!(workload.listen_address),
-                            json!(observed.listen_address),
-                        )
-                    };
+                let mut listens = vec![("listen_port", json!(workload.listen_port), json!(observed.listen_port))];
+                if observed.socket.is_some() {
+                    listens.insert(0, ("socket", json!(workload.socket), json!(observed.socket)));
+                }
+                if observed.listen_address.is_some() {
+                    listens.push((
+                        "listen_address",
+                        json!(workload.listen_address),
+                        json!(observed.listen_address),
+                    ));
+                }
+
+                for (field, _, value) in &listens {
+                    self.report(workload.into(), field, value.clone());
+                }
+
+                // All of it is corrected at once...
+                if let Some((field, recorded, value)) =
+                    listens.into_iter().find(|(_, recorded, value)| recorded != value)
+                {
                     self.field(
                         workload,
-                        field_name,
+                        field,
                         recorded,
-                        expected,
+                        value,
                         Fix::SetWorkloadListen {
                             address: observed.listen_address.clone(),
                             port: observed.listen_port,
@@ -1289,6 +1320,15 @@ impl<'a> ComparingServer<'a> {
                     let workload_changed =
                         target_workload_id.is_some() && rule.target_workload_id != target_workload_id;
 
+                    let expected = target_workload_id.map(|id| self.graph.label(EntityType::Workload.key(id)));
+
+                    if observed.target_port.is_some() {
+                        self.report(rule.into(), "target_port", json!(observed.target_port));
+                    }
+                    if expected.is_some() {
+                        self.report(rule.into(), "target_workload_id", json!(expected));
+                    }
+
                     if port_changed {
                         self.field(
                             rule,
@@ -1304,7 +1344,6 @@ impl<'a> ComparingServer<'a> {
                         let recorded = rule
                             .target_workload_id
                             .map(|id| self.graph.label(EntityType::Workload.key(id)));
-                        let expected = target_workload_id.map(|id| self.graph.label(EntityType::Workload.key(id)));
                         self.field(
                             rule,
                             "target_workload_id",
@@ -1410,6 +1449,7 @@ impl<'a> ComparingServer<'a> {
     fn field(&mut self, entity: impl Into<EntityKey>, field: &'static str, recorded: Value, observed: Value, fix: Fix) {
         let entity = entity.into();
         self.recognized.insert(entity);
+        self.report(entity, field, observed.clone());
 
         if recorded != observed {
             self.add(Difference {
@@ -1425,6 +1465,11 @@ impl<'a> ComparingServer<'a> {
                 )
             });
         }
+    }
+
+    fn report(&mut self, entity: EntityKey, field: &'static str, value: Value) {
+        let source = self.server.name.clone();
+        self.reports.insert((entity, field), Report { source, value });
     }
 
     fn missing(&mut self, entity_type: EntityType, parent: Option<EntityKey>, label: &str, observed: Value, fix: Fix) {

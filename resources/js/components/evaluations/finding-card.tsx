@@ -12,11 +12,11 @@ import type { Finding, Suggestion } from '@/types/evaluations';
 
 interface Props {
     finding: Finding;
-    isApplying: boolean;
-    onApply: (suggestions: Suggestion[]) => void;
+    isSaving: boolean;
+    onSave: (suggestions: Suggestion[]) => void;
 }
 
-export function FindingCard({ finding, isApplying, onApply }: Props) {
+export function FindingCard({ finding, isSaving, onSave }: Props) {
     const { id, category, severity, title, explanation, suggestions, dismissed_at } = finding;
     const open = suggestions.filter(({ is_done }) => !is_done);
     const isSolved = suggestions.length > 0 && open.length === 0;
@@ -57,7 +57,7 @@ export function FindingCard({ finding, isApplying, onApply }: Props) {
                         </div>
                     </div>
                     {suggestions.length > 0 && (
-                        <SuggestionList suggestions={suggestions} isApplying={isApplying} onApply={onApply} />
+                        <SuggestionList suggestions={suggestions} isSaving={isSaving} onSave={onSave} />
                     )}
                 </CardContent>
                 <CardFooter className="flex-wrap gap-2 px-3 py-1.5">
@@ -70,8 +70,8 @@ export function FindingCard({ finding, isApplying, onApply }: Props) {
                             </Button>
                         )}
                         {open.length > 1 && (
-                            <Button size="sm" disabled={isApplying} onClick={() => onApply(open)}>
-                                Terapkan semua
+                            <Button size="sm" disabled={isSaving} onClick={() => onSave(open)}>
+                                {isSaving ? 'Menyimpan...' : 'Terapkan semua'}
                             </Button>
                         )}
                     </div>
