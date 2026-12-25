@@ -1,4 +1,5 @@
 mod edge;
+mod firewall;
 
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
@@ -175,6 +176,12 @@ async fn apply_from_account(difference: &Difference, account: &LinkedAccount) ->
         Fix::AddEdge(name) => Some(edge::add_edge(name, account).await?),
         Fix::AddTunnel { id, name } => Some(edge::add_tunnel(id, name, account).await?),
         Fix::AddGateway(name) => Some(add_gateway(name, account).await?),
+        Fix::AddFirewallRule {
+            hop_id,
+            reference,
+            name,
+            notes,
+        } => Some(firewall::add_rule(*hop_id, reference, name, notes, account).await?),
         Fix::AddPanelServer {
             reference,
             name,
@@ -615,6 +622,7 @@ async fn change(entity: EntityKey, fix: &Fix, account: Option<&LinkedAccount>) -
         EntityType::Hop => change_hop(Hop::find_or_fail(entity.id).await?, fix).await,
         EntityType::HopListener => change_listener(HopListener::find_or_fail(entity.id).await?, fix).await,
         EntityType::HopRule => change_rule(HopRule::find_or_fail(entity.id).await?, fix).await,
+        EntityType::Policy => firewall::change_policy(entity.id, fix).await,
         EntityType::App => change_app(App::find_or_fail(entity.id).await?, fix).await,
         EntityType::Deployment => change_deployment(Deployment::find_or_fail(entity.id).await?, fix).await,
         EntityType::Workload => change_workload(Workload::find_or_fail(entity.id).await?, fix).await,

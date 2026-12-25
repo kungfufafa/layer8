@@ -1,8 +1,8 @@
 use app::actions::{apply_differences, apply_safe_differences, sync_accounts};
 use app::graph::{Difference, DifferenceKind, Graph, Path, PathStatus, ProblemCode, StepNote};
 use app::models::{
-    ComputeCategory, ComputeNode, DnsRecord, Hop, HopCategory, HopListener, HopRule, Ip, Lifecycle, LinkedAccount,
-    ServerConnection, Source, Subdomain, SyncFailure, User,
+    ComputeCategory, ComputeNode, DnsRecord, EntityType, Hop, HopCategory, HopListener, HopRule, Ip, Lifecycle,
+    LinkedAccount, Policy, PolicyAttachment, ServerConnection, Source, Subdomain, SyncFailure, User,
 };
 use laravel::crypt;
 use laravel::http::client::{self, HttpFake, Request};
@@ -410,9 +410,10 @@ fn opnsense() -> HttpFake {
         )
         .with(
             "192.168.1.1/api/firewall/alias/search_item?*",
-            json!({ "total": 2, "rowCount": 2, "current": 1, "rows": [
+            json!({ "total": 3, "rowCount": 3, "current": 1, "rows": [
                 { "uuid": "1", "enabled": "1", "name": "web_server", "type": "host", "content": "192.168.1.20", "description": "" },
                 { "uuid": "2", "enabled": "1", "name": "web_ports", "type": "port", "content": "80\n443", "description": "" },
+                { "uuid": "3", "enabled": "1", "name": "kantor_net", "type": "network", "content": "198.51.100.0/24", "description": "" },
             ] }),
         )
 }
@@ -602,6 +603,463 @@ async fn a_router_only_answers_with_the_right_password(app: Application) -> lara
     assert_eq!(account.failure, Some(SyncFailure::Unauthorized));
     assert_eq!(account.address.as_deref(), Some("https://192.168.1.1"));
     assert_eq!(differences().await?.len(), before);
+
+    Ok(())
+}
+
+/// The policies on the router that are in use, by name.
+async fn firewall() -> laravel::Result<Vec<String>> {
+    let graph = Graph::load().await?;
+    let router = graph
+        .hops
+        .iter()
+        .find(|hop| hop.category == HopCategory::Forwarding)
+        .expect("the router is recorded");
+    let mut names: Vec<String> = graph
+        .attachments
+        .iter()
+        .filter(|attachment| attachment.target_type == EntityType::Hop && attachment.target_id == router.id)
+        .filter_map(|attachment| graph.find::<Policy>(attachment.policy_id))
+        .filter(|policy| policy.lifecycle == Lifecycle::Active)
+        .map(|policy| policy.name.clone())
+        .collect();
+    names.sort();
+
+    Ok(names)
+}
+
+async fn notes_of(name: &str) -> laravel::Result<String> {
+    Ok(Policy::query()
+        .filter(Policy::name.eq(name))
+        .first_or_fail()
+        .await?
+        .notes)
+}
+
+/// Follows the firewall of a router while it's read again and again, changes, and can no longer be read.
+/// The fake answers the rules, or refuses to when there are none.
+async fn follow_firewall(
+    fake: impl Fn(Option<serde_json::Value>) -> HttpFake,
+    rules: serde_json::Value,
+    recorded: &[&str],
+    changed: serde_json::Value,
+    gone: &[&str],
+    kept: &[&str],
+) -> laravel::Result<()> {
+    {
+        let _http = fake(Some(rules));
+        sync().await?;
+        assert_eq!(firewall().await?, recorded);
+
+        // Nothing is left to say about it, however often it's asked...
+        sync().await?;
+        sync().await?;
+        assert_eq!(describe(&differences().await?), []);
+        assert_eq!(firewall().await?, recorded);
+    }
+
+    let router = Hop::query()
+        .filter(Hop::category.eq(HopCategory::Forwarding))
+        .first_or_fail()
+        .await?;
+    let by_hand = create!(Policy {
+        name: "SSH hanya dari VPN",
+        category: "firewall",
+    })
+    .await?;
+    create!(PolicyAttachment {
+        policy: &by_hand,
+        target_type: EntityType::Hop,
+        target_id: router.id,
+    })
+    .await?;
+
+    {
+        let _http = fake(Some(changed));
+        sync().await?;
+
+        // A rule that changed is followed, while one that is gone is left to a person...
+        let found = differences().await?;
+        let expected: Vec<_> = gone.iter().map(|name| (DifferenceKind::Gone, *name, None)).collect();
+        assert_eq!(describe(&found), expected);
+        assert_eq!(Policy::query().count().await?, recorded.len() as u64 + 1);
+
+        let keys: Vec<_> = found.into_iter().map(|difference| difference.key).collect();
+        assert_eq!(apply_differences(&keys).await?, gone.len());
+        assert_eq!(firewall().await?, kept);
+        assert_eq!(describe(&differences().await?), []);
+    }
+
+    // A router that may no longer show its rules still says which ports it opens...
+    let ports = open_ports().await?;
+    let _http = fake(None);
+    sync().await?;
+    assert_eq!(LinkedAccount::query().first_or_fail().await?.failure, None);
+    assert_eq!(describe(&differences().await?), []);
+    assert_eq!(firewall().await?, kept);
+    assert_eq!(open_ports().await?, ports);
+    assert!(!ports.is_empty());
+
+    Ok(())
+}
+
+fn mikrotik_filter() -> serde_json::Value {
+    let rule = |id: &str, chain: &str, action: &str, fields: serde_json::Value| {
+        let mut rule = json!({
+            ".id": id, "chain": chain, "action": action, "bytes": "0", "packets": "0", "disabled": "false",
+            "dynamic": "false", "invalid": "false", "log": "false", "log-prefix": "",
+        });
+        for (key, value) in fields.as_object().expect("fields") {
+            rule[key.as_str()] = value.clone();
+        }
+        rule
+    };
+
+    json!([
+        rule(
+            "*1",
+            "input",
+            "accept",
+            json!({ "protocol": "icmp", "comment": "defconf: accept ICMP after RAW" })
+        ),
+        rule(
+            "*2",
+            "input",
+            "accept",
+            json!({ "connection-state": "established,related,untracked", "comment": "defconf: accept established,related,untracked" })
+        ),
+        rule(
+            "*3",
+            "input",
+            "accept",
+            json!({ "protocol": "tcp", "dst-port": "8291", "src-address": "198.51.100.0/24", "in-interface-list": "WAN", "comment": "WinBox kantor" })
+        ),
+        rule(
+            "*4",
+            "input",
+            "drop",
+            json!({ "in-interface-list": "!LAN", "comment": "defconf: drop all not coming from LAN" })
+        ),
+        rule(
+            "*5",
+            "forward",
+            "fasttrack-connection",
+            json!({ "connection-state": "established,related", "hw-offload": "true", "comment": "defconf: fasttrack" })
+        ),
+        rule(
+            "*6",
+            "forward",
+            "accept",
+            json!({ "connection-state": "established,related,untracked", "comment": "defconf: accept established,related,untracked" })
+        ),
+        rule(
+            "*7",
+            "forward",
+            "drop",
+            json!({ "connection-state": "invalid", "comment": "defconf: drop invalid" })
+        ),
+        rule(
+            "*8",
+            "forward",
+            "accept",
+            json!({ "protocol": "tcp", "dst-port": "22", "src-address-list": "kantor", "dst-address": "192.168.1.30", "in-interface-list": "WAN", "comment": "SSH dari kantor" })
+        ),
+        rule(
+            "*9",
+            "forward",
+            "drop",
+            json!({ "src-address": "203.0.113.200", "in-interface": "ether1", "connection-state": "new" })
+        ),
+        rule(
+            "*A",
+            "forward",
+            "accept",
+            json!({ "out-interface-list": "WAN", "comment": "Ke internet" })
+        ),
+        rule("*B", "forward", "accept", json!({ "in-interface-list": "LAN" })),
+        rule(
+            "*C",
+            "forward",
+            "accept",
+            json!({ "protocol": "tcp", "dst-port": "3389", "disabled": "true" })
+        ),
+        rule(
+            "*D",
+            "input",
+            "accept",
+            json!({ "protocol": "udp", "dst-port": "53", "in-interface": "ether1", "time": "8h-17h,mon,tue,wed,thu,fri" })
+        ),
+        rule(
+            "*E",
+            "forward",
+            "jump",
+            json!({ "jump-target": "tamu", "in-interface-list": "WAN" })
+        ),
+        rule(
+            "*F",
+            "forward",
+            "drop",
+            json!({ "connection-state": "new", "connection-nat-state": "!dstnat", "in-interface-list": "WAN", "comment": "defconf: drop all from WAN not DSTNATed" })
+        ),
+        rule(
+            "*10",
+            "forward",
+            "drop",
+            json!({ "src-address-list": "no_forward_ipv4", "comment": "defconf: drop bad forward IPs" })
+        ),
+    ])
+}
+
+#[laravel::test]
+async fn the_firewall_of_a_mikrotik_is_recorded_on_the_router(_app: Application) -> laravel::Result<()> {
+    link(Source::Mikrotik, "layer8:rahasia").await?;
+    let fake = |filter: Option<serde_json::Value>| match filter {
+        Some(rules) => mikrotik(mikrotik_rules()).with("192.168.1.1/rest/ip/firewall/filter", rules),
+        None => mikrotik(mikrotik_rules()).with("192.168.1.1/rest/ip/firewall/filter", 403),
+    };
+    let mut changed = mikrotik_filter();
+    changed[2]["dst-port"] = json!("8728");
+    changed[7]["disabled"] = json!("true");
+    changed.as_array_mut().expect("rules").remove(8);
+
+    follow_firewall(
+        fake,
+        mikrotik_filter(),
+        &[
+            "Router kantor #1: Izinkan tcp port 8291 dari 198.51.100.0/24 ke router ini",
+            "Router kantor #2: Blokir semua dari mana saja ke router ini",
+            "Router kantor #3: Izinkan tcp port 22 dari kantor ke 192.168.1.30",
+            "Router kantor #4: Blokir semua dari 203.0.113.200 ke jaringan di belakangnya",
+            "Router kantor #5: Izinkan udp port 53 dari mana saja ke router ini",
+            "Router kantor #6: Blokir semua dari mana saja ke jaringan di belakangnya",
+        ],
+        changed,
+        &[
+            "Router kantor #3: Izinkan tcp port 22 dari kantor ke 192.168.1.30",
+            "Router kantor #4: Blokir semua dari 203.0.113.200 ke jaringan di belakangnya",
+        ],
+        &[
+            "Router kantor #1: Izinkan tcp port 8728 dari 198.51.100.0/24 ke router ini",
+            "Router kantor #2: Blokir semua dari mana saja ke router ini",
+            "Router kantor #3: Izinkan udp port 53 dari mana saja ke router ini",
+            "Router kantor #4: Blokir semua dari mana saja ke jaringan di belakangnya",
+            "SSH hanya dari VPN",
+        ],
+    )
+    .await?;
+
+    // What isn't put in words is still named, so the rule doesn't look as if it let in more...
+    assert_eq!(
+        notes_of("Router kantor #3: Izinkan udp port 53 dari mana saja ke router ini").await?,
+        "Router memeriksa aturannya dari atas, dan aturan pertama yang cocok yang menentukan.\n\
+         Aturan ini juga memeriksa hal lain yang tidak dijabarkan di sini: time=8h-17h,mon,tue,wed,thu,fri"
+    );
+    assert_eq!(
+        notes_of("Router kantor #1: Izinkan tcp port 8728 dari 198.51.100.0/24 ke router ini").await?,
+        "Router memeriksa aturannya dari atas, dan aturan pertama yang cocok yang menentukan.\n\
+         Keterangan di router: WinBox kantor"
+    );
+
+    Ok(())
+}
+
+fn opnsense_filter() -> serde_json::Value {
+    let rule = |uuid: &str, action: &str, interface: &str, fields: serde_json::Value| {
+        let mut rule = json!({
+            "uuid": uuid, "enabled": "1", "sequence": "100", "action": action, "quick": "1", "interface": interface,
+            "interfacenot": "0", "direction": "in", "ipprotocol": "inet", "protocol": "any", "source_net": "any",
+            "source_not": "0", "source_port": "", "destination_net": "any", "destination_not": "0",
+            "destination_port": "", "gateway": "", "log": "0", "description": "", "sched": "", "categories": "",
+            "statetype": "keep", "is_automatic": false, "legacy": false,
+        });
+        for (key, value) in fields.as_object().expect("fields") {
+            rule[key.as_str()] = value.clone();
+        }
+        rule
+    };
+
+    json!({ "total": 8, "rowCount": 8, "current": 1, "rows": [
+        rule("lockout", "pass", "lan", json!({ "destination_net": "(self)", "destination_port": "443", "description": "Anti-Lockout Rule", "is_automatic": true, "legacy": true })),
+        rule("bogons", "block", "wan", json!({ "source_net": "<bogons>", "description": "Block bogon networks", "is_automatic": true, "legacy": true })),
+        rule("2f0c7c1e-0000-4000-8000-000000000001", "pass", "wan", json!({ "protocol": "TCP", "destination_net": "web_server", "destination_port": "web_ports", "description": "Situs", "legacy": true })),
+        rule("2f0c7c1e-0000-4000-8000-000000000002", "block", "wan", json!({ "protocol": "TCP", "source_net": "kantor_net", "source_not": "1", "destination_net": "(self)", "destination_port": "https", "description": "Panel hanya dari kantor" })),
+        rule("2f0c7c1e-0000-4000-8000-000000000003", "pass", "wan", json!({ "protocol": "UDP", "destination_net": "wanip", "destination_port": "51820", "sched": "jam_kerja", "description": "WireGuard" })),
+        rule("2f0c7c1e-0000-4000-8000-000000000004", "pass", "lan", json!({ "description": "Default allow LAN to any rule" })),
+        rule("2f0c7c1e-0000-4000-8000-000000000005", "block", "wan,lan", json!({ "source_net": "198.51.100.66" })),
+        rule("2f0c7c1e-0000-4000-8000-000000000006", "pass", "wan", json!({ "enabled": "0", "protocol": "TCP", "destination_port": "3389" })),
+    ] })
+}
+
+#[laravel::test]
+async fn the_firewall_of_an_opnsense_is_recorded_on_the_router(_app: Application) -> laravel::Result<()> {
+    link(Source::Opnsense, "kunci:rahasia").await?;
+    let fake = |filter: Option<serde_json::Value>| match filter {
+        Some(rules) => opnsense().with("192.168.1.1/api/firewall/filter/search_rule?*", rules),
+        None => opnsense().with("192.168.1.1/api/firewall/filter/search_rule?*", 403),
+    };
+    let mut changed = opnsense_filter();
+    changed["rows"][2]["description"] = json!("Situs utama");
+    changed["rows"][4]["enabled"] = json!("0");
+    changed["rows"].as_array_mut().expect("rules").remove(3);
+
+    follow_firewall(
+        fake,
+        opnsense_filter(),
+        &[
+            "Router kantor #1: Izinkan tcp port 80,443 dari mana saja ke 192.168.1.20",
+            "Router kantor #2: Blokir tcp port 443 dari mana saja kecuali 198.51.100.0/24 ke router ini",
+            "Router kantor #3: Izinkan udp port 51820 dari mana saja ke router ini",
+        ],
+        changed,
+        &[
+            "Router kantor #2: Blokir tcp port 443 dari mana saja kecuali 198.51.100.0/24 ke router ini",
+            "Router kantor #3: Izinkan udp port 51820 dari mana saja ke router ini",
+        ],
+        &[
+            "Router kantor #1: Izinkan tcp port 80,443 dari mana saja ke 192.168.1.20",
+            "SSH hanya dari VPN",
+        ],
+    )
+    .await?;
+    assert_eq!(
+        notes_of("Router kantor #1: Izinkan tcp port 80,443 dari mana saja ke 192.168.1.20").await?,
+        "Router memeriksa aturannya dari atas, dan aturan pertama yang cocok yang menentukan.\n\
+         Keterangan di router: Situs utama"
+    );
+
+    // An older version only lists the rules that were made for its API, so the others aren't known...
+    let mut older = opnsense_filter();
+    for row in older["rows"].as_array_mut().expect("rules") {
+        let row = row.as_object_mut().expect("rule");
+        row.remove("is_automatic");
+        row.remove("legacy");
+    }
+    older["rows"]
+        .as_array_mut()
+        .expect("rules")
+        .retain(|row| row["uuid"] == "2f0c7c1e-0000-4000-8000-000000000003");
+    let _http = opnsense().with("192.168.1.1/api/firewall/filter/search_rule?*", older);
+    sync().await?;
+    assert_eq!(describe(&differences().await?), []);
+    assert_eq!(
+        firewall().await?,
+        [
+            "Router kantor #1: Izinkan tcp port 80,443 dari mana saja ke 192.168.1.20",
+            "SSH hanya dari VPN",
+        ]
+    );
+
+    Ok(())
+}
+
+fn pfsense_rules() -> Vec<serde_json::Value> {
+    let rule = |tracker: u64, kind: &str, interfaces: &[&str], fields: serde_json::Value| {
+        let mut rule = json!({
+            "id": 0, "tracker": tracker, "type": kind, "interface": interfaces, "ipprotocol": "inet",
+            "protocol": null, "icmptype": ["any"], "source": "any", "source_port": null, "destination": "any",
+            "destination_port": null, "descr": "", "disabled": false, "log": false, "tag": null,
+            "statetype": "keep state", "tcp_flags_any": false, "tcp_flags_out_of": null, "tcp_flags_set": null,
+            "gateway": null, "sched": null, "dnpipe": null, "pdnpipe": null, "defaultqueue": null, "ackqueue": null,
+            "floating": false, "quick": false, "direction": null, "associated_rule_id": null,
+        });
+        for (key, value) in fields.as_object().expect("fields") {
+            rule[key.as_str()] = value.clone();
+        }
+        rule
+    };
+    vec![
+        rule(
+            1_700_000_001,
+            "pass",
+            &["wan"],
+            json!({ "protocol": "tcp/udp", "destination": "192.168.1.20", "destination_port": "8443", "descr": "NAT Situs", "associated_rule_id": "nat_5f0a1b2c3d4e5" }),
+        ),
+        rule(
+            1_700_000_002,
+            "block",
+            &["wan"],
+            json!({ "protocol": "tcp", "source": "198.51.100.7", "destination": "wan:ip", "destination_port": "22", "descr": "SSH ditutup" }),
+        ),
+        rule(
+            1_700_000_003,
+            "pass",
+            &["wan"],
+            json!({ "protocol": "icmp", "icmptype": ["echoreq"], "destination": "(self)" }),
+        ),
+        rule(
+            1_700_000_004,
+            "pass",
+            &["lan"],
+            json!({ "source": "lan", "descr": "Default allow LAN to any rule" }),
+        ),
+        rule(
+            1_700_000_005,
+            "block",
+            &["wan", "lan"],
+            json!({ "floating": true, "direction": "in", "source": "198.51.100.66" }),
+        ),
+        rule(
+            1_700_000_006,
+            "pass",
+            &["wan"],
+            json!({ "disabled": true, "protocol": "tcp", "destination_port": "3389" }),
+        ),
+        rule(
+            1_700_000_007,
+            "pass",
+            &["wan"],
+            json!({ "ipprotocol": "inet6", "protocol": "tcp", "destination_port": "443" }),
+        ),
+    ]
+}
+
+/// The IDs of pfSense are only the places in the list, unlike the tracker.
+fn numbered(rules: Vec<serde_json::Value>) -> serde_json::Value {
+    let rules = rules.into_iter().enumerate().map(|(id, mut rule)| {
+        rule["id"] = json!(id);
+        rule
+    });
+
+    json!(rules.collect::<Vec<_>>())
+}
+
+#[laravel::test]
+async fn the_firewall_of_a_pfsense_is_recorded_on_the_router(_app: Application) -> laravel::Result<()> {
+    link(Source::Pfsense, "kunci-api").await?;
+    let answer = |data: serde_json::Value| json!({ "code": 200, "status": "ok", "response_id": "SUCCESS", "message": "", "data": data });
+    let fake = |filter: Option<serde_json::Value>| {
+        match filter {
+        Some(rules) => pfsense("203.0.113.10").with("192.168.1.1/api/v2/firewall/rules", answer(rules)),
+        None => pfsense("203.0.113.10").with(
+            "192.168.1.1/api/v2/firewall/rules",
+            client::response().status(403).json(json!({ "code": 403, "status": "forbidden", "response_id": "ENDPOINT_AUTHORIZATION_FAILED", "message": "", "data": [] })),
+        ),
+    }
+    };
+    let mut changed = pfsense_rules();
+    changed[0]["destination_port"] = json!("9443");
+    changed[2]["disabled"] = json!(true);
+    changed.remove(1);
+
+    follow_firewall(
+        fake,
+        numbered(pfsense_rules()),
+        &[
+            "Router kantor #1: Izinkan tcp/udp port 8443 dari mana saja ke 192.168.1.20",
+            "Router kantor #2: Blokir tcp port 22 dari 198.51.100.7 ke router ini",
+            "Router kantor #3: Izinkan icmp dari mana saja ke router ini",
+        ],
+        numbered(changed),
+        &[
+            "Router kantor #2: Blokir tcp port 22 dari 198.51.100.7 ke router ini",
+            "Router kantor #3: Izinkan icmp dari mana saja ke router ini",
+        ],
+        &[
+            "Router kantor #1: Izinkan tcp/udp port 9443 dari mana saja ke 192.168.1.20",
+            "SSH hanya dari VPN",
+        ],
+    )
+    .await?;
 
     Ok(())
 }

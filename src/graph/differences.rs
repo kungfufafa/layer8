@@ -1,4 +1,5 @@
 mod edge;
+mod firewall;
 mod gateway;
 mod hosts;
 
@@ -171,6 +172,18 @@ pub enum Fix {
     AddHost(EntityKey),
     /// Adds a router, by the name of its account.
     AddGateway(String),
+    /// Records a rule of a router's firewall as a policy on it.
+    AddFirewallRule {
+        hop_id: u64,
+        /// The router's own ID for the rule.
+        reference: String,
+        name: String,
+        notes: String,
+    },
+    SetFirewallRule {
+        name: String,
+        notes: String,
+    },
     /// Adds a server that is only known because a panel runs apps on it.
     AddPanelServer {
         reference: String,
