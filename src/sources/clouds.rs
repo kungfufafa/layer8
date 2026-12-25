@@ -250,11 +250,12 @@ fn scheme(protocol: &str) -> &'static str {
 }
 
 /// Reads what a token may not be allowed to see, or a place may not have, which is then not known rather
-/// than not there.
+/// than not there. The servers are read along with it, so a token that is wrong altogether still fails.
 async fn if_readable<T>(read: impl Future<Output = Result<T, ObserveError>>) -> Result<Option<T>, ObserveError> {
     match read.await {
         Ok(found) => Ok(Some(found)),
-        Err(ObserveError::Request(Error::Status(response))) if matches!(response.status().as_u16(), 403 | 404) => {
+        // Linode says 401 when it's only this that isn't allowed...
+        Err(ObserveError::Request(Error::Status(response))) if response.client_error() && response.status() != 429 => {
             Ok(None)
         }
         Err(error @ (ObserveError::Refused(_) | ObserveError::Request(Error::Decode(_)))) => {

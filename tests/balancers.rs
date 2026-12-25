@@ -209,10 +209,12 @@ async fn walk_through(provider: Provider) -> laravel::Result<()> {
     assert!(!path.reached.contains(&server("web-2").await?));
 
     // A token that may not see them doesn't make them look gone, and the rest is read as always...
-    cloud.status.store(403, Ordering::Relaxed);
-    sync_accounts().await?;
-    assert!(!failure_of(provider.source).await?);
-    assert_eq!(differences().await?, []);
+    for status in [401, 403] {
+        cloud.status.store(status, Ordering::Relaxed);
+        sync_accounts().await?;
+        assert!(!failure_of(provider.source).await?);
+        assert_eq!(differences().await?, []);
+    }
 
     // Neither does a provider that fails for a while...
     cloud.status.store(503, Ordering::Relaxed);
