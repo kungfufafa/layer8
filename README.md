@@ -18,6 +18,7 @@ Layer8 mencatat semua infrastruktur Anda di satu tempat: domain, DNS, server, ap
 - **Tanya AI:** ngobrol dengan AI dari halaman mana saja. Jawabannya dicari di inventaris, atau langsung ke sumbernya: registry domain dan IP, DNS publik, situsnya, dan akun provider serta server yang terhubung. Langkah mencarinya bisa dilihat. AI juga bisa menyiapkan perubahan atau data baru, yang baru disimpan setelah Anda setujui.
 - **Evaluasi AI:** Claude, Gemini, atau layanan lain yang cocok dengan OpenAI membaca seluruh inventaris, lalu menunjukkan data yang salah, basi, atau belum terhubung, dan saran untuk susunannya. Usulan perbaikannya baru disimpan setelah Anda menekan **Terapkan**.
 - **Masalah dan biaya:** daftar hal yang perlu dibereskan, perpanjangan yang dekat, dan biaya bulanan per proyek.
+- **Pengguna dan hak akses:** tiap orang jadi admin, editor, atau viewer, dan boleh menyalakan [login dua langkah](#pengguna-dan-hak-akses).
 
 ## Yang bisa dihubungkan
 
@@ -94,6 +95,20 @@ npm run dev
 Kunjungan pertama membuka halaman penyiapan. Buat akun pertama di sana. Setelah akun itu ada, halaman penyiapan tidak bisa dibuka lagi, dan masuk memakai email serta password tadi.
 
 Sesudah itu **Beranda** menunjukkan langkah berikutnya: menghubungkan akun penyedia, router, atau panel, server lewat SSH, bot Telegram, backup, dan AI. Mulai dari akun, karena domain, DNS, server, dan langganannya langsung terisi sendiri. Semua token dan kuncinya diisi di Layer8, bukan di `.env`. Formulirnya juga bisa dibuka kapan saja lewat **Cari** (⌘K atau Ctrl+K), misalnya dengan mengetik "hubungkan".
+
+## Pengguna dan hak akses
+
+Admin menambah orang, mengganti perannya, dan menghapusnya di halaman **Pengguna**. Akun pertama selalu admin, dan Layer8 selalu menyisakan setidaknya satu. Kalau Layer8 Anda sudah punya beberapa akun sebelum ada peran, semuanya menjadi admin.
+
+| Peran | Yang boleh |
+| --- | --- |
+| Admin | Semuanya, termasuk akun dan server yang terhubung, backup, notifikasi, pengaturan, dan mengubah DNS di penyedianya |
+| Editor | Mengubah inventaris, menyinkronkan, menerapkan perbedaan, monitor, dan evaluasi AI. Tidak bisa mengubah apa pun di luar Layer8 |
+| Viewer | Melihat saja, dan ngobrol dengan AI yang juga cuma bisa melihat |
+
+Login dua langkah dinyalakan masing-masing orang lewat menu akunnya, di **Password dan login dua langkah**. Pindai QR code-nya dengan aplikasi authenticator, lalu simpan 8 kode cadangannya. Begitu menyala, perangkat lain harus masuk lagi.
+
+Kalau HP dan kode cadangannya hilang, atau `APP_KEY` berganti, admin bisa mematikannya di halaman **Pengguna**. Kalau tidak ada admin yang bisa masuk, jalankan `cargo run -- user:reset-two-factor`, atau `./layer8 user:reset-two-factor` di server.
 
 ## Memasang di server
 
