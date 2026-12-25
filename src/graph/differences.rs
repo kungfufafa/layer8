@@ -384,7 +384,7 @@ impl<'a> Comparing<'a> {
             self.compare_domain(domain);
 
             if let Some(records) = &domain.records {
-                self.compare_records(&domain.name, records);
+                self.compare_records(&domain.name, records, &observation.made_by_host);
             }
         }
 
@@ -543,12 +543,18 @@ impl<'a> Comparing<'a> {
     }
 
     /// Compares all records of a zone. When a name has several records of one type, those with the
-    /// same target belong together, and the others are paired up as changed.
-    fn compare_records(&mut self, zone: &str, observed: &[ObservedRecord]) {
+    /// same target belong together, and the others are paired up as changed. What the provider made for its
+    /// own programs isn't compared, but it's still there.
+    fn compare_records(&mut self, zone: &str, observed: &[ObservedRecord], made_by_host: &[ObservedRecord]) {
         let graph = self.graph;
         // What a zone still has below a part that it handed on is never asked for, so only the zone that
         // was handed that part tells about it...
         let is_here = |hostname: &str| graph.dns_zone_of(hostname) == Some(zone);
+        let is_made_by_host = |hostname: &str, record_type: &str| {
+            made_by_host
+                .iter()
+                .any(|made| (&*made.hostname, &*made.record_type) == (hostname, record_type))
+        };
         let mut groups: BTreeMap<(&str, &str), RecordGroup> = BTreeMap::new();
 
         for record in &graph.dns_records {
@@ -571,10 +577,13 @@ impl<'a> Comparing<'a> {
             group.observed.push(record);
         }
 
-        for RecordGroup {
-            mut recorded,
-            mut observed,
-        } in groups.into_values()
+        for (
+            (hostname, record_type),
+            RecordGroup {
+                mut recorded,
+                mut observed,
+            },
+        ) in groups
         {
             recorded.retain(|record| {
                 let target = normalize_target(&record.target);
@@ -606,7 +615,7 @@ impl<'a> Comparing<'a> {
             }
 
             for record in recorded {
-                if self.is_in_use(record) {
+                if self.is_in_use(record) && !is_made_by_host(hostname, record_type) {
                     self.gone(record, json!(record.target), Fix::Delete);
                 }
             }

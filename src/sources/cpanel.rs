@@ -1,6 +1,7 @@
 pub(super) mod whm;
 
 use std::collections::BTreeSet;
+use std::net::IpAddr;
 
 use base64::prelude::{BASE64_STANDARD, Engine};
 use laravel::task;
@@ -12,24 +13,31 @@ use crate::models::Source;
 use crate::sources::own_server::OwnServer;
 use crate::sources::publish::PublishError;
 use crate::sources::zone::{delegated_in, is_served, text_parts};
-use crate::sources::{Access, Observation, ObserveError, ObservedDomain, ObservedRouting, ZoneRecord, clean};
+use crate::sources::{
+    Access, Observation, ObserveError, ObservedDomain, ObservedRecord, ObservedRouting, RECORD_TYPES, ZoneRecord, clean,
+};
 
 /// How many domains are read at a time, on servers that many others use too.
 const CONCURRENCY: usize = 3;
 
-/// The names that cPanel gives to its own programs, which aren't part of anyone's infrastructure.
-pub(super) const OWN_NAMES: [&str; 10] = [
+/// The names that cPanel gives to its own programs, which aren't part of anyone's infrastructure. It makes
+/// them below every subdomain too.
+const PROGRAMS: [&str; 8] = [
     "autoconfig",
     "autodiscover",
     "cpanel",
     "cpcalendars",
     "cpcontacts",
-    "ftp",
-    "mail",
     "webdisk",
     "webmail",
     "whm",
 ];
+
+/// What cPanel only makes directly below a domain. Below a subdomain, these are a person's.
+const SERVICES: [&str; 2] = ["ftp", "mail"];
+
+/// The endings of the domains that cPanel lends an account until its own one works.
+const TEMPORARY: [&str; 2] = [".cpanel.site", ".cprapid.com"];
 
 /// The account of one customer on a server, or with WHM the whole server.
 struct Panel {
@@ -122,8 +130,14 @@ pub async fn observe(access: &Access) -> Result<Observation, ObserveError> {
         .iter()
         .chain(&domains.parked_domains)
         .map(|name| clean(name))
+        .filter(|name| !is_temporary(name))
         .collect();
-    let main = domains.main_domain.as_deref().map(clean).unwrap_or_default();
+    let main = domains
+        .main_domain
+        .as_deref()
+        .map(clean)
+        .filter(|name| !is_temporary(name))
+        .unwrap_or_default();
     let names: Vec<String> = [main]
         .into_iter()
         .chain(addons.iter().cloned())
@@ -146,18 +160,18 @@ pub async fn observe(access: &Access) -> Result<Observation, ObserveError> {
     .await?;
 
     Ok(Observation {
-        domains,
         mail_routings: mail_routings.iter().map(Routing::observed).collect(),
-        ..Observation::default()
+        ..observation_of(domains)
     })
 }
 
-/// Reads a domain of an account, which has these other domains besides its main one.
+/// Reads a domain of an account, which has these other domains besides its main one, along with the records
+/// that cPanel made there.
 async fn observe_domain(
     panel: &Panel,
     name: String,
     addons: &BTreeSet<String>,
-) -> Result<ObservedDomain, ObserveError> {
+) -> Result<(ObservedDomain, Vec<ObservedRecord>), ObserveError> {
     let records = match panel.lines(&name).await {
         Ok(lines) => records_in(&lines),
         // Its DNS can be managed elsewhere altogether...
@@ -166,22 +180,34 @@ async fn observe_domain(
     };
     // cPanel also keeps a zone for domains whose DNS is somewhere else...
     let is_hosted_here = !records.is_empty() && is_served(&name, &records, &[]).await;
+    let (own, others) = split_records(&name, &records, addons);
+    let for_visitors = |records: Vec<&ZoneRecord>| -> Vec<ObservedRecord> {
+        records.into_iter().filter_map(ZoneRecord::for_visitors).collect()
+    };
+    let made_by_host = if is_hosted_here { for_visitors(own) } else { Vec::new() };
 
-    Ok(ObservedDomain {
+    let domain = ObservedDomain {
         is_registered: false,
         expires_on: None,
         auto_renew: None,
         nameservers: Vec::new(),
-        records: is_hosted_here.then(|| {
-            records
-                .iter()
-                .filter(|record| !is_own_name(record, &name, addons))
-                .filter_map(ZoneRecord::for_visitors)
-                .collect()
-        }),
+        records: is_hosted_here.then(|| for_visitors(others)),
         delegated: delegated_in(&name, &records),
         name,
-    })
+    };
+
+    Ok((domain, made_by_host))
+}
+
+/// Puts the domains of a server together, along with the records that cPanel made in them.
+fn observation_of(read: Vec<(ObservedDomain, Vec<ObservedRecord>)>) -> Observation {
+    let (domains, made_by_host): (Vec<_>, Vec<_>) = read.into_iter().unzip();
+
+    Observation {
+        domains,
+        made_by_host: made_by_host.concat(),
+        ..Observation::default()
+    }
 }
 
 pub async fn read_zone(access: &Access, zone: &str) -> Result<Vec<ZoneRecord>, PublishError> {
@@ -392,17 +418,98 @@ fn records_in(lines: &[Line]) -> Vec<ZoneRecord> {
         .collect()
 }
 
-/// Whether cPanel made up the name of a record. It also gives every other domain of an account a name
-/// under the main one, such as `example-net.example.com`.
-fn is_own_name(record: &ZoneRecord, zone: &str, addons: &BTreeSet<String>) -> bool {
-    let label = record.label(zone);
-    let label = label.strip_prefix("www.").unwrap_or(label);
+/// Splits the records of a zone into those that cPanel made for its own programs, and the others. cPanel
+/// also gives every other domain of an account a name under the main one, such as `example-net.example.com`.
+pub(super) fn split_records<'a>(
+    zone: &str,
+    records: &'a [ZoneRecord],
+    addons: &BTreeSet<String>,
+) -> (Vec<&'a ZoneRecord>, Vec<&'a ZoneRecord>) {
+    let zone = Zone {
+        name: zone,
+        records,
+        addons,
+    };
 
-    OWN_NAMES.contains(&label)
-        || addons.iter().any(|addon| {
-            addon != zone
+    records.iter().partition(|record| zone.is_own(record))
+}
+
+fn is_temporary(domain: &str) -> bool {
+    TEMPORARY.iter().any(|ending| domain.ends_with(ending))
+}
+
+struct Zone<'a> {
+    name: &'a str,
+    records: &'a [ZoneRecord],
+    addons: &'a BTreeSet<String>,
+}
+
+impl Zone<'_> {
+    fn is_own(&self, record: &ZoneRecord) -> bool {
+        let label = record.label(self.name);
+        let bare = label.strip_prefix("www.").unwrap_or(label);
+
+        if PROGRAMS.contains(&bare) || SERVICES.contains(&bare) || self.is_alias(bare) {
+            return true;
+        }
+
+        match label.split_once('.') {
+            None if label.is_empty() => false,
+            None => label == "localhost" || is_loopback(record) || (label == "ipv6" && record.record_type == "AAAA"),
+            Some((first, rest)) if self.is_alias(rest) || self.is_host(rest) => match first {
+                "www" => self.leads_to(record, rest),
+                // These stay at the server when the subdomain moves elsewhere...
+                _ => PROGRAMS.contains(&first) && self.leads_inside(record),
+            },
+            Some(_) => false,
+        }
+    }
+
+    fn is_alias(&self, label: &str) -> bool {
+        self.addons.iter().any(|addon| {
+            addon != self.name
                 && (addon == label || addon.split('.').next() == Some(label) || addon.replace('.', "-") == label)
         })
+    }
+
+    fn is_host(&self, label: &str) -> bool {
+        self.leading(label).next().is_some()
+    }
+
+    /// Whether a record says nothing new, because it leads to the same place as another name in the zone.
+    fn leads_to(&self, record: &ZoneRecord, label: &str) -> bool {
+        record.content == self.name_of(label) || self.leading(label).any(|other| other.content == record.content)
+    }
+
+    /// Whether a record leads to a server, or to a name in this zone.
+    fn leads_inside(&self, record: &ZoneRecord) -> bool {
+        match record.record_type.as_str() {
+            "A" | "AAAA" => true,
+            "CNAME" => record.content == self.name || record.content.ends_with(&format!(".{}", self.name)),
+            _ => false,
+        }
+    }
+
+    /// The records of a name that lead visitors somewhere.
+    fn leading(&self, label: &str) -> impl Iterator<Item = &ZoneRecord> {
+        let name = self.name_of(label);
+
+        self.records
+            .iter()
+            .filter(move |record| record.name == name && RECORD_TYPES.contains(&record.record_type.as_str()))
+    }
+
+    fn name_of(&self, label: &str) -> String {
+        format!("{label}.{}", self.name)
+    }
+}
+
+fn is_loopback(record: &ZoneRecord) -> bool {
+    matches!(record.record_type.as_str(), "A" | "AAAA")
+        && record
+            .content
+            .parse::<IpAddr>()
+            .is_ok_and(|address| address.is_loopback())
 }
 
 fn line_of(record: &ZoneRecord) -> Value {

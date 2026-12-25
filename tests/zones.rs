@@ -1,14 +1,16 @@
 use std::sync::{Arc, Mutex};
 
 use app::actions::{check_zones, refresh_inventory, relate};
-use app::graph::{Graph, IssueKind, ProblemCode, ZoneIssue};
+use app::graph::{DifferenceKind, Graph, IssueKind, ProblemCode, ZoneIssue};
 use app::models::{
-    ComputeCategory, ComputeNode, DeadEnds, DnsRecord, Domain, IgnoredDifference, Lifecycle, LinkedAccount, Monitor,
-    MonitorStatus, Provider, RelationType, Source, Subdomain, User, ZoneCheck, ZoneEdit, ZoneRecords,
+    Change, ChangeAction, ComputeCategory, ComputeNode, DeadEnds, DnsRecord, Domain, EntityType, GraphSetting,
+    IgnoredDifference, Lifecycle, LinkedAccount, Monitor, MonitorStatus, Provider, RelationType, Source, Subdomain,
+    User, ZoneCheck, ZoneEdit, ZoneRecords,
 };
 use app::sources::{Observation, ObservedDomain, ObservedRouting, ZoneRecord};
 use base64::prelude::{BASE64_STANDARD, Engine};
 use laravel::http::client::{self, HttpFake, Request};
+use laravel::lang;
 use laravel::model::{create, update};
 use laravel::testing::prelude::*;
 use serde_json::Value;
@@ -723,7 +725,8 @@ fn cpanel(zone: &Zone, takes: usize) -> HttpFake {
         .with(
             "cpanel.example.net:2083/execute/DomainInfo/list_domains*",
             json!({ "status": 1, "data": {
-                "main_domain": "example.com", "addon_domains": ["example.org"], "parked_domains": [], "sub_domains": [],
+                "main_domain": "example.com", "addon_domains": ["example.org"], "parked_domains": ["blog.cpanel.site"],
+                "sub_domains": [],
             } }),
         )
         .with(
@@ -900,6 +903,255 @@ async fn a_domain_at_cpanel_can_be_linked_and_tidied_up(app: Application) -> lar
     assert!(codes.contains(&ZoneIssue::HostingKeepsMail) && codes.contains(&ZoneIssue::DmarcMissing));
     let observation = LinkedAccount::query().first_or_fail().await?.observation;
     assert!(observation.mail_routings[0].is_local);
+
+    Ok(())
+}
+
+async fn link_cpanel(app: &Application, user: &User) {
+    app.post("/linked-accounts")
+        .json(json!({
+            "source": "cpanel", "name": "Hosting", "token": "someone:TOKEN", "address": "cpanel.example.net",
+        }))
+        .acting_as(user)
+        .await
+        .assert_redirect()
+        .assert_valid(&[]);
+}
+
+async fn hostnames() -> laravel::Result<Vec<String>> {
+    Subdomain::query()
+        .order_by(Subdomain::hostname)
+        .pluck(Subdomain::hostname)
+        .await
+}
+
+/// What the providers report differently from the inventory, apart from what was ignored.
+async fn differences() -> laravel::Result<Vec<(DifferenceKind, String)>> {
+    let graph = Graph::load().await?;
+
+    Ok(graph
+        .compare()
+        .differences
+        .into_iter()
+        .filter(|difference| difference.ignored_id.is_none())
+        .map(|difference| (difference.kind, difference.label))
+        .collect())
+}
+
+#[laravel::test]
+async fn cpanel_leaves_out_the_names_it_makes_below_subdomains_too(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let zone = live(&[
+        ("example.com", "NS", "ns1.example.net"),
+        ("example.com", "A", "192.0.2.10"),
+        ("www.example.com", "CNAME", "example.com"),
+        ("api.example.com", "A", "192.0.2.10"),
+        ("autoconfig.api.example.com", "A", "192.0.2.10"),
+        ("AutoDiscover.API.example.com", "A", "192.0.2.10"),
+        ("www.autoconfig.api.example.com", "CNAME", "autoconfig.api.example.com"),
+        ("www.api.example.com", "CNAME", "api.example.com"),
+        ("mail.api.example.com", "CNAME", "example.com"),
+        ("ftp.api.example.com", "A", "192.0.2.10"),
+        ("lpj.api.example.com", "A", "198.51.100.7"),
+        ("cpcalendars.lpj.api.example.com", "A", "192.0.2.10"),
+        ("webdisk.lpj.api.example.com", "CNAME", "example.com"),
+        ("corp.example.com", "A", "198.51.100.8"),
+        ("autodiscover.corp.example.com", "CNAME", "autodiscover.outlook.com"),
+        ("www.corp.example.com", "A", "198.51.100.9"),
+        ("app.example.com", "A", "192.0.2.10"),
+        ("*.app.example.com", "A", "192.0.2.10"),
+        ("cpanel.nothing.example.com", "A", "192.0.2.10"),
+        ("example-org.example.com", "A", "192.0.2.10"),
+        ("autoconfig.example-org.example.com", "A", "192.0.2.10"),
+        ("ipv6.example.com", "AAAA", "2001:db8::10"),
+        ("localhost.example.com", "A", "127.0.0.1"),
+        ("loop.example.com", "AAAA", "::1"),
+        ("blog.example.com", "A", "192.0.2.10"),
+    ]);
+    let _http = cpanel(&zone, 1);
+
+    link_cpanel(&app, &user).await;
+
+    // A temporary domain of the account doesn't hide a name that starts like it either...
+    assert_eq!(
+        hostnames().await?,
+        [
+            "*.app.example.com",
+            "api.example.com",
+            "app.example.com",
+            "autodiscover.corp.example.com",
+            "blog.example.com",
+            "corp.example.com",
+            "cpanel.nothing.example.com",
+            "example.com",
+            "ftp.api.example.com",
+            "lpj.api.example.com",
+            "mail.api.example.com",
+            "www.corp.example.com",
+            "www.example.com",
+        ]
+    );
+    let observation = LinkedAccount::query().first_or_fail().await?.observation;
+    let domains: Vec<_> = observation.domains.iter().map(|domain| &*domain.name).collect();
+    assert_eq!(domains, ["example.com", "example.org"]);
+    assert_eq!(differences().await?, []);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_edit_at_cpanel_leaves_out_what_cpanel_made(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let zone = live(&[
+        ("example.com", "NS", "ns1.example.net"),
+        ("example.com", "A", "192.0.2.10"),
+        ("api.example.com", "A", "192.0.2.10"),
+        ("autoconfig.api.example.com", "A", "192.0.2.10"),
+    ]);
+    let _http = cpanel(&zone, 1);
+    link_cpanel(&app, &user).await;
+    let domain = Domain::query()
+        .filter(Domain::name.eq("example.com"))
+        .first_or_fail()
+        .await?;
+
+    let key = ZoneRecord::new("autoconfig.api.example.com", "A", "192.0.2.10").key();
+    app.post("/zone-edits")
+        .json(json!({ "domain_id": domain.id, "fixes": [], "remove": [key] }))
+        .acting_as(&user)
+        .await
+        .assert_redirect()
+        .assert_valid(&[]);
+    // Undoing it adds the record again...
+    let edit = ZoneEdit::query().first_or_fail().await?;
+    app.post(format!("/zone-edits/{}/reversal", edit.id))
+        .acting_as(&user)
+        .await
+        .assert_redirect()
+        .assert_valid(&[]);
+
+    assert!(contents(&zone).contains(&"autoconfig.api.example.com A 192.0.2.10".to_owned()));
+    assert_eq!(hostnames().await?, ["api.example.com", "example.com"]);
+    assert_eq!(differences().await?, []);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn what_cpanel_made_leaves_the_inventory_unless_a_person_touched_it(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    // Without the subdomain itself, these are names like any other...
+    let zone = live(&[
+        ("example.com", "NS", "ns1.example.net"),
+        ("example.com", "A", "192.0.2.10"),
+        ("autoconfig.api.example.com", "A", "192.0.2.10"),
+        ("webmail.api.example.com", "A", "192.0.2.10"),
+    ]);
+    let _http = cpanel(&zone, 1);
+    link_cpanel(&app, &user).await;
+    // An earlier version took in what cPanel made below the domain itself too...
+    let domain = Domain::query()
+        .filter(Domain::name.eq("example.com"))
+        .first_or_fail()
+        .await?;
+    let added = |name: &str| lang::get!(":name was added from :source.", name = name, source = "Hosting");
+    let ipv6 = create!(Subdomain {
+        hostname: "ipv6.example.com",
+        domain_id: Some(domain.id)
+    })
+    .await?;
+    Change::record(&ipv6, ChangeAction::Create, added("ipv6.example.com")).await?;
+    let record = create!(DnsRecord {
+        subdomain: &ipv6,
+        record_type: "AAAA",
+        target: "2001:db8::10"
+    })
+    .await?;
+    Change::record(&record, ChangeAction::Create, added("ipv6.example.com AAAA")).await?;
+    assert_eq!(
+        hostnames().await?,
+        [
+            "autoconfig.api.example.com",
+            "example.com",
+            "ipv6.example.com",
+            "webmail.api.example.com",
+        ]
+    );
+    let webmail = Subdomain::query()
+        .filter(Subdomain::hostname.eq("webmail.api.example.com"))
+        .first_or_fail()
+        .await?;
+    app.put(format!("/subdomains/{}", webmail.id))
+        .acting_as(&user)
+        .json(json!({
+            "hostname": "webmail.api.example.com",
+            "details": { "lifecycle": "active", "notes": "Kotak surat tim." },
+        }))
+        .await
+        .assert_redirect()
+        .assert_valid(&[]);
+    zone.lock().expect("nothing failed").extend([
+        ZoneRecord::new("api.example.com", "A", "192.0.2.10"),
+        ZoneRecord::new("ipv6.example.com", "AAAA", "2001:db8::10"),
+    ]);
+
+    // Nothing is removed without a click while the inventory isn't kept up by itself...
+    GraphSetting::set_flag("auto_apply_sync", false).await?;
+    refresh_inventory().await?;
+    assert_eq!(
+        hostnames().await?,
+        [
+            "autoconfig.api.example.com",
+            "example.com",
+            "ipv6.example.com",
+            "webmail.api.example.com",
+        ]
+    );
+    assert_eq!(
+        differences().await?,
+        [(DifferenceKind::Missing, "api.example.com A".to_owned())]
+    );
+
+    GraphSetting::set_flag("auto_apply_sync", true).await?;
+    refresh_inventory().await?;
+    assert_eq!(
+        hostnames().await?,
+        ["api.example.com", "example.com", "webmail.api.example.com"]
+    );
+    // cPanel still has the one that a person touched...
+    assert_eq!(differences().await?, []);
+
+    let deletions = async || {
+        Change::query()
+            .filter(Change::action.eq(ChangeAction::Delete) & Change::entity_type.eq(EntityType::Subdomain))
+            .get()
+            .await
+    };
+    let removed = deletions().await?;
+    let deletion = removed
+        .iter()
+        .find(|change| change.entity_id == Some(ipv6.id))
+        .expect("the name was removed")
+        .clone();
+    assert!(deletion.is_restorable());
+    app.post(format!("/changes/{}/restoration", deletion.id))
+        .acting_as(&user)
+        .await
+        .assert_valid(&[]);
+    refresh_inventory().await?;
+
+    assert_eq!(
+        hostnames().await?,
+        [
+            "api.example.com",
+            "example.com",
+            "ipv6.example.com",
+            "webmail.api.example.com"
+        ]
+    );
+    assert_eq!(DnsRecord::find_or_fail(record.id).await?.target, "2001:db8::10");
+    assert_eq!(differences().await?, []);
+    assert_eq!(deletions().await?.len(), removed.len());
 
     Ok(())
 }

@@ -1,6 +1,7 @@
 mod balancers;
 mod edge;
 mod firewall;
+mod made_by_host;
 
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
@@ -25,11 +26,14 @@ const MAX_PASSES: usize = 6;
 const MAX_SAFE_ROUNDS: usize = 6;
 
 /// Applies safe differences (new and changed items, never deletions) from healthy accounts and
-/// connected servers when automatic syncing is enabled.
+/// connected servers when automatic syncing is enabled. What providers made for their own programs leaves
+/// the inventory too.
 pub async fn apply_safe_differences() -> laravel::Result<usize> {
     if !GraphSetting::flag("auto_apply_sync", true).await? {
         return Ok(0);
     }
+
+    made_by_host::forget().await?;
 
     let mut total = 0;
 

@@ -731,3 +731,247 @@ option	--entrypoints.other.address=:8088
 
     Ok(())
 }
+
+/// A server block as cPanel's `ea-nginx` writes it in front of Apache, after its template `server.conf.tt`.
+fn cpanel_site(names: &str, root: &str) -> String {
+    format!(
+        r#"server {{
+    server_name {names};
+    listen 80;
+    listen [::]:80;
+
+    set $USER_ID 1001;
+
+    access_log /var/log/cpanel-server-traffic/web/traffic-nginx.log traffic_log;
+
+    set $CPANEL_APACHE_PROXY_PASS $scheme://apache_backend_${{scheme}}_127_0_0_1;
+
+    # For includes:
+    set $CPANEL_APACHE_PROXY_IP 127.0.0.1;
+    set $CPANEL_APACHE_PROXY_SSL_IP 127.0.0.1;
+    set $CPANEL_SERVICE_SUBDOMAIN 0;
+
+    listen 443 ssl;
+    listen [::]:443 ssl;
+
+    http2 on;
+
+    ssl_certificate /var/cpanel/ssl/apache_tls/example.com/combined;
+    ssl_certificate_key /var/cpanel/ssl/apache_tls/example.com/combined;
+
+    root "{root}";
+
+    location /cpanelwebcall {{
+        include conf.d/includes-optional/cpanel-proxy.conf;
+        proxy_pass http://127.0.0.1:2082/cpanelwebcall;
+    }}
+
+    location /Microsoft-Server-ActiveSync {{
+        include conf.d/includes-optional/cpanel-proxy.conf;
+        proxy_pass http://127.0.0.1:2090/Microsoft-Server-ActiveSync;
+    }}
+
+    location = /favicon.ico {{
+        allow all;
+        log_not_found off;
+        access_log off;
+        include conf.d/includes-optional/cpanel-proxy.conf;
+        proxy_pass $CPANEL_APACHE_PROXY_PASS;
+    }}
+
+    location / {{
+        include conf.d/includes-optional/cpanel-proxy.conf;
+        proxy_pass $CPANEL_APACHE_PROXY_PASS;
+    }}
+
+    include conf.d/server-includes/*.conf;
+    include conf.d/users/alice/*.conf;
+}}
+"#
+    )
+}
+
+/// The server block that `ea-nginx` adds for the service subdomains of a site, which Apache sends on to
+/// cPanel's own programs.
+fn cpanel_services(names: &str, root: &str) -> String {
+    format!(
+        r#"server {{
+    listen 80;
+    listen [::]:80;
+
+    listen 443 ssl;
+    listen [::]:443 ssl;
+
+    http2 on;
+
+    ssl_certificate /var/cpanel/ssl/apache_tls/example.com/combined;
+    ssl_certificate_key /var/cpanel/ssl/apache_tls/example.com/combined;
+
+    server_name  {names};
+
+    set $CPANEL_APACHE_PROXY_PASS $scheme://apache_backend_${{scheme}}_127_0_0_1;
+    set $CPANEL_SERVICE_SUBDOMAIN 1;
+
+    location /.well-known/acme-challenge {{
+        root "{root}";
+        disable_symlinks if_not_owner;
+
+        # pass to Apache
+        include conf.d/includes-optional/cpanel-proxy.conf;
+        proxy_pass $CPANEL_APACHE_PROXY_PASS;
+    }}
+
+    location / {{
+        # Force https for service subdomains
+        if ($scheme = http) {{
+            return 301 https://$host$request_uri;
+        }}
+
+        # pass to Apache
+        include conf.d/includes-optional/cpanel-proxy.conf;
+        proxy_pass $CPANEL_APACHE_PROXY_PASS;
+    }}
+}}
+"#
+    )
+}
+
+/// cPanel keeps the sites of Apache in `/etc/apache2/conf/httpd.conf`, so only its NGINX shows them.
+fn cpanel_discovery() -> String {
+    let services = "autoconfig autodiscover cpanel cpcalendars cpcontacts webdisk webmail";
+    let services_of = |domain: &str| {
+        services
+            .split(' ')
+            .map(|service| format!("{service}.{domain}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+
+    format!(
+        r#"---layer8-discovery---
+===listeners===
+State  Recv-Q Send-Q Local Address:Port Peer Address:Port Process
+LISTEN 0      511    0.0.0.0:80         0.0.0.0:*         users:(("nginx",pid=201,fd=6))
+LISTEN 0      511    0.0.0.0:443        0.0.0.0:*         users:(("nginx",pid=201,fd=8))
+LISTEN 0      511    127.0.0.1:81       0.0.0.0:*         users:(("httpd",pid=202,fd=3))
+LISTEN 0      511    127.0.0.1:444      0.0.0.0:*         users:(("httpd",pid=202,fd=4))
+LISTEN 0      45     0.0.0.0:2082       0.0.0.0:*         users:(("cpsrvd",pid=203,fd=4))
+LISTEN 0      45     0.0.0.0:2083       0.0.0.0:*         users:(("cpsrvd",pid=203,fd=5))
+proc	201	nginx	/usr/sbin/nginx	/
+proc	202	httpd	/usr/sbin/httpd	/
+proc	203	cpsrvd	/usr/local/cpanel/cpsrvd	/usr/local/cpanel
+===docker===
+===nginx===
+>>>source:/etc/nginx
+# configuration file /etc/nginx/nginx.conf:
+http {{
+    include /etc/nginx/conf.d/*.conf;
+}}
+
+# configuration file /etc/nginx/conf.d/ea-nginx.conf:
+upstream apache_backend_https_127_0_0_1 {{
+    server 127.0.0.1:444;
+}}
+upstream apache_backend_http_127_0_0_1 {{
+    server 127.0.0.1:81;
+}}
+
+# configuration file /etc/nginx/conf.d/default.conf:
+server {{
+    listen 80;
+    listen 443 ssl;
+    server_name 127.0.0.1 localhost $hostname;
+
+    location / {{
+        include conf.d/includes-optional/cpanel-proxy.conf;
+        proxy_pass http://$CPANEL_APACHE_PROXY_IP:$CPANEL_APACHE_PROXY_PORT;
+    }}
+}}
+
+# configuration file /etc/nginx/conf.d/users/alice.conf:
+#### main domain for alice ##
+{main}{main_services}
+#### sub domains for alice ##
+{blog}{blog_services}{mail}
+#### addon domains for alice ##
+{addon}{addon_services}===caddy===
+===apache===
+===approots===
+===databases===
+"#,
+        main = cpanel_site(
+            "example.com www.example.com mail.example.com 203.0.113.10",
+            "/home/alice/public_html"
+        ),
+        main_services = cpanel_services(&services_of("example.com"), "/home/alice/public_html"),
+        blog = cpanel_site("blog.example.com www.blog.example.com", "/home/alice/blog"),
+        blog_services = cpanel_services(&services_of("blog.example.com"), "/home/alice/blog"),
+        // Someone made this one, so cPanel leaves `mail.example.net` out of the addon domain below...
+        mail = cpanel_site("mail.example.net www.mail.example.net", "/home/alice/mail-archive"),
+        addon = cpanel_site(
+            "example.example.com www.example.example.com example.net www.example.net",
+            "/home/alice/example.net"
+        ),
+        addon_services = cpanel_services(&services_of("example.net"), "/home/alice/example.net"),
+    )
+}
+
+#[laravel::test]
+async fn the_names_that_cpanel_gives_its_own_programs_are_left_out(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let _ssh = ssh_with(Arc::new(Mutex::new(format!("{BASE_SPECS}{}", cpanel_discovery()))));
+
+    app.post("/server-connections")
+        .json(connect_payload())
+        .acting_as(&user)
+        .await
+        .assert_valid(&[]);
+
+    let apps = App::query()
+        .order_by(App::service_name)
+        .pluck(App::service_name)
+        .await?;
+    assert_eq!(
+        apps,
+        [
+            "blog.example.com",
+            "example.com",
+            "example.example.com",
+            "example.net",
+            "mail.example.net",
+            "www.blog.example.com",
+            "www.example.com",
+            "www.example.example.com",
+            "www.example.net",
+            "www.mail.example.net",
+        ]
+    );
+    let rules: Vec<_> = HopRule::query()
+        .order_by(HopRule::match_host)
+        .get()
+        .await?
+        .into_iter()
+        .map(|rule| (rule.match_host.unwrap_or_default(), rule.match_path, rule.target_port))
+        .collect();
+    assert!(
+        rules.iter().all(|(_, path, port)| path.is_none() && port.is_none()),
+        "expected only the sites themselves, got {rules:?}"
+    );
+    assert_eq!(rules.len(), apps.len());
+
+    let site = App::query()
+        .filter(App::service_name.eq("example.com"))
+        .first_or_fail()
+        .await?;
+    let deployment = Deployment::query()
+        .filter(Deployment::app_id.eq(site.id))
+        .first_or_fail()
+        .await?;
+    let workload = Workload::query()
+        .filter(Workload::deployment_id.eq(deployment.id))
+        .first_or_fail()
+        .await?;
+    assert_eq!(workload.listen_port, None);
+
+    Ok(())
+}
