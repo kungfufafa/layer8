@@ -125,6 +125,11 @@ impl Graph {
 
     /// Whether every tunnel that could have a certain ID is known.
     pub(super) fn knows_all_tunnels(&self, record: &DnsRecord) -> bool {
+        let subdomain = self.find::<Subdomain>(record.subdomain_id);
+        if subdomain.is_some_and(|subdomain| self.is_handed_on(&subdomain.hostname)) {
+            return false;
+        }
+
         let provider = self.dns_provider_of(record).map(|provider| provider.id);
 
         self.accounts

@@ -536,6 +536,67 @@ async fn a_tunnel_is_looked_for_where_the_zone_of_its_record_is(_app: Applicatio
 }
 
 #[laravel::test]
+async fn a_tunnel_below_a_zone_handed_on_elsewhere_isnt_missing(_app: Application) -> laravel::Result<()> {
+    let cloudflare = create!(Provider::factory() { name: "Cloudflare" }).await?;
+    create!(LinkedAccount::factory() {
+        source: Source::Cloudflare,
+        name: "Cloudflare",
+        provider_id: cloudflare.id,
+        observation: (Observation {
+            domains: vec![ObservedDomain {
+                name: "example.com".to_owned(),
+                is_registered: false,
+                expires_on: None,
+                auto_renew: None,
+                nameservers: Vec::new(),
+                records: Some(Vec::new()),
+                delegated: vec!["k8s.example.com".to_owned()],
+            }],
+            edge: Some(ObservedEdge::default()),
+            ..Observation::default()
+        }),
+    })
+    .await?;
+    let domain = create!(Domain::factory() { name: "example.com" }).await?;
+    relate(&domain, RelationType::DnsHostedAt, &cloudflare).await?;
+
+    for hostname in ["app.example.com", "app.k8s.example.com"] {
+        let subdomain = create!(Subdomain::factory() {
+            hostname,
+            lifecycle: Lifecycle::Active,
+            domain: &domain
+        })
+        .await?;
+        create!(DnsRecord {
+            subdomain: &subdomain,
+            record_type: "CNAME",
+            target: "99999999-2222-4333-8444-555555555555.cfargotunnel.com",
+            proxied: true,
+        })
+        .await?;
+    }
+
+    // The tunnel of the other one can be in the account that k8s.example.com was handed on to...
+    let graph = Graph::load().await?;
+    let mut reasons: Vec<_> = graph
+        .problems(&graph.paths())
+        .into_iter()
+        .filter(|problem| problem.code == ProblemCode::DnsDangling)
+        .map(|problem| (problem.label, problem.values["reason"].clone()))
+        .collect();
+    reasons.sort_by(|one, other| one.0.cmp(&other.0));
+    assert_eq!(
+        reasons,
+        [
+            ("app.example.com CNAME".to_owned(), json!("tunnel_missing")),
+            ("app.k8s.example.com CNAME".to_owned(), json!("tunnel_unknown")),
+        ]
+    );
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn what_is_written_down_below_a_zone_handed_on_elsewhere_isnt_gone(_app: Application) -> laravel::Result<()> {
     write_down().await?;
     let (cloudflare, digitalocean) = (cloudflare_zone(), digitalocean_zone());

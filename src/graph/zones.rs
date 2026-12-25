@@ -1000,6 +1000,13 @@ impl Graph {
         LinkedAccount::dns_host_of(hostname, &self.accounts).map(|(zone, _)| zone)
     }
 
+    /// Whether a linked zone hands a hostname on to an account that isn't linked.
+    pub(super) fn is_handed_on(&self, hostname: &str) -> bool {
+        let mut zones = self.accounts.iter().flat_map(LinkedAccount::dns_zones);
+
+        self.dns_zone_of(hostname).is_none() && zones.any(|zone| zone.hands_on(hostname))
+    }
+
     /// The linked account where the records of a hostname can be changed.
     pub fn dns_host_of(&self, hostname: &str) -> Option<&LinkedAccount> {
         LinkedAccount::dns_host_of(hostname, &self.accounts).map(|(_, account)| account)
