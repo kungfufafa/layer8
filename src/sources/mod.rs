@@ -34,6 +34,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::models::{BillingCycle, HostType, Ownership, ServiceKind, Source};
 
+pub use clouds::{BalancedPort, ObservedBalancer};
 pub use databases::{FoundDatabase, FoundStore, Place, dump_script, find_databases, restore_script};
 pub use discovery::{
     ObservedDaemon, ObservedEndpoint, ObservedProxy, ObservedResource, ObservedRule, ObservedStore, ObservedWorkload,
@@ -101,6 +102,10 @@ pub struct Observation {
     pub gateway: Option<ObservedGateway>,
     /// The servers that a panel runs apps on.
     pub hosts: Vec<ObservedHost>,
+    /// The load balancers of a cloud, or `None` when they couldn't be read.
+    pub balancers: Option<Vec<ObservedBalancer>>,
+    /// The public addresses that are kept apart from any server, whether or not one has them now.
+    pub reserved_addresses: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

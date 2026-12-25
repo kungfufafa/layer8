@@ -6,10 +6,16 @@ use laravel::task;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{CONCURRENCY, Machine, Paging, Plan, filled, gigabytes, hosted_domain, megabytes, observation};
+use super::{
+    CONCURRENCY, Machine, Paging, Plan, Reserved, filled, gigabytes, hosted_domain, if_readable, megabytes,
+    observation, scheme, target,
+};
 use crate::models::HostType;
 use crate::sources::zone::{RecordsById, edit_by_id, full_name};
-use crate::sources::{Access, Observation, ObserveError, PublishError, ZoneRecord, api, clean, writing_api};
+use crate::sources::{
+    Access, BalancedPort, Observation, ObserveError, ObservedBalancer, PublishError, ZoneRecord, api, clean,
+    writing_api,
+};
 
 const URL: &str = "https://api.vultr.com/v2";
 
@@ -59,6 +65,36 @@ struct Domain {
 }
 
 #[derive(Deserialize)]
+struct LoadBalancer {
+    id: String,
+    #[serde(default)]
+    label: String,
+    ipv4: Option<String>,
+    ipv6: Option<String>,
+    /// The IDs of the instances behind it.
+    #[serde(default)]
+    instances: Vec<String>,
+    #[serde(default)]
+    forwarding_rules: Vec<ForwardingRule>,
+}
+
+#[derive(Deserialize)]
+struct ForwardingRule {
+    frontend_protocol: String,
+    frontend_port: u16,
+    backend_protocol: String,
+    backend_port: u16,
+}
+
+#[derive(Deserialize)]
+struct ReservedIp {
+    /// The address itself, or the network of addresses for IPv6.
+    subnet: String,
+    ip_type: String,
+    instance_id: Option<String>,
+}
+
+#[derive(Deserialize)]
 struct Record {
     id: String,
     name: String,
@@ -78,14 +114,24 @@ struct EditedZone<'a> {
 
 pub async fn observe(access: &Access) -> Result<Observation, ObserveError> {
     let api = api(URL, &access.token);
-    let [instances, metals, plans, metal_plans, domains] =
-        ["/instances", "/bare-metals", "/plans", "/plans-metal", "/domains"].map(|path| api.get(path));
-    let (instances, metals, plans, metal_plans, domains) = task::try_join!(
+    let [instances, metals, plans, metal_plans, domains, balancers, reserved] = [
+        "/instances",
+        "/bare-metals",
+        "/plans",
+        "/plans-metal",
+        "/domains",
+        "/load-balancers",
+        "/reserved-ips",
+    ]
+    .map(|path| api.get(path));
+    let (instances, metals, plans, metal_plans, domains, balancers, reserved) = task::try_join!(
         PAGING.read::<Instance>(&instances, "instances"),
         PAGING.read::<Instance>(&metals, "bare_metals"),
         PAGING.read::<Price>(&plans, "plans"),
         PAGING.read::<Price>(&metal_plans, "plans_metal"),
         PAGING.read::<Domain>(&domains, "domains"),
+        if_readable(PAGING.read::<LoadBalancer>(&balancers, "load_balancers")),
+        if_readable(PAGING.read::<ReservedIp>(&reserved, "reserved_ips")),
     )?;
     let prices: HashMap<String, Decimal> = plans
         .into_iter()
@@ -113,8 +159,22 @@ pub async fn observe(access: &Access) -> Result<Observation, ObserveError> {
                 .map(|metal| metal.machine(HostType::BareMetal, &prices)),
         )
         .collect();
+    let balancers = balancers.map(|balancers| {
+        let balancers = balancers.into_iter();
 
-    Ok(observation(&machines, domains))
+        balancers.map(|balancer| balancer.observed(&machines)).collect()
+    });
+    // An IPv6 one is a whole network rather than an address...
+    let reserved = reserved
+        .into_iter()
+        .flatten()
+        .filter(|reserved| reserved.ip_type == "v4");
+    let reserved = reserved.map(|reserved| Reserved {
+        address: reserved.subnet,
+        server: reserved.instance_id.filter(|id| !id.is_empty()),
+    });
+
+    Ok(observation(machines, domains, reserved.collect(), balancers))
 }
 
 pub async fn read_zone(access: &Access, zone: &str) -> Result<Vec<ZoneRecord>, PublishError> {
@@ -236,6 +296,45 @@ impl Instance {
                 monthly_price: price.clone(),
                 currency: "USD".to_owned(),
             }),
+        }
+    }
+}
+
+impl LoadBalancer {
+    fn observed(self, machines: &[Machine]) -> ObservedBalancer {
+        ObservedBalancer {
+            name: if self.label.trim().is_empty() {
+                self.id.clone()
+            } else {
+                self.label
+            },
+            id: self.id,
+            addresses: [self.ipv4, self.ipv6]
+                .into_iter()
+                .flatten()
+                .filter(|address| !address.is_empty())
+                .collect(),
+            ports: self
+                .forwarding_rules
+                .into_iter()
+                .map(|rule| BalancedPort {
+                    protocol: rule.frontend_protocol,
+                    port: rule.frontend_port,
+                    targets: self
+                        .instances
+                        .iter()
+                        .filter_map(|id| {
+                            target(
+                                machines,
+                                Some(id),
+                                None,
+                                scheme(&rule.backend_protocol),
+                                rule.backend_port,
+                            )
+                        })
+                        .collect(),
+                })
+                .collect(),
         }
     }
 }

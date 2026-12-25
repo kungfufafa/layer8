@@ -5,10 +5,16 @@ use serde::Deserialize;
 use serde_json::json;
 use url::Url;
 
-use super::{CONCURRENCY, Machine, Paging, Plan, filled, gigabytes, hosted_domain, megabytes, observation};
+use super::{
+    CONCURRENCY, Machine, Paging, Plan, Reserved, filled, gigabytes, hosted_domain, if_readable, megabytes,
+    observation, scheme, target,
+};
 use crate::models::HostType;
 use crate::sources::zone::{Parts, RecordsById, edit_by_id, full_name};
-use crate::sources::{Access, Observation, ObserveError, PublishError, ZoneRecord, api, clean, writing_api};
+use crate::sources::{
+    Access, BalancedPort, Observation, ObserveError, ObservedBalancer, PublishError, ZoneRecord, api, clean,
+    writing_api,
+};
 
 const URL: &str = "https://api.digitalocean.com/v2";
 
@@ -39,6 +45,8 @@ struct Droplet {
     image: Option<Image>,
     size: Option<Size>,
     networks: Option<Networks>,
+    #[serde(default)]
+    tags: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -70,6 +78,40 @@ struct Domain {
 }
 
 #[derive(Deserialize)]
+struct LoadBalancer {
+    id: String,
+    name: String,
+    #[serde(default)]
+    ip: String,
+    ipv6: Option<String>,
+    #[serde(default)]
+    forwarding_rules: Vec<ForwardingRule>,
+    #[serde(default)]
+    droplet_ids: Vec<u64>,
+    /// The droplets with this tag are the ones behind it.
+    tag: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ForwardingRule {
+    entry_protocol: String,
+    entry_port: u16,
+    target_protocol: String,
+    target_port: u16,
+}
+
+#[derive(Deserialize)]
+struct ReservedIp {
+    ip: String,
+    droplet: Option<Assigned>,
+}
+
+#[derive(Deserialize)]
+struct Assigned {
+    id: u64,
+}
+
+#[derive(Deserialize)]
 struct Record {
     id: u64,
     name: String,
@@ -93,9 +135,14 @@ struct EditedZone<'a> {
 
 pub async fn observe(access: &Access) -> Result<Observation, ObserveError> {
     let api = api(URL, &access.token);
-    let (droplets, domains) = (api.get("/droplets"), api.get("/domains"));
-    let (droplets, domains): (Vec<Droplet>, Vec<Domain>) =
-        task::try_join!(PAGING.read(&droplets, "droplets"), PAGING.read(&domains, "domains"))?;
+    let [droplets, domains, balancers, reserved] =
+        ["/droplets", "/domains", "/load_balancers", "/reserved_ips"].map(|path| api.get(path));
+    let (droplets, domains, balancers, reserved) = task::try_join!(
+        PAGING.read::<Droplet>(&droplets, "droplets"),
+        PAGING.read::<Domain>(&domains, "domains"),
+        if_readable(PAGING.read::<LoadBalancer>(&balancers, "load_balancers")),
+        if_readable(PAGING.read::<ReservedIp>(&reserved, "reserved_ips")),
+    )?;
     let domains = task::map(domains, CONCURRENCY, async |domain: Domain| {
         let zone = clean(&domain.name);
         let records: Vec<_> = records_in(&api, &zone)
@@ -107,13 +154,28 @@ pub async fn observe(access: &Access) -> Result<Observation, ObserveError> {
         Ok::<_, ObserveError>(hosted_domain(&zone, &records, &NAMESERVERS).await)
     })
     .await?;
-    let machines: Vec<Machine> = droplets
+    let droplets: Vec<Droplet> = droplets
         .into_iter()
         .filter(|droplet| droplet.status != "archive")
-        .map(Droplet::machine)
         .collect();
+    let tagged: Vec<(u64, Vec<String>)> = droplets
+        .iter()
+        .map(|droplet| (droplet.id, droplet.tags.clone()))
+        .collect();
+    let machines: Vec<Machine> = droplets.into_iter().map(Droplet::machine).collect();
+    let balancers = balancers.map(|balancers| {
+        let balancers = balancers.into_iter();
 
-    Ok(observation(&machines, domains))
+        balancers
+            .map(|balancer| balancer.observed(&machines, &tagged))
+            .collect()
+    });
+    let reserved = reserved.into_iter().flatten().map(|reserved| Reserved {
+        address: reserved.ip,
+        server: reserved.droplet.map(|droplet| droplet.id.to_string()),
+    });
+
+    Ok(observation(machines, domains, reserved.collect(), balancers))
 }
 
 pub async fn read_zone(access: &Access, zone: &str) -> Result<Vec<ZoneRecord>, PublishError> {
@@ -213,6 +275,50 @@ impl Droplet {
                 monthly_price: size.price_monthly,
                 currency: "USD".to_owned(),
             }),
+        }
+    }
+}
+
+impl LoadBalancer {
+    /// The droplets behind it are listed, or have its tag.
+    fn observed(self, machines: &[Machine], tagged: &[(u64, Vec<String>)]) -> ObservedBalancer {
+        let mut droplets = self.droplet_ids;
+        if let Some(tag) = &self.tag {
+            let with_tag = tagged.iter().filter(|(_, tags)| tags.contains(tag)).map(|(id, _)| *id);
+            droplets.extend(with_tag);
+        }
+        droplets.sort_unstable();
+        droplets.dedup();
+
+        ObservedBalancer {
+            id: self.id,
+            name: self.name,
+            addresses: [Some(self.ip), self.ipv6]
+                .into_iter()
+                .flatten()
+                .filter(|address| !address.is_empty())
+                .collect(),
+            ports: self
+                .forwarding_rules
+                .into_iter()
+                .map(|rule| BalancedPort {
+                    protocol: rule.entry_protocol,
+                    port: rule.entry_port,
+                    targets: droplets
+                        .iter()
+                        .filter_map(|id| {
+                            let id = id.to_string();
+                            target(
+                                machines,
+                                Some(&id),
+                                None,
+                                scheme(&rule.target_protocol),
+                                rule.target_port,
+                            )
+                        })
+                        .collect(),
+                })
+                .collect(),
         }
     }
 }
