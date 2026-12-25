@@ -1,7 +1,7 @@
 use laravel::model::{BelongsTo, Faker, HasMany, IntoCreate, create, factory, model};
 use laravel::prelude::*;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::models::entity::slug_from;
 use crate::models::{Deployment, Lifecycle, Provider};
@@ -69,6 +69,19 @@ slug_from!(ComputeNode: name);
 impl ComputeNode {
     pub fn recorded_public_ip(&self) -> Option<&str> {
         self.attributes["recorded_public_ip"].as_str()
+    }
+
+    /// Its attributes with another public IP. The rest stays, because a panel recognizes its server by that.
+    pub fn attributes_at(&self, address: Option<&str>) -> Value {
+        let mut attributes = self.attributes.clone();
+
+        if let Some(address) = address {
+            attributes["recorded_public_ip"] = json!(address);
+        } else if let Some(attributes) = attributes.as_object_mut() {
+            attributes.remove("recorded_public_ip");
+        }
+
+        attributes
     }
 
     /// Whether this is one machine, rather than a cluster or platform that is spread over several.

@@ -1,7 +1,7 @@
 use laravel::inertia::Page;
 use laravel::model::{create, update};
 use laravel::prelude::*;
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::actions::Details;
 use crate::http::inventory::{self, DeleteOptions};
@@ -35,15 +35,6 @@ pub struct ComputeNodeInput {
     details: Details,
 }
 
-impl ComputeNodeInput {
-    fn attributes(&self) -> Value {
-        match &self.recorded_public_ip {
-            Some(address) => json!({ "recorded_public_ip": address }),
-            None => json!({}),
-        }
-    }
-}
-
 pub async fn index() -> laravel::Result<Page> {
     inventory::page(EntityType::ComputeNode).await
 }
@@ -52,7 +43,10 @@ pub async fn store(Valid(input): Valid<ComputeNodeInput>) -> laravel::Result<Red
     inventory::created(&input.details, async {
         create!(ComputeNode {
             kind: input.kind.as_deref().unwrap_or_default(),
-            attributes: input.attributes(),
+            attributes: match &input.recorded_public_ip {
+                Some(address) => json!({ "recorded_public_ip": address }),
+                None => json!({}),
+            },
             ..&input
         })
         .await
@@ -62,9 +56,11 @@ pub async fn store(Valid(input): Valid<ComputeNodeInput>) -> laravel::Result<Red
 
 pub async fn update(mut compute_node: ComputeNode, Valid(input): Valid<ComputeNodeInput>) -> laravel::Result<Redirect> {
     inventory::updated((&compute_node).into(), &input.details, async {
+        let attributes = compute_node.attributes_at(input.recorded_public_ip.as_deref());
+
         update!(compute_node {
             kind: input.kind.as_deref().unwrap_or_default(),
-            attributes: input.attributes(),
+            attributes,
             ..&input
         })
         .await
