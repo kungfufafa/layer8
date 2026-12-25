@@ -199,7 +199,7 @@ async fn porkbun_tells_about_every_domain(_app: Application) -> laravel::Result<
                     "autoRenew": 1,
                 },
                 { "domain": "example.net", "expireDate": "2027-02-15 10:00:00", "apiAccess": "1", "notLocal": 0 },
-                { "domain": "example.org", "expireDate": null, "apiAccess": 1, "notLocal": 1 },
+                { "domain": "example.org", "expireDate": null, "apiAccess": 1, "notLocal": 1, "autoRenew": 0 },
             ] }),
         )
         .with(
@@ -232,7 +232,8 @@ async fn porkbun_tells_about_every_domain(_app: Application) -> laravel::Result<
     );
     let elsewhere = found(&observation, "example.net");
     assert_eq!((elsewhere.is_registered, &elsewhere.records), (true, &None));
-    assert!(!found(&observation, "example.org").is_registered);
+    let hosted = found(&observation, "example.org");
+    assert_eq!((hosted.is_registered, hosted.auto_renew), (false, None));
     http.assert_sent(|request| {
         request.header("x-api-key") == Some("pk1_key") && request.header("x-secret-api-key") == Some("sk1_secret")
     });
