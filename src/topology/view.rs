@@ -69,11 +69,11 @@ pub fn view(graph: &Graph, paths: &[Path], problems: &[Problem], selection: &Sel
         _ => selection.open.clone(),
     };
 
-    let mut visible = collapse_model(&model, &open, &selection.hidden);
-
-    if let Some(focus) = &focus {
-        visible = focus_visible(&visible, focus);
-    }
+    let model = match &focus {
+        Some(focus) => focus_visible(&model, focus),
+        None => model,
+    };
+    let visible = collapse_model(&model, &open, &selection.hidden);
 
     let mut subdomains: Vec<_> = paths
         .into_iter()

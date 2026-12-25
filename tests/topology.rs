@@ -521,6 +521,32 @@ async fn a_group_in_focus_stays_closed(_app: Application) -> laravel::Result<()>
 }
 
 #[laravel::test]
+async fn a_closed_group_only_shows_what_is_in_focus(_app: Application) -> laravel::Result<()> {
+    let [server, other] = [host("vm-1").await?, host("vm-2").await?];
+    service("shop.example.com", &[&other]).await?;
+    service("blog.example.com", &[&server]).await?;
+    point("shop.example.com", "CNAME", "lb.example.net").await?;
+    point("blog.example.com", "CNAME", "lb.example.net").await?;
+    let blog = id_of(&map().await?, TopologyLayer::App, "blog.example.com");
+
+    let found = look_at(Selection {
+        focus: Some(Focus::Node(blog)),
+        ..Selection::default()
+    })
+    .await?;
+    let counts: Vec<_> = found
+        .model
+        .items
+        .iter()
+        .filter_map(|item| Some((item.title.as_str(), item.count?)))
+        .collect();
+
+    assert_eq!(counts, [("DNS", 1), ("LAN", 1)]);
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_project_shows_what_its_requests_pass(_app: Application) -> laravel::Result<()> {
     seeders::inventory().await?;
 
