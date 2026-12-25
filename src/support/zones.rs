@@ -21,6 +21,13 @@ pub struct Zone<'a> {
     pub delegated: &'a [String],
 }
 
+impl Zone<'_> {
+    /// Whether a hostname is in a part of this zone that is handed on to another one.
+    pub fn hands_on(&self, hostname: &str) -> bool {
+        self.delegated.iter().any(|name| is_in(hostname, name))
+    }
+}
+
 /// The zone out of these that has the records of a hostname. That is the closest one, because a zone can
 /// hand a part of itself on to another, such as `k8s.example.com` inside `example.com`. A name in a part
 /// that the closest one hands on is in a zone that isn't among these. Of several zones with the same name,
@@ -30,9 +37,8 @@ pub fn zone_of<'a>(hostname: &str, zones: impl IntoIterator<Item = Zone<'a>>) ->
         .into_iter()
         .filter(|zone| is_in(hostname, zone.name))
         .min_by_key(|zone| Reverse(zone.name.len()))?;
-    let is_handed_on = closest.delegated.iter().any(|name| is_in(hostname, name));
 
-    (!is_handed_on).then_some(closest.name)
+    (!closest.hands_on(hostname)).then_some(closest.name)
 }
 
 /// Whether a hostname is a zone itself or a name in it, which `notexample.com` isn't for `example.com`.

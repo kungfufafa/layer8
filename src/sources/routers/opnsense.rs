@@ -182,7 +182,7 @@ async fn filter_at(router: &OwnServer, interfaces: &[&str], is_older: bool) -> O
     rules.retain(|rule| !is_older || !is_yes(&text_of(rule, "interfacenot")) && text_of(rule, "sched").is_empty());
     rules.sort_by_key(|rule| text_of(rule, "sort_order"));
     let mut seen = HashSet::new();
-    rules.retain(|rule| seen.insert(text_of(rule, "uuid")));
+    rules.retain(|rule| seen.insert(id_of(rule)));
 
     Some(rules)
 }
@@ -215,7 +215,7 @@ fn firewall_rule(rule: &Fields, addresses: &Addresses, aliases: &Aliases) -> Opt
     let conditions = [("source_port", source.ports.clone())].into_iter().chain(checked);
 
     Some(ObservedFirewallRule {
-        reference: Some(text("uuid")).filter(|uuid| !uuid.is_empty())?,
+        reference: Some(id_of(rule)).filter(|id| !id.is_empty())?,
         allows,
         family: IpFamily::of(&text("ipprotocol")),
         // Only a floating rule leaves this out when a later one can still decide...
@@ -240,6 +240,17 @@ fn firewall_rule(rule: &Fields, addresses: &Addresses, aliases: &Aliases) -> Opt
             .collect(),
         note: text("description"),
     })
+}
+
+/// What stays the same when someone changes a rule. The ID of a rule on the older pages doesn't, because it's
+/// made out of what the rule says, but the moment that it was made does.
+fn id_of(rule: &Fields) -> String {
+    let made = rule.get("created").and_then(Value::as_object);
+
+    match made.map(|made| text_of(made, "time")) {
+        Some(time) if !time.is_empty() => format!("created:{time}"),
+        _ => text_of(rule, "uuid"),
+    }
 }
 
 fn is_yes(text: &str) -> bool {
