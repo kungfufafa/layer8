@@ -71,11 +71,11 @@ const describers: Record<string, Describe> = {
     }),
     prod_workload_unused: (label) => ({
         title: `${label}: workload produksi tidak dipakai subdomain mana pun`,
-        hint: 'Tambahkan aturan hop yang mengarah ke sini. Kalau memang hanya dipakai di dalam, centang “Subdomain” di “Memang tidak ada”.',
+        hint: 'Catat subdomainnya, DNS-nya, dan aturan hop yang mengarah ke sini. Kalau memang hanya dipakai di dalam, centang “Subdomain” di “Memang tidak ada”.',
     }),
     hop_unused: (label) => ({
         title: `${label}: hop tidak dilewati subdomain mana pun`,
-        hint: 'Lengkapi listener dan aturannya, atau hentikan kalau sudah tidak dipakai.',
+        hint: 'Lengkapi listener, aturan, dan subdomainnya, atau hentikan kalau sudah tidak dipakai.',
     }),
     subdomain_orphan: (label) => ({
         title: `${label}: belum punya domain induk`,
