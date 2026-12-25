@@ -4,7 +4,7 @@ use serde::Serialize;
 
 use crate::graph::{Graph, Path, Problem};
 use crate::models::{ComputeNode, EntityKey, EntityType, RelationType, Workload};
-use crate::topology::build::{count_items, dns_id, host_id};
+use crate::topology::build::{count_items, host_id};
 use crate::topology::draft::Draft;
 use crate::topology::scope::paths_in;
 use crate::topology::{
@@ -95,19 +95,6 @@ pub fn view(graph: &Graph, paths: &[Path], problems: &[Problem], selection: &Sel
 /// Everything a request for a hostname can pass, from the internet to the apps and servers it ends up
 /// at, with the apps, data, and services that those need in turn.
 pub fn focus_ids(model: &TopologyModel, graph: &Graph, path: &Path) -> BTreeSet<String> {
-    let apps: Vec<_> = path
-        .reached
-        .iter()
-        .filter(|key| key.entity_type == EntityType::Workload)
-        .filter_map(|key| graph.find::<Workload>(key.id))
-        .flat_map(|workload| nodes_of(model, graph, workload))
-        .collect();
-    let needed = follow(model, &apps, |edge| Some((&edge.source, &edge.target)));
-    let on_the_way = model.items.iter().filter(|item| is_passed(item)).filter_map(|item| {
-        let key = item.entity_type?.key(item.entity_id?);
-
-        path.reached.contains(&key).then_some(item.id.as_str())
-    });
     let server_at_address = path
         .address
         .as_deref()
@@ -118,12 +105,38 @@ pub fn focus_ids(model: &TopologyModel, graph: &Graph, path: &Path) -> BTreeSet<
 
     Items::of(model).with_ancestors(
         [INTERNET, DNS_GROUP]
-            .into_iter()
-            .chain(needed)
-            .chain(on_the_way)
             .map(str::to_owned)
+            .into_iter()
+            .chain(passed(model, graph, &path.reached))
             .chain(servers),
     )
+}
+
+/// What stands for the things that requests reach, with everything that those need in turn.
+fn passed(model: &TopologyModel, graph: &Graph, reached: &BTreeSet<EntityKey>) -> Vec<String> {
+    let apps: Vec<_> = reached
+        .iter()
+        .filter(|key| key.entity_type == EntityType::Workload)
+        .filter_map(|key| graph.find::<Workload>(key.id))
+        .flat_map(|workload| nodes_of(model, graph, workload))
+        .collect();
+    let needed = follow(model, &apps, |edge| Some((&edge.source, &edge.target)));
+    let on_the_way = model.items.iter().filter(|item| is_passed(item)).filter_map(|item| {
+        let key = item.entity_type?.key(item.entity_id?);
+
+        reached.contains(&key).then_some(item.id.as_str())
+    });
+    let servers = reached
+        .iter()
+        .filter(|key| key.entity_type == EntityType::ComputeNode)
+        .map(|key| host_id(key.id));
+
+    needed
+        .into_iter()
+        .chain(on_the_way)
+        .map(str::to_owned)
+        .chain(servers)
+        .collect()
 }
 
 /// The nodes that stand for a workload, one on every server it runs on.
@@ -179,15 +192,21 @@ fn inside<'a>(model: &'a TopologyModel, graph: &Graph, id: &str) -> BTreeSet<&'a
 }
 
 /// Everything that needs one of the nodes, and everything that they need in turn. An address or a proxy
-/// leads to more than that, so of those only the ones that the affected hostnames pass count.
+/// leads to more than that, so of those only the ones that the affected requests pass count.
 fn path_through(model: &TopologyModel, graph: &Graph, paths: &[&Path], nodes: &BTreeSet<&str>) -> BTreeSet<String> {
     let items = Items::of(model);
+    let nameless = graph.nameless_ways();
     let affected: Vec<_> = paths
         .iter()
-        .map(|path| (path, focus_ids(model, graph, path)))
-        .filter(|(_, focus)| nodes.iter().any(|node| focus.contains(*node)))
+        .map(|path| focus_ids(model, graph, path))
+        .chain(
+            nameless
+                .iter()
+                .map(|way| items.with_ancestors(passed(model, graph, way))),
+        )
+        .filter(|way| nodes.iter().any(|node| way.contains(*node)))
         .collect();
-    let is_on_the_way = |id: &str| affected.iter().any(|(_, focus)| focus.contains(id));
+    let is_on_the_way = |id: &str| affected.iter().any(|way| way.contains(id));
     let counts = |edge: &TopologyEdge| {
         let (source, target) = (edge.source.as_str(), edge.target.as_str());
         let is_shared = items.get(source).is_some_and(is_passed);
@@ -197,19 +216,13 @@ fn path_through(model: &TopologyModel, graph: &Graph, paths: &[&Path], nodes: &B
             || nodes.contains(target)
             || (is_on_the_way(source) && is_on_the_way(target))
     };
-    let records: Vec<_> = affected
-        .iter()
-        .flat_map(|(path, _)| &path.reached)
-        .filter(|key| key.entity_type == EntityType::DnsRecord)
-        .map(|key| dns_id(key.id))
-        .collect();
-
+    let records = affected.iter().flatten().map(String::as_str).filter(|id| {
+        items
+            .get(id)
+            .is_some_and(|item| item.entity_type == Some(EntityType::DnsRecord))
+    });
     let nodes: Vec<_> = nodes.iter().copied().collect();
-    let entrances: Vec<_> = nodes
-        .iter()
-        .copied()
-        .chain(records.iter().map(String::as_str))
-        .collect();
+    let entrances: Vec<_> = nodes.iter().copied().chain(records).collect();
     let before = follow(model, &entrances, |edge| {
         counts(edge).then_some((&edge.target, &edge.source))
     });
@@ -299,7 +312,14 @@ pub fn collapse_model(
 pub fn focus_visible(model: &TopologyModel, focus: &BTreeSet<String>) -> TopologyModel {
     let on_the_way = groups_on_the_way(model, focus);
     let items = Items::of(model);
-    let is_beside = |id: &str| !focus.contains(id) && items.ancestors(id).any(|group| on_the_way.contains(&group.id));
+    // Where the way ends at a server, anything on it can be what answers...
+    let is_beside = |id: &str| {
+        !focus.contains(id)
+            && items
+                .ancestors(id)
+                .find(|group| focus.contains(&group.id))
+                .is_some_and(|group| on_the_way.contains(&group.id))
+    };
 
     let mut visible = TopologyModel {
         items: model

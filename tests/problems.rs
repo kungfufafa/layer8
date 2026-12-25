@@ -2,8 +2,8 @@ use app::actions::relate;
 use app::graph::{Coverage, Graph, ProblemCode, Severity};
 use app::models::{
     App, Certificate, ComputeCategory, ComputeNode, DataResource, DataStore, Deployment, DnsRecord, Domain,
-    Environment, EnvironmentClass, FieldMeta, FieldState, Hop, HopCategory, HopListener, HopRule, HostType, Ip,
-    Lifecycle, Network, Person, Project, Provider, Relation, RelationType, Subdomain, Subscription, Team, TlsMode,
+    Environment, EnvironmentClass, Exposure, FieldMeta, FieldState, Hop, HopCategory, HopListener, HopRule, HostType,
+    Ip, Lifecycle, Network, Person, Project, Provider, Relation, RelationType, Subdomain, Subscription, Team, TlsMode,
     User, Workload,
 };
 use app::seeders;
@@ -977,6 +977,64 @@ async fn requests_need_no_encryption_inside_one_server(_app: Application) -> lar
     // Someone looked at it, and the network between them is their own...
     FieldMeta::mark(&hops[2], "general", "encryption", FieldState::NotApplicable).await?;
     assert_eq!(count(ProblemCode::HttpAfterTls).await?, 1);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_wildcard_is_fine_with_only_rules_for_the_names_below_it(_app: Application) -> laravel::Result<()> {
+    let ip = create!(Ip {
+        address: "203.0.113.10",
+        exposure: Exposure::Public
+    })
+    .await?;
+    let hop = create!(Hop {
+        name: "traefik",
+        category: HopCategory::Proxy,
+        tls_mode: TlsMode::Terminate
+    })
+    .await?;
+    let listener = create!(HopListener {
+        hop: &hop,
+        ip: &ip,
+        port: 443u16
+    })
+    .await?;
+    create!(Certificate {
+        listener: &listener,
+        hostnames: "shop.example.com",
+        issuer: "Let's Encrypt",
+        auto_renew: true
+    })
+    .await?;
+    let deployment = Deployment::factory().create().await?;
+    let workload = create!(Workload {
+        deployment: &deployment,
+        role: "web"
+    })
+    .await?;
+    create!(HopRule {
+        listener: &listener,
+        match_host: "shop.example.com",
+        target_workload: &workload,
+        target_port: 8080u16
+    })
+    .await?;
+    let subdomain = create!(Subdomain::factory() { hostname: "*.example.com" }).await?;
+    create!(DnsRecord {
+        subdomain: &subdomain,
+        record_type: "A",
+        target: "203.0.113.10"
+    })
+    .await?;
+
+    for code in [
+        ProblemCode::PathIncomplete,
+        ProblemCode::ProdWorkloadUnused,
+        ProblemCode::CertHostname,
+    ] {
+        assert_eq!(count(code).await?, 0, "{code:?}");
+    }
 
     Ok(())
 }

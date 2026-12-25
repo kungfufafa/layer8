@@ -471,6 +471,125 @@ async fn only_the_hostnames_that_need_something_are_in_focus_with_it(_app: Appli
 }
 
 #[laravel::test]
+async fn an_app_without_a_recorded_hostname_is_still_behind_its_proxy(_app: Application) -> laravel::Result<()> {
+    let ip = create!(Ip {
+        address: "203.0.113.10",
+        exposure: Exposure::Public
+    })
+    .await?;
+    let proxy = create!(Hop {
+        name: "proxy",
+        category: HopCategory::Proxy
+    })
+    .await?;
+    let listener = create!(HopListener {
+        hop: &proxy,
+        ip: &ip,
+        port: 443u16
+    })
+    .await?;
+    let (_, blog_web) = service("blog", &[]).await?;
+    let (shop, shop_web) = service("shop", &[]).await?;
+    publish("blog.example.com", &ip, &listener, &blog_web).await?;
+    create!(HopRule {
+        listener: &listener,
+        match_host: "shop.example.org",
+        target_workload: &shop_web,
+        target_port: 8080u16
+    })
+    .await?;
+
+    let model = map().await?;
+    let found = in_focus(&model, &format!("ip-{}", ip.id)).await?;
+    assert!(found.contains(&"blog") && found.contains(&"shop"), "{found:?}");
+    let mut found = in_focus(&model, &format!("deploy-{}", shop.id)).await?;
+    found.sort_unstable();
+    assert_eq!(found, ["203.0.113.10", "proxy", "shop"]);
+
+    // The blog also has a name that isn't recorded, at another address of the same proxy...
+    let spare = create!(Ip {
+        address: "203.0.113.11",
+        exposure: Exposure::Public
+    })
+    .await?;
+    let other = create!(HopListener {
+        hop: &proxy,
+        ip: &spare,
+        port: 443u16
+    })
+    .await?;
+    create!(HopRule {
+        listener: &other,
+        match_host: "blog.example.org",
+        target_workload: &blog_web,
+        target_port: 8080u16
+    })
+    .await?;
+    let model = map().await?;
+    let mut found = in_focus(&model, &format!("ip-{}", spare.id)).await?;
+    found.sort_unstable();
+    assert_eq!(found, ["203.0.113.11", "blog", "proxy"]);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn what_answers_at_a_server_can_be_anything_on_it(_app: Application) -> laravel::Result<()> {
+    let nas = create!(ComputeNode {
+        name: "nas",
+        category: ComputeCategory::Host,
+        attributes: json!({ "recorded_public_ip": "192.168.88.10" }),
+    })
+    .await?;
+    service("files", &[&nas]).await?;
+    service("photos", &[&nas]).await?;
+    service("elsewhere", &[&host("vm-1").await?]).await?;
+    let ip = create!(Ip { address: "203.0.113.8" }).await?;
+    let router = create!(Hop {
+        name: "Kantor",
+        category: HopCategory::Forwarding,
+        kind: "nat"
+    })
+    .await?;
+    let listener = create!(HopListener {
+        hop: &router,
+        ip: &ip,
+        port: 443u16
+    })
+    .await?;
+    create!(HopRule {
+        listener: &listener,
+        attributes: json!({ "service": "tcp://192.168.88.10:443" }),
+    })
+    .await?;
+    let model = map().await?;
+
+    let found = look_at(Selection {
+        focus: Some(Focus::Node(format!("hop-{}", router.id))),
+        open: model
+            .items
+            .iter()
+            .filter(|item| item.group)
+            .map(|item| item.id.clone())
+            .collect(),
+        ..Selection::default()
+    })
+    .await?
+    .model;
+
+    assert_eq!(inside(&found, "nas"), ["files", "photos"]);
+    assert_eq!(
+        found
+            .item(&format!("group-host-{}", nas.id))
+            .and_then(|group| group.count),
+        Some(2)
+    );
+    assert!(!titles(&found).contains(&"vm-1"));
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_machine_stands_for_the_clusters_and_servers_on_it(_app: Application) -> laravel::Result<()> {
     let hypervisor = host("pve-1").await?;
     let [first, second] = [host("node-1").await?, host("node-2").await?];

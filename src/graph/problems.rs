@@ -590,8 +590,11 @@ impl Findings<'_> {
                     .flat_map(|certificate| split_list(&certificate.hostnames))
                     .collect();
 
-                (!hostnames.is_empty() && !hostnames.iter().any(|name| covers_host(name, &path.host)))
-                    .then(|| hostnames.join(", "))
+                let is_covered = hostnames
+                    .iter()
+                    .any(|name| covers_host(name, &path.host) || self.graph.comes_in_at(name, &path.host));
+
+                (!hostnames.is_empty() && !is_covered).then(|| hostnames.join(", "))
             });
 
             if !is_terminated {

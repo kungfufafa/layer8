@@ -433,3 +433,65 @@ async fn requests_are_followed_to_everything_they_are_spread_over(_app: Applicat
 
     Ok(())
 }
+
+#[laravel::test]
+async fn a_wildcard_leads_to_the_names_below_it(_app: Application) -> laravel::Result<()> {
+    let ip = create!(Ip { address: "192.0.2.10" }).await?;
+    let proxy = create!(Hop {
+        name: "proxy",
+        category: HopCategory::Proxy
+    })
+    .await?;
+    let listener = create!(HopListener {
+        hop: &proxy,
+        ip: &ip,
+        port: 443u16
+    })
+    .await?;
+
+    for (hostname, target) in [("*.example.com", "192.0.2.10"), ("old.example.com", "192.0.2.99")] {
+        let subdomain = create!(Subdomain::factory() { hostname }).await?;
+        create!(DnsRecord {
+            subdomain: &subdomain,
+            record_type: "A",
+            target
+        })
+        .await?;
+    }
+
+    let mut workloads = Vec::new();
+    // One that has DNS of its own leads elsewhere, and so does another domain...
+    for match_host in [
+        "shop.example.com",
+        "api.eu.example.com",
+        "old.example.com",
+        "shop.example.org",
+    ] {
+        let deployment = Deployment::factory().create().await?;
+        let workload = create!(Workload {
+            deployment: &deployment
+        })
+        .await?;
+        create!(HopRule {
+            listener: &listener,
+            match_host,
+            target_workload: &workload,
+            target_port: 8080u16
+        })
+        .await?;
+        workloads.push(EntityKey::from(&workload));
+    }
+
+    let path = path_of("*.example.com").await?;
+    let reached: Vec<_> = path
+        .reached
+        .iter()
+        .filter(|key| key.entity_type == EntityType::Workload)
+        .copied()
+        .collect();
+    assert_eq!(reached, workloads[..2]);
+    assert_eq!(path.workload_id, Some(workloads[0].id));
+    assert_eq!(notes(&path), [StepNote::ServerUnknown]);
+
+    Ok(())
+}
