@@ -1,8 +1,11 @@
+use std::collections::HashMap;
+
 use laravel::task;
 use serde::Deserialize;
 
 use super::{
-    Addresses, Aliases, Fields, ObservedFirewallRule, ObservedGateway, Rule, filled_in, place_of, ports_of, text_of,
+    Addresses, Aliases, Fields, IpFamily, ObservedFirewallRule, ObservedGateway, Rule, filled_in, place_of, ports_of,
+    text_of,
 };
 use crate::sources::own_server::OwnServer;
 use crate::sources::{Access, Observation, ObserveError};
@@ -31,8 +34,16 @@ struct PortForward {
 #[derive(Deserialize)]
 struct Interface {
     name: Option<String>,
+    /// What someone called it.
+    descr: Option<String>,
+    /// The device that it's on.
+    hwif: Option<String>,
     ipaddr: Option<String>,
 }
+
+/// The interfaces by everything that a rule can call them. It's a setting which of these that is, and
+/// unless someone changed it, it's the description.
+struct Names(HashMap<String, String>);
 
 #[derive(Deserialize)]
 struct Alias {
@@ -63,6 +74,7 @@ pub async fn observe(access: &Access) -> Result<Observation, ObserveError> {
         .unwrap_or_default();
     let filter: Option<Answer<Vec<Fields>>> = router.get("/api/v2/firewall/rules", &[]).await.ok();
 
+    let names = Names::new(&interfaces.data);
     let own = interfaces
         .data
         .into_iter()
@@ -79,9 +91,9 @@ pub async fn observe(access: &Access) -> Result<Observation, ObserveError> {
         .into_iter()
         .filter(|rule| !rule.disabled && !rule.nordr)
         .map(|rule| ReadRule {
-            interface: rule.interface,
+            interface: names.interface(&rule.interface).to_owned(),
             protocol: rule.protocol.unwrap_or_default(),
-            destination: filled(rule.destination),
+            destination: names.destination(&filled(rule.destination)),
             ports: filled(rule.destination_port),
             target: filled(Some(rule.target)),
             target_port: filled(rule.local_port),
@@ -91,10 +103,13 @@ pub async fn observe(access: &Access) -> Result<Observation, ObserveError> {
     let rules = rules.iter().map(|rule| rule.read(&addresses));
     let outside = addresses.outside(|interface| interface == "wan");
     let firewall = filter.map(|answer| {
-        let rules = answer.data.iter();
+        let mut rules = answer.data;
+        // Floating rules are checked before the others, wherever they are in the list...
+        rules.sort_by_key(|rule| !is_floating(rule));
 
         rules
-            .filter_map(|rule| firewall_rule(rule, &addresses, &aliases, &outside))
+            .iter()
+            .filter_map(|rule| firewall_rule(rule, &names, &addresses, &aliases, &outside))
             .collect()
     });
 
@@ -107,10 +122,14 @@ pub async fn observe(access: &Access) -> Result<Observation, ObserveError> {
     })
 }
 
-/// Reads a rule of an interface that faces the internet, and leaves out the others. Floating rules are
-/// checked before the others in an order of their own.
+fn is_floating(rule: &Fields) -> bool {
+    text_of(rule, "floating") == "true"
+}
+
+/// Reads a rule for requests that come in at an interface that faces the internet, and leaves out the others.
 fn firewall_rule(
     rule: &Fields,
+    names: &Names,
     addresses: &Addresses,
     aliases: &Aliases,
     outside: &[&str],
@@ -122,13 +141,16 @@ fn firewall_rule(
         _ => return None,
     };
     let interfaces = text("interface");
-    let is_outside = interfaces.split(',').any(|interface| outside.contains(&interface));
+    let is_outside = interfaces
+        .split(',')
+        .any(|interface| interface == "any" || outside.contains(&names.interface(interface)));
+    let is_floating = is_floating(rule);
 
-    if text("disabled") == "true" || text("floating") == "true" || text("ipprotocol") == "inet6" || !is_outside {
+    if text("disabled") == "true" || !is_outside || is_floating && text("direction") == "out" {
         return None;
     }
 
-    let destination = text("destination");
+    let destination = names.destination(&text("destination"));
     // Such as `(self)`, or `wan:ip` for the address of an interface...
     let is_for_router = destination == "(self)"
         || destination
@@ -147,6 +169,8 @@ fn firewall_rule(
     Some(ObservedFirewallRule {
         reference: Some(text("tracker")).filter(|tracker| !tracker.is_empty())?,
         allows,
+        family: IpFamily::of(&text("ipprotocol")),
+        yields: is_floating && text("quick") != "true",
         protocol: Some(text("protocol"))
             .filter(|protocol| protocol != "any")
             .unwrap_or_default(),
@@ -161,6 +185,37 @@ fn firewall_rule(
         conditions,
         note: text("descr"),
     })
+}
+
+impl Names {
+    fn new(interfaces: &[Interface]) -> Self {
+        let mut names = HashMap::new();
+
+        for interface in interfaces {
+            let Some(name) = &interface.name else {
+                continue;
+            };
+            let called = [&interface.name, &interface.descr, &interface.hwif];
+
+            for called in called.into_iter().flatten() {
+                names.entry(called.clone()).or_insert_with(|| name.clone());
+            }
+        }
+
+        Self(names)
+    }
+
+    fn interface<'a>(&'a self, called: &'a str) -> &'a str {
+        self.0.get(called).map_or(called, String::as_str)
+    }
+
+    /// Where requests go, which can be the address of an interface, such as `WAN:ip`.
+    fn destination(&self, written: &str) -> String {
+        match written.strip_suffix(":ip") {
+            Some(called) => format!("{}:ip", self.interface(called)),
+            None => written.to_owned(),
+        }
+    }
 }
 
 /// A rule after every alias in it was filled in.

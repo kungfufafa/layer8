@@ -6,7 +6,7 @@ use laravel::prelude::*;
 use laravel::time::Timestamp;
 use serde_json::Value;
 
-use crate::graph::{Graph, ProblemCode, Severity, Target};
+use crate::graph::{Graph, ProblemCode, Target};
 use crate::models::{
     Alert, AlertKind, Announcement, Monitor, MonitorStatus, NotificationChannel, Outage, Subscription, SyncFailure,
     format_time,
@@ -320,15 +320,17 @@ fn conditions(graph: &Graph) -> Vec<Condition> {
                 "restore_failed",
                 lang::get!("A backup couldn't be restored: :reason", reason = reason),
             ),
-            // Only a part of its connections is lost while it's degraded, and it still works...
-            ProblemCode::TunnelDown if problem.severity == Severity::Error => {
-                let detail = if problem.values.get("status").and_then(Value::as_str) == Some("inactive") {
-                    lang::get!("The tunnel was never connected.")
-                } else {
-                    lang::get!("The tunnel is disconnected.")
+            ProblemCode::TunnelDown => {
+                let (stage, detail) = match problem.values.get("status").and_then(Value::as_str) {
+                    Some("degraded") => (
+                        "degraded",
+                        lang::get!("The tunnel lost some of its connections. It still works."),
+                    ),
+                    Some("inactive") => ("down", lang::get!("The tunnel was never connected.")),
+                    _ => ("down", lang::get!("The tunnel is disconnected.")),
                 };
 
-                (ConditionKind::Tunnel, subject, "down", detail)
+                (ConditionKind::Tunnel, subject, stage, detail)
             }
             _ => continue,
         };
@@ -370,7 +372,7 @@ impl ConditionKind {
                 lang::get!(":count subscriptions expire soon", count = count),
             ),
             Self::Backup => ("/backups", lang::get!(":count backups failed", count = count)),
-            Self::Tunnel => ("/hops", lang::get!(":count tunnels are disconnected", count = count)),
+            Self::Tunnel => ("/hops", lang::get!(":count tunnels lost connections", count = count)),
             Self::Token => (
                 "/syncs",
                 lang::get!(":count accounts refuse their tokens", count = count),

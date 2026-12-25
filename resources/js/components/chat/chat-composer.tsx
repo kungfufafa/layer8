@@ -1,27 +1,38 @@
-import { IconArrowUp, IconCheck, IconChevronDown, IconPlayerStopFilled } from '@tabler/icons-react';
+import {
+    IconArrowUp,
+    IconCheck,
+    IconChevronDown,
+    IconPencil,
+    IconPlayerStopFilled,
+    IconPlus,
+} from '@tabler/icons-react';
 import { useEffect, useRef, useState } from 'react';
 
 import {
     DropdownMenu,
     DropdownMenuContent,
     DropdownMenuItem,
+    DropdownMenuSeparator,
     DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from '@/components/ui/input-group';
-import type { ChatConnection } from '@/types/chat';
+import { useRole } from '@/hooks/use-role';
+import type { AiConnection } from '@/types/evaluations';
 
 interface Props {
     isOpen: boolean;
-    connections: ChatConnection[];
-    connection: ChatConnection;
+    connections: AiConnection[];
+    connection: AiConnection;
     isAnswering: boolean;
-    onConnect: (id: number) => void;
+    onPick: (id: number) => void;
+    /** Opens the form for a connection, or for a new one. */
+    onSetUp: (connection?: AiConnection) => void;
     /** Resolves to the reason when a message isn't accepted. */
     onSend: (text: string) => Promise<string | null>;
     onStop: () => void;
 }
 
-export function ChatComposer({ isOpen, connections, connection, isAnswering, onConnect, onSend, onStop }: Props) {
+export function ChatComposer({ isOpen, connections, connection, isAnswering, onPick, onSetUp, onSend, onStop }: Props) {
     const [text, setText] = useState('');
     const [refusal, setRefusal] = useState<string | null>(null);
     const input = useRef<HTMLTextAreaElement>(null);
@@ -81,7 +92,12 @@ export function ChatComposer({ isOpen, connections, connection, isAnswering, onC
                     }}
                 />
                 <InputGroupAddon align="block-end">
-                    <ConnectionPicker connections={connections} connection={connection} onConnect={onConnect} />
+                    <ConnectionMenu
+                        connections={connections}
+                        connection={connection}
+                        onPick={onPick}
+                        onSetUp={onSetUp}
+                    />
                     {isAnswering ? (
                         <InputGroupButton
                             variant="default"
@@ -113,28 +129,46 @@ export function ChatComposer({ isOpen, connections, connection, isAnswering, onC
     );
 }
 
-function ConnectionPicker({
+/** Picks who answers, and is also where an admin changes the API key and model. */
+function ConnectionMenu({
     connections,
     connection,
-    onConnect,
-}: Pick<Props, 'connections' | 'connection' | 'onConnect'>) {
-    if (connections.length === 1) {
+    onPick,
+    onSetUp,
+}: Pick<Props, 'connections' | 'connection' | 'onPick' | 'onSetUp'>) {
+    const { isAdmin } = useRole();
+    const isOnly = connections.length === 1;
+
+    if (isOnly && !isAdmin) {
         return <span className="truncate text-xs font-normal text-foreground-light">{connection.model}</span>;
     }
 
     return (
         <DropdownMenu>
-            <DropdownMenuTrigger render={<InputGroupButton className="min-w-0 text-xs text-muted-foreground" />}>
-                <span className="truncate">{connection.name}</span> <IconChevronDown />
+            <DropdownMenuTrigger
+                render={<InputGroupButton className="min-w-0 text-xs text-muted-foreground" aria-label="Model AI" />}
+            >
+                <span className="truncate">{isOnly ? connection.model : connection.name}</span> <IconChevronDown />
             </DropdownMenuTrigger>
             <DropdownMenuContent side="top" className="w-auto">
                 {connections.map(({ id, name, model }) => (
-                    <DropdownMenuItem key={id} onClick={() => onConnect(id)}>
+                    <DropdownMenuItem key={id} onClick={() => onPick(id)}>
                         {name}
                         <span className="text-xs text-muted-foreground">{model}</span>
                         {id === connection.id && <IconCheck className="ml-auto" />}
                     </DropdownMenuItem>
                 ))}
+                {isAdmin && (
+                    <>
+                        <DropdownMenuSeparator />
+                        <DropdownMenuItem onClick={() => onSetUp(connection)}>
+                            <IconPencil /> Ubah API key dan model
+                        </DropdownMenuItem>
+                        <DropdownMenuItem onClick={() => onSetUp()}>
+                            <IconPlus /> Hubungkan AI lain
+                        </DropdownMenuItem>
+                    </>
+                )}
             </DropdownMenuContent>
         </DropdownMenu>
     );

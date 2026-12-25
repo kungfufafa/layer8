@@ -18,11 +18,9 @@ import {
 import { Input } from '@/components/ui/input';
 import { aiProviders } from '@/lib/evaluations';
 import { suggestName } from '@/lib/inventory';
-import type { AiConnection, AiProvider } from '@/types/evaluations';
+import type { AiConnection, AiProvider, DefaultModels } from '@/types/evaluations';
 
 const choices = Object.fromEntries(Object.entries(aiProviders).map(([provider, { label }]) => [provider, label]));
-
-export type DefaultModels = Partial<Record<AiProvider, string>>;
 
 interface Props {
     /** The connection to change, or nothing to add one. */

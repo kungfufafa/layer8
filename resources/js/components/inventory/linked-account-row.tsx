@@ -59,7 +59,7 @@ interface Props {
 
 export function LinkedAccountRow({ account, accounts }: Props) {
     const [action, setAction] = useState<'edit' | 'allow' | 'unlink' | null>(null);
-    const { id, name, source, provider, failure, synced_at, unread, left_out, firewall_rules } = account;
+    const { id, name, source, provider, failure, synced_at, unread, left_out, forwards, firewall_rules } = account;
     const ProviderIcon = entities.provider.icon;
     const close = () => setAction(null);
     const { isAdmin } = useRole();
@@ -82,6 +82,12 @@ export function LinkedAccountRow({ account, accounts }: Props) {
                     <p className="text-muted-foreground">
                         {left_out} aturan tidak dicatat, karena membuka banyak port sekaligus atau tidak menuju satu
                         server.
+                    </p>
+                )}
+                {!failure && forwards === null && (
+                    <p className="text-muted-foreground">
+                        Versi routernya belum bisa memberi tahu port forwarding-nya. Di OPNsense, itu butuh versi 26.1
+                        ke atas.
                     </p>
                 )}
                 {!failure && synced_at && sources[source].group === 'Router' && firewall_rules === null && (

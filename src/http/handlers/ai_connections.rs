@@ -2,8 +2,9 @@ use laravel::model::{create, update};
 use laravel::prelude::*;
 use laravel::validation::{DatabaseRules, Rule, Rules, invalid};
 use laravel::{crypt, lang};
+use serde_json::{Map, Value, json};
 
-use crate::ai::{AiAccess, Refusal};
+use crate::ai::{AiAccess, Refusal, default_model};
 use crate::http::inventory::toast;
 use crate::models::{AiConnection, AiProvider};
 use crate::support::urls;
@@ -101,6 +102,32 @@ impl ConnectionInput {
             current,
         )
     }
+}
+
+/// The connections as the pages show them, which only learn whether there is a key.
+pub(super) async fn connections() -> laravel::Result<Vec<Value>> {
+    let connections = AiConnection::query().order_by(AiConnection::name).get().await?;
+    let connections = connections.iter().map(|connection| {
+        json!({
+            "id": connection.id,
+            "name": connection.name,
+            "provider": connection.provider,
+            "base_url": connection.base_url,
+            "model": connection.model,
+            "has_key": connection.api_key.is_some(),
+            "runs_weekly": connection.runs_weekly,
+        })
+    });
+
+    Ok(connections.collect())
+}
+
+/// The model that is filled in for each provider at first.
+pub(super) fn default_models() -> Map<String, Value> {
+    AiProvider::VARIANTS
+        .iter()
+        .filter_map(|provider| Some((json!(provider).as_str()?.to_owned(), json!(default_model(*provider)?))))
+        .collect()
 }
 
 /// What was entered, together with the key that a connection has already.

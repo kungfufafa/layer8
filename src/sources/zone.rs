@@ -358,6 +358,18 @@ pub(super) async fn is_served(zone: &str, records: &[ZoneRecord], endings: &[&st
     })
 }
 
+/// The names below a zone that its own NS records hand on to another zone.
+pub fn delegated_in<'a>(zone: &str, records: impl IntoIterator<Item = &'a ZoneRecord>) -> Vec<String> {
+    let below = format!(".{}", clean(zone));
+    let names: BTreeSet<&str> = records
+        .into_iter()
+        .filter(|record| record.record_type == "NS" && record.name.ends_with(&below))
+        .map(|record| record.name.as_str())
+        .collect();
+
+    names.into_iter().map(str::to_owned).collect()
+}
+
 /// The whole name of a record, of which most providers leave out the domain.
 pub(super) fn full_name(label: &str, zone: &str) -> String {
     match label {

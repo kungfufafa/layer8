@@ -8,9 +8,10 @@ use serde_json::{Value, json};
 
 use crate::models::{BillingCycle, HostType, Ownership, ServiceKind};
 use crate::sources::publish::{PublishError, RecordChange, Step};
+use crate::sources::zone::delegated_in;
 use crate::sources::{
-    Disk, Observation, ObservedDomain, ObservedRecord, ObservedServer, ObservedSubscription, Specs, ZoneRecord, api,
-    clean, general_type, normalize_target, writing_api,
+    Disk, Observation, ObservedDomain, ObservedServer, ObservedSubscription, Specs, ZoneRecord, api, clean,
+    general_type, normalize_target, writing_api,
 };
 
 const URL: &str = "https://developers.hostinger.com";
@@ -193,19 +194,20 @@ async fn observe_domain(
         .any(|nameserver| NAMESERVERS.iter().any(|suffix| nameserver.ends_with(suffix)));
 
     let records = if is_hosted_here {
-        Some(records_of(api, &name).await?)
+        records_of(api, &name).await?
     } else {
-        None
+        Vec::new()
     };
 
     Ok(Some(ObservedDomain {
-        name,
         is_registered: true,
         expires_on: expires_at.and_then(date),
         // Its subscription tells it already, and two reports could keep correcting each other...
         auto_renew: None,
         nameservers,
-        records,
+        records: is_hosted_here.then(|| records.iter().filter_map(ZoneRecord::for_visitors).collect()),
+        delegated: delegated_in(&name, &records),
+        name,
     }))
 }
 
@@ -276,13 +278,7 @@ pub async fn publish(token: &str, change: &RecordChange) -> Result<(), PublishEr
 }
 
 pub async fn read_zone(token: &str, domain: &str) -> Result<Vec<ZoneRecord>, PublishError> {
-    let groups = zone(&api(URL, token), domain).await?;
-
-    Ok(groups
-        .iter()
-        .flat_map(|group| group.in_zone(domain))
-        .map(|(_, record)| record)
-        .collect())
+    Ok(records_of(&api(URL, token), domain).await?)
 }
 
 pub async fn edit_zone(
@@ -357,20 +353,13 @@ impl RecordGroup {
     }
 }
 
-async fn records_of(api: &PendingRequest, domain: &str) -> Result<Vec<ObservedRecord>, Error> {
+async fn records_of(api: &PendingRequest, domain: &str) -> Result<Vec<ZoneRecord>, Error> {
     let groups = zone(api, domain).await?;
 
     Ok(groups
         .iter()
-        .flat_map(|group| {
-            let hostname = group.hostname(domain);
-
-            group
-                .records
-                .iter()
-                .filter(|record| !record.is_disabled)
-                .filter_map(move |record| ObservedRecord::new(&hostname, &group.record_type, &record.content, None))
-        })
+        .flat_map(|group| group.in_zone(domain))
+        .map(|(_, record)| record)
         .collect())
 }
 

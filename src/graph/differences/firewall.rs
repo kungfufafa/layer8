@@ -7,7 +7,7 @@ use serde_json::json;
 use super::edge::is_in_use;
 use super::{Comparing, Fix};
 use crate::models::{EntityType, Hop, Policy};
-use crate::sources::ObservedFirewallRule;
+use crate::sources::{IpFamily, ObservedFirewallRule};
 
 /// The most letters in the name of a policy.
 const MOST_LETTERS: usize = 255;
@@ -85,6 +85,10 @@ fn name_of(hop: &Hop, position: usize, rule: &ObservedFirewallRule) -> String {
         ("", ports) => lang::get!("port :ports", ports = ports),
         (protocol, ports) => lang::get!(":protocol port :ports", protocol = protocol, ports = ports),
     };
+    let what = match rule.family {
+        Some(IpFamily::Ipv6) => lang::get!(":what over IPv6", what = what),
+        _ => what,
+    };
     let source = match rule.source.strip_prefix('!') {
         _ if rule.source.is_empty() => lang::get!("anywhere"),
         Some(others) => lang::get!("anywhere except :places", places = listed(others)),
@@ -110,9 +114,15 @@ fn name_of(hop: &Hop, position: usize, rule: &ObservedFirewallRule) -> String {
 }
 
 fn details_of(rule: &ObservedFirewallRule) -> String {
-    let mut lines = vec![lang::get!(
-        "The router checks its rules from the top, and the first one that matches decides."
-    )];
+    let mut lines = vec![if rule.yields {
+        lang::get!("The router checks its rules from the top, and this one only decides when no later one matches.")
+    } else {
+        lang::get!("The router checks its rules from the top, and the first one that matches decides.")
+    }];
+
+    if rule.family == Some(IpFamily::Ipv4) {
+        lines.push(lang::get!("It's only about IPv4."));
+    }
 
     if !rule.note.is_empty() {
         lines.push(lang::get!("Comment on the router: :note", note = rule.note));

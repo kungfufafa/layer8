@@ -5,7 +5,7 @@ use laravel::time::civil::Date;
 use roxmltree::{Document, Node};
 
 use super::CONCURRENCY;
-use crate::sources::zone::full_name;
+use crate::sources::zone::{delegated_in, full_name};
 use crate::sources::{Access, Observation, ObserveError, ObservedDomain, PublishError, ZoneRecord, clean, retrying};
 
 const URL: &str = "https://api.namecheap.com/xml.response";
@@ -48,23 +48,21 @@ pub async fn observe(access: &Access) -> Result<Observation, ObserveError> {
 
     let domains = task::map(found, CONCURRENCY, async |domain: Domain| {
         let (nameservers, records) = if domain.is_hosted_here {
-            let records = records_in(&api, &domain.name).await?;
-
-            (
-                Vec::new(),
-                Some(records.iter().filter_map(ZoneRecord::for_visitors).collect()),
-            )
+            (Vec::new(), records_in(&api, &domain.name).await?)
         } else {
-            (nameservers_of(&api, &domain.name).await?, None)
+            (nameservers_of(&api, &domain.name).await?, Vec::new())
         };
 
         Ok::<_, ObserveError>(ObservedDomain {
-            name: domain.name,
             is_registered: true,
             expires_on: domain.expires_on,
             auto_renew: domain.auto_renew,
             nameservers,
-            records,
+            records: domain
+                .is_hosted_here
+                .then(|| records.iter().filter_map(ZoneRecord::for_visitors).collect()),
+            delegated: delegated_in(&domain.name, &records),
+            name: domain.name,
         })
     })
     .await?;

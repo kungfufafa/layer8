@@ -34,6 +34,7 @@ impl<'a> Comparing<'a> {
         for listener in &self.graph.listeners {
             if listener.hop_id == hop.id
                 && is_in_use(listener.lifecycle)
+                && !gateway.hides_forwards
                 && listener.attributes["discovered"] == true
                 && !matched.contains(&listener.id)
             {

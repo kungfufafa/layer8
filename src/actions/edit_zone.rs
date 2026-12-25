@@ -11,7 +11,7 @@ use crate::graph::{Graph, ZoneIssue};
 use crate::models::{
     Change, ChangeAction, DeadEnds, DnsRecord, Domain, EntityType, LinkedAccount, ZoneCheck, ZoneEdit, ZoneRecords,
 };
-use crate::sources::{self, Access, ZoneRecord, normalize_target};
+use crate::sources::{self, Access, ObservedDomain, ZoneRecord, normalize_target};
 
 /// What a person wants to have settled in the DNS of a domain.
 pub struct ZoneWish {
@@ -213,7 +213,7 @@ impl<'a> Host<'a> {
             .await?;
             let summary = summary(self.domain, removed.len(), added.len());
             let change = Change::record(self.domain, ChangeAction::Update, summary).await?;
-            self.update_observation(&removed, &added).await?;
+            self.update_observation(&removed, &added, &after).await?;
             forget(&self.domain.name, &removed).await?;
 
             Some((change, edit))
@@ -259,18 +259,25 @@ impl<'a> Host<'a> {
         }
     }
 
-    /// Updates what the provider reported last, so that the edit isn't seen as a new difference.
-    async fn update_observation(&mut self, removed: &[ZoneRecord], added: &[ZoneRecord]) -> laravel::Result<()> {
+    /// Updates what the provider reported last, so that the edit isn't seen as a new difference. `after` is
+    /// everything that the zone has now.
+    async fn update_observation(
+        &mut self,
+        removed: &[ZoneRecord],
+        added: &[ZoneRecord],
+        after: &[ZoneRecord],
+    ) -> laravel::Result<()> {
         let mut observation = self.account.observation.clone();
         let zone = &self.domain.name;
         let source = self.account.source;
-        let records = observation
-            .domains
-            .iter_mut()
-            .find(|domain| domain.name == *zone)
-            .and_then(|domain| domain.records.as_mut());
+        let domain = observation.domains.iter_mut().find(|domain| domain.name == *zone);
 
-        if let Some(records) = records {
+        if let Some(ObservedDomain {
+            records: Some(records),
+            delegated,
+            ..
+        }) = domain
+        {
             let removed: Vec<_> = removed.iter().filter_map(ZoneRecord::for_visitors).collect();
             records.retain(|record| {
                 !removed.iter().any(|gone| {
@@ -284,6 +291,7 @@ impl<'a> Host<'a> {
                     .filter(|record| !sources::is_made_by_host(source, record.label(zone)))
                     .filter_map(ZoneRecord::for_visitors),
             );
+            *delegated = sources::delegated_in(zone, after);
         }
 
         let account = &mut self.account;

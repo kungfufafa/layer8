@@ -12,7 +12,6 @@ use crate::models::{Domain, Lifecycle, LinkedAccount, MonitorStatus, Provider, R
 use crate::sources::{SpfFault, ZoneRecord, has_key, proves_ownership};
 use crate::support::mail_services::{CPANEL_DKIM, MailService};
 use crate::support::spf::{self, SpfTerm, has_version, is_spf};
-use crate::support::zones::zone_of;
 
 /// How long something doesn't answer before its record may be left over.
 const LONG_DOWN_DAYS: i64 = 7;
@@ -998,16 +997,12 @@ impl SenderList {
 impl Graph {
     /// The zone at a linked account that has the records of a hostname.
     pub fn dns_zone_of(&self, hostname: &str) -> Option<&str> {
-        zone_of(hostname, self.accounts.iter().flat_map(LinkedAccount::dns_zones))
+        LinkedAccount::dns_host_of(hostname, &self.accounts).map(|(zone, _)| zone)
     }
 
     /// The linked account where the records of a hostname can be changed.
     pub fn dns_host_of(&self, hostname: &str) -> Option<&LinkedAccount> {
-        let zone = self.dns_zone_of(hostname)?;
-
-        self.accounts
-            .iter()
-            .find(|account| account.dns_zones().any(|name| name == zone))
+        LinkedAccount::dns_host_of(hostname, &self.accounts).map(|(_, account)| account)
     }
 
     /// The linked hosting account that keeps the email of a domain on its own server.

@@ -7,7 +7,7 @@ use serde_json::json;
 use url::Url;
 
 use super::{CONCURRENCY, is_served_by};
-use crate::sources::zone::{Parts, RecordsById, edit_by_id, full_name};
+use crate::sources::zone::{Parts, RecordsById, delegated_in, edit_by_id, full_name};
 use crate::sources::{
     Access, Observation, ObserveError, ObservedDomain, PublishError, ZoneRecord, api, clean, writing_api,
 };
@@ -78,21 +78,25 @@ pub async fn observe(access: &Access) -> Result<Observation, ObserveError> {
     let domains = task::map(found, CONCURRENCY, async |domain: Domain| {
         let name = clean(&domain.domain);
         let nameservers: Vec<String> = domain.name_servers.iter().map(|nameserver| clean(nameserver)).collect();
-        let records = if is_served_by(&nameservers, NAMESERVERS) {
-            let records = records_in(&api, &name).await?;
-
-            Some(records.iter().filter_map(|(_, record)| record.for_visitors()).collect())
+        let is_hosted_here = is_served_by(&nameservers, NAMESERVERS);
+        let records: Vec<_> = if is_hosted_here {
+            records_in(&api, &name)
+                .await?
+                .into_iter()
+                .map(|(_, record)| record)
+                .collect()
         } else {
-            None
+            Vec::new()
         };
 
         Ok::<_, ObserveError>(ObservedDomain {
-            name,
             is_registered: true,
             expires_on: domain.expires_at.and_then(|time| Some(time.in_tz("UTC").ok()?.date())),
             auto_renew: domain.auto_renew,
             nameservers,
-            records,
+            records: is_hosted_here.then(|| records.iter().filter_map(ZoneRecord::for_visitors).collect()),
+            delegated: delegated_in(&name, &records),
+            name,
         })
     })
     .await?;

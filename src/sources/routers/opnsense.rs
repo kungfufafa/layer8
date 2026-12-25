@@ -1,9 +1,13 @@
+use std::collections::HashSet;
+
+use laravel::http::client::Error;
 use laravel::task;
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
 use super::{
-    Addresses, Aliases, Fields, ObservedFirewallRule, ObservedGateway, Rule, filled_in, place_of, ports_of, text_of,
+    Addresses, Aliases, Fields, IpFamily, ObservedFirewallRule, ObservedGateway, Rule, filled_in, place_of, ports_of,
+    text_of,
 };
 use crate::sources::own_server::OwnServer;
 use crate::sources::server::without_prefix;
@@ -64,13 +68,27 @@ struct System {
     name: String,
 }
 
+/// Where the requests of a rule come from or go to.
+struct End {
+    place: String,
+    ports: String,
+    /// Whether it's about every place but this one.
+    is_other: bool,
+}
+
 pub async fn observe(access: &Access) -> Result<Observation, ObserveError> {
     let [key, secret] = access.parts()?;
     let router = OwnServer::reading(access, |api| api.basic_auth(key, secret));
     let everything = [(EVERYTHING.0, EVERYTHING.1.to_owned())];
 
-    // Nothing else is asked before the router turned out to be trusted...
-    let rules: Rows<DestinationRule> = router.get("/api/firewall/d_nat/search_rule", &everything).await?;
+    // Nothing else is asked before the router turned out to be trusted. Before 26.1, it can't tell which ports
+    // it passes on...
+    let rules: Result<Rows<DestinationRule>, _> = router.get("/api/firewall/d_nat/search_rule", &everything).await;
+    let forwarding = match rules {
+        Ok(answer) => Some(answer.rows),
+        Err(ObserveError::Request(Error::Status(response))) if response.status() == 404 => None,
+        Err(error) => return Err(error),
+    };
     let (interfaces, system): (Rows<Interface>, System) = task::try_join!(
         router.get("/api/interfaces/overview/interfaces_info", &everything),
         router.get("/api/diagnostics/system/system_information", &[]),
@@ -80,7 +98,6 @@ pub async fn observe(access: &Access) -> Result<Observation, ObserveError> {
         .await
         .map(|answer: Rows<Alias>| answer.rows)
         .unwrap_or_default();
-    let filter: Option<Rows<Fields>> = router.get("/api/firewall/filter/search_rule", &everything).await.ok();
 
     let own = interfaces
         .rows
@@ -104,9 +121,10 @@ pub async fn observe(access: &Access) -> Result<Observation, ObserveError> {
         })
         .collect();
 
-    let rules: Vec<DestinationRule> = rules
-        .rows
+    let is_older = forwarding.is_none();
+    let rules: Vec<DestinationRule> = forwarding
         .into_iter()
+        .flatten()
         .filter(|rule| rule.disabled != "1" && rule.nordr != "1")
         .map(|rule| DestinationRule {
             destination: filled_in(&rule.destination, &aliases),
@@ -119,23 +137,17 @@ pub async fn observe(access: &Access) -> Result<Observation, ObserveError> {
         .collect();
     let rules = rules.iter().map(|rule| rule.read(&addresses));
     let outside = addresses.outside(|interface| interface == "wan");
-    // Before the rules of the pages for the interfaces were listed here too, along with automatic ones, only
-    // the ones made for the API were, so the others aren't known...
-    let filter = filter.filter(|answer| {
-        let is_complete = |row: &Fields| row.contains_key("is_automatic") || row.contains_key("legacy");
-
-        answer.rows.iter().any(is_complete)
-    });
-    let firewall = filter.map(|answer| {
-        let rules = answer.rows.iter();
+    let firewall = filter_at(&router, &outside, is_older).await.map(|filter| {
+        let rules = filter.iter();
 
         rules
-            .filter_map(|rule| firewall_rule(rule, &addresses, &aliases, &outside))
+            .filter_map(|rule| firewall_rule(rule, &addresses, &aliases))
             .collect()
     });
 
     Ok(Observation {
         gateway: Some(ObservedGateway {
+            hides_forwards: is_older,
             firewall,
             ..ObservedGateway::new(&system.name, &addresses, rules)
         }),
@@ -143,73 +155,124 @@ pub async fn observe(access: &Access) -> Result<Observation, ObserveError> {
     })
 }
 
-/// Reads a rule of an interface that faces the internet, and leaves out the others. Automatic rules come
-/// from settings elsewhere, and floating ones are checked before the others in an order of their own.
-fn firewall_rule(
-    rule: &Fields,
-    addresses: &Addresses,
-    aliases: &Aliases,
-    outside: &[&str],
-) -> Option<ObservedFirewallRule> {
+/// The rules for what goes through these interfaces, in the order that they're checked, or `None` when the
+/// router doesn't show all of them. It knows itself which floating rules and groups they're in, while the
+/// names that it answers for them are made for people.
+async fn filter_at(router: &OwnServer, interfaces: &[&str], is_older: bool) -> Option<Vec<Fields>> {
+    let mut rules: Vec<Fields> = Vec::new();
+
+    for interface in interfaces {
+        let query = [
+            (EVERYTHING.0, EVERYTHING.1.to_owned()),
+            ("show_all", "1".to_owned()),
+            ("interface", (*interface).to_owned()),
+        ];
+        let answer: Rows<Fields> = router.get("/api/firewall/filter/search_rule", &query).await.ok()?;
+        rules.extend(answer.rows);
+    }
+
+    // Before 25.1, only the rules that were made for the API are listed here, so the others aren't known.
+    // Otherwise there are always some that the router added by itself...
+    if !rules.iter().any(|rule| rule.contains_key("legacy")) {
+        return None;
+    }
+
+    // Before 26.1, a rule for every interface but this one was in the answer too, and one with a schedule only
+    // during its hours, so it would keep coming and going...
+    rules.retain(|rule| !is_older || !is_yes(&text_of(rule, "interfacenot")) && text_of(rule, "sched").is_empty());
+    rules.sort_by_key(|rule| text_of(rule, "sort_order"));
+    let mut seen = HashSet::new();
+    rules.retain(|rule| seen.insert(text_of(rule, "uuid")));
+
+    Some(rules)
+}
+
+/// Reads a rule for new requests, and leaves out the ones that come from settings elsewhere.
+fn firewall_rule(rule: &Fields, addresses: &Addresses, aliases: &Aliases) -> Option<ObservedFirewallRule> {
     let text = |key: &str| text_of(rule, key);
-    let interface = text("interface");
-    let is_floating = interface.is_empty() || interface.contains(',') || text("interfacenot") == "1";
-    let is_automatic = ["true", "1"].contains(&text("is_automatic").as_str());
-    let allows = match text("action").as_str() {
+    // Only a rule that a person saved says when that was...
+    let is_automatic = is_yes(&text("legacy")) && text("updated").is_empty();
+    // Older versions write some words the way that their page shows them, such as `Pass`...
+    let allows = match text("action").to_lowercase().as_str() {
         "pass" => true,
         "block" | "reject" => false,
         // Such as `match`, which only marks the requests...
         _ => return None,
     };
 
-    if text("enabled") != "1"
-        || is_automatic
-        || is_floating
-        || text("direction") == "out"
-        || text("ipprotocol") == "inet6"
-        || !outside.contains(&interface.as_str())
-    {
+    if text("enabled") != "1" || is_automatic || text("direction").eq_ignore_ascii_case("out") {
         return None;
     }
 
-    let inverted = |place: String, is_not: &str| match is_not {
-        "1" if !place.is_empty() && !place.starts_with('!') => format!("!{place}"),
-        _ => place,
-    };
-    let destination = text("destination_net");
+    let (source, destination) = (End::of(rule, "source"), End::of(rule, "destination"));
     // Such as `(self)`, or `wanip` for the address of an interface...
-    let is_for_router = destination == "(self)"
+    let is_for_router = destination.place == "(self)"
         || addresses
             .own
             .iter()
-            .any(|(interface, _)| destination == format!("{interface}ip"));
-    let mut conditions: Vec<String> = ["source_port", "sched", "tagged"]
-        .into_iter()
-        .filter(|key| !text(key).is_empty())
-        .map(|key| format!("{key}={}", text(key)))
-        .collect();
-    // Without it, a later rule that matches decides instead...
-    if text("quick") == "0" {
-        conditions.push("quick=0".to_owned());
-    }
+            .any(|(interface, _)| destination.place == format!("{interface}ip"));
+    let checked = ["sched", "tagged", "icmptype", "icmp6type"].map(|key| (key, text(key)));
+    let conditions = [("source_port", source.ports.clone())].into_iter().chain(checked);
 
     Some(ObservedFirewallRule {
         reference: Some(text("uuid")).filter(|uuid| !uuid.is_empty())?,
         allows,
+        family: IpFamily::of(&text("ipprotocol")),
+        // Only a floating rule leaves this out when a later one can still decide...
+        yields: match text("quick").as_str() {
+            "" => is_yes(&text("floating")),
+            quick => !is_yes(quick),
+        },
         protocol: Some(text("protocol").to_lowercase())
             .filter(|protocol| protocol != "any")
             .unwrap_or_default(),
-        ports: ports_of(&text("destination_port"), aliases),
-        source: inverted(place_of(&text("source_net"), aliases), &text("source_not")),
+        ports: ports_of(&destination.ports, aliases),
+        source: source.read(aliases),
         destination: if is_for_router {
             String::new()
         } else {
-            inverted(place_of(&destination, aliases), &text("destination_not"))
+            destination.read(aliases)
         },
         is_for_router,
-        conditions,
+        conditions: conditions
+            .filter(|(_, value)| !value.is_empty())
+            .map(|(key, value)| format!("{key}={value}"))
+            .collect(),
         note: text("description"),
     })
+}
+
+fn is_yes(text: &str) -> bool {
+    ["1", "true", "yes"].contains(&text)
+}
+
+impl End {
+    fn of(rule: &Fields, end: &str) -> Self {
+        // Before 25.7, a rule can still have this the way that the settings do...
+        if let Some(end) = rule.get(end).and_then(Value::as_object) {
+            return Self {
+                place: [text_of(end, "network"), text_of(end, "address")].concat(),
+                ports: text_of(end, "port"),
+                is_other: is_yes(&text_of(end, "not")),
+            };
+        }
+
+        Self {
+            place: text_of(rule, &format!("{end}_net")),
+            ports: text_of(rule, &format!("{end}_port")),
+            is_other: is_yes(&text_of(rule, &format!("{end}_not"))),
+        }
+    }
+
+    fn read(&self, aliases: &Aliases) -> String {
+        let place = place_of(&self.place, aliases);
+
+        if self.is_other && !place.is_empty() && !place.starts_with('!') {
+            format!("!{place}")
+        } else {
+            place
+        }
+    }
 }
 
 impl DestinationRule {

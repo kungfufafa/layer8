@@ -1,12 +1,6 @@
 import type { Suggestion } from '@/types/evaluations';
 import type { EntityKey, EntityType, Item } from '@/types/inventory';
 
-export interface ChatConnection {
-    id: number;
-    name: string;
-    model: string;
-}
-
 export interface ChatSummary {
     id: string;
     title: string;

@@ -3,7 +3,7 @@ import { IconDotsVertical, IconPencil, IconSparkles, IconTrash } from '@tabler/i
 import { useState } from 'react';
 
 import { CardRow } from '@/components/card-row';
-import { ConnectionForm, type DefaultModels } from '@/components/evaluations/connection-form';
+import { ConnectionForm } from '@/components/evaluations/connection-form';
 import {
     AlertDialog,
     AlertDialogAction,
@@ -23,7 +23,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { useRole } from '@/hooks/use-role';
 import { aiProviders } from '@/lib/evaluations';
-import type { AiConnection } from '@/types/evaluations';
+import type { AiConnection, DefaultModels } from '@/types/evaluations';
 
 interface Props {
     connection: AiConnection;

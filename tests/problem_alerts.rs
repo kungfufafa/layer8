@@ -377,15 +377,23 @@ async fn a_disconnected_tunnel_is_told_once_while_it_lasts(app: Application) -> 
         .await
     };
 
-    // It still works while only some connections are lost...
-    report(TunnelStatus::Degraded).await?;
-    assert!(told(&app).await?.is_empty());
-
     is_told_once_while_it_lasts(
         &app,
         async || report(TunnelStatus::Down).await,
         async || report(TunnelStatus::Healthy).await,
         &format!("MASALAH kantor | Tunnel-nya terputus.\n\n{}", link("/hops")),
+    )
+    .await?;
+
+    // Getting only some of its connections back is news too, and so is losing only some...
+    is_told_once_while_it_lasts(
+        &app,
+        async || report(TunnelStatus::Degraded).await,
+        async || report(TunnelStatus::Healthy).await,
+        &format!(
+            "MASALAH kantor | Sebagian sambungan tunnel-nya terputus. Tunnel-nya masih jalan.\n\n{}",
+            link("/hops")
+        ),
     )
     .await
 }

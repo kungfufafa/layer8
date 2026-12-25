@@ -5,7 +5,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{CONCURRENCY, is_served_by};
-use crate::sources::zone::{RecordsById, edit_by_id};
+use crate::sources::zone::{RecordsById, delegated_in, edit_by_id};
 use crate::sources::{
     Access, Observation, ObserveError, ObservedDomain, PublishError, ZoneRecord, clean, retrying, retrying_later,
 };
@@ -117,16 +117,18 @@ async fn observe_domain(api: &PendingRequest, domain: Domain) -> Result<Observed
     } else {
         Vec::new()
     };
-    let records = if is_served_by(&nameservers, NAMESERVERS) {
-        let records = records_in(api, &name).await?;
-
-        Some(records.iter().filter_map(|(_, record)| record.for_visitors()).collect())
+    let is_hosted_here = is_served_by(&nameservers, NAMESERVERS);
+    let records: Vec<_> = if is_hosted_here {
+        records_in(api, &name)
+            .await?
+            .into_iter()
+            .map(|(_, record)| record)
+            .collect()
     } else {
-        None
+        Vec::new()
     };
 
     Ok(ObservedDomain {
-        name,
         is_registered,
         expires_on: domain
             .expire_date
@@ -136,7 +138,9 @@ async fn observe_domain(api: &PendingRequest, domain: Domain) -> Result<Observed
             .map(|flag| flag == 1)
             .filter(|_| is_registered),
         nameservers,
-        records,
+        records: is_hosted_here.then(|| records.iter().filter_map(ZoneRecord::for_visitors).collect()),
+        delegated: delegated_in(&name, &records),
+        name,
     })
 }
 

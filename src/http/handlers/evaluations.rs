@@ -2,13 +2,13 @@ use laravel::inertia::{self, Page, props};
 use laravel::lang;
 use laravel::prelude::*;
 use laravel::validation::invalid;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 use crate::actions::start_evaluation;
-use crate::ai::default_model;
 use crate::graph::{CheckedSuggestion, Graph};
+use crate::http::handlers::ai_connections::{connections, default_models};
 use crate::http::inventory::{changeable, toast};
-use crate::models::{AiConnection, AiProvider, Evaluation, EvaluationStatus, Finding};
+use crate::models::{AiConnection, Evaluation, EvaluationStatus, Finding};
 
 /// How many evaluations can be looked back at.
 const SHOWN: u64 = 20;
@@ -55,33 +55,12 @@ pub async fn index(Query(query): Query<EvaluationQuery>) -> laravel::Result<Page
         .map(|suggestions| suggestions.filter_map(|suggestion| graph.check(suggestion)).collect())
         .collect();
     let items = changeable(&graph, suggestions.iter().flatten());
-    let connections: Vec<Value> = AiConnection::query()
-        .order_by(AiConnection::name)
-        .get()
-        .await?
-        .iter()
-        .map(|connection| {
-            json!({
-                "id": connection.id,
-                "name": connection.name,
-                "provider": connection.provider,
-                "base_url": connection.base_url,
-                "model": connection.model,
-                "has_key": connection.api_key.is_some(),
-                "runs_weekly": connection.runs_weekly,
-            })
-        })
-        .collect();
-    let default_models: Map<String, Value> = AiProvider::VARIANTS
-        .iter()
-        .filter_map(|provider| Some((json!(provider).as_str()?.to_owned(), json!(default_model(*provider)?))))
-        .collect();
 
     Ok(inertia::render(
         "Evaluations/Index",
         props! {
-            connections,
-            default_models,
+            "connections" => connections().await?,
+            "default_models" => default_models(),
             "shown_id" => shown.map(|evaluation| evaluation.id),
             "findings" => findings.iter().zip(&suggestions).map(|(finding, suggestions)| describe(&graph, finding, suggestions)).collect::<Vec<_>>(),
             evaluations,

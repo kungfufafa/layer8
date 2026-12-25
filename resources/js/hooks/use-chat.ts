@@ -7,6 +7,7 @@ import {
     ask,
     blankChat,
     type ChatContext,
+    type ChatOverview,
     converse,
     deleteChat,
     loadChat,
@@ -15,13 +16,8 @@ import {
 } from '@/lib/chat';
 import { Refusal } from '@/lib/http';
 import { saveProposals, showOutcome } from '@/lib/proposals';
-import type { Chat, ChatConnection, ChatSummary, Draft, Turn } from '@/types/chat';
+import type { Chat, ChatSummary, Draft, Turn } from '@/types/chat';
 import type { Suggestion } from '@/types/evaluations';
-
-interface Overview {
-    connections: ChatConnection[];
-    conversations: ChatSummary[];
-}
 
 function replaceLast(turns: Turn[], change: (turn: Turn) => Turn) {
     return turns.map((turn, index) => (index === turns.length - 1 ? change(turn) : turn));
@@ -31,7 +27,7 @@ const showError = (error: unknown) => toast.error((error as Error).message);
 
 /** A chat with an AI, which goes on answering while someone visits other pages. */
 export function useChat() {
-    const [overview, setOverview] = useState<Overview | null>(null);
+    const [overview, setOverview] = useState<ChatOverview | null>(null);
     const [chat, setChat] = useState(blankChat);
     /** Changes when another chat is opened, but not when a new one gets its ID. */
     const [opened, setOpened] = useState(0);

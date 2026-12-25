@@ -367,6 +367,11 @@ async fn a_router_that_someone_recorded_is_recognized(_app: Application) -> lara
 }
 
 fn opnsense() -> HttpFake {
+    opnsense_besides(client::fake())
+}
+
+/// An OPNsense that answers these requests differently.
+fn opnsense_besides(answers: HttpFake) -> HttpFake {
     let rule = |interface: &str, network: &str, port: &str, target: &str, target_port: &str| {
         json!({
             "uuid": "7e6a1f0c-0000-4000-8000-000000000001", "sequence": "1", "disabled": "0", "nordr": "0",
@@ -385,7 +390,7 @@ fn opnsense() -> HttpFake {
     automatic["destination.port"] = json!(443);
     automatic["is_automatic"] = json!(true);
 
-    client::fake()
+    answers
         .with(
             "192.168.1.1/api/firewall/d_nat/search_rule?*",
             json!({ "total": 5, "rowCount": 5, "current": 1, "rows": [
@@ -474,9 +479,9 @@ fn pfsense(wan: &str) -> HttpFake {
         .with(
             "192.168.1.1/api/v2/firewall/nat/port_forwards",
             answer(json!([
-                { "id": 0, "interface": "wan", "ipprotocol": "inet", "protocol": "tcp/udp", "source": "any", "source_port": null, "destination": "wan:ip", "destination_port": "https", "target": "192.168.1.20", "local_port": "8443", "disabled": false, "nordr": false, "nosync": false, "descr": "Situs", "natreflection": null, "associated_rule_id": "" },
-                { "id": 1, "interface": "wan", "ipprotocol": "inet", "protocol": "any", "source": "any", "source_port": null, "destination": "wan:ip", "destination_port": null, "target": "server_dmz", "local_port": null, "disabled": false, "nordr": false, "nosync": false, "descr": "", "natreflection": null, "associated_rule_id": "" },
-                { "id": 2, "interface": "wan", "ipprotocol": "inet", "protocol": "tcp", "source": "any", "source_port": null, "destination": "wan:ip", "destination_port": "22", "target": "192.168.1.20", "local_port": "22", "disabled": true, "nordr": false, "nosync": false, "descr": "", "natreflection": null, "associated_rule_id": "" },
+                { "id": 0, "interface": "WAN", "ipprotocol": "inet", "protocol": "tcp/udp", "source": "any", "source_port": null, "destination": "WAN:ip", "destination_port": "https", "target": "192.168.1.20", "local_port": "8443", "disabled": false, "nordr": false, "nosync": false, "descr": "Situs", "natreflection": null, "associated_rule_id": "" },
+                { "id": 1, "interface": "WAN", "ipprotocol": "inet", "protocol": "any", "source": "any", "source_port": null, "destination": "WAN:ip", "destination_port": null, "target": "server_dmz", "local_port": null, "disabled": false, "nordr": false, "nosync": false, "descr": "", "natreflection": null, "associated_rule_id": "" },
+                { "id": 2, "interface": "WAN", "ipprotocol": "inet", "protocol": "tcp", "source": "any", "source_port": null, "destination": "WAN:ip", "destination_port": "22", "target": "192.168.1.20", "local_port": "22", "disabled": true, "nordr": false, "nosync": false, "descr": "", "natreflection": null, "associated_rule_id": "" },
             ])),
         )
         .with(
@@ -810,12 +815,38 @@ fn mikrotik_filter() -> serde_json::Value {
     ])
 }
 
+/// A list of its own, in which the IDs start over.
+fn mikrotik_ipv6_filter() -> serde_json::Value {
+    json!([
+        {
+            ".id": "*1", "chain": "forward", "action": "accept", "disabled": "false", "dynamic": "false",
+            "connection-state": "established,related,untracked",
+            "comment": "defconf: accept established,related,untracked",
+        },
+        {
+            ".id": "*2", "chain": "forward", "action": "drop", "disabled": "false", "dynamic": "false",
+            "protocol": "icmpv6", "hop-limit": "equal:1", "comment": "defconf: rfc4890 drop hop-limit=1",
+        },
+        {
+            ".id": "*3", "chain": "forward", "action": "accept", "disabled": "false", "dynamic": "false",
+            "protocol": "tcp", "dst-port": "443", "dst-address": "2001:db8::20/128", "in-interface-list": "WAN",
+            "comment": "Situs",
+        },
+        {
+            ".id": "*4", "chain": "forward", "action": "drop", "disabled": "false", "dynamic": "false",
+            "in-interface-list": "!LAN", "comment": "defconf: drop everything else not coming from LAN",
+        },
+    ])
+}
+
 #[laravel::test]
 async fn the_firewall_of_a_mikrotik_is_recorded_on_the_router(_app: Application) -> laravel::Result<()> {
     link(Source::Mikrotik, "layer8:rahasia").await?;
     let fake = |filter: Option<serde_json::Value>| match filter {
-        Some(rules) => mikrotik(mikrotik_rules()).with("192.168.1.1/rest/ip/firewall/filter", rules),
-        None => mikrotik(mikrotik_rules()).with("192.168.1.1/rest/ip/firewall/filter", 403),
+        Some(rules) => mikrotik(mikrotik_rules())
+            .with("192.168.1.1/rest/ip/firewall/filter", rules)
+            .with("192.168.1.1/rest/ipv6/firewall/filter", mikrotik_ipv6_filter()),
+        None => mikrotik(mikrotik_rules()).with("192.168.1.1/rest/ip*/firewall/filter", 403),
     };
     let mut changed = mikrotik_filter();
     changed[2]["dst-port"] = json!("8728");
@@ -832,6 +863,8 @@ async fn the_firewall_of_a_mikrotik_is_recorded_on_the_router(_app: Application)
             "Router kantor #4: Blokir semua dari 203.0.113.200 ke jaringan di belakangnya",
             "Router kantor #5: Izinkan udp port 53 dari mana saja ke router ini",
             "Router kantor #6: Blokir semua dari mana saja ke jaringan di belakangnya",
+            "Router kantor #7: Izinkan tcp port 443 lewat IPv6 dari mana saja ke 2001:db8::20/128",
+            "Router kantor #8: Blokir semua lewat IPv6 dari mana saja ke jaringan di belakangnya",
         ],
         changed,
         &[
@@ -843,6 +876,8 @@ async fn the_firewall_of_a_mikrotik_is_recorded_on_the_router(_app: Application)
             "Router kantor #2: Blokir semua dari mana saja ke router ini",
             "Router kantor #3: Izinkan udp port 53 dari mana saja ke router ini",
             "Router kantor #4: Blokir semua dari mana saja ke jaringan di belakangnya",
+            "Router kantor #5: Izinkan tcp port 443 lewat IPv6 dari mana saja ke 2001:db8::20/128",
+            "Router kantor #6: Blokir semua lewat IPv6 dari mana saja ke jaringan di belakangnya",
             "SSH hanya dari VPN",
         ],
     )
@@ -852,104 +887,227 @@ async fn the_firewall_of_a_mikrotik_is_recorded_on_the_router(_app: Application)
     assert_eq!(
         notes_of("Router kantor #3: Izinkan udp port 53 dari mana saja ke router ini").await?,
         "Router memeriksa aturannya dari atas, dan aturan pertama yang cocok yang menentukan.\n\
+         Cuma berlaku untuk IPv4.\n\
          Aturan ini juga memeriksa hal lain yang tidak dijabarkan di sini: time=8h-17h,mon,tue,wed,thu,fri"
     );
     assert_eq!(
         notes_of("Router kantor #1: Izinkan tcp port 8728 dari 198.51.100.0/24 ke router ini").await?,
         "Router memeriksa aturannya dari atas, dan aturan pertama yang cocok yang menentukan.\n\
+         Cuma berlaku untuk IPv4.\n\
          Keterangan di router: WinBox kantor"
     );
 
     Ok(())
 }
 
+/// What an OPNsense answers about its interface that faces the internet, in the order that it checks them.
 fn opnsense_filter() -> serde_json::Value {
-    let rule = |uuid: &str, action: &str, interface: &str, fields: serde_json::Value| {
-        let mut rule = json!({
-            "uuid": uuid, "enabled": "1", "sequence": "100", "action": action, "quick": "1", "interface": interface,
-            "interfacenot": "0", "direction": "in", "ipprotocol": "inet", "protocol": "any", "source_net": "any",
-            "source_not": "0", "source_port": "", "destination_net": "any", "destination_not": "0",
-            "destination_port": "", "gateway": "", "log": "0", "description": "", "sched": "", "categories": "",
-            "statetype": "keep", "is_automatic": false, "legacy": false,
-        });
+    let filled = |mut rule: serde_json::Value, fields: serde_json::Value| {
         for (key, value) in fields.as_object().expect("fields") {
             rule[key.as_str()] = value.clone();
         }
         rule
     };
+    let rule = |id: u8, action: &str, interface: &str, fields: serde_json::Value| {
+        let rule = json!({
+            "uuid": format!("2f0c7c1e-0000-4000-8000-00000000000{id}"), "enabled": "1", "sequence": "100",
+            "sort_order": format!("400000.000010{id}"), "action": action, "%action": "Pass", "quick": "1",
+            "interface": interface, "%interface": "Internet", "interfacenot": "0", "direction": "in",
+            "%direction": "In", "ipprotocol": "inet", "%ipprotocol": "IPv4", "protocol": "any", "source_net": "any",
+            "source_not": "0", "source_port": "", "destination_net": "any", "destination_not": "0",
+            "destination_port": "", "icmptype": "", "icmp6type": "", "gateway": "", "log": "0", "description": "",
+            "sched": "", "categories": "",
+        });
+        filled(rule, fields)
+    };
+    // The ones from before 26.1 name the interface the way that someone called it, and leave out more...
+    let older = |uuid: &str, action: &str, fields: serde_json::Value| {
+        let rule = json!({
+            "uuid": uuid, "enabled": "1", "sort_order": "400000.1000009", "action": action, "%action": "Pass",
+            "interface": "Internet", "direction": "in", "%direction": "In", "ipprotocol": "inet",
+            "%ipprotocol": "IPv4", "protocol": "", "%protocol": "", "statetype": "keep", "source_net": "any",
+            "source_not": "0", "source_port": "", "destination_net": "any", "destination_not": "0",
+            "destination_port": "", "description": "", "legacy": true, "is_automatic": false,
+            "updated": { "username": "root@192.168.1.5", "time": "1700000000.1", "description": "changed" },
+        });
+        filled(rule, fields)
+    };
+    let mut bogons = older(
+        "02f4bab031b57d1e30553ce08e0ec131",
+        "block",
+        json!({ "source_net": "bogons", "description": "Block bogon IPv4 networks from Internet", "is_automatic": true }),
+    );
+    bogons.as_object_mut().expect("rule").remove("updated");
 
-    json!({ "total": 8, "rowCount": 8, "current": 1, "rows": [
-        rule("lockout", "pass", "lan", json!({ "destination_net": "(self)", "destination_port": "443", "description": "Anti-Lockout Rule", "is_automatic": true, "legacy": true })),
-        rule("bogons", "block", "wan", json!({ "source_net": "<bogons>", "description": "Block bogon networks", "is_automatic": true, "legacy": true })),
-        rule("2f0c7c1e-0000-4000-8000-000000000001", "pass", "wan", json!({ "protocol": "TCP", "destination_net": "web_server", "destination_port": "web_ports", "description": "Situs", "legacy": true })),
-        rule("2f0c7c1e-0000-4000-8000-000000000002", "block", "wan", json!({ "protocol": "TCP", "source_net": "kantor_net", "source_not": "1", "destination_net": "(self)", "destination_port": "https", "description": "Panel hanya dari kantor" })),
-        rule("2f0c7c1e-0000-4000-8000-000000000003", "pass", "wan", json!({ "protocol": "UDP", "destination_net": "wanip", "destination_port": "51820", "sched": "jam_kerja", "description": "WireGuard" })),
-        rule("2f0c7c1e-0000-4000-8000-000000000004", "pass", "lan", json!({ "description": "Default allow LAN to any rule" })),
-        rule("2f0c7c1e-0000-4000-8000-000000000005", "block", "wan,lan", json!({ "source_net": "198.51.100.66" })),
-        rule("2f0c7c1e-0000-4000-8000-000000000006", "pass", "wan", json!({ "enabled": "0", "protocol": "TCP", "destination_port": "3389" })),
+    json!({ "total": 10, "rowCount": 10, "current": 1, "rows": [
+        bogons,
+        rule(1, "block", "wan,lan", json!({ "sort_order": "200000.0000100", "source_net": "198.51.100.66" })),
+        rule(2, "pass", "wan", json!({ "sort_order": "200000.0000200", "direction": "out", "interfacenot": "0" })),
+        rule(3, "block", "", json!({ "sort_order": "200000.0000300", "quick": "0", "ipprotocol": "inet46" })),
+        rule(4, "block", "wan", json!({ "protocol": "TCP", "source_net": "kantor_net", "source_not": "1", "destination_net": "(self)", "destination_port": "https", "description": "Panel hanya dari kantor" })),
+        rule(5, "pass", "wan", json!({ "protocol": "UDP", "destination_net": "wanip", "destination_port": "51820", "sched": "jam_kerja", "description": "WireGuard" })),
+        rule(6, "pass", "wan", json!({ "ipprotocol": "inet6", "%ipprotocol": "IPv6", "protocol": "TCP", "destination_net": "2001:db8::20", "destination_port": "443" })),
+        rule(7, "pass", "wan", json!({ "enabled": "0", "protocol": "TCP", "destination_port": "3389" })),
+        older("8f14e45fceea167a5a36dedd4bea2543", "pass", json!({ "protocol": "tcp", "destination_net": "web_server", "destination_port": "web_ports", "description": "Situs" })),
+        // The same rule twice changes nothing, and has the same ID...
+        older("8f14e45fceea167a5a36dedd4bea2543", "pass", json!({ "protocol": "tcp", "destination_net": "web_server", "destination_port": "web_ports", "description": "Situs lagi" })),
     ] })
 }
+
+const OPNSENSE_FILTER: &str = "192.168.1.1/api/firewall/filter/search_rule?*show_all=1*interface=wan*";
 
 #[laravel::test]
 async fn the_firewall_of_an_opnsense_is_recorded_on_the_router(_app: Application) -> laravel::Result<()> {
     link(Source::Opnsense, "kunci:rahasia").await?;
     let fake = |filter: Option<serde_json::Value>| match filter {
-        Some(rules) => opnsense().with("192.168.1.1/api/firewall/filter/search_rule?*", rules),
-        None => opnsense().with("192.168.1.1/api/firewall/filter/search_rule?*", 403),
+        Some(rules) => opnsense().with(OPNSENSE_FILTER, rules),
+        None => opnsense().with(OPNSENSE_FILTER, 403),
     };
     let mut changed = opnsense_filter();
-    changed["rows"][2]["description"] = json!("Situs utama");
-    changed["rows"][4]["enabled"] = json!("0");
-    changed["rows"].as_array_mut().expect("rules").remove(3);
+    changed["rows"][5]["enabled"] = json!("0");
+    changed["rows"][8]["description"] = json!("Situs utama");
+    changed["rows"].as_array_mut().expect("rules").remove(4);
 
     follow_firewall(
         fake,
         opnsense_filter(),
         &[
-            "Router kantor #1: Izinkan tcp port 80,443 dari mana saja ke 192.168.1.20",
-            "Router kantor #2: Blokir tcp port 443 dari mana saja kecuali 198.51.100.0/24 ke router ini",
-            "Router kantor #3: Izinkan udp port 51820 dari mana saja ke router ini",
+            "Router kantor #1: Blokir semua dari 198.51.100.66 ke jaringan di belakangnya",
+            "Router kantor #2: Blokir semua dari mana saja ke jaringan di belakangnya",
+            "Router kantor #3: Blokir tcp port 443 dari mana saja kecuali 198.51.100.0/24 ke router ini",
+            "Router kantor #4: Izinkan udp port 51820 dari mana saja ke router ini",
+            "Router kantor #5: Izinkan tcp port 443 lewat IPv6 dari mana saja ke 2001:db8::20",
+            "Router kantor #6: Izinkan tcp port 80,443 dari mana saja ke 192.168.1.20",
         ],
         changed,
         &[
-            "Router kantor #2: Blokir tcp port 443 dari mana saja kecuali 198.51.100.0/24 ke router ini",
-            "Router kantor #3: Izinkan udp port 51820 dari mana saja ke router ini",
+            "Router kantor #3: Blokir tcp port 443 dari mana saja kecuali 198.51.100.0/24 ke router ini",
+            "Router kantor #4: Izinkan udp port 51820 dari mana saja ke router ini",
         ],
         &[
-            "Router kantor #1: Izinkan tcp port 80,443 dari mana saja ke 192.168.1.20",
+            "Router kantor #1: Blokir semua dari 198.51.100.66 ke jaringan di belakangnya",
+            "Router kantor #2: Blokir semua dari mana saja ke jaringan di belakangnya",
+            "Router kantor #3: Izinkan tcp port 443 lewat IPv6 dari mana saja ke 2001:db8::20",
+            "Router kantor #4: Izinkan tcp port 80,443 dari mana saja ke 192.168.1.20",
             "SSH hanya dari VPN",
         ],
     )
     .await?;
     assert_eq!(
-        notes_of("Router kantor #1: Izinkan tcp port 80,443 dari mana saja ke 192.168.1.20").await?,
+        notes_of("Router kantor #4: Izinkan tcp port 80,443 dari mana saja ke 192.168.1.20").await?,
         "Router memeriksa aturannya dari atas, dan aturan pertama yang cocok yang menentukan.\n\
+         Cuma berlaku untuk IPv4.\n\
          Keterangan di router: Situs utama"
     );
-
-    // An older version only lists the rules that were made for its API, so the others aren't known...
-    let mut older = opnsense_filter();
-    for row in older["rows"].as_array_mut().expect("rules") {
-        let row = row.as_object_mut().expect("rule");
-        row.remove("is_automatic");
-        row.remove("legacy");
-    }
-    older["rows"]
-        .as_array_mut()
-        .expect("rules")
-        .retain(|row| row["uuid"] == "2f0c7c1e-0000-4000-8000-000000000003");
-    let _http = opnsense().with("192.168.1.1/api/firewall/filter/search_rule?*", older);
-    sync().await?;
-    assert_eq!(describe(&differences().await?), []);
     assert_eq!(
-        firewall().await?,
-        [
-            "Router kantor #1: Izinkan tcp port 80,443 dari mana saja ke 192.168.1.20",
-            "SSH hanya dari VPN",
-        ]
+        notes_of("Router kantor #2: Blokir semua dari mana saja ke jaringan di belakangnya").await?,
+        "Router memeriksa aturannya dari atas, dan aturan ini baru menentukan kalau tidak ada aturan sesudahnya \
+         yang cocok."
     );
 
     Ok(())
+}
+
+/// Before 26.1, an OPNsense doesn't tell which ports it passes on, but it does tell about its firewall.
+async fn follow_older_opnsense(rows: serde_json::Value, recorded: &[&str]) -> laravel::Result<()> {
+    link(Source::Opnsense, "kunci:rahasia").await?;
+    server_at("vm-web", "192.168.1.20").await?;
+    {
+        let _http = opnsense().with(OPNSENSE_FILTER, 403);
+        sync().await?;
+    }
+    let ports = open_ports().await?;
+    assert!(!ports.is_empty());
+
+    let unknown = client::response()
+        .status(404)
+        .json(json!({ "errorMessage": "Endpoint not found" }));
+    let _http = opnsense_besides(
+        client::fake()
+            .with("192.168.1.1/api/firewall/d_nat/search_rule?*", unknown)
+            .with(
+                OPNSENSE_FILTER,
+                json!({ "total": 3, "rowCount": 3, "current": 1, "rows": rows }),
+            ),
+    );
+    for _ in 0..2 {
+        sync().await?;
+        assert_eq!(LinkedAccount::query().first_or_fail().await?.failure, None);
+        assert_eq!(firewall().await?, recorded);
+        // What it can't tell isn't taken for gone...
+        assert_eq!(open_ports().await?, ports);
+        assert_eq!(describe(&differences().await?), []);
+    }
+
+    Ok(())
+}
+
+const OLDER_RULES: [&str; 2] = [
+    "Router kantor #1: Blokir tcp port 22 dari mana saja ke router ini",
+    "Router kantor #2: Izinkan tcp port 80,443 dari mana saja ke 192.168.1.20",
+];
+
+#[laravel::test]
+async fn an_opnsense_from_before_26_1_still_shows_its_firewall(_app: Application) -> laravel::Result<()> {
+    let floating = json!({
+        "uuid": "2f0c7c1e-0000-4000-8000-000000000001", "enabled": "1", "sort_order": "200000.0000100",
+        "action": "block", "%action": "Block", "quick": "1", "interface": "wan,lan", "%interface": "WAN,LAN",
+        "interfacenot": "0", "direction": "in", "ipprotocol": "inet", "%ipprotocol": "IPv4", "protocol": "TCP",
+        "source_net": "any", "source_not": "0", "source_port": "", "destination_net": "(self)",
+        "destination_not": "0", "destination_port": "ssh", "description": "",
+    });
+    // This one is for every interface but the one to the internet, which is why it's in the answer there...
+    let mut inverted = floating.clone();
+    inverted["uuid"] = json!("2f0c7c1e-0000-4000-8000-000000000002");
+    inverted["interface"] = json!("wan");
+    inverted["interfacenot"] = json!("1");
+    let from_page = json!({
+        "uuid": "8f14e45fceea167a5a36dedd4bea2543", "enabled": "1", "sort_order": "400000.1000009",
+        "action": "Pass", "interface": "WAN", "direction": "in", "ipprotocol": "IPv4", "protocol": "tcp",
+        "source_net": "any", "source_not": "0", "source_port": "", "destination_net": "web_server",
+        "destination_not": "0", "destination_port": "web_ports", "description": "Situs", "legacy": true,
+        "is_automatic": false, "updated": { "username": "root@192.168.1.5", "time": "1700000000.1" },
+    });
+    // It's only in the answer during its hours...
+    let mut scheduled = from_page.clone();
+    scheduled["uuid"] = json!("c9f0f895fb98ab9159f51fd0297e236d");
+    scheduled["sort_order"] = json!("400000.1000008");
+    scheduled["sched"] = json!("jam_kerja");
+
+    follow_older_opnsense(json!([floating, inverted, scheduled, from_page]), &OLDER_RULES).await
+}
+
+#[laravel::test]
+async fn an_opnsense_from_before_25_7_still_shows_its_firewall(_app: Application) -> laravel::Result<()> {
+    let floating = json!({
+        "uuid": "2f0c7c1e-0000-4000-8000-000000000001", "enabled": "1", "sort_order": "200000.0000100",
+        "action": "Block", "quick": "1", "interface": "WAN, LAN", "interfacenot": "0", "direction": "In",
+        "ipprotocol": "IPv4", "protocol": "TCP", "source_net": "any", "source_not": "0", "source_port": "",
+        "destination_net": "(self)", "destination_not": "0", "destination_port": "ssh", "description": "",
+    });
+    let from_page = json!({
+        "uuid": "8f14e45fceea167a5a36dedd4bea2543", "enabled": "1", "sort_order": "400000.1000009",
+        "action": "Pass", "interface": "WAN", "direction": "in", "ipprotocol": "IPv4", "protocol": "tcp",
+        "source": { "any": "1" }, "destination": { "address": "web_server", "port": "web_ports" },
+        "source_net": "", "source_port": "", "destination_net": "", "destination_port": "",
+        "description": "Situs", "legacy": true,
+        "updated": { "username": "root@192.168.1.5", "time": "1700000000.1" },
+    });
+    let mut automatic = from_page.clone();
+    automatic["uuid"] = json!("02f4bab031b57d1e30553ce08e0ec131");
+    automatic.as_object_mut().expect("rule").remove("updated");
+
+    follow_older_opnsense(json!([automatic, floating, from_page]), &OLDER_RULES).await
+}
+
+#[laravel::test]
+async fn an_opnsense_that_only_shows_some_rules_is_not_believed(_app: Application) -> laravel::Result<()> {
+    let only_for_the_api = json!({
+        "uuid": "2f0c7c1e-0000-4000-8000-000000000001", "enabled": "1", "sequence": "1", "action": "Block",
+        "description": "",
+    });
+
+    follow_older_opnsense(json!([only_for_the_api]), &[]).await
 }
 
 fn pfsense_rules() -> Vec<serde_json::Value> {
@@ -971,44 +1129,56 @@ fn pfsense_rules() -> Vec<serde_json::Value> {
         rule(
             1_700_000_001,
             "pass",
-            &["wan"],
+            &["WAN"],
             json!({ "protocol": "tcp/udp", "destination": "192.168.1.20", "destination_port": "8443", "descr": "NAT Situs", "associated_rule_id": "nat_5f0a1b2c3d4e5" }),
         ),
         rule(
             1_700_000_002,
             "block",
-            &["wan"],
-            json!({ "protocol": "tcp", "source": "198.51.100.7", "destination": "wan:ip", "destination_port": "22", "descr": "SSH ditutup" }),
+            &["WAN"],
+            json!({ "protocol": "tcp", "source": "198.51.100.7", "destination": "WAN:ip", "destination_port": "22", "descr": "SSH ditutup" }),
         ),
         rule(
             1_700_000_003,
             "pass",
-            &["wan"],
+            &["WAN"],
             json!({ "protocol": "icmp", "icmptype": ["echoreq"], "destination": "(self)" }),
         ),
         rule(
             1_700_000_004,
             "pass",
-            &["lan"],
-            json!({ "source": "lan", "descr": "Default allow LAN to any rule" }),
+            &["LAN"],
+            json!({ "source": "LAN", "descr": "Default allow LAN to any rule" }),
         ),
         rule(
             1_700_000_005,
             "block",
-            &["wan", "lan"],
-            json!({ "floating": true, "direction": "in", "source": "198.51.100.66" }),
+            &["WAN", "LAN"],
+            json!({ "floating": true, "quick": true, "direction": "in", "source": "198.51.100.66" }),
         ),
         rule(
             1_700_000_006,
             "pass",
-            &["wan"],
+            &["WAN"],
             json!({ "disabled": true, "protocol": "tcp", "destination_port": "3389" }),
         ),
         rule(
             1_700_000_007,
             "pass",
-            &["wan"],
+            &["WAN"],
             json!({ "ipprotocol": "inet6", "protocol": "tcp", "destination_port": "443" }),
+        ),
+        rule(
+            1_700_000_008,
+            "pass",
+            &["any"],
+            json!({ "floating": true, "direction": "any", "ipprotocol": "inet46", "protocol": "icmp" }),
+        ),
+        rule(
+            1_700_000_009,
+            "block",
+            &["WAN"],
+            json!({ "floating": true, "quick": true, "direction": "out" }),
         ),
     ]
 }
@@ -1045,21 +1215,33 @@ async fn the_firewall_of_a_pfsense_is_recorded_on_the_router(_app: Application) 
         fake,
         numbered(pfsense_rules()),
         &[
-            "Router kantor #1: Izinkan tcp/udp port 8443 dari mana saja ke 192.168.1.20",
-            "Router kantor #2: Blokir tcp port 22 dari 198.51.100.7 ke router ini",
-            "Router kantor #3: Izinkan icmp dari mana saja ke router ini",
+            // Floating rules are checked first, wherever they are in the list...
+            "Router kantor #1: Blokir semua dari 198.51.100.66 ke jaringan di belakangnya",
+            "Router kantor #2: Izinkan icmp dari mana saja ke jaringan di belakangnya",
+            "Router kantor #3: Izinkan tcp/udp port 8443 dari mana saja ke 192.168.1.20",
+            "Router kantor #4: Blokir tcp port 22 dari 198.51.100.7 ke router ini",
+            "Router kantor #5: Izinkan icmp dari mana saja ke router ini",
+            "Router kantor #6: Izinkan tcp port 443 lewat IPv6 dari mana saja ke jaringan di belakangnya",
         ],
         numbered(changed),
         &[
-            "Router kantor #2: Blokir tcp port 22 dari 198.51.100.7 ke router ini",
-            "Router kantor #3: Izinkan icmp dari mana saja ke router ini",
+            "Router kantor #4: Blokir tcp port 22 dari 198.51.100.7 ke router ini",
+            "Router kantor #5: Izinkan icmp dari mana saja ke router ini",
         ],
         &[
-            "Router kantor #1: Izinkan tcp/udp port 9443 dari mana saja ke 192.168.1.20",
+            "Router kantor #1: Blokir semua dari 198.51.100.66 ke jaringan di belakangnya",
+            "Router kantor #2: Izinkan icmp dari mana saja ke jaringan di belakangnya",
+            "Router kantor #3: Izinkan tcp/udp port 9443 dari mana saja ke 192.168.1.20",
+            "Router kantor #4: Izinkan tcp port 443 lewat IPv6 dari mana saja ke jaringan di belakangnya",
             "SSH hanya dari VPN",
         ],
     )
     .await?;
+    assert_eq!(
+        notes_of("Router kantor #2: Izinkan icmp dari mana saja ke jaringan di belakangnya").await?,
+        "Router memeriksa aturannya dari atas, dan aturan ini baru menentukan kalau tidak ada aturan sesudahnya \
+         yang cocok."
+    );
 
     Ok(())
 }

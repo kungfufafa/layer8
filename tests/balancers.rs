@@ -520,6 +520,7 @@ async fn load_balancers_and_floating_ips_at_idcloudhost_are_followed(_app: Appli
 
             json!({
                 "uuid": "lb-1", "display_name": "front", "network_uuid": "n-1", "private_address": "10.8.0.80",
+                "is_deleted": false,
                 "forwarding_rules": [{ "uuid": "r-1", "protocol": "TCP", "source_port": 443, "target_port": 80 }],
                 "targets": targets,
             })
@@ -550,7 +551,19 @@ async fn load_balancers_and_floating_ips_at_idcloudhost_are_followed(_app: Appli
                 )
                 .with("*/v1/jkt01/user-resource/vm/list", list(&cloud.servers, |items| json!(items)))
                 .with("*/v1/jkt01/network/ip_addresses", addresses)
-                .with("*/v1/jkt01/network/load_balancers", balancers(cloud, |items| json!(items)))
+                // One that was removed stays in the list...
+                .with(
+                    "*/v1/jkt01/network/load_balancers",
+                    balancers(cloud, |mut items| {
+                        if let Some(mut removed) = items.first().cloned() {
+                            removed["uuid"] = json!("lb-0");
+                            removed["private_address"] = json!("10.8.0.79");
+                            removed["is_deleted"] = json!(true);
+                            items.push(removed);
+                        }
+                        json!(items)
+                    }),
+                )
         },
         plan: None,
         listeners: &["front 10.8.0.80:443", "front 192.0.2.80:443"],

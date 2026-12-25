@@ -190,6 +190,24 @@ async fn an_answer_is_found_in_the_inventory(app: Application) -> laravel::Resul
 }
 
 #[laravel::test]
+async fn a_chat_knows_enough_of_its_connection_to_change_it(app: Application) -> laravel::Result<()> {
+    let chatter = chatter(&app).await?;
+
+    let overview = app.get("/conversations").acting_as(&chatter.user).await;
+    let overview = overview.assert_ok().json();
+    let connection = &overview["connections"][0];
+    assert_eq!(connection["provider"], "anthropic");
+    assert_eq!(connection["model"], "claude-opus-5-6");
+    assert_eq!(connection["has_key"], true);
+    assert_eq!(connection["runs_weekly"], false);
+    assert!(overview["default_models"]["anthropic"].is_string());
+    // The key itself is never sent...
+    assert_eq!(connection.get("api_key"), None);
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn everything_that_the_ai_looks_up_can_be_looked_back_at(app: Application) -> laravel::Result<()> {
     let chatter = chatter(&app).await?;
     let server = EntityKey::from(&server("vm-app-1").await?).to_string();

@@ -920,6 +920,7 @@ async fn cpanel_can_say_why_it_refuses_a_change(app: Application) -> laravel::Re
                 auto_renew: None,
                 nameservers: Vec::new(),
                 records: Some(Vec::new()),
+                delegated: Vec::new(),
             }],
             mail_routings: vec![ObservedRouting {
                 domain: "example.org".to_owned(),
