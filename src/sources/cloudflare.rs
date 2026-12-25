@@ -85,6 +85,7 @@ async fn observe_domain(api: &PendingRequest, zone: Zone) -> Result<ObservedDoma
         name: zone.name.to_lowercase(),
         is_registered: false,
         expires_on: None,
+        auto_renew: None,
         nameservers: zone.name_servers,
         records: Some(
             records

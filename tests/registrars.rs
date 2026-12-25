@@ -1,14 +1,16 @@
 use std::sync::{Arc, Mutex};
 
-use app::actions::sync_accounts;
-use app::graph::{DifferenceKind, Graph};
-use app::models::{DnsRecord, Domain, LinkedAccount, Source, Subdomain, SyncFailure, User, ZoneEdit};
+use app::actions::{refresh_inventory, sync_accounts};
+use app::graph::{DifferenceKind, Graph, ProblemCode};
+use app::models::{Change, DnsRecord, Domain, LinkedAccount, Source, Subdomain, SyncFailure, User, ZoneEdit};
 use app::sources::{Access, Observation, ObservedDomain, ZoneRecord, observe};
+use laravel::crypt;
 use laravel::http::client::{self, HttpFake, Request};
 use laravel::model::{create, update};
 use laravel::str;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
+use laravel::time::Timestamp;
 use serde_json::Value;
 use url::Url;
 
@@ -192,7 +194,10 @@ async fn porkbun_tells_about_every_domain(_app: Application) -> laravel::Result<
         .with(
             "*/domain/listAll?start=1000",
             json!({ "status": "SUCCESS", "domains": [
-                { "domain": "example.com", "expireDate": "2027-01-15 10:00:00", "apiAccess": 1, "notLocal": 0 },
+                {
+                    "domain": "example.com", "expireDate": "2027-01-15 10:00:00", "apiAccess": 1, "notLocal": 0,
+                    "autoRenew": 1,
+                },
                 { "domain": "example.net", "expireDate": "2027-02-15 10:00:00", "apiAccess": "1", "notLocal": 0 },
                 { "domain": "example.org", "expireDate": null, "apiAccess": 1, "notLocal": 1 },
             ] }),
@@ -219,6 +224,7 @@ async fn porkbun_tells_about_every_domain(_app: Application) -> laravel::Result<
     assert_eq!(observation.domains.len(), 1003);
     let domain = found(&observation, "example.com");
     assert_eq!(domain.expires_on, Some("2027-01-15".parse()?));
+    assert_eq!(domain.auto_renew, Some(true));
     assert_eq!(domain.nameservers, ["curitiba.ns.porkbun.com"]);
     assert_eq!(
         targets(domain),
@@ -478,6 +484,7 @@ async fn godaddy_tells_about_every_domain(_app: Application) -> laravel::Result<
 
     let domain = found(&observation, "example.com");
     assert_eq!(domain.expires_on, Some("2027-06-12".parse()?));
+    assert_eq!(domain.auto_renew, None);
     assert_eq!(domain.nameservers, ["ns01.domaincontrol.com", "ns02.domaincontrol.com"]);
     assert_eq!(
         targets(domain),
@@ -738,6 +745,193 @@ async fn namecheap_says_which_address_it_does_not_let_in(app: Application) -> la
     sync_accounts().await?;
     let account = LinkedAccount::query().first_or_fail().await?;
     assert_eq!(account.failure, Some(SyncFailure::Unauthorized));
+
+    Ok(())
+}
+
+/// Whether a registrar says that example.com renews by itself. It says that example.net doesn't, and nothing
+/// about example.org.
+type Renews = Arc<Mutex<bool>>;
+
+fn renews() -> Renews {
+    Arc::new(Mutex::new(true))
+}
+
+async fn auto_renewals() -> laravel::Result<Vec<(String, Option<bool>)>> {
+    let graph = Graph::load().await?;
+    let domains = Domain::query().order_by(Domain::name).get().await?;
+
+    Ok(domains
+        .iter()
+        .map(|domain| {
+            let renewal = graph.domain_subscription(domain);
+            (domain.name.clone(), renewal.and_then(|renewal| renewal.auto_renew))
+        })
+        .collect())
+}
+
+async fn is_warned(domain: &str) -> laravel::Result<bool> {
+    let graph = Graph::load().await?;
+    let label = format!("Domain {domain}");
+
+    Ok(graph
+        .problems(&graph.paths())
+        .iter()
+        .any(|problem| problem.code == ProblemCode::SubscriptionAutoRenew && problem.label == label))
+}
+
+/// Syncs a registrar every hour, and expects the renewal of a domain to be warned about only when the
+/// registrar says that it doesn't renew by itself, or nobody knows.
+async fn renewals_follow_the_registrar(
+    app: &Application,
+    source: Source,
+    token: &str,
+    renews: &Renews,
+) -> laravel::Result<()> {
+    app.travel_to("2026-12-24T03:00:00Z".parse::<Timestamp>()?);
+    let token = crypt::encrypt_string(token)?;
+    create!(LinkedAccount::factory() { source, name: "Registrar", token }).await?;
+
+    refresh_inventory().await?;
+
+    let owned = |name: &str, auto_renew| (name.to_owned(), auto_renew);
+    assert_eq!(
+        auto_renewals().await?,
+        [
+            owned("example.com", Some(true)),
+            owned("example.net", Some(false)),
+            owned("example.org", None)
+        ]
+    );
+    assert!(!is_warned("example.com").await?);
+    assert!(is_warned("example.net").await?);
+
+    // Another sync finds nothing more to change...
+    let changes = Change::query().count().await?;
+    refresh_inventory().await?;
+    assert_eq!(Change::query().count().await?, changes);
+    let differences = Graph::load().await?.compare().differences;
+    assert!(differences.is_empty(), "{differences:?}");
+
+    // What someone recorded stays when the registrar doesn't tell...
+    let graph = Graph::load().await?;
+    let quiet = Domain::query()
+        .filter(Domain::name.eq("example.org"))
+        .first_or_fail()
+        .await?;
+    let mut renewal = graph
+        .domain_subscription(&quiet)
+        .expect("the domain has a subscription")
+        .clone();
+    update!(renewal { auto_renew: true }).await?;
+    refresh_inventory().await?;
+    assert!(!is_warned("example.org").await?);
+
+    // And the warning comes back once someone turns it off there.
+    *renews.lock().expect("nothing failed") = false;
+    refresh_inventory().await?;
+    assert_eq!(
+        auto_renewals().await?,
+        [
+            owned("example.com", Some(false)),
+            owned("example.net", Some(false)),
+            owned("example.org", Some(true))
+        ]
+    );
+    assert!(is_warned("example.com").await?);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn godaddy_says_which_domains_renew_by_themselves(app: Application) -> laravel::Result<()> {
+    let renewing = renews();
+    let renews = renewing.clone();
+    let _http = client::fake()
+        .with("godaddy.com/v3/domains/domain-names*", move |_: &Request| {
+            let registered = |domain: &str| {
+                json!({
+                    "domain": domain, "status": "ACTIVE", "expiresAt": "2027-01-10T00:00:00Z",
+                    "nameServers": ["ns1.example.edu"], "privacy": false,
+                })
+            };
+            let mut items = ["example.com", "example.net", "example.org"].map(registered);
+            items[0]["autoRenew"] = json!(*renews.lock().expect("nothing failed"));
+            items[1]["autoRenew"] = json!(false);
+
+            json!({ "items": items, "links": [] })
+        })
+        .with("cloudflare-dns.com/dns-query*", json!({ "Status": 3 }));
+
+    renewals_follow_the_registrar(&app, Source::Godaddy, "pat-token", &renewing).await
+}
+
+#[laravel::test]
+async fn porkbun_says_which_domains_renew_by_themselves(app: Application) -> laravel::Result<()> {
+    let renewing = renews();
+    let renews = renewing.clone();
+    let _http = client::fake()
+        .with("porkbun.com/api/json/v3/domain/listAll*", move |_: &Request| {
+            // It used to write a flag that is on as text, and one that is off as a number...
+            let on = if *renews.lock().expect("nothing failed") {
+                json!("1")
+            } else {
+                json!(0)
+            };
+
+            json!({ "status": "SUCCESS", "domains": [
+                { "domain": "example.com", "expireDate": "2027-01-10 10:00:00", "apiAccess": 0, "autoRenew": on },
+                { "domain": "example.net", "expireDate": "2027-01-10 10:00:00", "apiAccess": 0, "autoRenew": 0 },
+                { "domain": "example.org", "expireDate": "2027-01-10 10:00:00", "apiAccess": 0 },
+            ] })
+        })
+        .with("cloudflare-dns.com/dns-query*", json!({ "Status": 3 }));
+
+    renewals_follow_the_registrar(&app, Source::Porkbun, "pk1_key:sk1_secret", &renewing).await
+}
+
+#[laravel::test]
+async fn namecheap_says_which_domains_renew_by_themselves(app: Application) -> laravel::Result<()> {
+    let renewing = renews();
+    let renews = renewing.clone();
+    let _http = client::fake()
+        .with("api.namecheap.com/xml.response*", move |request: &Request| {
+            let body = if request.url().contains("namecheap.domains.getList") {
+                let on = if *renews.lock().expect("nothing failed") {
+                    "true"
+                } else {
+                    "false"
+                };
+                format!(
+                    r#"<DomainGetListResult>
+                        <Domain ID="1" Name="example.com" Expires="01/10/2027" AutoRenew="{on}" IsOurDNS="false" />
+                        <Domain ID="2" Name="example.net" Expires="01/10/2027" AutoRenew="false" IsOurDNS="false" />
+                        <Domain ID="3" Name="example.org" Expires="01/10/2027" IsOurDNS="false" />
+                    </DomainGetListResult><Paging><TotalItems>3</TotalItems></Paging>"#
+                )
+            } else {
+                "<DomainDNSGetListResult><Nameserver>ns1.example.edu</Nameserver></DomainDNSGetListResult>".to_owned()
+            };
+
+            client::response().header("content-type", "text/xml").body(format!(
+                r#"<?xml version="1.0" encoding="utf-8"?>
+                <ApiResponse Status="OK" xmlns="http://api.namecheap.com/xml.response"><Errors />
+                <CommandResponse>{body}</CommandResponse></ApiResponse>"#
+            ))
+        })
+        .with("cloudflare-dns.com/dns-query*", json!({ "Status": 3 }));
+
+    renewals_follow_the_registrar(&app, Source::Namecheap, "someone:key:203.0.113.5", &renewing).await
+}
+
+#[laravel::test]
+async fn what_was_synced_before_can_still_be_read(_app: Application) -> laravel::Result<()> {
+    let synced: Observation = serde_json::from_value(json!({ "domains": [{
+        "name": "example.com", "is_registered": true, "expires_on": "2027-01-15", "nameservers": [], "records": null,
+    }] }))
+    .expect("it can be read");
+
+    assert_eq!(found(&synced, "example.com").auto_renew, None);
 
     Ok(())
 }

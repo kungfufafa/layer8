@@ -237,6 +237,7 @@ impl Domain {
             name: clean(&self.domain),
             is_registered: true,
             expires_on: self.renewal_date.and_then(|time| Some(time.in_tz("UTC").ok()?.date())),
+            auto_renew: None,
             nameservers: self.nameservers.iter().map(|nameserver| clean(nameserver)).collect(),
             records: None,
         }

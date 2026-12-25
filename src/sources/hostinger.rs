@@ -202,6 +202,8 @@ async fn observe_domain(
         name,
         is_registered: true,
         expires_on: expires_at.and_then(date),
+        // Its subscription tells it already, and two reports could keep correcting each other...
+        auto_renew: None,
         nameservers,
         records,
     }))

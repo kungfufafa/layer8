@@ -442,19 +442,29 @@ impl<'a> Comparing<'a> {
             self.compare_domain_provider(domain, RelationType::DnsHostedAt);
         }
 
-        if let Some(expires_on) = observed.expires_on {
-            let recorded = self
-                .graph
-                .domain_subscription(domain)
-                .filter(|subscription| subscription.service_kind == ServiceKind::Domain)
-                .and_then(|subscription| subscription.expires_on);
+        let renewal = self
+            .graph
+            .domain_subscription(domain)
+            .filter(|subscription| subscription.service_kind == ServiceKind::Domain);
 
+        if let Some(expires_on) = observed.expires_on {
             self.field(
                 domain,
                 "expires_on",
-                json!(recorded),
+                json!(renewal.and_then(|subscription| subscription.expires_on)),
                 json!(expires_on),
                 Fix::SetExpiry(expires_on),
+            );
+        }
+
+        // A domain only has a subscription once it is known when it expires...
+        if let (Some(auto_renew), Some(renewal)) = (observed.auto_renew, renewal) {
+            self.field(
+                renewal,
+                "auto_renew",
+                json!(renewal.auto_renew),
+                json!(auto_renew),
+                Fix::SetAutoRenew(auto_renew),
             );
         }
 

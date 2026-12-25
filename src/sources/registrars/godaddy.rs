@@ -39,6 +39,7 @@ struct Link {
 struct Domain {
     domain: String,
     expires_at: Option<Timestamp>,
+    auto_renew: Option<bool>,
     #[serde(default)]
     name_servers: Vec<String>,
 }
@@ -89,6 +90,7 @@ pub async fn observe(access: &Access) -> Result<Observation, ObserveError> {
             name,
             is_registered: true,
             expires_on: domain.expires_at.and_then(|time| Some(time.in_tz("UTC").ok()?.date())),
+            auto_renew: domain.auto_renew,
             nameservers,
             records,
         })

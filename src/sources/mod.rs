@@ -108,6 +108,9 @@ pub struct ObservedDomain {
     pub name: String,
     pub is_registered: bool,
     pub expires_on: Option<Date>,
+    /// Whether the registrar renews it by itself, or `None` when it doesn't tell.
+    #[serde(default)]
+    pub auto_renew: Option<bool>,
     pub nameservers: Vec<String>,
     /// Every record that leads to a server, or `None` when the domain's DNS is hosted elsewhere.
     pub records: Option<Vec<ObservedRecord>>,

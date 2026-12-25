@@ -30,6 +30,8 @@ struct Domains {
 struct Domain {
     domain: String,
     expire_date: Option<String>,
+    #[serde(default)]
+    auto_renew: Value,
     /// Someone has to allow this for every domain, before anything but its name can be read.
     #[serde(default)]
     api_access: Value,
@@ -128,6 +130,7 @@ async fn observe_domain(api: &PendingRequest, domain: Domain) -> Result<Observed
         expires_on: domain
             .expire_date
             .and_then(|time| time.split_whitespace().next()?.parse::<Date>().ok()),
+        auto_renew: number(&domain.auto_renew).map(|flag| flag == 1),
         nameservers,
         records,
     })
