@@ -161,7 +161,7 @@ function Inventory({ type, items, problems }: Props) {
         const dynamic = columnsOf(type);
 
         return [
-            createSelectColumn<Item>({ getLabel: (item) => item.label }),
+            ...(canEdit ? [createSelectColumn<Item>({ getLabel: (item) => item.label })] : []),
             {
                 id: 'name',
                 accessorFn: (item) => item.label,
@@ -223,7 +223,7 @@ function Inventory({ type, items, problems }: Props) {
                 ),
             },
         ];
-    }, [type, label, Icon, find, problemsByItem, openItemId]);
+    }, [type, label, Icon, find, problemsByItem, openItemId, canEdit]);
 
     const show = (search: string) =>
         router.push({ url: `${path}${search}`, preserveState: true, preserveScroll: true });

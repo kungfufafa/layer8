@@ -2,6 +2,7 @@ import { Link, usePage } from '@inertiajs/react';
 import { cn } from 'cn';
 
 import { Button } from '@/components/ui/button';
+import { useRole } from '@/hooks/use-role';
 import { actionOf, applyDifferences } from '@/lib/differences';
 import { hrefOf, pathOf, whereIs } from '@/lib/navigation';
 import { nextStepOf } from '@/lib/problems';
@@ -10,12 +11,16 @@ import type { Problem } from '@/types/inventory';
 /** The pages with a list of problems, where people go on with the next one. */
 const lists = ['/', '/problems'];
 
-/** Solves a problem right away where that takes a single step, or leads to where it's solved. */
+/**
+ * Solves a problem right away where that takes a single step, or leads to where it's solved. Someone who may
+ * only look is led to the item itself.
+ */
 export function ProblemAction({ problem, className }: { problem: Problem; className?: string }) {
     const { url } = usePage();
+    const { canEdit } = useRole();
     const { code, entity, values } = problem;
 
-    if (code === 'differs_from_provider') {
+    if (canEdit && code === 'differs_from_provider') {
         return (
             <Button
                 variant="outline"
@@ -28,7 +33,7 @@ export function ProblemAction({ problem, className }: { problem: Problem; classN
         );
     }
 
-    const { label, href } = nextStepOf(problem);
+    const { label, href } = canEdit ? nextStepOf(problem) : { label: 'Buka', href: hrefOf(entity) };
     const path = pathOf(url);
     const { item } = whereIs(url);
     const isOpen = item?.id === entity.id && item.entity_type === entity.entity_type;

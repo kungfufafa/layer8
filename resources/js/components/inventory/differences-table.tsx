@@ -213,13 +213,15 @@ export function DifferencesTable({ differences }: { differences: Difference[] })
 
     const viewColumns = useMemo(
         () => [
-            ...(view === 'ignored' ? [] : [createSelectColumn<Difference>({ getLabel: ({ label }) => label })]),
+            ...(canEdit && view !== 'ignored'
+                ? [createSelectColumn<Difference>({ getLabel: ({ label }) => label })]
+                : []),
             ...columns,
             createActionsColumn<Difference>((difference) => (
                 <DifferenceActions difference={difference} onPublish={() => setPublishing(difference)} />
             )),
         ],
-        [view],
+        [view, canEdit],
     );
 
     return (

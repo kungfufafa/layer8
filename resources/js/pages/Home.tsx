@@ -13,7 +13,7 @@ import { AddMenu } from '@/components/home/add-menu';
 import { isSetUp, type Setup, SetupSteps } from '@/components/home/setup-steps';
 import { ProblemAction } from '@/components/inventory/problem-action';
 import { SeverityIcon } from '@/components/inventory/problem-list';
-import { Page, Section, Sections } from '@/components/page';
+import { Empty, Page, Section, Sections } from '@/components/page';
 import { Card, CardContent, CardFooter } from '@/components/ui/card';
 import { useDirectory } from '@/hooks/use-directory';
 import { useNow } from '@/hooks/use-now';
@@ -58,6 +58,12 @@ export default function Home({ setup, ...props }: Props) {
             <Sections>
                 {hasInventory && <Overview {...props} />}
                 {showsSetup && <SetupSteps setup={setup} canHide={hasInventory} />}
+                {!hasInventory && !showsSetup && (
+                    <Empty>
+                        Belum ada yang tercatat.
+                        {!isAdmin && ' Isinya muncul setelah admin menghubungkan akun penyedia atau servernya.'}
+                    </Empty>
+                )}
             </Sections>
         </Page>
     );
