@@ -1156,8 +1156,8 @@ fn parse_nginx_server(body: &str, upstreams: &HashMap<String, UpstreamTarget>) -
         ports.iter().copied().next().unwrap_or(80)
     };
 
-    let mut rules = Vec::new();
-    let mut found_location_rule = false;
+    let mut passes = Vec::new();
+    let mut leads_to_cpanel = false;
 
     for (header, loc_body) in locations {
         let header_tokens: Vec<&str> = header.split_whitespace().collect();
@@ -1209,22 +1209,38 @@ fn parse_nginx_server(body: &str, upstreams: &HashMap<String, UpstreamTarget>) -
             continue;
         }
 
-        if let Some(target) = target {
-            found_location_rule = true;
-            for host in &hosts {
-                rules.push(RawRule {
-                    host: Some(host.clone()),
-                    path: match_path.clone(),
-                    listener_port,
-                    target: target.clone(),
-                    root: loc_root.clone(),
-                    is_apache_php: false,
-                });
-            }
+        match target {
+            Some(target) if is_cpanel_program(&target) => leads_to_cpanel = true,
+            Some(target) => passes.push((match_path, target, loc_root)),
+            None => {}
         }
     }
 
-    if !found_location_rule && !is_redirect {
+    // cPanel gives every site that it writes a `mail.` name for mail programs, unless someone made that one...
+    if leads_to_cpanel {
+        let names = hosts.clone();
+        hosts.retain(|host| {
+            host.strip_prefix("mail.")
+                .is_none_or(|site| !names.iter().any(|name| name == site))
+        });
+    }
+
+    let mut rules = Vec::new();
+
+    for (path, target, loc_root) in &passes {
+        for host in &hosts {
+            rules.push(RawRule {
+                host: Some(host.clone()),
+                path: path.clone(),
+                listener_port,
+                target: target.clone(),
+                root: loc_root.clone(),
+                is_apache_php: false,
+            });
+        }
+    }
+
+    if passes.is_empty() && !is_redirect {
         let fallback = server_target.or_else(|| root.as_ref().map(|_| UpstreamTarget::Static));
         if let Some(target) = fallback {
             for host in &hosts {
@@ -1798,6 +1814,15 @@ fn infer_runtime_from_proc(comm: Option<&str>, proc_info: Option<&ProcInfo>) -> 
         ""
     }
     .to_owned()
+}
+
+/// The ports at which cPanel's own programs answer on its server, such as cPanel itself at 2082, its
+/// webmail at 2095 and its calendars at 2079.
+const CPANEL_PORTS: [u16; 11] = [2077, 2078, 2079, 2080, 2082, 2083, 2086, 2087, 2090, 2095, 2096];
+
+/// Whether a proxy passes on to one of cPanel's own programs, which isn't part of anyone's infrastructure.
+fn is_cpanel_program(target: &UpstreamTarget) -> bool {
+    matches!(target, UpstreamTarget::Tcp { host, port } if is_local_host(host) && CPANEL_PORTS.contains(port))
 }
 
 fn parse_proxy_target(raw: &str, upstreams: &HashMap<String, UpstreamTarget>) -> Option<UpstreamTarget> {
