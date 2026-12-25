@@ -64,7 +64,7 @@ export function ZonePanel({ domain, zone, onChooseMailbox, onClose }: Props) {
 
 function ZoneDetails({ domain, zone, onChooseMailbox }: Omit<Props, 'zone' | 'onClose'> & { zone: Zone }) {
     const { name } = domain;
-    const { isAdmin } = useRole();
+    const { isAdmin, canEdit: canKeep } = useRole();
     const { review, edits } = zone;
     // Only admins may change the DNS at its provider, so for everyone else it reads as if it were not linked.
     const account = isAdmin ? zone.account : null;
@@ -93,7 +93,8 @@ function ZoneDetails({ domain, zone, onChooseMailbox }: Omit<Props, 'zone' | 'on
     const keys = chosen.filter((finding) => !isWhole(finding)).flatMap(({ remove }) => remove);
     const single = keys.filter((key) => picked.has(key));
     const count = whole.length + single.length;
-    const canEdit = isAdmin && (account !== null || findings.some(({ code }) => code === 'hosting_keeps_mail'));
+    const isFixable = ({ code }: ZoneFinding) => zone.account !== null || code === 'hosting_keeps_mail';
+    const canEdit = isAdmin && findings.some(isFixable);
     const input = { domain_id: domain.id, mailbox: mail.place };
 
     const tidyUp = () =>
@@ -160,11 +161,8 @@ function ZoneDetails({ domain, zone, onChooseMailbox }: Omit<Props, 'zone' | 'on
                                             domain={name}
                                             home={mail.place}
                                             records={recordsOf(finding.remove)}
-                                            picked={
-                                                isAdmin && (account || finding.code === 'hosting_keeps_mail')
-                                                    ? picked
-                                                    : null
-                                            }
+                                            picked={isAdmin && isFixable(finding) ? picked : null}
+                                            isKeepable={canKeep && isFixable(finding)}
                                             onPick={pick}
                                         />
                                     ))}

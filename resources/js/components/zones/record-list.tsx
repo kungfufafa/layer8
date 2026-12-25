@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { Input } from '@/components/ui/input';
 import { RecordLine } from '@/components/zones/record-line';
+import { useRole } from '@/hooks/use-role';
 import { nameOfPlace, purposes } from '@/lib/zones';
 import type { ReviewedRecord } from '@/types/zones';
 
@@ -19,6 +20,7 @@ interface Props {
 
 /** Everything in the DNS of a domain, with what it's for. */
 export function RecordList({ records, domain, onRemove }: Props) {
+    const { canEdit } = useRole();
     const [text, setText] = useState('');
     const needle = text.trim().toLowerCase();
     const found = records.filter(({ name, type, content, purpose }) =>
@@ -49,7 +51,8 @@ export function RecordList({ records, domain, onRemove }: Props) {
                                 <p className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
                                     {purposes[record.purpose]}
                                     {record.about && ` · ${nameOfPlace(record.about)}`}
-                                    {record.kept_id && (
+                                    {record.kept_id && !canEdit && <Badge variant="green">Dibiarkan</Badge>}
+                                    {record.kept_id && canEdit && (
                                         <Badge
                                             variant="green"
                                             title="Klik untuk mengeceknya lagi"
