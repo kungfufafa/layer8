@@ -262,7 +262,7 @@ export const sources: Record<Source, SourceDetails> = {
         group: 'Router',
         credentials: [{ label: 'Key', example: 'dari file apikey.txt' }, secret('Secret')],
         permissions:
-            'Buat API key di System → Access → Users, di user yang boleh membuka halaman Firewall dan Interfaces.',
+            'Buat API key di System → Access → Users, di user yang boleh membuka halaman Firewall dan Interfaces, termasuk Firewall: Rules untuk aturan firewall.',
         server: {
             example: 'https://192.168.1.1',
             hint: 'Yang biasa dibuka di browser.',
@@ -273,7 +273,8 @@ export const sources: Record<Source, SourceDetails> = {
         label: 'pfSense',
         group: 'Router',
         credentials: [secret('API key')],
-        permissions: 'Butuh paket pfSense-pkg-RESTAPI. Setelah terpasang, buat kuncinya di System → REST API → Keys.',
+        permissions:
+            'Butuh paket pfSense-pkg-RESTAPI. Setelah terpasang, buat kuncinya di System → REST API → Keys. Kalau user-nya bukan admin, beri juga izin api-v2-firewall-rules-get untuk aturan firewall.',
         server: {
             example: 'https://192.168.1.1',
             hint: 'Yang biasa dibuka di browser.',

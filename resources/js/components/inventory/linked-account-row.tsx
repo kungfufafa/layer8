@@ -31,7 +31,8 @@ import { sources } from '@/lib/sources';
 import type { LinkedAccount } from '@/types/inventory';
 
 function countsOf(account: LinkedAccount) {
-    const { domains, records, servers, subscriptions, tunnels, programs, resources, forwards, apps } = account;
+    const { domains, records, servers, subscriptions, tunnels, programs, resources, forwards, firewall_rules, apps } =
+        account;
 
     return [
         [domains, 'domain'],
@@ -42,6 +43,7 @@ function countsOf(account: LinkedAccount) {
         [programs, 'Worker & Pages'],
         [resources, 'penyimpanan'],
         [forwards, 'port forwarding'],
+        [firewall_rules, 'aturan firewall'],
         [apps, 'aplikasi'],
     ]
         .filter(([count]) => count)
@@ -56,7 +58,7 @@ interface Props {
 
 export function LinkedAccountRow({ account, accounts }: Props) {
     const [action, setAction] = useState<'edit' | 'allow' | 'unlink' | null>(null);
-    const { id, name, source, provider, failure, synced_at, unread, left_out } = account;
+    const { id, name, source, provider, failure, synced_at, unread, left_out, firewall_rules } = account;
     const ProviderIcon = entities.provider.icon;
     const close = () => setAction(null);
 
@@ -78,6 +80,12 @@ export function LinkedAccountRow({ account, accounts }: Props) {
                     <p className="text-muted-foreground">
                         {left_out} aturan tidak dicatat, karena membuka banyak port sekaligus atau tidak menuju satu
                         server.
+                    </p>
+                )}
+                {!failure && synced_at && sources[source].group === 'Router' && firewall_rules === null && (
+                    <p className="text-muted-foreground">
+                        Aturan firewall-nya belum terbaca, jadi yang sudah tercatat dibiarkan. Pastikan user-nya boleh
+                        membaca aturan firewall, atau perbarui routernya.
                     </p>
                 )}
                 {!failure && unread.length > 0 && (
