@@ -277,19 +277,14 @@ impl Graph {
             .is_some_and(|environment| environment.class == EnvironmentClass::Prod)
     }
 
-    /// What requests pass that come in without a recorded hostname: at a rule for a name that has no DNS
-    /// here, or at one that takes every request.
-    pub fn nameless_ways(&self) -> BTreeSet<BTreeSet<EntityKey>> {
-        let nameless: BTreeSet<_> = self
-            .rules
-            .iter()
-            .map(host_in)
-            .filter(|host| !self.has_dns(host))
-            .collect();
+    /// What requests pass at the rules that none of the paths leads to: those for a name whose DNS isn't
+    /// here or leads out of the inventory, and those that take every request.
+    pub fn nameless_ways(&self, paths: &[Path]) -> BTreeSet<BTreeSet<EntityKey>> {
+        let named: BTreeSet<_> = paths.iter().flat_map(|path| self.names_found_by(path)).collect();
         let mut ways = BTreeSet::new();
 
         for listener in self.listeners.iter().filter(|it| it.lifecycle == Lifecycle::Active) {
-            for host in self.hosts_behind(listener).intersection(&nameless) {
+            for host in self.hosts_behind(listener).difference(&named) {
                 let mut way = self.reached_from(listener.into(), host);
                 way.extend(listener.ip_id.map(|id| EntityType::Ip.key(id)));
                 ways.insert(way);
@@ -317,11 +312,21 @@ impl Graph {
         hosts
     }
 
-    fn has_dns(&self, host: &str) -> bool {
-        self.subdomains.iter().any(|subdomain| {
-            (subdomain.hostname.eq_ignore_ascii_case(host) || self.comes_in_at(host, &subdomain.hostname))
-                && self.address_records(subdomain.id).next().is_some()
-        })
+    /// The names in the rules that the requests of a path end up at.
+    fn names_found_by<'a>(&'a self, path: &'a Path) -> impl Iterator<Item = String> + 'a {
+        path.reached
+            .iter()
+            .filter(|key| key.entity_type == EntityType::HopListener)
+            .flat_map(|listener| self.active_rules_at(*listener))
+            .filter(|rule| self.is_for(rule, &path.host))
+            .map(host_in)
+    }
+
+    /// Whether a rule names a host, or one below it when it's a wildcard.
+    pub(super) fn is_for(&self, rule: &HopRule, host: &str) -> bool {
+        rule.match_host
+            .as_deref()
+            .is_some_and(|name| name.eq_ignore_ascii_case(host) || self.comes_in_at(name, host))
     }
 
     fn reached_from(&self, start: EntityKey, host: &str) -> BTreeSet<EntityKey> {
@@ -406,7 +411,7 @@ impl Graph {
             .collect()
     }
 
-    fn active_rules_at(&self, listener: EntityKey) -> impl Iterator<Item = &HopRule> {
+    pub(super) fn active_rules_at(&self, listener: EntityKey) -> impl Iterator<Item = &HopRule> {
         self.edges_to(listener)
             .filter_map(|edge| {
                 self.find::<HopRule>(edge.from.id)
@@ -839,7 +844,7 @@ impl Graph {
     }
 
     /// Whether requests for a host follow the DNS of a wildcard, because it has none of its own.
-    pub(super) fn comes_in_at(&self, host: &str, wildcard: &str) -> bool {
+    fn comes_in_at(&self, host: &str, wildcard: &str) -> bool {
         let Some(parent) = wildcard.strip_prefix('*') else {
             return false;
         };

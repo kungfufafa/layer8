@@ -915,26 +915,29 @@ async fn a_platform_knows_itself_where_an_app_listens(_app: Application) -> lara
 #[laravel::test]
 async fn requests_need_no_encryption_inside_one_server(_app: Application) -> laravel::Result<()> {
     let mut servers = Vec::new();
-    for name in ["pve-1", "vm-1", "vm-2"] {
-        servers.push(
-            create!(ComputeNode {
-                name,
-                category: ComputeCategory::Host
-            })
-            .await?,
-        );
+    for (name, category) in [
+        ("pve-1", ComputeCategory::Host),
+        ("vm-1", ComputeCategory::Host),
+        ("vm-2", ComputeCategory::Host),
+        ("k8s", ComputeCategory::Cluster),
+    ] {
+        servers.push(create!(ComputeNode { name, category }).await?);
     }
-    let [machine, vm, other_vm] = [0, 1, 2].map(|index| &servers[index]);
-    relate(vm, RelationType::RunsOn, machine).await?;
-    relate(other_vm, RelationType::RunsOn, machine).await?;
+    let [machine, vm, other_vm, cluster] = [0, 1, 2, 3].map(|index| &servers[index]);
+    for (guest, host) in [(vm, machine), (other_vm, machine), (cluster, vm), (cluster, other_vm)] {
+        relate(guest, RelationType::RunsOn, host).await?;
+    }
 
     let mut hops = Vec::new();
-    for (name, targets, port) in [
-        ("same VM", vec![vm], 80u16),
-        ("its own machine", vec![machine], 80),
-        ("next VM", vec![other_vm], 80),
-        ("also the next VM", vec![vm, other_vm], 80),
-        ("next VM with HTTPS", vec![other_vm], 443),
+    for (name, server, targets, port) in [
+        ("same VM", vm, vec![vm], 80u16),
+        ("its own machine", vm, vec![machine], 80),
+        ("next VM", vm, vec![other_vm], 80),
+        ("also the next VM", vm, vec![vm, other_vm], 80),
+        ("next VM with HTTPS", vm, vec![other_vm], 443),
+        // The network inside a cluster is its own, but not the one of the servers that it's spread over...
+        ("same cluster", cluster, vec![cluster], 80),
+        ("out of the cluster", cluster, vec![vm], 80),
     ] {
         let hop = create!(Hop {
             name,
@@ -942,7 +945,7 @@ async fn requests_need_no_encryption_inside_one_server(_app: Application) -> lar
             tls_mode: TlsMode::Terminate
         })
         .await?;
-        relate(&hop, RelationType::RunsOn, vm).await?;
+        relate(&hop, RelationType::RunsOn, server).await?;
         let listener = create!(HopListener {
             hop: &hop,
             port: 443u16
@@ -972,17 +975,17 @@ async fn requests_need_no_encryption_inside_one_server(_app: Application) -> lar
         .filter(|(code, _)| *code == ProblemCode::HttpAfterTls)
         .map(|(_, label)| label.as_str())
         .collect();
-    assert_eq!(reported, ["also the next VM", "next VM"]);
+    assert_eq!(reported, ["also the next VM", "next VM", "out of the cluster"]);
 
     // Someone looked at it, and the network between them is their own...
     FieldMeta::mark(&hops[2], "general", "encryption", FieldState::NotApplicable).await?;
-    assert_eq!(count(ProblemCode::HttpAfterTls).await?, 1);
+    assert_eq!(count(ProblemCode::HttpAfterTls).await?, 2);
 
     Ok(())
 }
 
 #[laravel::test]
-async fn a_wildcard_is_fine_with_only_rules_for_the_names_below_it(_app: Application) -> laravel::Result<()> {
+async fn a_wildcard_only_needs_what_the_names_below_it_have(_app: Application) -> laravel::Result<()> {
     let ip = create!(Ip {
         address: "203.0.113.10",
         exposure: Exposure::Public
@@ -1000,26 +1003,21 @@ async fn a_wildcard_is_fine_with_only_rules_for_the_names_below_it(_app: Applica
         port: 443u16
     })
     .await?;
-    create!(Certificate {
-        listener: &listener,
-        hostnames: "shop.example.com",
-        issuer: "Let's Encrypt",
-        auto_renew: true
-    })
-    .await?;
-    let deployment = Deployment::factory().create().await?;
-    let workload = create!(Workload {
-        deployment: &deployment,
-        role: "web"
-    })
-    .await?;
-    create!(HopRule {
-        listener: &listener,
-        match_host: "shop.example.com",
-        target_workload: &workload,
-        target_port: 8080u16
-    })
-    .await?;
+    for match_host in ["shop.example.com", "blog.example.com"] {
+        let deployment = Deployment::factory().create().await?;
+        let workload = create!(Workload {
+            deployment: &deployment,
+            role: "web"
+        })
+        .await?;
+        create!(HopRule {
+            listener: &listener,
+            match_host,
+            target_workload: &workload,
+            target_port: 8080u16
+        })
+        .await?;
+    }
     let subdomain = create!(Subdomain::factory() { hostname: "*.example.com" }).await?;
     create!(DnsRecord {
         subdomain: &subdomain,
@@ -1028,12 +1026,24 @@ async fn a_wildcard_is_fine_with_only_rules_for_the_names_below_it(_app: Applica
     })
     .await?;
 
-    for code in [
-        ProblemCode::PathIncomplete,
-        ProblemCode::ProdWorkloadUnused,
-        ProblemCode::CertHostname,
+    assert_eq!(count(ProblemCode::PathIncomplete).await?, 0);
+    assert_eq!(count(ProblemCode::ProdWorkloadUnused).await?, 0);
+
+    for (hostnames, expected) in [
+        ("shop.example.com, blog.example.com", 0),
+        ("*.example.com", 0),
+        ("shop.example.com", 1),
+        ("old.example.com", 1),
     ] {
-        assert_eq!(count(code).await?, 0, "{code:?}");
+        let certificate = create!(Certificate {
+            listener: &listener,
+            hostnames,
+            issuer: "Let's Encrypt",
+            auto_renew: true
+        })
+        .await?;
+        assert_eq!(count(ProblemCode::CertHostname).await?, expected, "{hostnames}");
+        certificate.delete().await?;
     }
 
     Ok(())

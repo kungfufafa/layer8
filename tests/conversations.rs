@@ -1,8 +1,9 @@
+use app::actions::relate;
 use app::ai::agents::Assistant;
 use app::models::{
     AiConnection, AiProvider, BillingCycle, ComputeCategory, ComputeNode, Conversation, ConversationMessage, Domain,
-    EntityKey, EntityType, HostType, LinkedAccount, Provider, ServiceKind, Source, Subscription, User, ZoneCheck,
-    ZoneRecords,
+    EntityKey, EntityType, HostType, LinkedAccount, Project, Provider, RelationType, ServiceKind, Source, Subscription,
+    User, ZoneCheck, ZoneRecords,
 };
 use app::sources::{Observation, ZoneRecord};
 use laravel::ai::{Agent, Reply};
@@ -257,8 +258,17 @@ async fn the_ai_can_look_at_what_has_no_price_yet(app: Application) -> laravel::
         billing_cycle: BillingCycle::UsageBased
     })
     .await?;
+    let project = Project::factory().create().await?;
+    relate(&cloud, RelationType::BelongsToProject, &project).await?;
     let _fake = Assistant::fake().script([
-        Reply::calls(vec![call("get_overview", json!({})), call("list_costs", json!({}))]),
+        Reply::calls(vec![
+            call("get_overview", json!({})),
+            call("list_costs", json!({})),
+            call(
+                "look_at_items",
+                json!({ "keys": [EntityKey::from(&project).to_string()] }),
+            ),
+        ]),
         Reply::text("US$8,33 per bulan."),
     ]);
 
@@ -273,6 +283,10 @@ async fn the_ai_can_look_at_what_has_no_price_yet(app: Application) -> laravel::
     });
     assert_eq!(results[0]["cost"], cost);
     assert_eq!(results[1]["total"], cost);
+    assert_eq!(
+        results[2][0]["cost"],
+        json!({ "monthly": {}, "unpriced": cost["unpriced"], "nearest_expiry": null })
+    );
 
     Ok(())
 }

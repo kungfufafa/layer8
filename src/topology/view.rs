@@ -45,9 +45,9 @@ pub struct Hostname {
     pub host: String,
 }
 
-pub fn view(graph: &Graph, paths: &[Path], problems: &[Problem], selection: &Selection) -> View {
-    let model = build_topology(graph, paths, problems, selection.scope);
-    let paths = paths_in(graph, paths, selection.scope);
+pub fn view(graph: &Graph, all_paths: &[Path], problems: &[Problem], selection: &Selection) -> View {
+    let model = build_topology(graph, all_paths, problems, selection.scope);
+    let paths = paths_in(graph, all_paths, selection.scope);
     let node = match &selection.focus {
         Some(Focus::Node(id)) => inside(&model, graph, id),
         _ => BTreeSet::new(),
@@ -57,7 +57,17 @@ pub fn view(graph: &Graph, paths: &[Path], problems: &[Problem], selection: &Sel
             .iter()
             .find(|path| path.subdomain_id == *id)
             .map(|path| focus_ids(&model, graph, path)),
-        _ => (!node.is_empty()).then(|| path_through(&model, graph, &paths, &node)),
+        _ => (!node.is_empty()).then(|| {
+            let items = Items::of(&model);
+            let nameless = graph.nameless_ways(all_paths);
+            let ways = paths.iter().map(|path| focus_ids(&model, graph, path)).chain(
+                nameless
+                    .iter()
+                    .map(|way| items.with_ancestors(passed(&model, graph, way))),
+            );
+
+            path_through(&model, ways, &node)
+        }),
     };
     let open = match &focus {
         Some(focus) if selection.reveal => {
@@ -193,17 +203,13 @@ fn inside<'a>(model: &'a TopologyModel, graph: &Graph, id: &str) -> BTreeSet<&'a
 
 /// Everything that needs one of the nodes, and everything that they need in turn. An address or a proxy
 /// leads to more than that, so of those only the ones that the affected requests pass count.
-fn path_through(model: &TopologyModel, graph: &Graph, paths: &[&Path], nodes: &BTreeSet<&str>) -> BTreeSet<String> {
+fn path_through(
+    model: &TopologyModel,
+    ways: impl Iterator<Item = BTreeSet<String>>,
+    nodes: &BTreeSet<&str>,
+) -> BTreeSet<String> {
     let items = Items::of(model);
-    let nameless = graph.nameless_ways();
-    let affected: Vec<_> = paths
-        .iter()
-        .map(|path| focus_ids(model, graph, path))
-        .chain(
-            nameless
-                .iter()
-                .map(|way| items.with_ancestors(passed(model, graph, way))),
-        )
+    let affected: Vec<_> = ways
         .filter(|way| nodes.iter().any(|node| way.contains(*node)))
         .collect();
     let is_on_the_way = |id: &str| affected.iter().any(|way| way.contains(id));

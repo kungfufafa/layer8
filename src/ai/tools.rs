@@ -480,8 +480,8 @@ fn look_at(assistant: &Assistant, key: EntityKey, paths: &[Path]) -> Option<Valu
         EntityType::DataStore => graph
             .find::<DataStore>(key.id)
             .map(|store| ("backups", back_up(assistant, store))),
-        EntityType::Project => Some(("cost", json!(graph.project_cost(key.id)))),
-        EntityType::Client => Some(("cost", json!(graph.client_cost(key.id)))),
+        EntityType::Project => Some(("cost", sum_up(&graph.project_cost(key.id)))),
+        EntityType::Client => Some(("cost", sum_up(&graph.client_cost(key.id)))),
         _ => None,
     };
     item.extend(more.map(|(name, value)| (name.to_owned(), value)));

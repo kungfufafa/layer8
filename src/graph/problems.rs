@@ -590,11 +590,21 @@ impl Findings<'_> {
                     .flat_map(|certificate| split_list(&certificate.hostnames))
                     .collect();
 
-                let is_covered = hostnames
-                    .iter()
-                    .any(|name| covers_host(name, &path.host) || self.graph.comes_in_at(name, &path.host));
+                // Visitors come in at a wildcard with the names below it...
+                let mut visited: Vec<_> = self
+                    .graph
+                    .active_rules_at((*listener).into())
+                    .filter(|rule| self.graph.is_for(rule, &path.host))
+                    .filter_map(|rule| rule.match_host.as_deref())
+                    .collect();
 
-                (!hostnames.is_empty() && !is_covered).then(|| hostnames.join(", "))
+                if visited.is_empty() {
+                    visited.push(&path.host);
+                }
+
+                visited.retain(|host| !hostnames.iter().any(|name| covers_host(name, host)));
+
+                (!hostnames.is_empty() && !visited.is_empty()).then(|| (hostnames.join(", "), visited.join(", ")))
             });
 
             if !is_terminated {
@@ -602,10 +612,11 @@ impl Findings<'_> {
                     .on(&path.host);
             }
 
-            if let Some(hostnames) = uncovered {
+            if let Some((hostnames, missing)) = uncovered {
                 self.add(Severity::Error, ProblemCode::CertHostname, subdomain)
                     .on(&path.host)
-                    .with("hostnames", hostnames);
+                    .with("hostnames", hostnames)
+                    .with("missing", missing);
             }
         }
 
@@ -1342,15 +1353,17 @@ impl Graph {
         })
     }
 
-    /// Whether the requests of a rule never leave the server that its hop runs on. Two servers on the same
-    /// machine still have a network between them.
+    /// Whether the requests of a rule never leave the server or cluster that its hop runs on. Two servers on
+    /// the same machine still have a network between them, and so do the servers of a cluster.
     fn stays_on_server(&self, hop: &Hop, rule: &HopRule) -> bool {
         let workload = rule.target_workload_id.map(|id| EntityType::Workload.key(id));
         let target = workload.or(rule.target_hop_id.map(|id| EntityType::Hop.key(id)));
         let from = self.hosts_of(hop);
         let to = target.map(|target| self.hosts_of(target)).unwrap_or_default();
 
-        let is_on = |guest: &ComputeNode, host: &ComputeNode| self.servers_of(guest).iter().any(|it| it.id == host.id);
+        let is_on = |guest: &ComputeNode, host: &ComputeNode| {
+            self.hosts_of(guest).len() == 1 && self.servers_of(guest).iter().any(|it| it.id == host.id)
+        };
         let is_same = |a: &ComputeNode, b: &ComputeNode| a.id == b.id || is_on(a, b) || is_on(b, a);
         let are_among = |some: &[&ComputeNode], others: &[&ComputeNode]| {
             !some.is_empty() && some.iter().all(|a| others.iter().any(|b| is_same(a, b)))

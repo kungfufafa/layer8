@@ -534,6 +534,61 @@ async fn an_app_without_a_recorded_hostname_is_still_behind_its_proxy(_app: Appl
 }
 
 #[laravel::test]
+async fn a_rule_counts_unless_dns_is_known_to_lead_elsewhere(_app: Application) -> laravel::Result<()> {
+    let mut entrances = Vec::new();
+    for (name, address) in [("front", "203.0.113.10"), ("back", "203.0.113.20")] {
+        let ip = create!(Ip {
+            address,
+            exposure: Exposure::Public
+        })
+        .await?;
+        let hop = create!(Hop {
+            name,
+            category: HopCategory::Proxy
+        })
+        .await?;
+        let listener = create!(HopListener {
+            hop: &hop,
+            ip: &ip,
+            port: 443u16
+        })
+        .await?;
+        entrances.push((ip, listener));
+    }
+    let [(front, at_front), (back, at_back)] = &entrances[..] else {
+        unreachable!()
+    };
+
+    // The load balancer that this one goes through isn't in the inventory...
+    point("shop.example.com", "CNAME", "lb.example.net").await?;
+    point("*.example.org", "A", &front.address).await?;
+    point("docs.example.com", "A", &front.address).await?;
+    for (match_host, listeners) in [
+        ("shop.example.com", vec![at_back]),
+        ("blog.example.org", vec![at_back]),
+        ("docs.example.com", vec![at_front, at_back]),
+    ] {
+        let (_, workload) = service(match_host, &[]).await?;
+        for listener in listeners {
+            create!(HopRule {
+                listener,
+                match_host,
+                target_workload: &workload,
+                target_port: 8080u16
+            })
+            .await?;
+        }
+    }
+
+    let model = map().await?;
+    let mut found = in_focus(&model, &format!("ip-{}", back.id)).await?;
+    found.sort_unstable();
+    assert_eq!(found, ["203.0.113.20", "back", "blog.example.org", "shop.example.com"]);
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn what_answers_at_a_server_can_be_anything_on_it(_app: Application) -> laravel::Result<()> {
     let nas = create!(ComputeNode {
         name: "nas",

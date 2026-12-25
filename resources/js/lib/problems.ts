@@ -108,9 +108,9 @@ const describers: Record<string, Describe> = {
         title: `${label}: belum jelas HTTPS-nya dibuka di mana`,
         hint: 'Isi mode HTTPS di hop yang dilewati, atau tambahkan sertifikat di listener-nya.',
     }),
-    cert_hostname: (label, { hostnames }) => ({
+    cert_hostname: (label, { hostnames, missing }) => ({
         title: `${label}: tidak tercakup sertifikat`,
-        hint: `Sertifikat di listener itu hanya untuk ${hostnames}.`,
+        hint: `Sertifikat di listener itu untuk ${hostnames}, belum untuk ${missing}.`,
     }),
     http_after_tls: (label) => ({
         title: `${label}: trafik diteruskan tanpa enkripsi`,
