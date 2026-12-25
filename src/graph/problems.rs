@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::hash::Hash;
+use std::iter;
 use std::net::IpAddr;
 
 use laravel::ai::Schema;
@@ -1361,8 +1362,16 @@ impl Graph {
         let from = self.hosts_of(hop);
         let to = target.map(|target| self.hosts_of(target)).unwrap_or_default();
 
+        // What is spread over several servers isn't on any one of them...
         let is_on = |guest: &ComputeNode, host: &ComputeNode| {
-            self.hosts_of(guest).len() == 1 && self.servers_of(guest).iter().any(|it| it.id == host.id)
+            let above = self.servers_of(guest);
+            let below = iter::once(&guest).chain(&above);
+
+            above
+                .iter()
+                .zip(below)
+                .take_while(|(_, below)| self.hosts_of(**below).len() == 1)
+                .any(|(server, _)| server.id == host.id)
         };
         let is_same = |a: &ComputeNode, b: &ComputeNode| a.id == b.id || is_on(a, b) || is_on(b, a);
         let are_among = |some: &[&ComputeNode], others: &[&ComputeNode]| {

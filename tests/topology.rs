@@ -563,10 +563,13 @@ async fn a_rule_counts_unless_dns_is_known_to_lead_elsewhere(_app: Application) 
     point("shop.example.com", "CNAME", "lb.example.net").await?;
     point("*.example.org", "A", &front.address).await?;
     point("docs.example.com", "A", &front.address).await?;
+    point("wiki.example.net", "A", &front.address).await?;
     for (match_host, listeners) in [
         ("shop.example.com", vec![at_back]),
         ("blog.example.org", vec![at_back]),
         ("docs.example.com", vec![at_front, at_back]),
+        ("*.example.net", vec![at_front]),
+        ("wiki.example.net", vec![at_back]),
     ] {
         let (_, workload) = service(match_host, &[]).await?;
         for listener in listeners {

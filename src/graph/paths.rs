@@ -312,14 +312,21 @@ impl Graph {
         hosts
     }
 
-    /// The names in the rules that the requests of a path end up at.
+    /// The names that the requests of a path find a rule for, which can be a wildcard that covers them.
     fn names_found_by<'a>(&'a self, path: &'a Path) -> impl Iterator<Item = String> + 'a {
         path.reached
             .iter()
             .filter(|key| key.entity_type == EntityType::HopListener)
             .flat_map(|listener| self.active_rules_at(*listener))
-            .filter(|rule| self.is_for(rule, &path.host))
-            .map(host_in)
+            .filter_map(|rule| {
+                let is_covered = covers_host(rule.match_host.as_deref()?, &path.host);
+
+                if is_covered {
+                    Some(path.host.to_lowercase())
+                } else {
+                    self.is_for(rule, &path.host).then(|| host_in(rule))
+                }
+            })
     }
 
     /// Whether a rule names a host, or one below it when it's a wildcard.

@@ -920,11 +920,18 @@ async fn requests_need_no_encryption_inside_one_server(_app: Application) -> lar
         ("vm-1", ComputeCategory::Host),
         ("vm-2", ComputeCategory::Host),
         ("k8s", ComputeCategory::Cluster),
+        ("vm-3", ComputeCategory::Host),
     ] {
         servers.push(create!(ComputeNode { name, category }).await?);
     }
-    let [machine, vm, other_vm, cluster] = [0, 1, 2, 3].map(|index| &servers[index]);
-    for (guest, host) in [(vm, machine), (other_vm, machine), (cluster, vm), (cluster, other_vm)] {
+    let [machine, vm, other_vm, cluster, guest] = [0, 1, 2, 3, 4].map(|index| &servers[index]);
+    for (guest, host) in [
+        (vm, machine),
+        (other_vm, machine),
+        (cluster, vm),
+        (cluster, other_vm),
+        (guest, cluster),
+    ] {
         relate(guest, RelationType::RunsOn, host).await?;
     }
 
@@ -938,6 +945,7 @@ async fn requests_need_no_encryption_inside_one_server(_app: Application) -> lar
         // The network inside a cluster is its own, but not the one of the servers that it's spread over...
         ("same cluster", cluster, vec![cluster], 80),
         ("out of the cluster", cluster, vec![vm], 80),
+        ("out of a VM in the cluster", guest, vec![vm], 80),
     ] {
         let hop = create!(Hop {
             name,
@@ -975,11 +983,19 @@ async fn requests_need_no_encryption_inside_one_server(_app: Application) -> lar
         .filter(|(code, _)| *code == ProblemCode::HttpAfterTls)
         .map(|(_, label)| label.as_str())
         .collect();
-    assert_eq!(reported, ["also the next VM", "next VM", "out of the cluster"]);
+    assert_eq!(
+        reported,
+        [
+            "also the next VM",
+            "next VM",
+            "out of a VM in the cluster",
+            "out of the cluster"
+        ]
+    );
 
     // Someone looked at it, and the network between them is their own...
     FieldMeta::mark(&hops[2], "general", "encryption", FieldState::NotApplicable).await?;
-    assert_eq!(count(ProblemCode::HttpAfterTls).await?, 2);
+    assert_eq!(count(ProblemCode::HttpAfterTls).await?, 3);
 
     Ok(())
 }
