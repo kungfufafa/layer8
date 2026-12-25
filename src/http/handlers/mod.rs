@@ -54,6 +54,8 @@ pub mod telegram_chats;
 pub mod telegram_messages;
 pub mod templates;
 pub mod topology;
+pub mod two_factor;
+pub mod two_factor_challenge;
 pub mod users;
 pub mod workloads;
 pub mod zone_checks;

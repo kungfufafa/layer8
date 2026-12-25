@@ -1,5 +1,5 @@
 import { router, useForm } from '@inertiajs/react';
-import { IconDotsVertical, IconPlus, IconTrash, IconUsers } from '@tabler/icons-react';
+import { IconDotsVertical, IconPlus, IconShieldOff, IconTrash, IconUsers } from '@tabler/icons-react';
 import { type SubmitEvent, useState } from 'react';
 import { toast } from 'sonner';
 
@@ -43,6 +43,7 @@ interface User {
     email: string;
     role: Role;
     is_me: boolean;
+    has_two_factor: boolean;
 }
 
 const roles: Record<Role, string> = { admin: 'Admin', editor: 'Editor', viewer: 'Hanya melihat' };
@@ -114,10 +115,12 @@ export default function Index({ users }: { users: User[] }) {
 
 function UserRow({ user }: { user: User }) {
     const [isRemoving, setIsRemoving] = useState(false);
-    const { id, name, email, role, is_me } = user;
+    const { id, name, email, role, is_me, has_two_factor } = user;
 
     const changeRole = (role: string) =>
         router.put(`/users/${id}`, { role }, { preserveScroll: true, onError: refuse });
+
+    const resetTwoFactor = () => router.delete(`/users/${id}/two-factor`, { preserveScroll: true, onError: refuse });
 
     const remove = () =>
         router.delete(`/users/${id}`, {
@@ -137,6 +140,7 @@ function UserRow({ user }: { user: User }) {
                 <p className="flex items-center gap-2 truncate font-medium">
                     {name}
                     {is_me && <Badge variant="secondary">Anda</Badge>}
+                    {has_two_factor && <Badge variant="secondary">2FA</Badge>}
                 </p>
                 <p className="truncate text-xs text-muted-foreground">{email}</p>
             </div>
@@ -153,6 +157,11 @@ function UserRow({ user }: { user: User }) {
                         <IconDotsVertical />
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end" className="w-auto">
+                        {has_two_factor && !is_me && (
+                            <DropdownMenuItem onClick={resetTwoFactor}>
+                                <IconShieldOff /> Matikan login dua langkah
+                            </DropdownMenuItem>
+                        )}
                         <DropdownMenuItem variant="destructive" onClick={() => setIsRemoving(true)}>
                             <IconTrash /> Hapus
                         </DropdownMenuItem>

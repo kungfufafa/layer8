@@ -10,9 +10,11 @@ use crate::models::{Role, User};
 
 /// What anyone may change: their own login and their own chats with the AI, which only does for
 /// them what they may do themselves.
-const OWN: [&str; 4] = [
+const OWN: [&str; 6] = [
     "/logout",
     "/password",
+    "/two-factor",
+    "/two-factor/recovery-codes",
     "/conversations",
     "/conversations/{conversation}/messages",
 ];

@@ -23,6 +23,7 @@ mod save_destination;
 mod send_alerts;
 mod snapshot;
 mod sync_accounts;
+mod two_factor;
 mod users;
 
 pub use apply_differences::{apply_differences, apply_safe_differences};
@@ -51,4 +52,7 @@ pub use save_destination::{
 };
 pub use send_alerts::send_alerts;
 pub use sync_accounts::{refresh_inventory, sync_accounts};
+pub use two_factor::{
+    confirm_two_factor, pass_code, renew_recovery_codes, start_two_factor, turn_off_two_factor, use_recovery_code,
+};
 pub use users::{change_role, remove_user};

@@ -5,6 +5,7 @@ import type { SubmitEvent } from 'react';
 import { FormField } from '@/components/form-field';
 import { Page, Section, Sections } from '@/components/page';
 import { PasswordInput } from '@/components/password-input';
+import { type TwoFactor, TwoFactorSection } from '@/components/two-factor-section';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
@@ -15,7 +16,7 @@ const fields = [
     { name: 'password_confirmation', label: 'Ulangi password baru', autoComplete: 'new-password' },
 ] as const;
 
-export default function Edit() {
+export default function Edit({ two_factor }: { two_factor: TwoFactor }) {
     const { user } = usePage().props;
     const { data, setData, errors, processing, isDirty, put, reset, clearErrors } = useForm({
         current_password: '',
@@ -37,7 +38,7 @@ export default function Edit() {
     return (
         <Page
             icon={IconKey}
-            title="Ganti password"
+            title="Password dan login dua langkah"
             parents={[{ label: 'Akun' }]}
             actions={
                 <>
@@ -93,6 +94,12 @@ export default function Edit() {
                             </FormField>
                         ))}
                     </form>
+                </Section>
+                <Section
+                    title="Login dua langkah"
+                    description="Selain password, Layer8 meminta kode dari aplikasi authenticator di HP Anda."
+                >
+                    <TwoFactorSection twoFactor={two_factor} />
                 </Section>
             </Sections>
         </Page>

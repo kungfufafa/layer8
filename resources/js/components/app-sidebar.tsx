@@ -133,7 +133,7 @@ export function AppSidebar() {
                         <DropdownMenuGroup>
                             <DropdownMenuLabel className="truncate">{props.user?.email}</DropdownMenuLabel>
                             <DropdownMenuItem onClick={() => router.visit('/password/edit')}>
-                                <IconKey /> Ganti password
+                                <IconKey /> Password dan login dua langkah
                             </DropdownMenuItem>
                             <DropdownMenuItem onClick={() => router.post('/logout')}>
                                 <IconLogout /> Keluar

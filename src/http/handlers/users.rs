@@ -1,3 +1,5 @@
+pub mod two_factor;
+
 use laravel::hash::Password;
 use laravel::inertia::{self, Page, props};
 use laravel::lang;
@@ -45,6 +47,7 @@ pub async fn index(Authenticated(me): Authenticated<User>) -> laravel::Result<Pa
                     "email": user.email,
                     "role": user.role,
                     "is_me": user.id == me.id,
+                    "has_two_factor": user.has_two_factor(),
                 }))
                 .collect::<Vec<_>>(),
             "directory" => graph.directory(),

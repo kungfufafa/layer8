@@ -1,5 +1,6 @@
 mod create_user;
 mod inspire;
+mod reset_two_factor;
 
 use laravel::prelude::*;
 use laravel::schedule::{self, Schedule, Weekday};

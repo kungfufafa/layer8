@@ -28,6 +28,8 @@ const ROUTES: &[(&str, Who)] = &[
     ("POST /setup", Outside),
     ("GET /login", Outside),
     ("POST /login", Outside),
+    ("GET /two-factor-challenge", Outside),
+    ("POST /two-factor-challenge", Outside),
     ("GET /api/version", Outside),
     ("POST /broadcasting/auth", Outside),
     ("GET|POST /_workflow/resume", Outside),
@@ -36,6 +38,10 @@ const ROUTES: &[(&str, Who)] = &[
     ("POST /logout", Anyone),
     ("GET /password/edit", Anyone),
     ("PUT|PATCH /password", Anyone),
+    ("POST /two-factor", Anyone),
+    ("PUT|PATCH /two-factor", Anyone),
+    ("DELETE /two-factor", Anyone),
+    ("POST /two-factor/recovery-codes", Anyone),
     ("GET /", Anyone),
     ("GET /backups", Anyone),
     ("GET /conversations", Anyone),
@@ -114,6 +120,7 @@ const ROUTES: &[(&str, Who)] = &[
     ("POST /users", Admins),
     ("PUT|PATCH /users/{user}", Admins),
     ("DELETE /users/{user}", Admins),
+    ("DELETE /users/{user}/two-factor", Admins),
 ];
 
 /// The inventory, which anyone may read and editors may change, by its path and its id.

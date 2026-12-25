@@ -9,9 +9,11 @@ declare module '@inertiajs/core' {
             name: string;
             user: { name: string; email: string; role: Role } | null;
             directory?: Listing[];
+            status?: string | null;
         };
         flashDataType: {
             toast?: { message: string; undo: number | null };
+            recovery_codes?: string[];
         };
     }
 }

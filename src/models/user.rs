@@ -17,8 +17,24 @@ pub struct User {
     #[serde(skip)]
     pub remember_token: Option<RememberToken>,
     pub role: Role,
+    /// Encrypted, and only decrypted to check a code, so that a changed APP_KEY doesn't break pages.
+    #[serde(skip)]
+    pub two_factor_secret: Option<String>,
+    pub two_factor_confirmed_at: Option<Timestamp>,
+    /// The hashes of the recovery codes that are left, as a JSON list.
+    #[serde(skip)]
+    pub two_factor_recovery_codes: Option<String>,
+    /// The step of the last code that was used, so that no code works twice.
+    #[serde(skip)]
+    pub two_factor_used_step: Option<u64>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
+}
+
+impl User {
+    pub fn has_two_factor(&self) -> bool {
+        self.two_factor_confirmed_at.is_some()
+    }
 }
 
 /// What someone may do. What each role may change is decided in `authorize_role`.

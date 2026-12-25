@@ -45,7 +45,15 @@ pub fn configure() -> ApplicationBuilder {
             });
         })
         .with_errors(|errors, _| {
-            errors.dont_flash(["token", "api_key", "secret_access_key", "client_secret", "config"]);
+            errors.dont_flash([
+                "token",
+                "api_key",
+                "secret_access_key",
+                "client_secret",
+                "config",
+                "code",
+                "recovery_code",
+            ]);
         })
 }
 
