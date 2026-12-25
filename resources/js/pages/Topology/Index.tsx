@@ -40,21 +40,17 @@ interface Props {
 
 function Topology({ scope, hidden, onHiddenChange }: Props) {
     const { getNodes, getNodesBounds } = useReactFlow();
-    const { drawing, hasFailed, query, focus, retry, toggle, focusSubdomain, focusNode, clearFocus } = useTopology(
+    const { drawing, hasFailed, query, focus, retry, toggle, focusOn, clearFocus } = useTopology(
         scope ? keyOf(scope) : null,
         hidden,
     );
     const subdomains = drawing?.view.subdomains ?? [];
     const isEmpty = drawing !== null && subdomains.length === 0;
 
-    const focusOn = (item: TopologyItem) => {
+    const focusOnItem = (item: TopologyItem) => {
         const subdomain = item.layer === 'dns' && subdomains.find(({ host }) => host === item.title);
 
-        if (subdomain) {
-            focusSubdomain(subdomain.id);
-        } else {
-            focusNode(item);
-        }
+        focusOn(subdomain ? { subdomain: subdomain.id } : { node: item });
     };
 
     const download = async (format: 'png' | 'svg' | 'mermaid') => {
@@ -74,7 +70,7 @@ function Topology({ scope, hidden, onHiddenChange }: Props) {
                             <FocusPicker
                                 subdomains={subdomains}
                                 focus={focus}
-                                onFocus={focusSubdomain}
+                                onFocus={(subdomain) => focusOn({ subdomain })}
                                 onClear={clearFocus}
                             />
                             <LayerPicker hidden={hidden} onChange={onHiddenChange} />
@@ -100,7 +96,7 @@ function Topology({ scope, hidden, onHiddenChange }: Props) {
                         view={drawing.view}
                         layout={drawing.layout}
                         onToggle={toggle}
-                        onFocus={focusOn}
+                        onFocus={focusOnItem}
                         onClear={clearFocus}
                     />
                 )}

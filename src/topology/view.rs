@@ -3,11 +3,13 @@ use std::collections::{BTreeSet, HashMap};
 use serde::Serialize;
 
 use crate::graph::{Graph, Path, Problem};
-use crate::models::{EntityKey, EntityType, Workload};
-use crate::topology::build::host_id;
+use crate::models::{ComputeNode, EntityKey, EntityType, RelationType, Workload};
+use crate::topology::build::{dns_id, host_id};
 use crate::topology::draft::Draft;
 use crate::topology::scope::paths_in;
-use crate::topology::{DNS_GROUP, INTERNET, Items, TopologyEdge, TopologyLayer, TopologyModel, build_topology};
+use crate::topology::{
+    DNS_GROUP, INTERNET, Items, TopologyEdge, TopologyItem, TopologyLayer, TopologyModel, build_topology,
+};
 
 /// What someone is looking at on the map.
 #[derive(Clone, Debug, Default)]
@@ -46,15 +48,24 @@ pub struct Hostname {
 pub fn view(graph: &Graph, paths: &[Path], problems: &[Problem], selection: &Selection) -> View {
     let model = build_topology(graph, paths, problems, selection.scope);
     let paths = paths_in(graph, paths, selection.scope);
-    let focus = selection.focus.as_ref().and_then(|focus| match focus {
-        Focus::Subdomain(id) => paths
+    let node = match &selection.focus {
+        Some(Focus::Node(id)) => inside(&model, graph, id),
+        _ => BTreeSet::new(),
+    };
+    let focus = match &selection.focus {
+        Some(Focus::Subdomain(id)) => paths
             .iter()
             .find(|path| path.subdomain_id == *id)
             .map(|path| focus_ids(&model, graph, path)),
-        Focus::Node(id) => model.item(id).map(|item| path_through(&model, &item.id)),
-    });
+        _ => (!node.is_empty()).then(|| path_through(&model, graph, &paths, &node)),
+    };
     let open = match &focus {
-        Some(focus) if selection.reveal => groups_on_the_way(&model, focus),
+        Some(focus) if selection.reveal => {
+            let mut open = groups_on_the_way(&model, focus);
+            // All of what is in a group is in focus with it, which it says better when it stays closed...
+            open.retain(|group| !node.contains(group.as_str()));
+            open
+        }
         _ => selection.open.clone(),
     };
 
@@ -91,15 +102,11 @@ pub fn focus_ids(model: &TopologyModel, graph: &Graph, path: &Path) -> BTreeSet<
         .filter_map(|key| graph.find::<Workload>(key.id))
         .flat_map(|workload| nodes_of(model, graph, workload))
         .collect();
-    let needed = follow(model, &apps, |edge| (&edge.source, &edge.target));
-    let on_the_way = model.items.iter().filter_map(|item| {
+    let needed = follow(model, &apps, |edge| Some((&edge.source, &edge.target)));
+    let on_the_way = model.items.iter().filter(|item| is_passed(item)).filter_map(|item| {
         let key = item.entity_type?.key(item.entity_id?);
-        let is_passed = matches!(
-            key.entity_type,
-            EntityType::DnsRecord | EntityType::Ip | EntityType::Hop
-        );
 
-        (is_passed && path.reached.contains(&key)).then_some(item.id.as_str())
+        path.reached.contains(&key).then_some(item.id.as_str())
     });
     let server_at_address = path
         .address
@@ -134,23 +141,100 @@ fn nodes_of<'a>(model: &'a TopologyModel, graph: &Graph, workload: &Workload) ->
         .collect()
 }
 
-/// Everything that leads to a node, and everything that it needs in turn.
-pub fn path_through(model: &TopologyModel, id: &str) -> BTreeSet<String> {
-    let before = follow(model, &[id], |edge| (&edge.target, &edge.source));
-    let after = follow(model, &[id], |edge| (&edge.source, &edge.target));
+/// A node with everything in it. A cluster is in each of the machines that it's spread over.
+fn inside<'a>(model: &'a TopologyModel, graph: &Graph, id: &str) -> BTreeSet<&'a str> {
+    let clusters_on = |item: &TopologyItem| -> Vec<String> {
+        let server = item
+            .entity_id
+            .filter(|_| item.entity_type == Some(EntityType::ComputeNode));
 
-    Items::of(model).with_ancestors(before.into_iter().chain(after).map(str::to_owned))
+        server
+            .into_iter()
+            .flat_map(|id| graph.relating(EntityType::ComputeNode.key(id), RelationType::RunsOn))
+            .filter_map(|key| {
+                graph
+                    .find::<ComputeNode>(key.id)
+                    .filter(|_| key.entity_type == EntityType::ComputeNode)
+            })
+            .map(|guest| host_id(guest.id))
+            .collect()
+    };
+    let mut found = BTreeSet::new();
+    let mut waiting: Vec<_> = model.item(id).into_iter().collect();
+
+    while let Some(item) = waiting.pop() {
+        if found.insert(item.id.as_str()) {
+            let guests = clusters_on(item);
+
+            waiting.extend(
+                model
+                    .items
+                    .iter()
+                    .filter(|other| other.parent_id.as_ref() == Some(&item.id) || guests.contains(&other.id)),
+            );
+        }
+    }
+
+    found
+}
+
+/// Everything that needs one of the nodes, and everything that they need in turn. An address or a proxy
+/// leads to more than that, so of those only the ones that the affected hostnames pass count.
+fn path_through(model: &TopologyModel, graph: &Graph, paths: &[&Path], nodes: &BTreeSet<&str>) -> BTreeSet<String> {
+    let items = Items::of(model);
+    let affected: Vec<_> = paths
+        .iter()
+        .map(|path| (path, focus_ids(model, graph, path)))
+        .filter(|(_, focus)| nodes.iter().any(|node| focus.contains(*node)))
+        .collect();
+    let is_on_the_way = |id: &str| affected.iter().any(|(_, focus)| focus.contains(id));
+    let counts = |edge: &TopologyEdge| {
+        let (source, target) = (edge.source.as_str(), edge.target.as_str());
+        let is_shared = items.get(source).is_some_and(is_passed);
+
+        !is_shared
+            || nodes.contains(source)
+            || nodes.contains(target)
+            || (is_on_the_way(source) && is_on_the_way(target))
+    };
+    let records: Vec<_> = affected
+        .iter()
+        .flat_map(|(path, _)| &path.reached)
+        .filter(|key| key.entity_type == EntityType::DnsRecord)
+        .map(|key| dns_id(key.id))
+        .collect();
+
+    let nodes: Vec<_> = nodes.iter().copied().collect();
+    let entrances: Vec<_> = nodes
+        .iter()
+        .copied()
+        .chain(records.iter().map(String::as_str))
+        .collect();
+    let before = follow(model, &entrances, |edge| {
+        counts(edge).then_some((&edge.target, &edge.source))
+    });
+    let after = follow(model, &nodes, |edge| {
+        counts(edge).then_some((&edge.source, &edge.target))
+    });
+
+    items.with_ancestors(before.into_iter().chain(after).map(str::to_owned))
+}
+
+fn is_passed(item: &TopologyItem) -> bool {
+    matches!(
+        item.entity_type,
+        Some(EntityType::DnsRecord | EntityType::Ip | EntityType::Hop)
+    )
 }
 
 fn follow<'a>(
     model: &'a TopologyModel,
     ids: &[&'a str],
-    direct: impl Fn(&'a TopologyEdge) -> (&'a String, &'a String),
+    direct: impl Fn(&'a TopologyEdge) -> Option<(&'a String, &'a String)>,
 ) -> BTreeSet<&'a str> {
     let mut next: HashMap<&str, Vec<&str>> = HashMap::new();
 
-    for edge in &model.edges {
-        let (from, to) = direct(edge);
+    for (from, to) in model.edges.iter().filter_map(direct) {
         next.entry(from).or_default().push(to);
     }
 

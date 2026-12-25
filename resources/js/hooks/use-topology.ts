@@ -3,7 +3,7 @@ import { toast } from 'sonner';
 
 import { fetchTopology, queryOf, type TopologyFocus } from '@/lib/topology';
 import { arrange, type Layout } from '@/lib/topology-layout';
-import type { TopologyItem, TopologyLayer, TopologyView } from '@/types/topology';
+import type { TopologyLayer, TopologyView } from '@/types/topology';
 
 interface Selection {
     open: string[];
@@ -68,14 +68,13 @@ export function useTopology(scope: string | null, hidden: TopologyLayer[]) {
                 open: open.includes(group) ? open.filter((id) => id !== group) : [...open, group],
                 reveal: false,
             }),
-        focusSubdomain: (subdomain: number) =>
+        focusOn: (focus: TopologyFocus) =>
             setSelection({
                 open,
-                focus: { subdomain },
+                focus,
                 reveal: true,
                 openBefore: selection.openBefore ?? open,
             }),
-        focusNode: (node: TopologyItem) => setSelection({ ...selection, open, focus: { node }, reveal: false }),
         clearFocus: () =>
             setSelection({ open: selection.openBefore ?? open, focus: null, reveal: false, openBefore: null }),
     };

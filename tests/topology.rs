@@ -9,8 +9,8 @@ use app::models::{
 };
 use app::seeders;
 use app::topology::{
-    Focus, Selection, TopologyEdge, TopologyKind, TopologyLayer, TopologyModel, View, build_topology, collapse_model,
-    to_mermaid, view,
+    Focus, Selection, TopologyEdge, TopologyItem, TopologyKind, TopologyLayer, TopologyModel, View, build_topology,
+    collapse_model, to_mermaid, view,
 };
 use laravel::model::{create, update};
 use laravel::testing::prelude::*;
@@ -116,6 +116,12 @@ async fn cluster(name: &str) -> laravel::Result<ComputeNode> {
 
 /// The titles of what is in focus together with a node.
 async fn in_focus<'a>(model: &'a TopologyModel, node: &str) -> laravel::Result<Vec<&'a str>> {
+    let focused = focused_items(model, node).await?;
+
+    Ok(focused.into_iter().map(|item| item.title.as_str()).collect())
+}
+
+async fn focused_items<'a>(model: &'a TopologyModel, node: &str) -> laravel::Result<Vec<&'a TopologyItem>> {
     let focus = look_at(Selection {
         focus: Some(Focus::Node(node.to_owned())),
         ..Selection::default()
@@ -124,12 +130,7 @@ async fn in_focus<'a>(model: &'a TopologyModel, node: &str) -> laravel::Result<V
     .focus
     .unwrap_or_default();
 
-    Ok(model
-        .items
-        .iter()
-        .filter(|item| focus.contains(&item.id))
-        .map(|item| item.title.as_str())
-        .collect())
+    Ok(model.items.iter().filter(|item| focus.contains(&item.id)).collect())
 }
 
 /// The hostnames that are in focus together with something.
@@ -141,11 +142,10 @@ async fn hostnames_of(entity: impl Into<EntityKey>) -> laravel::Result<Vec<Strin
         .iter()
         .find(|item| item.entity_type == Some(entity.entity_type) && item.entity_id == Some(entity.id))
         .expect("the entity is on the map");
-    let mut found = in_focus(&model, &node.id).await?;
-    let hostnames = inside(&model, "DNS");
-    found.retain(|title| hostnames.contains(title));
+    let mut focused = focused_items(&model, &node.id).await?;
+    focused.retain(|item| item.entity_type == Some(EntityType::DnsRecord));
 
-    Ok(found.into_iter().map(str::to_owned).collect())
+    Ok(focused.into_iter().map(|item| item.title.clone()).collect())
 }
 
 /// Leads a hostname to an address, and from there to an app behind the proxy that listens at it.
