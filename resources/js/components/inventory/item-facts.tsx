@@ -185,6 +185,11 @@ export function ItemFacts({ item, isDomain }: { item: Item; isDomain: boolean })
                     <Row label="Per bulan">
                         <CostText cost={cost} />
                     </Row>
+                    {cost.unpriced.length > 0 && (
+                        <Row label="Belum ada harganya">
+                            <EntityChips entities={cost.unpriced.map((id) => ({ entity_type: 'subscription', id }))} />
+                        </Row>
+                    )}
                     <Row label="Habis paling dekat">
                         {cost.nearest_expiry ? formatDate(cost.nearest_expiry) : <Unknown>Belum ada</Unknown>}
                     </Row>

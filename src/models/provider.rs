@@ -94,7 +94,8 @@ impl Subscription {
         let price = self.price.clone();
 
         match self.billing_cycle? {
-            BillingCycle::Monthly => price,
+            // What is used has no price of its own, so this is what the bill comes to in a month...
+            BillingCycle::Monthly | BillingCycle::UsageBased => price,
             BillingCycle::Quarterly => Some(price? / Decimal::from(3)),
             BillingCycle::Yearly => Some(price? / Decimal::from(12)),
             BillingCycle::MultiYear => {
@@ -103,7 +104,7 @@ impl Subscription {
                 Some(price? / Decimal::from(i64::from(months)))
             }
             BillingCycle::Free => Some(Decimal::from(0)),
-            BillingCycle::UsageBased | BillingCycle::OneTime => None,
+            BillingCycle::OneTime => None,
         }
     }
 }

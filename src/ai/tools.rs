@@ -3,7 +3,6 @@
 use std::collections::BTreeMap;
 
 use laravel::ai;
-use laravel::numeric::Decimal;
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -56,7 +55,7 @@ pub async fn get_overview(assistant: &Assistant) -> Value {
         "problems": count(problems.iter().map(|problem| problem.severity)),
         "differences_with_providers": differences.iter().filter(|difference| difference.ignored_id.is_none()).count(),
         "monitors": count(targets.iter().map(|target| target.monitor.status)),
-        "cost_per_month": monthly_total(graph),
+        "cost": graph.total_cost(),
     })
 }
 
@@ -225,7 +224,8 @@ pub async fn review_dns(
 }
 
 /// List all subscriptions with their price, when they expire, and what they pay for, together with the
-/// costs per month in total, per project, and per client.
+/// costs per month in total, per project, and per client. Those in unpriced aren't in the amounts, because
+/// nobody filled in what they cost.
 #[ai::tool]
 pub async fn list_costs(assistant: &Assistant) -> Value {
     let graph = &assistant.graph();
@@ -241,7 +241,7 @@ pub async fn list_costs(assistant: &Assistant) -> Value {
 
     json!({
         "today": graph.today,
-        "total_per_month": monthly_total(graph),
+        "total": graph.total_cost(),
         "projects": projects.collect::<Vec<_>>(),
         "clients": clients.collect::<Vec<_>>(),
         "subscriptions": shorten(subscriptions.into_iter().map(|subscription| bill(graph, subscription)).collect()),
@@ -581,21 +581,6 @@ fn back_up(assistant: &Assistant, store: &DataStore) -> Value {
         "recorded_target": store.backup_target,
         "recorded_restore_test": store.last_restore_test,
     })
-}
-
-fn monthly_total(graph: &Graph) -> BTreeMap<&str, Decimal> {
-    let mut total: BTreeMap<&str, Decimal> = BTreeMap::new();
-
-    for subscription in graph.running_subscriptions() {
-        if let Some(price) = subscription.monthly_price() {
-            *total.entry(&subscription.currency).or_default() += price;
-        }
-    }
-
-    total
-        .into_iter()
-        .map(|(currency, sum)| (currency, sum.round(2)))
-        .collect()
 }
 
 fn count(values: impl Iterator<Item: Serialize>) -> BTreeMap<String, usize> {

@@ -213,6 +213,8 @@ export interface Billing {
 
 export interface Cost {
     monthly: Record<string, string>;
+    /** The subscriptions that aren't in the amounts, because nobody knows what they cost. */
+    unpriced: number[];
     nearest_expiry: string | null;
 }
 

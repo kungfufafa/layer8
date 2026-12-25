@@ -1,11 +1,10 @@
 use std::collections::BTreeSet;
 
-use laravel::numeric::Decimal;
 use laravel::time::Timestamp;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::graph::{Graph, Path, Problem, ProjectCost};
+use crate::graph::{Graph, Path, Problem};
 use crate::models::{
     ComputeNode, Domain, EntityKey, EntityType, FieldState, Hop, Lifecycle, Project, ServerConnection, Subdomain,
     Subscription,
@@ -165,22 +164,5 @@ impl Graph {
         });
 
         observed.or(own)
-    }
-
-    pub fn client_cost(&self, client_id: u64) -> ProjectCost {
-        let mut total = ProjectCost::default();
-
-        for project in self.projects.iter().filter(|project| project.client_id == client_id) {
-            let cost = self.project_cost(project.id);
-
-            for (currency, amount) in cost.monthly {
-                let sum: &mut Decimal = total.monthly.entry(currency).or_default();
-                *sum += amount;
-            }
-
-            total.nearest_expiry = total.nearest_expiry.into_iter().chain(cost.nearest_expiry).min();
-        }
-
-        total
     }
 }
