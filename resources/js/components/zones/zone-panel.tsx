@@ -10,6 +10,7 @@ import { EditDialog, type Plan } from '@/components/zones/edit-dialog';
 import { EditList } from '@/components/zones/edit-list';
 import { FindingItem } from '@/components/zones/finding-item';
 import { RecordList } from '@/components/zones/record-list';
+import { useRole } from '@/hooks/use-role';
 import { formatDateTime } from '@/lib/inventory';
 import { connectLinks } from '@/lib/navigation';
 import { describeRouting, idOf, issueKinds, isWhole, nameOfPlace, startWithPlace } from '@/lib/zones';
@@ -63,7 +64,10 @@ export function ZonePanel({ domain, zone, onChooseMailbox, onClose }: Props) {
 
 function ZoneDetails({ domain, zone, onChooseMailbox }: Omit<Props, 'zone' | 'onClose'> & { zone: Zone }) {
     const { name } = domain;
-    const { account, review, edits } = zone;
+    const { isAdmin } = useRole();
+    const { review, edits } = zone;
+    // Only admins may change the DNS at its provider, so for everyone else it reads as if it were not linked.
+    const account = isAdmin ? zone.account : null;
     const findings = review?.findings ?? [];
     const [picked, setPicked] = useState(
         () => new Set(findings.filter(({ kind }) => kind !== 'unsure').flatMap(idsOf)),
@@ -89,7 +93,7 @@ function ZoneDetails({ domain, zone, onChooseMailbox }: Omit<Props, 'zone' | 'on
     const keys = chosen.filter((finding) => !isWhole(finding)).flatMap(({ remove }) => remove);
     const single = keys.filter((key) => picked.has(key));
     const count = whole.length + single.length;
-    const canEdit = account !== null || findings.some(({ code }) => code === 'hosting_keeps_mail');
+    const canEdit = isAdmin && (account !== null || findings.some(({ code }) => code === 'hosting_keeps_mail'));
     const input = { domain_id: domain.id, mailbox: mail.place };
 
     const tidyUp = () =>
@@ -115,7 +119,7 @@ function ZoneDetails({ domain, zone, onChooseMailbox }: Omit<Props, 'zone' | 'on
     return (
         <>
             <div className="relative flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto p-3">
-                {!account && <NotLinked domain={domain} />}
+                {!zone.account && <NotLinked domain={domain} />}
                 {mail.choices.length > 1 && (
                     <FormField
                         id="mailbox"
@@ -156,7 +160,11 @@ function ZoneDetails({ domain, zone, onChooseMailbox }: Omit<Props, 'zone' | 'on
                                             domain={name}
                                             home={mail.place}
                                             records={recordsOf(finding.remove)}
-                                            picked={account || finding.code === 'hosting_keeps_mail' ? picked : null}
+                                            picked={
+                                                isAdmin && (account || finding.code === 'hosting_keeps_mail')
+                                                    ? picked
+                                                    : null
+                                            }
                                             onPick={pick}
                                         />
                                     ))}
@@ -200,7 +208,7 @@ function ZoneDetails({ domain, zone, onChooseMailbox }: Omit<Props, 'zone' | 'on
                 <EditDialog
                     plan={plan}
                     domain={name}
-                    account={account?.name ?? domain.dns_host ?? 'hosting'}
+                    account={zone.account?.name ?? domain.dns_host ?? 'hosting'}
                     onClose={() => setPlan(null)}
                 />
             )}
@@ -209,6 +217,8 @@ function ZoneDetails({ domain, zone, onChooseMailbox }: Omit<Props, 'zone' | 'on
 }
 
 function NotLinked({ domain: { dns_host } }: { domain: ZoneDomain }) {
+    const { isAdmin } = useRole();
+
     return (
         <div className="flex items-start gap-2.5 rounded-md border bg-background-secondary p-2.5">
             <IconPlugConnected className="mt-0.5 size-4 shrink-0 text-foreground-secondary" />
@@ -218,14 +228,16 @@ function NotLinked({ domain: { dns_host } }: { domain: ZoneDomain }) {
                     perubahannya harus Anda ketik sendiri di sana. Setelah dihubungkan, semuanya terbaca dan cukup
                     diklik.
                 </p>
-                <Button
-                    variant="outline"
-                    size="sm"
-                    nativeButton={false}
-                    render={<Link href={connectLinks.account.href} />}
-                >
-                    Hubungkan akunnya
-                </Button>
+                {isAdmin && (
+                    <Button
+                        variant="outline"
+                        size="sm"
+                        nativeButton={false}
+                        render={<Link href={connectLinks.account.href} />}
+                    >
+                        Hubungkan akunnya
+                    </Button>
+                )}
             </div>
         </div>
     );

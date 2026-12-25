@@ -45,6 +45,7 @@ import {
     reverseActionOf,
     sidesOf,
 } from '@/lib/differences';
+import { useRole } from '@/hooks/use-role';
 import { entities } from '@/lib/entities';
 import type { Difference, DifferenceKind } from '@/types/inventory';
 
@@ -142,6 +143,11 @@ interface ActionsProps {
 function DifferenceActions({ difference, onPublish }: ActionsProps) {
     const { key, label, source, ignored_id } = difference;
     const reverseAction = reverseActionOf(difference);
+    const { canEdit, isAdmin } = useRole();
+
+    if (!canEdit) {
+        return null;
+    }
 
     if (ignored_id !== null) {
         return (
@@ -170,7 +176,7 @@ function DifferenceActions({ difference, onPublish }: ActionsProps) {
                     <DropdownMenuItem className="md:hidden" onClick={() => applyDifferences([key])}>
                         <IconCheck /> {actionOf(difference)}
                     </DropdownMenuItem>
-                    {reverseAction && (
+                    {reverseAction && isAdmin && (
                         <DropdownMenuItem onClick={onPublish}>
                             <IconCloudUpload /> {reverseAction} di {source}
                         </DropdownMenuItem>
@@ -185,6 +191,7 @@ function DifferenceActions({ difference, onPublish }: ActionsProps) {
 }
 
 export function DifferencesTable({ differences }: { differences: Difference[] }) {
+    const { canEdit } = useRole();
     const [view, setView] = useState<View>('all');
     const [text, setText] = useState('');
     const [selection, setSelection] = useState<RowSelectionState>({});
@@ -244,7 +251,7 @@ export function DifferencesTable({ differences }: { differences: Difference[] })
                     onRowSelectionChange={setSelection}
                     toolbar={(table) => (
                         <Toolbar label={views[view].label} count={rows.length}>
-                            {selectedKeys.length > 0 && (
+                            {canEdit && selectedKeys.length > 0 && (
                                 <span className="ml-2 flex items-center gap-1.5 text-xs font-normal text-primary">
                                     {selectedKeys.length} dipilih
                                     <Button

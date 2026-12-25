@@ -15,6 +15,7 @@ import {
     IconSparkles,
     IconTemplate,
     IconTerminal2,
+    IconUsers,
     IconWand,
     type Icon as TablerIcon,
 } from '@tabler/icons-react';
@@ -36,6 +37,8 @@ export interface MenuItem {
     label: string;
     icon: TablerIcon;
     pages: PageLink[];
+    /** Shown only to admins, because nobody else may use it. */
+    isForAdmins?: boolean;
 }
 
 const single = (label: string, href: string, icon: TablerIcon): MenuItem => ({
@@ -124,6 +127,7 @@ export const menu: { label?: string; items: MenuItem[] }[] = [
             single('Sinkronisasi', '/syncs', IconRefresh),
             single('Riwayat', '/changes', IconHistory),
             single('Pengaturan', '/settings/edit', IconSettings),
+            { ...single('Pengguna', '/users', IconUsers), isForAdmins: true },
         ],
     },
 ];

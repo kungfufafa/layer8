@@ -5,6 +5,7 @@ import { CopyBlock } from '@/components/copy-block';
 import { SidePanel } from '@/components/side-panel';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { useRole } from '@/hooks/use-role';
 import { restoreCommand, sizeOf } from '@/lib/backups';
 import { formatDateTime, formatSize } from '@/lib/inventory';
 import { hrefOf } from '@/lib/navigation';
@@ -25,6 +26,7 @@ function describeTest({ is_testing, tested_at, test_failure }: Backup) {
 function Files({ backup }: { backup: Backup }) {
     const { id, files, failure, started_at, status, test_failure } = backup;
     const test = describeTest(backup);
+    const { isAdmin } = useRole();
 
     return (
         <li className="flex flex-col gap-1.5 py-3">
@@ -51,16 +53,18 @@ function Files({ backup }: { backup: Backup }) {
                     <li key={path} className="flex h-8 items-center gap-2">
                         <span className="min-w-0 truncate">{database}</span>
                         <span className="text-xs text-muted-foreground">{formatSize(size)}</span>
-                        <Button
-                            variant="ghost"
-                            size="icon-sm"
-                            className="ml-auto"
-                            aria-label={`Unduh ${database}`}
-                            render={<a href={`/backups/${id}/files/${index}`} download />}
-                            nativeButton={false}
-                        >
-                            <IconDownload />
-                        </Button>
+                        {isAdmin && (
+                            <Button
+                                variant="ghost"
+                                size="icon-sm"
+                                className="ml-auto"
+                                aria-label={`Unduh ${database}`}
+                                render={<a href={`/backups/${id}/files/${index}`} download />}
+                                nativeButton={false}
+                            >
+                                <IconDownload />
+                            </Button>
+                        )}
                     </li>
                 ))}
             </ul>

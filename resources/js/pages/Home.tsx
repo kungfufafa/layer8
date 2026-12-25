@@ -17,6 +17,7 @@ import { Page, Section, Sections } from '@/components/page';
 import { Card, CardContent, CardFooter } from '@/components/ui/card';
 import { useDirectory } from '@/hooks/use-directory';
 import { useNow } from '@/hooks/use-now';
+import { useRole } from '@/hooks/use-role';
 import { useScope } from '@/hooks/use-scope';
 import { useSetupHidden } from '@/hooks/use-setup-hidden';
 import { formatDaysLeft, keyOf } from '@/lib/inventory';
@@ -46,13 +47,14 @@ interface Props {
 export default function Home({ setup, ...props }: Props) {
     const { listings } = useDirectory();
     const isHidden = useSetupHidden();
+    const { canEdit, isAdmin } = useRole();
     const hasInventory = listings.some(({ entity_type }) => entity_type !== 'environment');
-    const showsSetup = !isSetUp(setup) && !(isHidden && hasInventory);
+    const showsSetup = isAdmin && !isSetUp(setup) && !(isHidden && hasInventory);
 
     usePoll(60_000);
 
     return (
-        <Page icon={IconHome} title="Beranda" actions={<AddMenu />}>
+        <Page icon={IconHome} title="Beranda" actions={canEdit && <AddMenu />}>
             <Sections>
                 {hasInventory && <Overview {...props} />}
                 {showsSetup && <SetupSteps setup={setup} canHide={hasInventory} />}

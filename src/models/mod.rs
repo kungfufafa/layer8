@@ -58,5 +58,5 @@ pub use provider::{BillingCycle, Provider, ProviderFactory, ServiceKind, Subscri
 pub use relation::{Relation, RelationType};
 pub use server_connection::{ServerConnection, SshKey};
 pub use team::{Person, Team};
-pub use user::{User, UserFactory};
+pub use user::{Role, User, UserFactory};
 pub use zone::{DeadEnds, ZoneCheck, ZoneEdit, ZoneRecords};

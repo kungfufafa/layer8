@@ -23,6 +23,7 @@ mod save_destination;
 mod send_alerts;
 mod snapshot;
 mod sync_accounts;
+mod users;
 
 pub use apply_differences::{apply_differences, apply_safe_differences};
 pub use apply_template::{TemplateInput, apply_template};
@@ -50,3 +51,4 @@ pub use save_destination::{
 };
 pub use send_alerts::send_alerts;
 pub use sync_accounts::{refresh_inventory, sync_accounts};
+pub use users::{change_role, remove_user};

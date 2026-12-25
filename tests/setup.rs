@@ -1,4 +1,4 @@
-use app::models::User;
+use app::models::{Role, User};
 use laravel::hash;
 use laravel::model::create;
 use laravel::testing::prelude::*;
@@ -35,6 +35,7 @@ async fn setup_creates_exactly_one_admin(app: Application) -> laravel::Result<()
         .await?;
 
     assert_eq!(user.name, "Rani");
+    assert_eq!(user.role, Role::Admin);
     assert!(hash::check("kata sandi aman", &user.password).await);
 
     Ok(())

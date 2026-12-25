@@ -7,6 +7,7 @@ import { EntityChips } from '@/components/inventory/entity-chip';
 import { SeverityIcon } from '@/components/inventory/problem-list';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardFooter } from '@/components/ui/card';
+import { useRole } from '@/hooks/use-role';
 import { findingCategories } from '@/lib/evaluations';
 import type { Finding, Suggestion } from '@/types/evaluations';
 
@@ -20,6 +21,7 @@ export function FindingCard({ finding, isSaving, onSave }: Props) {
     const { id, category, severity, title, explanation, suggestions, dismissed_at } = finding;
     const open = suggestions.filter(({ is_done }) => !is_done);
     const isSolved = suggestions.length > 0 && open.length === 0;
+    const { canEdit } = useRole();
 
     const toggle = () => {
         const url = `/findings/${id}/dismissal`;
@@ -63,13 +65,13 @@ export function FindingCard({ finding, isSaving, onSave }: Props) {
                 <CardFooter className="flex-wrap gap-2 px-3 py-1.5">
                     <span className="text-xs text-foreground-light">{findingCategories[category]}</span>
                     <div className="ml-auto flex items-center gap-1.5">
-                        {(dismissed_at || !isSolved) && (
+                        {canEdit && (dismissed_at || !isSolved) && (
                             <Button variant="ghost" size="sm" onClick={toggle}>
                                 {dismissed_at ? <IconArrowBackUp /> : <IconEyeOff />}
                                 {dismissed_at ? 'Kembalikan' : 'Abaikan'}
                             </Button>
                         )}
-                        {open.length > 1 && (
+                        {canEdit && open.length > 1 && (
                             <Button size="sm" disabled={isSaving} onClick={() => onSave(open)}>
                                 {isSaving ? 'Menyimpan...' : 'Terapkan semua'}
                             </Button>

@@ -25,6 +25,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useConnecting } from '@/hooks/use-connecting';
+import { useRole } from '@/hooks/use-role';
 import { useScope } from '@/hooks/use-scope';
 import { findingCategories, isRunning } from '@/lib/evaluations';
 import { formatDateTime, severities } from '@/lib/inventory';
@@ -49,6 +50,7 @@ export default function Index({ connections, default_models, evaluations, shown_
     const [isStarting, setIsStarting] = useState(false);
     const running = evaluations.some(isRunning);
     const { start: startPolling, stop } = usePoll(4000, {}, { autoStart: false });
+    const { canEdit } = useRole();
 
     useEffect(() => {
         if (running) {
@@ -76,6 +78,7 @@ export default function Index({ connections, default_models, evaluations, shown_
             icon={IconSparkles}
             title="Evaluasi AI"
             actions={
+                canEdit &&
                 connections.length > 0 && (
                     <StartButton
                         connections={connections}
@@ -302,6 +305,7 @@ function Findings({ findings, items }: { findings: Finding[]; items: Record<stri
 
 function Connections({ connections, defaultModels }: { connections: AiConnection[]; defaultModels: DefaultModels }) {
     const [isAdding, setIsAdding] = useConnecting('ai');
+    const { isAdmin } = useRole();
 
     return (
         <Card>
@@ -323,11 +327,13 @@ function Connections({ connections, defaultModels }: { connections: AiConnection
                     </p>
                 )}
             </CardContent>
-            <CardFooter className="px-2 py-1.5">
-                <Button variant="ghost" size="sm" onClick={() => setIsAdding(true)}>
-                    <IconPlus /> Hubungkan AI
-                </Button>
-            </CardFooter>
+            {isAdmin && (
+                <CardFooter className="px-2 py-1.5">
+                    <Button variant="ghost" size="sm" onClick={() => setIsAdding(true)}>
+                        <IconPlus /> Hubungkan AI
+                    </Button>
+                </CardFooter>
+            )}
             {isAdding && (
                 <ConnectionForm
                     connections={connections}

@@ -32,6 +32,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { useBackLink } from '@/hooks/use-back-link';
 import { useDirectory } from '@/hooks/use-directory';
+import { useRole } from '@/hooks/use-role';
 import { useScope } from '@/hooks/use-scope';
 import { useUnsavedChanges } from '@/hooks/use-unsaved-changes';
 import { entities } from '@/lib/entities';
@@ -99,6 +100,7 @@ function Inventory({ type, items, problems }: Props) {
     const { find } = useDirectory();
     const { scope, includes } = useScope();
     const { guard, setHasChanges, isAsking, discard, keepEditing } = useUnsavedChanges();
+    const { canEdit, isAdmin } = useRole();
     const [text, setText] = useState('');
     const [visible, setVisible] = useState(lifecycleKeys);
     const [onlyProblems, setOnlyProblems] = useState(false);
@@ -112,7 +114,7 @@ function Inventory({ type, items, problems }: Props) {
     const openItem = items.find(({ id }) => id === Number(query.get('item')));
     const openItemId = openItem?.id;
     const isAdding = query.has('add');
-    const isEditing = isAdding || (openItem !== undefined && query.has('edit'));
+    const isEditing = canEdit && (isAdding || (openItem !== undefined && query.has('edit')));
     const back = useBackLink();
     const [firstItem] = useState(() => query.get('item'));
     /** Where the item came from that is open now. Any other item was opened here. */
@@ -250,15 +252,17 @@ function Inventory({ type, items, problems }: Props) {
     /** The narrow header has no room for the whole label. */
     const addButtons = (labelClass?: string) => (
         <span className="flex justify-center gap-2">
-            {type === 'compute_node' && (
+            {type === 'compute_node' && isAdmin && (
                 <Button variant="outline" size="sm" onClick={() => setIsConnecting(true)}>
                     <IconPlugConnected />
                     <span className={labelClass}>Hubungkan lewat SSH</span>
                 </Button>
             )}
-            <Button size="sm" onClick={() => guard(() => show('?add'))}>
-                <IconPlus /> Tambah
-            </Button>
+            {canEdit && (
+                <Button size="sm" onClick={() => guard(() => show('?add'))}>
+                    <IconPlus /> Tambah
+                </Button>
+            )}
         </span>
     );
 
@@ -313,7 +317,7 @@ function Inventory({ type, items, problems }: Props) {
                 onRowClick={(item) => guard(() => show(`?item=${item.id}`))}
                 toolbar={(table) => (
                     <Toolbar label={scope ? scope.label : 'Semua'} count={rows.length}>
-                        {selectedRows.length > 0 && (
+                        {canEdit && selectedRows.length > 0 && (
                             <span className="ml-2 flex items-center gap-2 text-xs font-normal text-primary">
                                 {selectedRows.length} dipilih
                                 {canHaveProject && (

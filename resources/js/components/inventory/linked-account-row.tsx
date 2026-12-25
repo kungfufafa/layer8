@@ -23,6 +23,7 @@ import {
     DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Status } from '@/components/ui/status';
+import { useRole } from '@/hooks/use-role';
 import { listUnread, syncFailures } from '@/lib/differences';
 import { entities } from '@/lib/entities';
 import { formatDateTime } from '@/lib/inventory';
@@ -61,6 +62,7 @@ export function LinkedAccountRow({ account, accounts }: Props) {
     const { id, name, source, provider, failure, synced_at, unread, left_out, firewall_rules } = account;
     const ProviderIcon = entities.provider.icon;
     const close = () => setAction(null);
+    const { isAdmin } = useRole();
 
     return (
         <li
@@ -101,7 +103,7 @@ export function LinkedAccountRow({ account, accounts }: Props) {
                     </p>
                 )}
             </div>
-            {(failure === 'unauthorized' || failure === 'untrusted') && (
+            {isAdmin && (failure === 'unauthorized' || failure === 'untrusted') && (
                 <Button
                     variant="outline"
                     size="sm"
@@ -114,27 +116,29 @@ export function LinkedAccountRow({ account, accounts }: Props) {
             <Status color={failure ? 'red' : 'green'} className="col-start-3 row-start-1 md:col-start-4 md:row-span-2">
                 {failure ? 'Gagal dicek' : 'Terhubung'}
             </Status>
-            <DropdownMenu>
-                <DropdownMenuTrigger
-                    className="col-start-4 row-start-1 md:col-start-5 md:row-span-2"
-                    render={<Button variant="ghost" size="icon-sm" aria-label={`Atur ${name}`} />}
-                >
-                    <IconDotsVertical />
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" className="w-auto">
-                    <DropdownMenuItem onClick={() => setAction('edit')}>
-                        <IconPencil /> Ubah
-                    </DropdownMenuItem>
-                    {provider && (
-                        <DropdownMenuItem onClick={() => router.visit(hrefOf(provider))}>
-                            <ProviderIcon /> Lihat catatan providernya
+            {isAdmin && (
+                <DropdownMenu>
+                    <DropdownMenuTrigger
+                        className="col-start-4 row-start-1 md:col-start-5 md:row-span-2"
+                        render={<Button variant="ghost" size="icon-sm" aria-label={`Atur ${name}`} />}
+                    >
+                        <IconDotsVertical />
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end" className="w-auto">
+                        <DropdownMenuItem onClick={() => setAction('edit')}>
+                            <IconPencil /> Ubah
                         </DropdownMenuItem>
-                    )}
-                    <DropdownMenuItem variant="destructive" onClick={() => setAction('unlink')}>
-                        <IconUnlink /> Putuskan
-                    </DropdownMenuItem>
-                </DropdownMenuContent>
-            </DropdownMenu>
+                        {provider && (
+                            <DropdownMenuItem onClick={() => router.visit(hrefOf(provider))}>
+                                <ProviderIcon /> Lihat catatan providernya
+                            </DropdownMenuItem>
+                        )}
+                        <DropdownMenuItem variant="destructive" onClick={() => setAction('unlink')}>
+                            <IconUnlink /> Putuskan
+                        </DropdownMenuItem>
+                    </DropdownMenuContent>
+                </DropdownMenu>
+            )}
             {action === 'edit' && <AccountForm account={account} accounts={accounts} onClose={close} />}
             {action === 'allow' && unread.length > 0 && <AccountPermissions account={account} onClose={close} />}
             {action === 'unlink' && (

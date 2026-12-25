@@ -21,6 +21,7 @@ import {
     DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Status } from '@/components/ui/status';
+import { useRole } from '@/hooks/use-role';
 import { addressOf, destinationKinds } from '@/lib/backups';
 import type { Destination, Plan } from '@/types/backups';
 
@@ -39,6 +40,7 @@ export function DestinationRow({ destination, destinations, plans, googleCallbac
     const isReady = checked_at !== null && failure === null;
     const close = () => setAction(null);
     const logIn = () => router.get(`/backup-destinations/${id}/authorization`);
+    const { isAdmin } = useRole();
 
     return (
         <li aria-label={name} className="flex flex-wrap items-center gap-x-3 gap-y-2 py-2.5 pr-2 pl-3">
@@ -51,30 +53,34 @@ export function DestinationRow({ destination, destinations, plans, googleCallbac
                 </p>
             </div>
             <div className="ml-auto flex items-center gap-3">
-                {kind === 'drive' && !isReady && (
+                {isAdmin && kind === 'drive' && !isReady && (
                     <Button variant="outline" size="sm" className="max-md:hidden" onClick={logIn}>
                         <IconLogin2 /> Masuk ke Google
                     </Button>
                 )}
                 <Status color={isReady ? 'green' : 'red'}>{isReady ? 'Siap' : 'Belum bisa dipakai'}</Status>
-                <DropdownMenu>
-                    <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" aria-label={`Atur ${name}`} />}>
-                        <IconDotsVertical />
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent align="end" className="w-auto">
-                        <DropdownMenuItem onClick={() => setAction('edit')}>
-                            <IconPencil /> Ubah
-                        </DropdownMenuItem>
-                        {kind === 'drive' && (
-                            <DropdownMenuItem onClick={logIn}>
-                                <IconLogin2 /> {isReady ? 'Masuk lagi ke Google' : 'Masuk ke Google'}
+                {isAdmin && (
+                    <DropdownMenu>
+                        <DropdownMenuTrigger
+                            render={<Button variant="ghost" size="icon-sm" aria-label={`Atur ${name}`} />}
+                        >
+                            <IconDotsVertical />
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end" className="w-auto">
+                            <DropdownMenuItem onClick={() => setAction('edit')}>
+                                <IconPencil /> Ubah
                             </DropdownMenuItem>
-                        )}
-                        <DropdownMenuItem variant="destructive" onClick={() => setAction('remove')}>
-                            <IconTrash /> Hapus
-                        </DropdownMenuItem>
-                    </DropdownMenuContent>
-                </DropdownMenu>
+                            {kind === 'drive' && (
+                                <DropdownMenuItem onClick={logIn}>
+                                    <IconLogin2 /> {isReady ? 'Masuk lagi ke Google' : 'Masuk ke Google'}
+                                </DropdownMenuItem>
+                            )}
+                            <DropdownMenuItem variant="destructive" onClick={() => setAction('remove')}>
+                                <IconTrash /> Hapus
+                            </DropdownMenuItem>
+                        </DropdownMenuContent>
+                    </DropdownMenu>
+                )}
             </div>
             {action === 'edit' && (
                 <DestinationForm

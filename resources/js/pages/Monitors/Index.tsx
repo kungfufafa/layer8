@@ -11,6 +11,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardFooter } from '@/components/ui/card';
 import { useConnecting } from '@/hooks/use-connecting';
 import { useNow } from '@/hooks/use-now';
+import { useRole } from '@/hooks/use-role';
 import { formatDateTime, keyOf } from '@/lib/inventory';
 import { isStale, stateOf } from '@/lib/monitors';
 import { queryOf } from '@/lib/navigation';
@@ -96,6 +97,7 @@ function describeCounts(monitors: WatchedMonitor[]) {
 
 function Channels({ channels }: { channels: Channel[] }) {
     const [isAdding, setIsAdding] = useConnecting('telegram');
+    const { isAdmin } = useRole();
 
     return (
         <Card>
@@ -110,11 +112,13 @@ function Channels({ channels }: { channels: Channel[] }) {
                     <p className="px-4 py-2.5 text-muted-foreground">Belum ada yang dikabari kalau ada yang mati</p>
                 )}
             </CardContent>
-            <CardFooter className="px-2 py-1.5">
-                <Button variant="ghost" size="sm" onClick={() => setIsAdding(true)}>
-                    <IconPlus /> Tambah Telegram
-                </Button>
-            </CardFooter>
+            {isAdmin && (
+                <CardFooter className="px-2 py-1.5">
+                    <Button variant="ghost" size="sm" onClick={() => setIsAdding(true)}>
+                        <IconPlus /> Tambah Telegram
+                    </Button>
+                </CardFooter>
+            )}
             {isAdding && <ChannelForm channels={channels} onClose={() => setIsAdding(false)} />}
         </Card>
     );

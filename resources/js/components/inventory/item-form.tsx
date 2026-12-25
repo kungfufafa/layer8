@@ -13,6 +13,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { useDnsHost } from '@/hooks/use-dns-host';
+import { useRole } from '@/hooks/use-role';
 import { entities, type Field, type LinkField } from '@/lib/entities';
 import { formatMoney, keyOf, lifecycleKeys, lifecycles } from '@/lib/inventory';
 import {
@@ -163,7 +164,8 @@ export function ItemForm({ type, item, query, onCancel, onSaved, onHasChanges }:
         type === 'dns_record' &&
         (data.lifecycle === 'active' || data.lifecycle === 'deprecated') &&
         (!item || target !== item.values.target || proxied !== item.values.proxied);
-    const dnsHost = isPublishable ? findDnsHost(subdomain_id, record_type) : undefined;
+    const { isAdmin } = useRole();
+    const dnsHost = isPublishable && isAdmin ? findDnsHost(subdomain_id, record_type) : undefined;
 
     useEffect(() => {
         onHasChanges(isDirty);

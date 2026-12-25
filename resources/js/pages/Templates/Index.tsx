@@ -13,6 +13,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
+import { useRole } from '@/hooks/use-role';
 import { useUnsavedChanges } from '@/hooks/use-unsaved-changes';
 import { entities } from '@/lib/entities';
 import type { EntityType } from '@/types/inventory';
@@ -191,6 +192,7 @@ function ApplyTemplate({
 export default function Index({ templates }: { templates: Template[] }) {
     const [chosen, setChosen] = useState<Template | null>(null);
     const { guard, setHasChanges, isAsking, discard, keepEditing } = useUnsavedChanges();
+    const { canEdit } = useRole();
 
     const choose = (template: Template | null) => {
         setHasChanges(false);
@@ -247,14 +249,16 @@ export default function Index({ templates }: { templates: Template[] }) {
                                                 </>
                                             }
                                         >
-                                            <Button
-                                                variant="outline"
-                                                size="sm"
-                                                aria-label={`Pakai ${template.name}`}
-                                                onClick={() => guard(() => choose(template))}
-                                            >
-                                                Pakai
-                                            </Button>
+                                            {canEdit && (
+                                                <Button
+                                                    variant="outline"
+                                                    size="sm"
+                                                    aria-label={`Pakai ${template.name}`}
+                                                    onClick={() => guard(() => choose(template))}
+                                                >
+                                                    Pakai
+                                                </Button>
+                                            )}
                                         </CardRow>
                                     </li>
                                 ))}

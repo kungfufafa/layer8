@@ -9,7 +9,7 @@ use crate::http::handlers::{
     ignored_differences, ips, kept_records, kinds, linked_accounts, login, mail_checks, monitors, networks,
     notification_channels, password, people, policies, problems, project_assignments, projects, providers,
     published_differences, renewals, server_connections, settings, setup, subdomains, subscriptions, syncs, teams,
-    telegram_chats, telegram_messages, templates, topology, workloads, zone_checks, zone_edits,
+    telegram_chats, telegram_messages, templates, topology, users, workloads, zone_checks, zone_edits,
 };
 use crate::http::middleware::{reject_secrets, remember_author};
 
@@ -41,6 +41,7 @@ pub fn routes(route: &mut Router) {
         resource!(telegram_messages);
         resource!(ai_connections);
         resource!(ai_models);
+        resource!(users);
     });
 
     route

@@ -22,6 +22,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
+import { useRole } from '@/hooks/use-role';
 import { useUnsavedChanges } from '@/hooks/use-unsaved-changes';
 import { entities } from '@/lib/entities';
 import type { Kind } from '@/types/inventory';
@@ -80,6 +81,7 @@ function Overview({ kinds, days, autoApplySync }: { kinds: Kind[]; days: Limits;
         auto_apply_sync: autoApplySync,
     });
     const { setHasChanges, isAsking, discard, keepEditing } = useUnsavedChanges();
+    const { isAdmin } = useRole();
 
     useEffect(() => setHasChanges(isDirty), [setHasChanges, isDirty]);
 
@@ -109,16 +111,18 @@ function Overview({ kinds, days, autoApplySync }: { kinds: Kind[]; days: Limits;
             icon={IconSettings}
             title="Pengaturan"
             actions={
-                <>
-                    {isDirty && (
-                        <Button variant="ghost" size="sm" className="max-md:hidden" onClick={cancel}>
-                            Batal
+                isAdmin && (
+                    <>
+                        {isDirty && (
+                            <Button variant="ghost" size="sm" className="max-md:hidden" onClick={cancel}>
+                                Batal
+                            </Button>
+                        )}
+                        <Button type="submit" form="settings-form" size="sm" disabled={processing || !isDirty}>
+                            <IconDeviceFloppy /> Simpan
                         </Button>
-                    )}
-                    <Button type="submit" form="settings-form" size="sm" disabled={processing || !isDirty}>
-                        <IconDeviceFloppy /> Simpan
-                    </Button>
-                </>
+                    </>
+                )
             }
         >
             <Sections>
@@ -254,6 +258,7 @@ function Days({ label, value, isInvalid, onChange }: DaysProps) {
 function Kinds({ category, kinds }: { category: string; kinds: Kind[] }) {
     const { label, icon } = categories[category];
     const { data, setData, errors, processing, post } = useForm({ category, label: '' });
+    const { isAdmin } = useRole();
 
     const add = (event: SubmitEvent<HTMLFormElement>) => {
         event.preventDefault();
@@ -267,22 +272,24 @@ function Kinds({ category, kinds }: { category: string; kinds: Kind[] }) {
                     title={label}
                     description="Pilihan yang muncul di form. Menghapus dari sini tidak mengubah data yang sudah memakainya."
                 >
-                    <form noValidate onSubmit={add} className="flex items-start gap-2">
-                        <div className="flex-1">
-                            <Input
-                                aria-label="Nama jenis"
-                                autoComplete="off"
-                                placeholder="Nama jenis baru"
-                                value={data.label}
-                                aria-invalid={Boolean(errors.label)}
-                                onChange={(event) => setData('label', event.target.value)}
-                            />
-                            {errors.label && <p className="mt-1.5 text-xs text-destructive">{errors.label}</p>}
-                        </div>
-                        <Button type="submit" variant="outline" disabled={processing || !data.label.trim()}>
-                            <IconPlus /> Tambah
-                        </Button>
-                    </form>
+                    {isAdmin && (
+                        <form noValidate onSubmit={add} className="flex items-start gap-2">
+                            <div className="flex-1">
+                                <Input
+                                    aria-label="Nama jenis"
+                                    autoComplete="off"
+                                    placeholder="Nama jenis baru"
+                                    value={data.label}
+                                    aria-invalid={Boolean(errors.label)}
+                                    onChange={(event) => setData('label', event.target.value)}
+                                />
+                                {errors.label && <p className="mt-1.5 text-xs text-destructive">{errors.label}</p>}
+                            </div>
+                            <Button type="submit" variant="outline" disabled={processing || !data.label.trim()}>
+                                <IconPlus /> Tambah
+                            </Button>
+                        </form>
+                    )}
                     <Card>
                         <CardContent className="p-0">
                             {kinds.length === 0 && (
@@ -292,15 +299,19 @@ function Kinds({ category, kinds }: { category: string; kinds: Kind[] }) {
                                 {kinds.map((kind) => (
                                     <li key={kind.id} className="flex h-10 items-center gap-2 pr-2 pl-3">
                                         <span className="min-w-0 flex-1 truncate font-medium">{kind.label}</span>
-                                        <Button
-                                            variant="ghost"
-                                            size="icon-sm"
-                                            className="text-muted-foreground"
-                                            aria-label={`Hapus ${kind.label}`}
-                                            onClick={() => router.delete(`/kinds/${kind.id}`, { preserveScroll: true })}
-                                        >
-                                            <IconTrash />
-                                        </Button>
+                                        {isAdmin && (
+                                            <Button
+                                                variant="ghost"
+                                                size="icon-sm"
+                                                className="text-muted-foreground"
+                                                aria-label={`Hapus ${kind.label}`}
+                                                onClick={() =>
+                                                    router.delete(`/kinds/${kind.id}`, { preserveScroll: true })
+                                                }
+                                            >
+                                                <IconTrash />
+                                            </Button>
+                                        )}
                                     </li>
                                 ))}
                             </ul>

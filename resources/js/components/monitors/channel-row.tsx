@@ -28,6 +28,7 @@ import {
     DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Status } from '@/components/ui/status';
+import { useRole } from '@/hooks/use-role';
 import { formatDateTime } from '@/lib/inventory';
 import type { Channel } from '@/types/monitors';
 
@@ -38,6 +39,7 @@ interface Props {
 
 export function ChannelRow({ channel, channels }: Props) {
     const [action, setAction] = useState<'edit' | 'remove' | null>(null);
+    const { isAdmin } = useRole();
     const { id, name, chat_name, is_paused, is_silent, failure, sent_at } = channel;
     const close = () => setAction(null);
 
@@ -74,23 +76,27 @@ export function ChannelRow({ channel, channels }: Props) {
                 ) : (
                     <Status color={failure ? 'red' : 'green'}>{failure ? 'Gagal terkirim' : 'Aktif'}</Status>
                 )}
-                <DropdownMenu>
-                    <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" aria-label={`Atur ${name}`} />}>
-                        <IconDotsVertical />
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent align="end" className="w-auto">
-                        <DropdownMenuItem onClick={() => setAction('edit')}>
-                            <IconPencil /> Ubah token dan pesan
-                        </DropdownMenuItem>
-                        <DropdownMenuItem onClick={togglePause}>
-                            {is_paused ? <IconPlayerPlay /> : <IconPlayerPause />}
-                            {is_paused ? 'Lanjutkan' : 'Jeda'}
-                        </DropdownMenuItem>
-                        <DropdownMenuItem variant="destructive" onClick={() => setAction('remove')}>
-                            <IconTrash /> Hapus
-                        </DropdownMenuItem>
-                    </DropdownMenuContent>
-                </DropdownMenu>
+                {isAdmin && (
+                    <DropdownMenu>
+                        <DropdownMenuTrigger
+                            render={<Button variant="ghost" size="icon-sm" aria-label={`Atur ${name}`} />}
+                        >
+                            <IconDotsVertical />
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end" className="w-auto">
+                            <DropdownMenuItem onClick={() => setAction('edit')}>
+                                <IconPencil /> Ubah token dan pesan
+                            </DropdownMenuItem>
+                            <DropdownMenuItem onClick={togglePause}>
+                                {is_paused ? <IconPlayerPlay /> : <IconPlayerPause />}
+                                {is_paused ? 'Lanjutkan' : 'Jeda'}
+                            </DropdownMenuItem>
+                            <DropdownMenuItem variant="destructive" onClick={() => setAction('remove')}>
+                                <IconTrash /> Hapus
+                            </DropdownMenuItem>
+                        </DropdownMenuContent>
+                    </DropdownMenu>
+                )}
             </div>
             {action === 'edit' && <ChannelForm channel={channel} channels={channels} onClose={close} />}
             {action === 'remove' && (

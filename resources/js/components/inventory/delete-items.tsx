@@ -13,6 +13,7 @@ import {
 } from '@/components/ui/alert-dialog';
 import { Checkbox } from '@/components/ui/checkbox';
 import { useDnsHost } from '@/hooks/use-dns-host';
+import { useRole } from '@/hooks/use-role';
 import { entities } from '@/lib/entities';
 import type { EntityType, Item } from '@/types/inventory';
 
@@ -39,6 +40,7 @@ export function DeleteItems({ type, items, onClose, onDeleted }: Props) {
     const [isDeleting, setIsDeleting] = useState(false);
     const [shouldPublish, setShouldPublish] = useState(false);
     const findDnsHost = useDnsHost();
+    const { isAdmin } = useRole();
     const [item] = items;
     const isSingle = items.length === 1;
     const subject = isSingle ? item.label : `${items.length} item`;
@@ -100,7 +102,7 @@ export function DeleteItems({ type, items, onClose, onDeleted }: Props) {
                             ' DNS aslinya tetap jalan. Untuk menghapusnya juga di akun aslinya, hapus satu per satu.'}
                     </AlertDialogDescription>
                 </AlertDialogHeader>
-                {isSingle && dnsHost && !isRestricted && (
+                {isSingle && dnsHost && isAdmin && !isRestricted && (
                     <label className="flex cursor-pointer items-start gap-2">
                         <Checkbox className="mt-0.5" checked={shouldPublish} onCheckedChange={setShouldPublish} />
                         <span>

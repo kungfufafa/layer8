@@ -7,6 +7,7 @@ import { Facts, Row } from '@/components/inventory/facts';
 import { ServerConnectionForm } from '@/components/inventory/server-connection-form';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { useRole } from '@/hooks/use-role';
 import { connectionFailures } from '@/lib/differences';
 import { formatDateTime, formatSize } from '@/lib/inventory';
 import type { Item, KnownSpecs, ServerConnection } from '@/types/inventory';
@@ -83,6 +84,7 @@ export function SpecFacts({ specs }: { specs: KnownSpecs }) {
 
 function ConnectionFacts({ connection, onEdit }: { connection: ServerConnection; onEdit: () => void }) {
     const { id, host, port, username, failure } = connection;
+    const { isAdmin } = useRole();
 
     return (
         <div className="flex flex-col gap-1.5">
@@ -96,18 +98,21 @@ function ConnectionFacts({ connection, onEdit }: { connection: ServerConnection;
                 </Row>
             </Facts>
             {failure && <p className="text-xs text-destructive">{connectionFailures[failure]}</p>}
-            <div className="flex gap-2">
-                <Button variant="outline" size="sm" onClick={onEdit}>
-                    {failure ? <IconPlugConnected /> : <IconPencil />} {failure ? 'Hubungkan ulang' : 'Ubah sambungan'}
-                </Button>
-                <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => router.delete(`/server-connections/${id}`, { preserveScroll: true })}
-                >
-                    <IconUnlink /> Putuskan
-                </Button>
-            </div>
+            {isAdmin && (
+                <div className="flex gap-2">
+                    <Button variant="outline" size="sm" onClick={onEdit}>
+                        {failure ? <IconPlugConnected /> : <IconPencil />}{' '}
+                        {failure ? 'Hubungkan ulang' : 'Ubah sambungan'}
+                    </Button>
+                    <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => router.delete(`/server-connections/${id}`, { preserveScroll: true })}
+                    >
+                        <IconUnlink /> Putuskan
+                    </Button>
+                </div>
+            )}
         </div>
     );
 }
@@ -116,7 +121,8 @@ function ConnectionFacts({ connection, onEdit }: { connection: ServerConnection;
 export function ConnectionSection({ item }: { item: Item }) {
     const [isConnecting, setIsConnecting] = useState(false);
     const connection = item.facts?.connection;
-    const canConnect = item.values.category === 'host' && item.values.lifecycle !== 'decommissioned';
+    const { isAdmin } = useRole();
+    const canConnect = isAdmin && item.values.category === 'host' && item.values.lifecycle !== 'decommissioned';
 
     return (
         <>
