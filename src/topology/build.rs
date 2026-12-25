@@ -559,6 +559,7 @@ impl<'a> Builder<'a> {
             mono: subtitle.is_some(),
             subtitle: subtitle.unwrap_or_else(|| {
                 match hop.category {
+                    HopCategory::Forwarding if hop.is_load_balancer() => "Load balancer",
                     HopCategory::Forwarding => "NAT",
                     HopCategory::Proxy if hop.is_edge() => "CDN & proxy",
                     HopCategory::Proxy if hop.is_tunnel() => "Tunnel",
@@ -579,7 +580,9 @@ impl<'a> Builder<'a> {
             .filter(|port| matches!(port, 80 | 443))
             .collect();
 
-        (!ports.is_empty()).then(|| format!("NAT {}", list(ports)))
+        let name = if hop.is_load_balancer() { "Load balancer" } else { "NAT" };
+
+        (!ports.is_empty()).then(|| format!("{name} {}", list(ports)))
     }
 
     fn addresses_of(&self, hop: &Hop) -> Option<String> {

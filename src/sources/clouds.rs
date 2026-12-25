@@ -7,9 +7,10 @@ pub(super) mod idcloudhost;
 pub(super) mod linode;
 pub(super) mod vultr;
 
-use laravel::http::client::PendingRequest;
+use laravel::http::client::{Error, PendingRequest};
 use laravel::numeric::Decimal;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::models::{BillingCycle, HostType, Ownership, ServiceKind};
@@ -41,6 +42,35 @@ struct Plan {
     name: String,
     monthly_price: Decimal,
     currency: String,
+}
+
+/// A public address that exists apart from the server that it leads to.
+struct Reserved {
+    address: String,
+    /// The ID of the server that has it now.
+    server: Option<String>,
+}
+
+/// A load balancer, which spreads the requests to its ports over several servers.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ObservedBalancer {
+    /// What the provider calls it.
+    pub id: String,
+    pub name: String,
+    /// The addresses that it's reached at.
+    pub addresses: Vec<String>,
+    pub ports: Vec<BalancedPort>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BalancedPort {
+    /// Such as `tcp`, `udp`, or `https`.
+    pub protocol: String,
+    pub port: u16,
+    /// Where the requests go, written like a tunnel does, such as `http://192.0.2.10:8080`.
+    pub targets: Vec<String>,
 }
 
 /// How a provider splits a long list into pages.
@@ -77,7 +107,32 @@ impl Paging {
     }
 }
 
+impl ObservedBalancer {
+    /// Whether a subscription pays for a load balancer, rather than for a server.
+    pub fn pays_for_one(reference: &str) -> bool {
+        reference.starts_with("load-balancer-")
+    }
+
+    fn subscription_ref(id: &str) -> String {
+        format!("load-balancer-{id}")
+    }
+}
+
+impl BalancedPort {
+    /// Whether this is only for what doesn't need a connection, which websites do.
+    pub fn is_udp(&self) -> bool {
+        self.protocol.eq_ignore_ascii_case("udp")
+    }
+}
+
 impl Machine {
+    /// Its public address, or else the first one that it has.
+    fn known_address(&self) -> Option<&str> {
+        let public = self.addresses.iter().find(|address| is_public(address));
+
+        public.or(self.addresses.first()).map(String::as_str)
+    }
+
     fn server(&self) -> ObservedServer {
         ObservedServer {
             name: self.name.trim().to_lowercase(),
@@ -134,12 +189,80 @@ impl Machine {
     }
 }
 
-fn observation(machines: &[Machine], domains: Vec<ObservedDomain>) -> Observation {
+fn observation(
+    mut machines: Vec<Machine>,
+    domains: Vec<ObservedDomain>,
+    reserved: Vec<Reserved>,
+    balancers: Option<Vec<ObservedBalancer>>,
+) -> Observation {
+    for reserved in &reserved {
+        let machine = machines
+            .iter_mut()
+            .find(|machine| Some(&machine.id) == reserved.server.as_ref());
+
+        if let Some(machine) = machine
+            && !machine.addresses.contains(&reserved.address)
+        {
+            machine.addresses.push(reserved.address.clone());
+        }
+    }
+
     Observation {
         domains,
         servers: machines.iter().map(Machine::server).collect(),
         subscriptions: machines.iter().filter_map(Machine::subscription).collect(),
+        balancers,
+        reserved_addresses: reserved.into_iter().map(|reserved| reserved.address).collect(),
         ..Observation::default()
+    }
+}
+
+/// Where a load balancer sends requests: to a server of the account, at the address that it's known by
+/// here, or else to the address that the provider gave. Without either, it isn't known.
+fn target(
+    machines: &[Machine],
+    server: Option<&str>,
+    address: Option<&str>,
+    scheme: &str,
+    port: u16,
+) -> Option<String> {
+    let machine = machines.iter().find(|machine| {
+        Some(machine.id.as_str()) == server
+            || address.is_some_and(|address| machine.addresses.iter().any(|own| own == address))
+    });
+    let host = machine.and_then(Machine::known_address).or(address)?;
+
+    Some(if host.contains(':') {
+        format!("{scheme}://[{host}]:{port}")
+    } else {
+        format!("{scheme}://{host}:{port}")
+    })
+}
+
+/// How requests are sent on, by what a provider calls the protocol of the servers behind it.
+fn scheme(protocol: &str) -> &'static str {
+    match protocol.to_lowercase().as_str() {
+        "http" => "http",
+        "https" | "http2" | "http3" => "https",
+        "udp" => "udp",
+        _ => "tcp",
+    }
+}
+
+/// Reads what a token may not be allowed to see, or a place may not have, which is then not known rather
+/// than not there. The servers are read along with it, so a token that is wrong altogether still fails.
+async fn if_readable<T>(read: impl Future<Output = Result<T, ObserveError>>) -> Result<Option<T>, ObserveError> {
+    match read.await {
+        Ok(found) => Ok(Some(found)),
+        // Linode says 401 when it's only this that isn't allowed...
+        Err(ObserveError::Request(Error::Status(response))) if response.client_error() && response.status() != 429 => {
+            Ok(None)
+        }
+        Err(error @ (ObserveError::Refused(_) | ObserveError::Request(Error::Decode(_)))) => {
+            tracing::warn!(%error, "a provider answered in an unknown way");
+            Ok(None)
+        }
+        Err(error) => Err(error),
     }
 }
 
@@ -151,6 +274,7 @@ async fn hosted_domain(zone: &str, records: &[ZoneRecord], endings: &[&str]) -> 
         name: zone.to_owned(),
         is_registered: false,
         expires_on: None,
+        auto_renew: None,
         nameservers: Vec::new(),
         records: is_hosted_here.then(|| records.iter().filter_map(ZoneRecord::for_visitors).collect()),
     }

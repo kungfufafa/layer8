@@ -1,4 +1,4 @@
-import { Head, useForm } from '@inertiajs/react';
+import { Head, useForm, usePage } from '@inertiajs/react';
 import type { SubmitEvent } from 'react';
 
 import { FormField } from '@/components/form-field';
@@ -9,6 +9,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 
 export default function Login() {
+    const { status } = usePage().props;
     const { data, setData, errors, processing, post, reset } = useForm({ email: '', password: '', remember: false });
 
     const logIn = (event: SubmitEvent<HTMLFormElement>) => {
@@ -28,6 +29,7 @@ export default function Login() {
                 onSubmit={logIn}
                 className="flex w-full max-w-90 flex-col gap-4 rounded-lg border bg-background p-6"
             >
+                {status && <p className="text-muted-foreground">{status}</p>}
                 <FormField id="email" label="Email" error={errors.email}>
                     <Input
                         id="email"

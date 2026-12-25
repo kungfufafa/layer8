@@ -1,4 +1,6 @@
+mod balancers;
 mod edge;
+mod firewall;
 mod gateway;
 mod hosts;
 
@@ -19,9 +21,9 @@ use crate::models::{
     ServerConnection, ServiceKind, Source, Subdomain, Subscription, TlsMode, Workload,
 };
 use crate::sources::{
-    Observation, ObservedDomain, ObservedProgram, ObservedProxy, ObservedRecord, ObservedRule, ObservedServer,
-    ObservedStore, ObservedSubscription, ObservedWorkload, ServerDiscovery, is_public, normalize_target,
-    proves_ownership,
+    Observation, ObservedBalancer, ObservedDomain, ObservedProgram, ObservedProxy, ObservedRecord, ObservedRule,
+    ObservedServer, ObservedStore, ObservedSubscription, ObservedWorkload, ServerDiscovery, is_public,
+    normalize_target, proves_ownership,
 };
 use crate::support::zones;
 
@@ -171,6 +173,23 @@ pub enum Fix {
     AddHost(EntityKey),
     /// Adds a router, by the name of its account.
     AddGateway(String),
+    /// Records a rule of a router's firewall as a policy on it.
+    AddFirewallRule {
+        hop_id: u64,
+        /// The router's own ID for the rule.
+        reference: String,
+        name: String,
+        notes: String,
+    },
+    SetFirewallRule {
+        name: String,
+        notes: String,
+    },
+    /// Adds a load balancer, by what its provider calls it.
+    AddBalancer {
+        id: String,
+        name: String,
+    },
     /// Adds a server that is only known because a panel runs apps on it.
     AddPanelServer {
         reference: String,
@@ -415,12 +434,26 @@ impl<'a> Comparing<'a> {
             self.compare_gateway(gateway);
         }
 
+        for address in &observation.reserved_addresses {
+            self.compare_address(address);
+        }
+
+        if let Some(balancers) = &observation.balancers {
+            self.compare_balancers(balancers);
+        }
+
         self.compare_hosts(&observation.hosts);
 
         self.find_gone(observation);
     }
 
     fn compare_domain(&mut self, observed: &ObservedDomain) {
+        // Nobody registers a zone that a domain hands on, so it's no domain of its own. Its records are
+        // still compared...
+        if zones::registrable_domain(&observed.name) != Some(observed.name.as_str()) {
+            return;
+        }
+
         let Some(domain) = self.graph.domains.iter().find(|domain| domain.name == observed.name) else {
             return self.missing(
                 EntityType::Domain,
@@ -442,19 +475,29 @@ impl<'a> Comparing<'a> {
             self.compare_domain_provider(domain, RelationType::DnsHostedAt);
         }
 
-        if let Some(expires_on) = observed.expires_on {
-            let recorded = self
-                .graph
-                .domain_subscription(domain)
-                .filter(|subscription| subscription.service_kind == ServiceKind::Domain)
-                .and_then(|subscription| subscription.expires_on);
+        let renewal = self
+            .graph
+            .domain_subscription(domain)
+            .filter(|subscription| subscription.service_kind == ServiceKind::Domain);
 
+        if let Some(expires_on) = observed.expires_on {
             self.field(
                 domain,
                 "expires_on",
-                json!(recorded),
+                json!(renewal.and_then(|subscription| subscription.expires_on)),
                 json!(expires_on),
                 Fix::SetExpiry(expires_on),
+            );
+        }
+
+        // A domain only has a subscription once it is known when it expires...
+        if let (Some(auto_renew), Some(renewal)) = (observed.auto_renew, renewal) {
+            self.field(
+                renewal,
+                "auto_renew",
+                json!(renewal.auto_renew),
+                json!(auto_renew),
+                Fix::SetAutoRenew(auto_renew),
             );
         }
 
@@ -502,22 +545,24 @@ impl<'a> Comparing<'a> {
     /// Compares all records of a zone. When a name has several records of one type, those with the
     /// same target belong together, and the others are paired up as changed.
     fn compare_records(&mut self, zone: &str, observed: &[ObservedRecord]) {
+        let graph = self.graph;
+        // What a zone still has below a part that it handed on is never asked for, so only the zone that
+        // was handed that part tells about it...
+        let is_here = |hostname: &str| graph.dns_zone_of(hostname) == Some(zone);
         let mut groups: BTreeMap<(&str, &str), RecordGroup> = BTreeMap::new();
 
-        for record in &self.graph.dns_records {
-            let Some(subdomain) = self.graph.find::<Subdomain>(record.subdomain_id) else {
+        for record in &graph.dns_records {
+            let Some(subdomain) = graph.find::<Subdomain>(record.subdomain_id) else {
                 continue;
             };
 
-            if zones::registrable_domain(&subdomain.hostname) == Some(zone)
-                && matches!(record.record_type.as_str(), "A" | "AAAA" | "CNAME")
-            {
+            if is_here(&subdomain.hostname) && matches!(record.record_type.as_str(), "A" | "AAAA" | "CNAME") {
                 let group = groups.entry((&subdomain.hostname, &record.record_type)).or_default();
                 group.recorded.push(record);
             }
         }
 
-        for record in observed {
+        for record in observed.iter().filter(|record| is_here(&record.hostname)) {
             if record.record_type != "CNAME" && !self.is_answered_at_edge(record) {
                 self.compare_address(&record.target);
             }
@@ -824,10 +869,17 @@ impl<'a> Comparing<'a> {
                 .subscriptions
                 .iter()
                 .any(|observed| Some(&observed.reference) == subscription.provider_ref.as_ref());
+            // What pays for a load balancer is only listed along with it...
+            let is_unknown = observation.balancers.is_none()
+                && subscription
+                    .provider_ref
+                    .as_deref()
+                    .is_some_and(ObservedBalancer::pays_for_one);
 
             if is_here(subscription.provider_id, subscription.lifecycle)
                 && subscription.provider_ref.is_some()
                 && !is_listed
+                && !is_unknown
             {
                 self.gone(subscription, json!(subscription.provider_ref), Fix::Decommission);
             }

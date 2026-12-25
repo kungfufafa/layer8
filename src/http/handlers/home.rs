@@ -40,13 +40,11 @@ pub async fn index() -> laravel::Result<Page> {
     ))
 }
 
-/// The subscriptions that end soon or already did, with the first one to end at the top.
+/// The subscriptions that someone has to renew soon, with the first one to end at the top.
 fn renewals(graph: &Graph) -> Vec<Value> {
     let mut ending: Vec<_> = graph
         .running_subscriptions()
-        .filter(|subscription| !subscription.skips_expiry())
-        .filter_map(|subscription| Some((graph.days_left(subscription.expires_on?), subscription)))
-        .filter(|(days, _)| *days <= graph.expiry_warn_days)
+        .filter_map(|subscription| Some((graph.days_left_to_renew(subscription)?, subscription)))
         .collect();
     ending.sort_by_key(|(days, _)| *days);
 

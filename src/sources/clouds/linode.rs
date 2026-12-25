@@ -6,10 +6,15 @@ use laravel::task;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{CONCURRENCY, Machine, Paging, Plan, hosted_domain, megabytes, observation};
+use super::{
+    CONCURRENCY, Machine, Paging, Plan, Reserved, hosted_domain, if_readable, megabytes, observation, scheme, target,
+};
 use crate::models::HostType;
 use crate::sources::zone::{Parts, RecordsById, edit_by_id, full_name};
-use crate::sources::{Access, Observation, ObserveError, PublishError, ZoneRecord, api, clean, writing_api};
+use crate::sources::{
+    Access, BalancedPort, Observation, ObserveError, ObservedBalancer, PublishError, ZoneRecord, api, clean,
+    writing_api,
+};
 
 const URL: &str = "https://api.linode.com/v4";
 
@@ -64,6 +69,44 @@ struct Price {
 }
 
 #[derive(Deserialize)]
+struct NodeBalancer {
+    id: u64,
+    label: String,
+    ipv4: Option<String>,
+    ipv6: Option<String>,
+}
+
+/// A port that a NodeBalancer listens on.
+#[derive(Deserialize)]
+struct Config {
+    id: u64,
+    port: u16,
+    protocol: String,
+}
+
+/// A backend that a port passes requests on to.
+#[derive(Deserialize)]
+struct Node {
+    /// With the port, such as `192.168.210.120:80`.
+    address: String,
+    #[serde(default)]
+    mode: String,
+}
+
+#[derive(Deserialize)]
+struct ReservedIp {
+    address: String,
+    assigned_entity: Option<Entity>,
+}
+
+#[derive(Deserialize)]
+struct Entity {
+    id: u64,
+    #[serde(rename = "type")]
+    kind: String,
+}
+
+#[derive(Deserialize)]
 struct Domain {
     id: u64,
     domain: String,
@@ -102,11 +145,19 @@ struct EditedZone<'a> {
 
 pub async fn observe(access: &Access) -> Result<Observation, ObserveError> {
     let api = api(URL, &access.token);
-    let [instances, plans, domains] = ["/linode/instances", "/linode/types", "/domains"].map(|path| api.get(path));
-    let (instances, plans, domains): (Vec<Instance>, Vec<PlanType>, Vec<Domain>) = task::try_join!(
-        PAGING.read(&instances, "data"),
-        PAGING.read(&plans, "data"),
-        PAGING.read(&domains, "data"),
+    let [instances, plans, domains, reserved] = [
+        "/linode/instances",
+        "/linode/types",
+        "/domains",
+        "/networking/reserved/ips",
+    ]
+    .map(|path| api.get(path));
+    let (instances, plans, domains, reserved, balancers) = task::try_join!(
+        PAGING.read::<Instance>(&instances, "data"),
+        PAGING.read::<PlanType>(&plans, "data"),
+        PAGING.read::<Domain>(&domains, "data"),
+        if_readable(PAGING.read::<ReservedIp>(&reserved, "data")),
+        if_readable(read_balancers(&api)),
     )?;
     let plans: HashMap<String, PlanType> = plans.into_iter().map(|plan| (plan.id.clone(), plan)).collect();
 
@@ -121,8 +172,47 @@ pub async fn observe(access: &Access) -> Result<Observation, ObserveError> {
     })
     .await?;
     let machines: Vec<Machine> = instances.into_iter().map(|instance| instance.machine(&plans)).collect();
+    let balancers = balancers.map(|balancers| {
+        let balancers = balancers.into_iter();
 
-    Ok(observation(&machines, domains))
+        balancers
+            .map(|(balancer, ports)| balancer.observed(ports, &machines))
+            .collect()
+    });
+    let reserved = reserved.into_iter().flatten().map(|reserved| Reserved {
+        address: reserved.address,
+        server: reserved
+            .assigned_entity
+            .filter(|entity| entity.kind == "linode")
+            .map(|entity| entity.id.to_string()),
+    });
+
+    Ok(observation(machines, domains, reserved.collect(), balancers))
+}
+
+/// Every NodeBalancer, with the backends of each of its ports.
+async fn read_balancers(api: &PendingRequest) -> Result<Vec<(NodeBalancer, Vec<(Config, Vec<Node>)>)>, ObserveError> {
+    let balancers: Vec<NodeBalancer> = PAGING.read(&api.get("/nodebalancers"), "data").await?;
+
+    task::map(balancers, CONCURRENCY, async |balancer: NodeBalancer| {
+        let id = balancer.id.to_string();
+        let request = api
+            .get("/nodebalancers/{id}/configs")
+            .url_parameters([("id", id.as_str())]);
+        let configs: Vec<Config> = PAGING.read(&request, "data").await?;
+        let mut ports = Vec::new();
+
+        for config in configs {
+            let request = api
+                .get("/nodebalancers/{id}/configs/{config}/nodes")
+                .url_parameters([("id", id.as_str()), ("config", &config.id.to_string())]);
+            let nodes: Vec<Node> = PAGING.read(&request, "data").await?;
+            ports.push((config, nodes));
+        }
+
+        Ok::<_, ObserveError>((balancer, ports))
+    })
+    .await
 }
 
 pub async fn read_zone(access: &Access, zone: &str) -> Result<Vec<ZoneRecord>, PublishError> {
@@ -269,6 +359,38 @@ impl Instance {
                 .map(|image| image.rsplit('/').next().unwrap_or_default().to_owned()),
             addresses: self.ipv4,
             plan,
+        }
+    }
+}
+
+impl NodeBalancer {
+    fn observed(self, ports: Vec<(Config, Vec<Node>)>, machines: &[Machine]) -> ObservedBalancer {
+        let ports = ports.into_iter().map(|(config, nodes)| {
+            // HTTPS ends at the NodeBalancer, which passes plain HTTP on...
+            let protocol = if config.protocol == "https" {
+                "http"
+            } else {
+                &config.protocol
+            };
+            let targets = nodes.iter().filter(|node| node.mode != "reject").filter_map(|node| {
+                let (address, port) = node.address.rsplit_once(':')?;
+                let address = address.trim_matches(['[', ']']);
+
+                target(machines, None, Some(address), scheme(protocol), port.parse().ok()?)
+            });
+
+            BalancedPort {
+                targets: targets.collect(),
+                protocol: config.protocol,
+                port: config.port,
+            }
+        });
+
+        ObservedBalancer {
+            id: self.id.to_string(),
+            name: self.label,
+            addresses: [self.ipv4, self.ipv6].into_iter().flatten().collect(),
+            ports: ports.collect(),
         }
     }
 }

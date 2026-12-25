@@ -23,6 +23,7 @@ import {
     DataTableViewOptions,
 } from '@/components/ui/data-table';
 import { useDirectory } from '@/hooks/use-directory';
+import { useRole } from '@/hooks/use-role';
 import { entities } from '@/lib/entities';
 import { changeActions, formatDateTime } from '@/lib/inventory';
 import type { Change } from '@/types/inventory';
@@ -40,6 +41,7 @@ function restore(change: Change) {
 
 export default function Index({ changes, restorable }: { changes: Change[]; restorable: number[] }) {
     const { find } = useDirectory();
+    const { canEdit } = useRole();
     const [text, setText] = useState('');
 
     const rows = useMemo(() => {
@@ -113,7 +115,7 @@ export default function Index({ changes, restorable }: { changes: Change[]; rest
                 cell: ({ row }) => row.original.changed_by || 'Sistem',
             },
             createActionsColumn((change) => {
-                if (restorable.includes(change.id)) {
+                if (canEdit && restorable.includes(change.id)) {
                     return (
                         <Button variant="outline" size="sm" onClick={() => restore(change)}>
                             <IconArrowBackUp /> Pulihkan
@@ -124,7 +126,7 @@ export default function Index({ changes, restorable }: { changes: Change[]; rest
                 return change.restored_at && <span className="text-muted-foreground">Sudah dipulihkan</span>;
             }),
         ],
-        [find, restorable],
+        [find, restorable, canEdit],
     );
 
     return (

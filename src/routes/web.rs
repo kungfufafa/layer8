@@ -9,7 +9,8 @@ use crate::http::handlers::{
     ignored_differences, ips, kept_records, kinds, linked_accounts, login, mail_checks, monitors, networks,
     notification_channels, password, people, policies, problems, project_assignments, projects, providers,
     published_differences, renewals, server_connections, settings, setup, subdomains, subscriptions, syncs, teams,
-    telegram_chats, telegram_messages, templates, topology, workloads, zone_checks, zone_edits,
+    telegram_chats, telegram_messages, templates, topology, two_factor, two_factor_challenge, users, workloads,
+    zone_checks, zone_edits,
 };
 use crate::http::middleware::{reject_secrets, remember_author};
 
@@ -20,11 +21,15 @@ pub fn routes(route: &mut Router) {
     route.middleware(RedirectIfAuthenticated).group(|route| {
         route.get("/login", login::create);
         route.post("/login", login::store);
+        route.get("/two-factor-challenge", two_factor_challenge::create);
+        route.post("/two-factor-challenge", two_factor_challenge::store);
     });
 
     route.middleware(Authenticate).group(|route| {
         route.post("/logout", login::destroy);
         resource!(password).single();
+        resource!(two_factor).single();
+        route.post("/two-factor/recovery-codes", two_factor::recovery_codes::store);
         resource!(linked_accounts);
         resource!(backup_destinations);
         route.get(
@@ -41,6 +46,8 @@ pub fn routes(route: &mut Router) {
         resource!(telegram_messages);
         resource!(ai_connections);
         resource!(ai_models);
+        resource!(users);
+        resource!(users::two_factor).single();
     });
 
     route

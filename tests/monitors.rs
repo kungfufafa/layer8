@@ -34,7 +34,7 @@ async fn site(hostname: &str, address: &str) -> laravel::Result<Subdomain> {
 fn channel() -> Value {
     json!({ "name": "Grup infra", "token": TOKEN, "chat_id": "-100200", "is_silent": false, "timezone": "Asia/Jakarta",
         "down_message": "MATI <b>{nama}</b> {alasan} {jam}\n{daftar}", "up_message": "NYALA {nama} setelah {lama}",
-        "certificate_message": "SSL {nama} {alasan}" })
+        "certificate_message": "SSL {nama} {alasan}", "problem_message": "MASALAH {nama} {alasan}" })
 }
 
 /// Adds a channel, of which Telegram knows the chat.

@@ -33,6 +33,7 @@ import {
 } from '@/components/ui/message-scroller';
 import { useChat } from '@/hooks/use-chat';
 import { useDirectory } from '@/hooks/use-directory';
+import { useRole } from '@/hooks/use-role';
 import { formatDateTime } from '@/lib/inventory';
 import { connectLinks, whereIs } from '@/lib/navigation';
 import type { EntityKey } from '@/types/inventory';
@@ -263,15 +264,19 @@ function aboutItem({ entity_type }: EntityKey, name: string) {
 }
 
 function NotConnected() {
+    const { isAdmin } = useRole();
+
     return (
         <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
             <p className="text-muted-foreground">
                 Belum ada AI yang terhubung. Pakai API key Anda sendiri dari Anthropic, Gemini, atau yang kompatibel
                 dengan OpenAI.
             </p>
-            <Button size="sm" render={<Link href={connectLinks.ai.href} />} nativeButton={false}>
-                Hubungkan AI
-            </Button>
+            {isAdmin && (
+                <Button size="sm" render={<Link href={connectLinks.ai.href} />} nativeButton={false}>
+                    Hubungkan AI
+                </Button>
+            )}
         </div>
     );
 }

@@ -38,7 +38,6 @@ async fn the_sample_inventory_shows_its_known_problems(app: Application) -> lara
     assert_eq!(
         found,
         [
-            (ProblemCode::SubscriptionExpiryCritical, "VPS 4 GB"),
             (ProblemCode::DnsDangling, "old.example.net A"),
             (ProblemCode::SubscriptionExpiry, "Domain example.net"),
             (ProblemCode::SubscriptionAutoRenew, "Domain example.net"),
@@ -360,6 +359,35 @@ async fn expiring_subscriptions_get_more_urgent(app: Application) -> laravel::Re
         .await
         .assert_valid(&[]);
     assert!(!has(ProblemCode::SubscriptionExpiry, "VPS").await?);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_subscription_that_renews_by_itself_only_matters_when_it_did_not(_app: Application) -> laravel::Result<()> {
+    seeders::inventory().await?;
+    let mut subscription = Subscription::query()
+        .filter(Subscription::plan_name.eq("Domain example.com"))
+        .first_or_fail()
+        .await?;
+
+    for (auto_renew, days, is_told) in [(false, 5, true), (true, 5, false), (true, 0, false), (true, -1, true)] {
+        let expires_on = laravel::now().date().checked_add(laravel::time::ToSpan::days(days))?;
+        update!(subscription { auto_renew, expires_on }).await?;
+
+        let found = problems().await?;
+        let is_expiring = found.iter().any(|(code, label)| {
+            matches!(
+                code,
+                ProblemCode::SubscriptionExpiryCritical | ProblemCode::SubscriptionExpiryPast
+            ) && label == "Domain example.com"
+        });
+        let is_risky = found
+            .iter()
+            .any(|(code, _)| *code == ProblemCode::ProdSubscriptionExpiring);
+
+        assert_eq!((is_expiring, is_risky), (is_told, is_told), "{auto_renew} {days}");
+    }
 
     Ok(())
 }

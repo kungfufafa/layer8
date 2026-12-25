@@ -18,6 +18,7 @@ import { Button } from '@/components/ui/button';
 import { DataTable, type DataTableColumnDef, DataTableFilter, DataTableViewOptions } from '@/components/ui/data-table';
 import { ConditionBadges } from '@/components/zones/condition-badges';
 import { ZonePanel } from '@/components/zones/zone-panel';
+import { useRole } from '@/hooks/use-role';
 import { useScope } from '@/hooks/use-scope';
 import { issueKinds, nameOfPlace, startWithPlace } from '@/lib/zones';
 import type { IssueKind, Zone, ZoneDomain } from '@/types/zones';
@@ -93,6 +94,7 @@ interface Props {
 
 export default function Index({ domains, zone }: Props) {
     const { url } = usePage();
+    const { canEdit } = useRole();
     const { scope, includes } = useScope();
     const [openId, setOpenId] = useState(() => Number(new URLSearchParams(url.split('?')[1]).get('domain')) || null);
     const [isChecking, setIsChecking] = useState(false);
@@ -141,6 +143,7 @@ export default function Index({ domains, zone }: Props) {
             icon={IconWand}
             title="Rapikan DNS"
             actions={
+                canEdit &&
                 domains.length > 0 && (
                     <Button size="sm" disabled={isChecking} onClick={check}>
                         <IconRefresh className={cn(isChecking && 'animate-spin')} />

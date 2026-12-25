@@ -1,6 +1,7 @@
 use std::sync::LazyLock;
 
 use laravel::lang;
+use laravel::model::model;
 use laravel::prelude::*;
 use laravel::time::{Timestamp, ZonedDateTime};
 use regex::{Captures, Regex};
@@ -24,6 +25,8 @@ pub struct Alert {
     pub place: Option<String>,
     pub since: Option<Timestamp>,
     pub until: Option<Timestamp>,
+    /// The page where it's solved.
+    pub link: &'static str,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
@@ -32,11 +35,49 @@ pub enum AlertKind {
     Down,
     Up,
     Certificate,
+    /// Something else that is wrong until someone solves it, such as a failed backup.
+    Problem,
+}
+
+/// Something wrong that the channels were told about, for as long as it lasts.
+#[model]
+pub struct Announcement {
+    pub id: u64,
+    /// Such as `hop:3`, or `subscription:5:2027-01-03` with the date that it expires on.
+    pub subject: String,
+    pub stage: String,
 }
 
 impl Alert {
-    /// What happens when a server with two sites goes down and comes back, to try a message out with.
+    /// What happens when a server with two sites goes down and comes back, or two subscriptions expire, to
+    /// try a message out with.
     pub fn example(kind: AlertKind) -> Self {
+        if kind == AlertKind::Problem {
+            return Self {
+                kind,
+                name: lang::get!(":count subscriptions expire soon", count = 2),
+                reason: String::new(),
+                items: vec![
+                    format!(
+                        "example.com: {}",
+                        lang::get!(
+                            "Its subscription expires on :time, :days days from now.",
+                            time = "31/12/2026",
+                            days = 7
+                        )
+                    ),
+                    format!(
+                        "server-1: {}",
+                        lang::get!("Its subscription expired on :time.", time = "20/12/2026")
+                    ),
+                ],
+                place: None,
+                since: None,
+                until: None,
+                link: "/renewals",
+            };
+        }
+
         let now = laravel::now().timestamp();
         let is_certificate = kind == AlertKind::Certificate;
 
@@ -64,6 +105,7 @@ impl Alert {
             place: Some("server-1".to_owned()),
             since: (!is_certificate).then(|| now - 12.minutes()),
             until: (kind == AlertKind::Up).then_some(now),
+            link: "/monitors",
         }
     }
 
@@ -73,7 +115,7 @@ impl Alert {
             Some(since) => format_time(&since.in_tz(timezone)?),
             None => String::new(),
         };
-        let link = laravel::url::to("/monitors");
+        let link = laravel::url::to(self.link);
         let text = VARIABLES.replace_all(template, |found: &Captures| {
             let value = match &found[1] {
                 "nama" => self.name.clone(),

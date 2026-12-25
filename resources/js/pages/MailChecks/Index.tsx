@@ -21,6 +21,7 @@ import { Empty, Page, Toolbar } from '@/components/page';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { DataTable, type DataTableColumnDef, DataTableFilter, DataTableViewOptions } from '@/components/ui/data-table';
+import { useRole } from '@/hooks/use-role';
 import { useScope } from '@/hooks/use-scope';
 import { severities } from '@/lib/inventory';
 import { issuesOf } from '@/lib/mail';
@@ -95,6 +96,7 @@ interface Props {
 
 export default function Index({ domains, services }: Props) {
     const { url } = usePage();
+    const { canEdit } = useRole();
     const { scope, includes } = useScope();
     const [openId, setOpenId] = useState(() => Number(new URLSearchParams(url.split('?')[1]).get('domain')) || null);
     const [isTracing, setIsTracing] = useState(false);
@@ -148,7 +150,7 @@ export default function Index({ domains, services }: Props) {
                     <Button variant="outline" size="sm" onClick={() => setIsTracing(true)}>
                         <IconRoute /> <span className="max-md:sr-only">Lacak email lambat</span>
                     </Button>
-                    {domains.length > 0 && (
+                    {canEdit && domains.length > 0 && (
                         <Button size="sm" disabled={isChecking} onClick={check}>
                             <IconRefresh className={cn(isChecking && 'animate-spin')} />
                             {isChecking ? 'Mengecek...' : 'Cek sekarang'}

@@ -27,6 +27,7 @@ import {
     DataTableFilter,
     DataTableViewOptions,
 } from '@/components/ui/data-table';
+import { useRole } from '@/hooks/use-role';
 import { entities } from '@/lib/entities';
 import { formatDaysLeft } from '@/lib/inventory';
 import {
@@ -172,6 +173,7 @@ interface Props {
 export function MonitorsTable({ monitors, now, openId, onOpen }: Props) {
     const [isAdding, setIsAdding] = useState(false);
     const [text, setText] = useState('');
+    const { canEdit } = useRole();
 
     const rows = useMemo(() => {
         const needle = text.trim().toLowerCase();
@@ -200,9 +202,11 @@ export function MonitorsTable({ monitors, now, openId, onOpen }: Props) {
                                     <DataTableViewOptions table={table} />
                                 </>
                             )}
-                            <Button variant="outline" size="sm" onClick={() => setIsAdding(true)}>
-                                <IconPlus /> Pantau alamat lain
-                            </Button>
+                            {canEdit && (
+                                <Button variant="outline" size="sm" onClick={() => setIsAdding(true)}>
+                                    <IconPlus /> Pantau alamat lain
+                                </Button>
+                            )}
                         </div>
                     </Toolbar>
                 )}

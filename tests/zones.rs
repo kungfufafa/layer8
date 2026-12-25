@@ -917,6 +917,7 @@ async fn cpanel_can_say_why_it_refuses_a_change(app: Application) -> laravel::Re
                 name: "example.com".to_owned(),
                 is_registered: false,
                 expires_on: None,
+                auto_renew: None,
                 nameservers: Vec::new(),
                 records: Some(Vec::new()),
             }],

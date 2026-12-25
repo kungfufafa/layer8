@@ -11,6 +11,7 @@ import { Page, Section, Sections } from '@/components/page';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardFooter } from '@/components/ui/card';
 import { useConnecting } from '@/hooks/use-connecting';
+import { useRole } from '@/hooks/use-role';
 import { destinationKinds, isBusy } from '@/lib/backups';
 import { connectLinks } from '@/lib/navigation';
 import type { Destination, DestinationKind, Plan } from '@/types/backups';
@@ -69,6 +70,7 @@ interface PlansProps {
 function Plans({ plans, destinations, hasServers, onOpen }: PlansProps) {
     const [isAdding, setIsAdding] = useConnecting('backup');
     const canAdd = hasServers && destinations.some(({ checked_at }) => checked_at);
+    const { isAdmin } = useRole();
 
     return (
         <Card>
@@ -102,11 +104,13 @@ function Plans({ plans, destinations, hasServers, onOpen }: PlansProps) {
                     </p>
                 )}
             </CardContent>
-            <CardFooter className="px-2 py-1.5">
-                <Button variant="ghost" size="sm" disabled={!canAdd} onClick={() => setIsAdding(true)}>
-                    <IconPlus /> Tambah database
-                </Button>
-            </CardFooter>
+            {isAdmin && (
+                <CardFooter className="px-2 py-1.5">
+                    <Button variant="ghost" size="sm" disabled={!canAdd} onClick={() => setIsAdding(true)}>
+                        <IconPlus /> Tambah database
+                    </Button>
+                </CardFooter>
+            )}
             {isAdding && canAdd && <AddPlans destinations={destinations} onClose={() => setIsAdding(false)} />}
         </Card>
     );
@@ -121,6 +125,7 @@ interface DestinationsProps {
 function Destinations({ destinations, plans, googleCallback }: DestinationsProps) {
     const [isAsked] = useConnecting('storage');
     const [adding, setAdding] = useState<DestinationKind | null>(isAsked ? 'drive' : null);
+    const { isAdmin } = useRole();
 
     return (
         <Card>
@@ -139,22 +144,26 @@ function Destinations({ destinations, plans, googleCallback }: DestinationsProps
                             ))}
                         </ul>
                     </CardContent>
-                    <CardFooter className="px-2 py-1.5">
-                        <Button variant="ghost" size="sm" onClick={() => setAdding('drive')}>
-                            <IconPlus /> Tambah penyimpanan
-                        </Button>
-                    </CardFooter>
+                    {isAdmin && (
+                        <CardFooter className="px-2 py-1.5">
+                            <Button variant="ghost" size="sm" onClick={() => setAdding('drive')}>
+                                <IconPlus /> Tambah penyimpanan
+                            </Button>
+                        </CardFooter>
+                    )}
                 </>
             ) : (
                 <>
                     <CardContent className="px-4 py-2.5 text-muted-foreground">Belum ada penyimpanan</CardContent>
-                    <CardFooter className="flex-wrap justify-center gap-2 py-4">
-                        {Object.entries(destinationKinds).map(([kind, { label, icon: Icon }]) => (
-                            <Button key={kind} variant="outline" onClick={() => setAdding(kind as DestinationKind)}>
-                                <Icon /> {label}
-                            </Button>
-                        ))}
-                    </CardFooter>
+                    {isAdmin && (
+                        <CardFooter className="flex-wrap justify-center gap-2 py-4">
+                            {Object.entries(destinationKinds).map(([kind, { label, icon: Icon }]) => (
+                                <Button key={kind} variant="outline" onClick={() => setAdding(kind as DestinationKind)}>
+                                    <Icon /> {label}
+                                </Button>
+                            ))}
+                        </CardFooter>
+                    )}
                 </>
             )}
             {adding && (

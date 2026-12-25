@@ -1,14 +1,19 @@
 import type { Listing } from '@/types/inventory';
 
+/** What someone may do: everything, keeping the inventory up to date, or only looking. */
+export type Role = 'admin' | 'editor' | 'viewer';
+
 declare module '@inertiajs/core' {
     interface InertiaConfig {
         sharedPageProps: {
             name: string;
-            user: { name: string; email: string } | null;
+            user: { name: string; email: string; role: Role } | null;
             directory?: Listing[];
+            status?: string | null;
         };
         flashDataType: {
             toast?: { message: string; undo: number | null };
+            recovery_codes?: string[];
         };
     }
 }

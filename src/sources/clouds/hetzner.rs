@@ -5,10 +5,15 @@ use laravel::task;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{CONCURRENCY, Machine, Paging, Plan, gigabytes, hosted_domain, observation};
-use crate::models::HostType;
+use super::{
+    CONCURRENCY, Machine, Paging, Plan, Reserved, gigabytes, hosted_domain, if_readable, observation, scheme, target,
+};
+use crate::models::{BillingCycle, HostType, ServiceKind};
 use crate::sources::zone::{RecordsById, edit_by_id, full_name};
-use crate::sources::{Access, Observation, ObserveError, PublishError, ZoneRecord, api, clean, writing_api};
+use crate::sources::{
+    Access, BalancedPort, Observation, ObserveError, ObservedBalancer, ObservedSubscription, PublishError, ZoneRecord,
+    api, clean, writing_api,
+};
 
 const URL: &str = "https://api.hetzner.cloud/v1";
 
@@ -80,6 +85,76 @@ struct Image {
 }
 
 #[derive(Deserialize)]
+struct LoadBalancer {
+    id: u64,
+    name: String,
+    public_net: BalancerNetwork,
+    location: Option<Place>,
+    load_balancer_type: BalancerType,
+    #[serde(default)]
+    services: Vec<Service>,
+    #[serde(default)]
+    targets: Vec<Target>,
+}
+
+#[derive(Deserialize)]
+struct BalancerNetwork {
+    enabled: bool,
+    ipv4: Option<BalancerAddress>,
+    ipv6: Option<BalancerAddress>,
+}
+
+#[derive(Deserialize)]
+struct BalancerAddress {
+    ip: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct BalancerType {
+    name: String,
+    #[serde(default)]
+    prices: Vec<Price>,
+}
+
+/// A port that it listens on.
+#[derive(Deserialize)]
+struct Service {
+    protocol: String,
+    listen_port: u16,
+    destination_port: u16,
+    http: Option<ServiceHttp>,
+}
+
+#[derive(Deserialize)]
+struct ServiceHttp {
+    #[serde(default)]
+    certificates: Vec<u64>,
+}
+
+/// A server, an address, or the servers with certain labels, which it gives as well.
+#[derive(Deserialize)]
+struct Target {
+    server: Option<TargetServer>,
+    ip: Option<Address>,
+    #[serde(default)]
+    targets: Vec<Target>,
+}
+
+#[derive(Deserialize)]
+struct TargetServer {
+    id: u64,
+    ip: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct FloatingIp {
+    ip: String,
+    #[serde(rename = "type")]
+    ip_type: String,
+    server: Option<u64>,
+}
+
+#[derive(Deserialize)]
 struct Pricing {
     pricing: Currency,
 }
@@ -127,9 +202,14 @@ struct EditedZone<'a> {
 
 pub async fn observe(access: &Access) -> Result<Observation, ObserveError> {
     let api = api(URL, &access.token);
-    let (servers, zones) = (api.get("/servers"), api.get("/zones"));
-    let (servers, zones): (Vec<Server>, Vec<Zone>) =
-        task::try_join!(PAGING.read(&servers, "servers"), PAGING.read(&zones, "zones"))?;
+    let [servers, zones, balancers, floating] =
+        ["/servers", "/zones", "/load_balancers", "/floating_ips"].map(|path| api.get(path));
+    let (servers, zones, balancers, floating) = task::try_join!(
+        PAGING.read::<Server>(&servers, "servers"),
+        PAGING.read::<Zone>(&zones, "zones"),
+        if_readable(PAGING.read::<LoadBalancer>(&balancers, "load_balancers")),
+        if_readable(PAGING.read::<FloatingIp>(&floating, "floating_ips")),
+    )?;
     let pricing: Pricing = api.get("/pricing").await?.json()?;
 
     // The records of a secondary zone are copied from another server...
@@ -150,8 +230,31 @@ pub async fn observe(access: &Access) -> Result<Observation, ObserveError> {
         .filter(|server| server.status != "deleting")
         .map(|server| server.machine(&pricing.pricing.currency))
         .collect();
+    let currency = &pricing.pricing.currency;
+    let paid: Vec<ObservedSubscription> = balancers
+        .iter()
+        .flatten()
+        .filter_map(|balancer| balancer.subscription(currency))
+        .collect();
+    let balancers = balancers.map(|balancers| {
+        let balancers = balancers.into_iter();
 
-    Ok(observation(&machines, domains))
+        balancers.map(|balancer| balancer.observed(&machines)).collect()
+    });
+    // An IPv6 one is a whole network rather than an address...
+    let floating = floating
+        .into_iter()
+        .flatten()
+        .filter(|floating| floating.ip_type == "ipv4");
+    let reserved = floating.map(|floating| Reserved {
+        address: floating.ip,
+        server: floating.server.map(|id| id.to_string()),
+    });
+
+    let mut observation = observation(machines, domains, reserved.collect(), balancers);
+    observation.subscriptions.extend(paid);
+
+    Ok(observation)
 }
 
 pub async fn read_zone(access: &Access, zone: &str) -> Result<Vec<ZoneRecord>, PublishError> {
@@ -274,6 +377,84 @@ fn absolute(value: &str, record_type: &str, zone: &str) -> String {
         Some((numbers, "@")) => format!("{numbers} {zone}"),
         None if value == "@" => zone.to_owned(),
         _ => format!("{value}.{zone}"),
+    }
+}
+
+impl LoadBalancer {
+    fn observed(self, machines: &[Machine]) -> ObservedBalancer {
+        let addresses = [self.public_net.ipv4, self.public_net.ipv6].into_iter().flatten();
+        let targets: Vec<&Target> = self
+            .targets
+            .iter()
+            .flat_map(|target| std::iter::once(target).chain(&target.targets))
+            .collect();
+        let ports = self.services.iter().map(|service| {
+            // HTTPS ends here when it has a certificate, and is passed on as it is otherwise...
+            let ends_here = service.http.as_ref().is_some_and(|http| !http.certificates.is_empty());
+            let protocol = if service.protocol == "https" && ends_here {
+                "http"
+            } else {
+                &service.protocol
+            };
+
+            BalancedPort {
+                protocol: service.protocol.clone(),
+                port: service.listen_port,
+                targets: targets
+                    .iter()
+                    .filter_map(|found| {
+                        let server = found.server.as_ref().map(|server| server.id.to_string());
+                        let address = found.ip.as_ref().map(|ip| &ip.ip);
+                        let address = address.or(found.server.as_ref().and_then(|server| server.ip.as_ref()));
+
+                        target(
+                            machines,
+                            server.as_deref(),
+                            address.map(String::as_str),
+                            scheme(protocol),
+                            service.destination_port,
+                        )
+                    })
+                    .collect(),
+            }
+        });
+
+        ObservedBalancer {
+            id: self.id.to_string(),
+            name: self.name,
+            addresses: addresses
+                .filter_map(|address| address.ip)
+                .filter(|_| self.public_net.enabled)
+                .collect(),
+            ports: ports.collect(),
+        }
+    }
+
+    /// What it costs where it is, just like a server.
+    fn subscription(&self, currency: &str) -> Option<ObservedSubscription> {
+        let location = &self.location.as_ref()?.name;
+        let price = self
+            .load_balancer_type
+            .prices
+            .iter()
+            .find(|price| &price.location == location)?;
+
+        Some(ObservedSubscription {
+            reference: ObservedBalancer::subscription_ref(&self.id.to_string()),
+            plan_name: format!(
+                "{} ({})",
+                self.load_balancer_type.name.to_uppercase(),
+                self.name.trim().to_lowercase()
+            ),
+            service_kind: ServiceKind::CloudResource,
+            domain: None,
+            billing_cycle: Some(BillingCycle::Monthly),
+            cycle_months: None,
+            price: price.price_monthly.gross.round(2),
+            currency: currency.to_uppercase(),
+            expires_on: None,
+            auto_renew: true,
+        })
     }
 }
 

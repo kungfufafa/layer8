@@ -6,6 +6,7 @@ import { SuggestionValue } from '@/components/evaluations/suggestion-value';
 import { EntityChip } from '@/components/inventory/entity-chip';
 import { Button } from '@/components/ui/button';
 import { labelOfField } from '@/lib/differences';
+import { useRole } from '@/hooks/use-role';
 import { entities } from '@/lib/entities';
 import type { Suggestion } from '@/types/evaluations';
 
@@ -39,6 +40,7 @@ interface RowProps {
 
 function SuggestionRow({ suggestion, isSaving, onSave }: RowProps) {
     const { entity, field, is_done } = suggestion;
+    const { canEdit } = useRole();
 
     return (
         <ProposalRow
@@ -46,9 +48,11 @@ function SuggestionRow({ suggestion, isSaving, onSave }: RowProps) {
                 is_done ? (
                     <Done />
                 ) : (
-                    <Button variant="outline" size="sm" disabled={isSaving} onClick={onSave}>
-                        Terapkan
-                    </Button>
+                    canEdit && (
+                        <Button variant="outline" size="sm" disabled={isSaving} onClick={onSave}>
+                            Terapkan
+                        </Button>
+                    )
                 )
             }
         >

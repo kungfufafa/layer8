@@ -29,6 +29,7 @@ import {
     DropdownMenuItem,
     DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { useRole } from '@/hooks/use-role';
 import { describeSchedule, isBusy, planStatuses, statusOf } from '@/lib/backups';
 import { formatDateTime } from '@/lib/inventory';
 import type { Destination, Plan } from '@/types/backups';
@@ -47,6 +48,7 @@ export function PlanRow({ plan, destinations, onOpen }: Props) {
     const { label, color } = planStatuses[statusOf(plan)];
     const destination = destinations.find(({ id }) => id === plan.backup_destination_id);
     const close = () => setAction(null);
+    const { isAdmin } = useRole();
 
     return (
         <li aria-label={name} className="flex flex-wrap items-center gap-x-3 gap-y-2 py-2.5 pr-2 pl-3">
@@ -80,39 +82,47 @@ export function PlanRow({ plan, destinations, onOpen }: Props) {
                         <IconDotsVertical />
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end" className="w-auto">
-                        <DropdownMenuItem
-                            disabled={isBusy(plan)}
-                            onClick={() =>
-                                router.post(
-                                    '/backups',
-                                    { backup_plan_id: id },
-                                    { preserveScroll: true, only: ['plans'] },
-                                )
-                            }
-                        >
-                            <IconPlayerPlay /> Backup sekarang
-                        </DropdownMenuItem>
-                        <DropdownMenuItem
-                            disabled={!newest || isBusy(plan)}
-                            onClick={() =>
-                                router.post(
-                                    `/backups/${newest?.id}/test`,
-                                    {},
-                                    { preserveScroll: true, only: ['plans'] },
-                                )
-                            }
-                        >
-                            <IconRestore /> Coba restore
-                        </DropdownMenuItem>
+                        {isAdmin && (
+                            <>
+                                <DropdownMenuItem
+                                    disabled={isBusy(plan)}
+                                    onClick={() =>
+                                        router.post(
+                                            '/backups',
+                                            { backup_plan_id: id },
+                                            { preserveScroll: true, only: ['plans'] },
+                                        )
+                                    }
+                                >
+                                    <IconPlayerPlay /> Backup sekarang
+                                </DropdownMenuItem>
+                                <DropdownMenuItem
+                                    disabled={!newest || isBusy(plan)}
+                                    onClick={() =>
+                                        router.post(
+                                            `/backups/${newest?.id}/test`,
+                                            {},
+                                            { preserveScroll: true, only: ['plans'] },
+                                        )
+                                    }
+                                >
+                                    <IconRestore /> Coba restore
+                                </DropdownMenuItem>
+                            </>
+                        )}
                         <DropdownMenuItem onClick={onOpen}>
                             <IconHistory /> Lihat isi backup
                         </DropdownMenuItem>
-                        <DropdownMenuItem onClick={() => setAction('edit')}>
-                            <IconClock /> Ubah jadwal
-                        </DropdownMenuItem>
-                        <DropdownMenuItem variant="destructive" onClick={() => setAction('remove')}>
-                            <IconTrash /> Berhenti backup
-                        </DropdownMenuItem>
+                        {isAdmin && (
+                            <>
+                                <DropdownMenuItem onClick={() => setAction('edit')}>
+                                    <IconClock /> Ubah jadwal
+                                </DropdownMenuItem>
+                                <DropdownMenuItem variant="destructive" onClick={() => setAction('remove')}>
+                                    <IconTrash /> Berhenti backup
+                                </DropdownMenuItem>
+                            </>
+                        )}
                     </DropdownMenuContent>
                 </DropdownMenu>
             </div>

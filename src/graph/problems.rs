@@ -1022,19 +1022,18 @@ impl Findings<'_> {
                 continue;
             }
 
-            let Some(days) = billing.days_left else {
+            if billing.days_left.is_none() {
                 self.missing(
                     Severity::Warning,
                     ProblemCode::SubscriptionExpiryUnknown,
                     subscription,
                     "expires_on",
                 );
+            }
+
+            let Some(days) = self.graph.days_left_to_renew(subscription) else {
                 continue;
             };
-
-            if days > self.graph.expiry_warn_days {
-                continue;
-            }
 
             let code = match days {
                 ..0 => ProblemCode::SubscriptionExpiryPast,
@@ -1056,13 +1055,7 @@ impl Findings<'_> {
             }
 
             for subscription in self.graph.subscriptions_of(path) {
-                let days = subscription
-                    .expires_on
-                    .filter(|_| !subscription.skips_expiry())
-                    .map(|date| self.graph.days_left(date))
-                    .filter(|&days| days <= self.graph.expiry_warn_days);
-
-                if let Some(days) = days {
+                if let Some(days) = self.graph.days_left_to_renew(subscription) {
                     let label = self.graph.label(subscription.into());
 
                     self.add(
@@ -1243,10 +1236,16 @@ impl Graph {
             .map(|rule| (rule.target_hop_id, rule.target_workload_id, rule.target_port))
             .collect();
         let app = app_of(&rules[0]);
+        // That is what a load balancer is there for, whatever runs on the servers behind it...
+        let is_balanced = self
+            .find::<HopListener>(rules[0].listener_id)
+            .and_then(|listener| self.find::<Hop>(listener.hop_id))
+            .is_some_and(Hop::is_load_balancer);
 
-        targets.len() == rules.len()
-            && (rules.iter().all(|rule| rule.target_hop_id.is_some())
-                || app.is_some() && rules.iter().all(|rule| app_of(rule) == app))
+        is_balanced
+            || targets.len() == rules.len()
+                && (rules.iter().all(|rule| rule.target_hop_id.is_some())
+                    || app.is_some() && rules.iter().all(|rule| app_of(rule) == app))
     }
 
     fn is_tier_1(&self, deployment: &Deployment) -> bool {

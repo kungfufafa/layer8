@@ -20,12 +20,14 @@ import {
     DropdownMenuItem,
     DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { useRole } from '@/hooks/use-role';
 import type { WatchedMonitor } from '@/types/monitors';
 
 export function MonitorMenu({ monitor }: { monitor: WatchedMonitor }) {
     const [action, setAction] = useState<'edit' | 'remove' | null>(null);
     const { id, name, entity, is_paused } = monitor;
     const close = () => setAction(null);
+    const { canEdit } = useRole();
 
     const togglePause = () => {
         const url = `/monitors/${id}/pause`;
@@ -37,6 +39,10 @@ export function MonitorMenu({ monitor }: { monitor: WatchedMonitor }) {
             router.post(url, {}, options);
         }
     };
+
+    if (!canEdit) {
+        return null;
+    }
 
     return (
         <>

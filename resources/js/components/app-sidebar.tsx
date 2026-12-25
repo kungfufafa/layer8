@@ -36,6 +36,7 @@ import {
     useSidebar,
 } from '@/components/ui/sidebar';
 import { useChatPanel } from '@/hooks/use-chat-panel';
+import { useRole } from '@/hooks/use-role';
 import { useSearch } from '@/hooks/use-search';
 import { holds, menu, pathOf } from '@/lib/navigation';
 
@@ -45,6 +46,7 @@ export function AppSidebar() {
     const { setOpenMobile } = useSidebar();
     const { setIsSearching } = useSearch();
     const { setIsChatting } = useChatPanel();
+    const { isAdmin } = useRole();
     const path = pathOf(url);
 
     return (
@@ -101,17 +103,21 @@ export function AppSidebar() {
                     <SidebarGroup key={index}>
                         {group.label && <SidebarGroupLabel>{group.label}</SidebarGroupLabel>}
                         <SidebarMenu>
-                            {group.items.map((item) => (
-                                <SidebarMenuItem key={item.label}>
-                                    <SidebarMenuButton
-                                        isActive={holds(item, path)}
-                                        render={<Link href={item.pages[0].href} onClick={() => setOpenMobile(false)} />}
-                                    >
-                                        <item.icon />
-                                        {item.label}
-                                    </SidebarMenuButton>
-                                </SidebarMenuItem>
-                            ))}
+                            {group.items
+                                .filter((item) => isAdmin || !item.isForAdmins)
+                                .map((item) => (
+                                    <SidebarMenuItem key={item.label}>
+                                        <SidebarMenuButton
+                                            isActive={holds(item, path)}
+                                            render={
+                                                <Link href={item.pages[0].href} onClick={() => setOpenMobile(false)} />
+                                            }
+                                        >
+                                            <item.icon />
+                                            {item.label}
+                                        </SidebarMenuButton>
+                                    </SidebarMenuItem>
+                                ))}
                         </SidebarMenu>
                     </SidebarGroup>
                 ))}
@@ -127,7 +133,7 @@ export function AppSidebar() {
                         <DropdownMenuGroup>
                             <DropdownMenuLabel className="truncate">{props.user?.email}</DropdownMenuLabel>
                             <DropdownMenuItem onClick={() => router.visit('/password/edit')}>
-                                <IconKey /> Ganti password
+                                <IconKey /> Password dan login dua langkah
                             </DropdownMenuItem>
                             <DropdownMenuItem onClick={() => router.post('/logout')}>
                                 <IconLogout /> Keluar

@@ -40,6 +40,11 @@ impl<'a> Comparing<'a> {
                 self.gone(listener, json!(listener.port), Fix::Decommission);
             }
         }
+
+        // When they couldn't be read, nothing is known about the ones that were recorded either...
+        if let Some(rules) = &gateway.firewall {
+            self.compare_firewall(rules, hop);
+        }
     }
 
     /// Finds the router by its account, or else one that someone recorded by hand and that has the same

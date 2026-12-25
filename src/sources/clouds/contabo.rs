@@ -5,7 +5,7 @@ use laravel::time::Timestamp;
 use serde::Deserialize;
 use serde_json::json;
 
-use super::{CONCURRENCY, Machine, Paging, filled, hosted_domain, megabytes, observation};
+use super::{CONCURRENCY, Machine, Paging, Reserved, filled, hosted_domain, if_readable, megabytes, observation};
 use crate::models::HostType;
 use crate::sources::zone::{Parts, RecordsById, edit_by_id, full_name};
 use crate::sources::{
@@ -65,6 +65,15 @@ struct Address {
     ip: String,
 }
 
+/// An address that can be moved from one server to another.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Vip {
+    v4: Option<Address>,
+    resource_type: Option<String>,
+    resource_id: Option<String>,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Domain {
@@ -107,11 +116,13 @@ struct EditedZone<'a> {
 
 pub async fn observe(access: &Access) -> Result<Observation, ObserveError> {
     let api = signed(api(URL, &sign_in(access).await?));
-    let [instances, zones, owned] = ["/compute/instances", "/dns/zones", "/domains"].map(|path| api.get(path));
-    let (instances, zones, owned): (Vec<Instance>, Vec<Zone>, Vec<Domain>) = task::try_join!(
-        PAGING.read(&instances, "data"),
-        PAGING.read(&zones, "data"),
-        PAGING.read(&owned, "data"),
+    let [instances, zones, owned, vips] =
+        ["/compute/instances", "/dns/zones", "/domains", "/vips"].map(|path| api.get(path));
+    let (instances, zones, owned, vips) = task::try_join!(
+        PAGING.read::<Instance>(&instances, "data"),
+        PAGING.read::<Zone>(&zones, "data"),
+        PAGING.read::<Domain>(&owned, "data"),
+        if_readable(PAGING.read::<Vip>(&vips, "data")),
     )?;
 
     let mut domains = task::map(zones, CONCURRENCY, async |zone: Zone| {
@@ -140,8 +151,17 @@ pub async fn observe(access: &Access) -> Result<Observation, ObserveError> {
     }
 
     let machines: Vec<Machine> = instances.into_iter().map(Instance::machine).collect();
+    let reserved = vips.into_iter().flatten().filter_map(|vip| {
+        let is_on_instance = vip.resource_type.as_deref() == Some("instances");
 
-    Ok(observation(&machines, domains))
+        Some(Reserved {
+            address: vip.v4?.ip,
+            server: vip.resource_id.filter(|_| is_on_instance),
+        })
+    });
+
+    // Contabo rents out no load balancers...
+    Ok(observation(machines, domains, reserved.collect(), Some(Vec::new())))
 }
 
 pub async fn read_zone(access: &Access, zone: &str) -> Result<Vec<ZoneRecord>, PublishError> {
@@ -237,6 +257,7 @@ impl Domain {
             name: clean(&self.domain),
             is_registered: true,
             expires_on: self.renewal_date.and_then(|time| Some(time.in_tz("UTC").ok()?.date())),
+            auto_renew: None,
             nameservers: self.nameservers.iter().map(|nameserver| clean(nameserver)).collect(),
             records: None,
         }

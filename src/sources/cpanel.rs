@@ -170,6 +170,7 @@ async fn observe_domain(
     Ok(ObservedDomain {
         is_registered: false,
         expires_on: None,
+        auto_renew: None,
         nameservers: Vec::new(),
         records: is_hosted_here.then(|| {
             records

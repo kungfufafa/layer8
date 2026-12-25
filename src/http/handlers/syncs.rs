@@ -38,6 +38,7 @@ pub async fn index() -> laravel::Result<Page> {
                 "programs": edge.programs.len(),
                 "resources": edge.stores.iter().map(|store| store.resources.len()).sum::<usize>(),
                 "forwards": gateway.forwards.len(),
+                "firewall_rules": gateway.firewall.as_ref().map(Vec::len),
                 "apps": hosts.iter().map(|host| host.found.workloads.len()).sum::<usize>(),
                 "left_out": gateway.left_out,
                 "unread": edge.unread,

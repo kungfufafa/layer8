@@ -15,11 +15,13 @@ interface Props {
     records: ReviewedRecord[];
     /** The keys of records and the names of findings that were picked, or nothing when they can't be. */
     picked: Set<string> | null;
+    /** Whether someone may say that the records are fine as they are. */
+    isKeepable: boolean;
     onPick: (ids: string[], isPicked: boolean) => void;
 }
 
 /** One thing that is wrong with the DNS of a domain, with what has to change. */
-export function FindingItem({ finding, domain, home, records, picked, onPick }: Props) {
+export function FindingItem({ finding, domain, home, records, picked, isKeepable, onPick }: Props) {
     const { title, hint } = describeFinding(finding, home);
     const { add, remove } = finding;
     const ids = isWhole(finding) ? [idOf(finding)] : remove;
@@ -44,7 +46,7 @@ export function FindingItem({ finding, domain, home, records, picked, onPick }: 
                         <p className="font-medium">{title}</p>
                         <p className="text-xs text-muted-foreground">{hint}</p>
                     </div>
-                    {picked && remove.length > 0 && (
+                    {isKeepable && remove.length > 0 && (
                         <Button variant="ghost" size="sm" className="-mt-0.5 -mr-1 shrink-0" onClick={keep}>
                             Biarkan
                         </Button>

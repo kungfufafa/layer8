@@ -23,6 +23,7 @@ import {
     DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Status } from '@/components/ui/status';
+import { useRole } from '@/hooks/use-role';
 import { listUnread, syncFailures } from '@/lib/differences';
 import { entities } from '@/lib/entities';
 import { formatDateTime } from '@/lib/inventory';
@@ -31,7 +32,8 @@ import { sources } from '@/lib/sources';
 import type { LinkedAccount } from '@/types/inventory';
 
 function countsOf(account: LinkedAccount) {
-    const { domains, records, servers, subscriptions, tunnels, programs, resources, forwards, apps } = account;
+    const { domains, records, servers, subscriptions, tunnels, programs, resources, forwards, firewall_rules, apps } =
+        account;
 
     return [
         [domains, 'domain'],
@@ -42,6 +44,7 @@ function countsOf(account: LinkedAccount) {
         [programs, 'Worker & Pages'],
         [resources, 'penyimpanan'],
         [forwards, 'port forwarding'],
+        [firewall_rules, 'aturan firewall'],
         [apps, 'aplikasi'],
     ]
         .filter(([count]) => count)
@@ -56,9 +59,10 @@ interface Props {
 
 export function LinkedAccountRow({ account, accounts }: Props) {
     const [action, setAction] = useState<'edit' | 'allow' | 'unlink' | null>(null);
-    const { id, name, source, provider, failure, synced_at, unread, left_out } = account;
+    const { id, name, source, provider, failure, synced_at, unread, left_out, firewall_rules } = account;
     const ProviderIcon = entities.provider.icon;
     const close = () => setAction(null);
+    const { isAdmin } = useRole();
 
     return (
         <li
@@ -80,6 +84,12 @@ export function LinkedAccountRow({ account, accounts }: Props) {
                         server.
                     </p>
                 )}
+                {!failure && synced_at && sources[source].group === 'Router' && firewall_rules === null && (
+                    <p className="text-muted-foreground">
+                        Aturan firewall-nya belum terbaca, jadi yang sudah tercatat dibiarkan. Pastikan user-nya boleh
+                        membaca aturan firewall, atau perbarui routernya.
+                    </p>
+                )}
                 {!failure && unread.length > 0 && (
                     <p className="text-muted-foreground">
                         Tokennya belum boleh membaca {listUnread(unread)}.{' '}
@@ -93,7 +103,7 @@ export function LinkedAccountRow({ account, accounts }: Props) {
                     </p>
                 )}
             </div>
-            {(failure === 'unauthorized' || failure === 'untrusted') && (
+            {isAdmin && (failure === 'unauthorized' || failure === 'untrusted') && (
                 <Button
                     variant="outline"
                     size="sm"
@@ -106,27 +116,29 @@ export function LinkedAccountRow({ account, accounts }: Props) {
             <Status color={failure ? 'red' : 'green'} className="col-start-3 row-start-1 md:col-start-4 md:row-span-2">
                 {failure ? 'Gagal dicek' : 'Terhubung'}
             </Status>
-            <DropdownMenu>
-                <DropdownMenuTrigger
-                    className="col-start-4 row-start-1 md:col-start-5 md:row-span-2"
-                    render={<Button variant="ghost" size="icon-sm" aria-label={`Atur ${name}`} />}
-                >
-                    <IconDotsVertical />
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" className="w-auto">
-                    <DropdownMenuItem onClick={() => setAction('edit')}>
-                        <IconPencil /> Ubah
-                    </DropdownMenuItem>
-                    {provider && (
-                        <DropdownMenuItem onClick={() => router.visit(hrefOf(provider))}>
-                            <ProviderIcon /> Lihat catatan providernya
+            {isAdmin && (
+                <DropdownMenu>
+                    <DropdownMenuTrigger
+                        className="col-start-4 row-start-1 md:col-start-5 md:row-span-2"
+                        render={<Button variant="ghost" size="icon-sm" aria-label={`Atur ${name}`} />}
+                    >
+                        <IconDotsVertical />
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end" className="w-auto">
+                        <DropdownMenuItem onClick={() => setAction('edit')}>
+                            <IconPencil /> Ubah
                         </DropdownMenuItem>
-                    )}
-                    <DropdownMenuItem variant="destructive" onClick={() => setAction('unlink')}>
-                        <IconUnlink /> Putuskan
-                    </DropdownMenuItem>
-                </DropdownMenuContent>
-            </DropdownMenu>
+                        {provider && (
+                            <DropdownMenuItem onClick={() => router.visit(hrefOf(provider))}>
+                                <ProviderIcon /> Lihat catatan providernya
+                            </DropdownMenuItem>
+                        )}
+                        <DropdownMenuItem variant="destructive" onClick={() => setAction('unlink')}>
+                            <IconUnlink /> Putuskan
+                        </DropdownMenuItem>
+                    </DropdownMenuContent>
+                </DropdownMenu>
+            )}
             {action === 'edit' && <AccountForm account={account} accounts={accounts} onClose={close} />}
             {action === 'allow' && unread.length > 0 && <AccountPermissions account={account} onClose={close} />}
             {action === 'unlink' && (

@@ -6,5 +6,6 @@ pub mod secrets;
 pub mod spf;
 pub mod ssh;
 pub mod telegram;
+pub mod totp;
 pub mod urls;
 pub mod zones;

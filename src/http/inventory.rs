@@ -10,7 +10,7 @@ use serde_json::{Map, Value, json};
 
 use crate::actions::{Details, delete_entities, describe};
 use crate::graph::{CheckedSuggestion, Graph, Path, Problem};
-use crate::models::{Change, ChangeAction, EntityKey, EntityType, GraphKind, LinkedAccount, RelationType, SshKey};
+use crate::models::{Change, ChangeAction, EntityKey, EntityType, GraphKind, RelationType, SshKey};
 
 #[laravel::query]
 pub struct DeleteOptions {
@@ -36,11 +36,12 @@ pub async fn page(entity_type: EntityType) -> laravel::Result<Page> {
         .into_iter()
         .filter(|problem| problem.entity.entity_type == entity_type)
         .collect();
-    let dns_hosts: BTreeMap<String, String> = match entity_type {
-        EntityType::DnsRecord => LinkedAccount::dns_hosts()
-            .await?
-            .into_iter()
-            .map(|(domain, account)| (domain, account.name))
+    // Where the records of every subdomain can be changed, so that the page needn't work out zones itself.
+    let dns_hosts: BTreeMap<u64, &str> = match entity_type {
+        EntityType::DnsRecord => graph
+            .subdomains
+            .iter()
+            .filter_map(|subdomain| Some((subdomain.id, graph.dns_host_of(&subdomain.hostname)?.name.as_str())))
             .collect(),
         _ => BTreeMap::new(),
     };

@@ -13,10 +13,11 @@ import { AddMenu } from '@/components/home/add-menu';
 import { isSetUp, type Setup, SetupSteps } from '@/components/home/setup-steps';
 import { ProblemAction } from '@/components/inventory/problem-action';
 import { SeverityIcon } from '@/components/inventory/problem-list';
-import { Page, Section, Sections } from '@/components/page';
+import { Empty, Page, Section, Sections } from '@/components/page';
 import { Card, CardContent, CardFooter } from '@/components/ui/card';
 import { useDirectory } from '@/hooks/use-directory';
 import { useNow } from '@/hooks/use-now';
+import { useRole } from '@/hooks/use-role';
 import { useScope } from '@/hooks/use-scope';
 import { useSetupHidden } from '@/hooks/use-setup-hidden';
 import { formatDaysLeft, keyOf } from '@/lib/inventory';
@@ -46,16 +47,23 @@ interface Props {
 export default function Home({ setup, ...props }: Props) {
     const { listings } = useDirectory();
     const isHidden = useSetupHidden();
+    const { canEdit, isAdmin } = useRole();
     const hasInventory = listings.some(({ entity_type }) => entity_type !== 'environment');
-    const showsSetup = !isSetUp(setup) && !(isHidden && hasInventory);
+    const showsSetup = isAdmin && !isSetUp(setup) && !(isHidden && hasInventory);
 
     usePoll(60_000);
 
     return (
-        <Page icon={IconHome} title="Beranda" actions={<AddMenu />}>
+        <Page icon={IconHome} title="Beranda" actions={canEdit && <AddMenu />}>
             <Sections>
                 {hasInventory && <Overview {...props} />}
                 {showsSetup && <SetupSteps setup={setup} canHide={hasInventory} />}
+                {!hasInventory && !showsSetup && (
+                    <Empty>
+                        Belum ada yang tercatat.
+                        {!isAdmin && ' Isinya muncul setelah admin menghubungkan akun penyedia atau servernya.'}
+                    </Empty>
+                )}
             </Sections>
         </Page>
     );
@@ -155,7 +163,9 @@ function Glances({ problems, monitors, backed_up, renewals, sync }: Omit<Props, 
             href: '/renewals',
             tone: !first ? 'good' : first.days_left <= URGENT_DAYS ? 'error' : 'warning',
             value: first ? `${ending.length} langganan` : 'Belum ada',
-            note: first ? `${first.label}: ${formatDaysLeft(first.days_left).toLowerCase()}` : 'Semua masih lama',
+            note: first
+                ? `${first.label}: ${formatDaysLeft(first.days_left).toLowerCase()}`
+                : 'Tidak ada yang perlu diperpanjang',
         });
     }
 

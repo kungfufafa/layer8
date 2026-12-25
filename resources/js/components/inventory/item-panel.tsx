@@ -22,6 +22,7 @@ import { SidePanel } from '@/components/side-panel';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { useRole } from '@/hooks/use-role';
 import { connections, entities } from '@/lib/entities';
 import { formatDateTime, keyOf, lifecycles, splitTags } from '@/lib/inventory';
 import { isShown, valueOf } from '@/lib/items';
@@ -71,6 +72,7 @@ interface Props {
 }
 
 export function ItemPanel({ type, item, problems, onEdit, onDelete, onClose }: Props) {
+    const { canEdit } = useRole();
     const { icon: Icon, label, fields, links, children = {} } = entities[type];
     const lifecycle = lifecycles[item.values.lifecycle];
     const related = groupRelated(type, item);
@@ -188,7 +190,7 @@ export function ItemPanel({ type, item, problems, onEdit, onDelete, onClose }: P
                             <EntityChips entities={keys} />
                         </section>
                     ))}
-                    {additions.length > 0 && (
+                    {canEdit && additions.length > 0 && (
                         <div className="flex flex-wrap gap-2">
                             {additions.map((addition) => (
                                 <Button
@@ -209,9 +211,11 @@ export function ItemPanel({ type, item, problems, onEdit, onDelete, onClose }: P
                 </TabsContent>
             </Tabs>
             <div className="flex shrink-0 flex-wrap gap-2 border-t border-border-light bg-background-secondary p-2">
-                <Button variant="outline" size="sm" className="mr-auto" onClick={onDelete}>
-                    <IconTrash /> Hapus
-                </Button>
+                {canEdit && (
+                    <Button variant="outline" size="sm" className="mr-auto" onClick={onDelete}>
+                        <IconTrash /> Hapus
+                    </Button>
+                )}
                 {care?.dns_url && <ExternalLink href={care.dns_url}>Atur DNS</ExternalLink>}
                 {care?.renewal_url && <ExternalLink href={care.renewal_url}>Perpanjang</ExternalLink>}
                 {type === 'subscription' && typeof item.values.renewal_url === 'string' && (
@@ -220,9 +224,11 @@ export function ItemPanel({ type, item, problems, onEdit, onDelete, onClose }: P
                 {type === 'provider' && typeof item.values.manage_url === 'string' && (
                     <ExternalLink href={item.values.manage_url}>Buka panel</ExternalLink>
                 )}
-                <Button size="sm" onClick={onEdit}>
-                    <IconPencil /> Ubah
-                </Button>
+                {canEdit && (
+                    <Button size="sm" onClick={onEdit}>
+                        <IconPencil /> Ubah
+                    </Button>
+                )}
             </div>
         </SidePanel>
     );

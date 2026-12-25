@@ -12,6 +12,7 @@ import { Page, Section, Sections } from '@/components/page';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardFooter } from '@/components/ui/card';
 import { useConnecting } from '@/hooks/use-connecting';
+import { useRole } from '@/hooks/use-role';
 import type { Difference, LinkedAccount, ServerConnection } from '@/types/inventory';
 
 interface Props {
@@ -22,6 +23,7 @@ interface Props {
 }
 
 export default function Index({ accounts, connections, differences, auto_apply_sync = true }: Props) {
+    const { canEdit } = useRole();
     const [isChecking, setIsChecking] = useState(false);
 
     const check = () =>
@@ -40,6 +42,7 @@ export default function Index({ accounts, connections, differences, auto_apply_s
             icon={IconRefresh}
             title="Sinkronisasi"
             actions={
+                canEdit &&
                 (accounts.length > 0 || connections.length > 0) && (
                     <Button size="sm" disabled={isChecking} onClick={check}>
                         <IconRefresh className={cn(isChecking && 'animate-spin')} />
@@ -93,6 +96,7 @@ export default function Index({ accounts, connections, differences, auto_apply_s
 
 function Accounts({ accounts }: { accounts: LinkedAccount[] }) {
     const [isLinking, setIsLinking] = useConnecting('account');
+    const { isAdmin } = useRole();
 
     return (
         <Card>
@@ -107,18 +111,21 @@ function Accounts({ accounts }: { accounts: LinkedAccount[] }) {
                     <p className="px-4 py-2.5 text-muted-foreground">Belum ada akun terhubung</p>
                 )}
             </CardContent>
-            <CardFooter className="px-2 py-1.5">
-                <Button variant="ghost" size="sm" onClick={() => setIsLinking(true)}>
-                    <IconPlus /> Hubungkan akun
-                </Button>
-            </CardFooter>
-            {isLinking && <AccountForm accounts={accounts} onClose={() => setIsLinking(false)} />}
+            {isAdmin && (
+                <CardFooter className="px-2 py-1.5">
+                    <Button variant="ghost" size="sm" onClick={() => setIsLinking(true)}>
+                        <IconPlus /> Hubungkan akun
+                    </Button>
+                </CardFooter>
+            )}
+            {isAdmin && isLinking && <AccountForm accounts={accounts} onClose={() => setIsLinking(false)} />}
         </Card>
     );
 }
 
 function Connections({ connections }: { connections: ServerConnection[] }) {
     const [isConnecting, setIsConnecting] = useConnecting('server');
+    const { isAdmin } = useRole();
 
     return (
         <Card>
@@ -133,12 +140,14 @@ function Connections({ connections }: { connections: ServerConnection[] }) {
                     <p className="px-4 py-2.5 text-muted-foreground">Belum ada server terhubung</p>
                 )}
             </CardContent>
-            <CardFooter className="px-2 py-1.5">
-                <Button variant="ghost" size="sm" onClick={() => setIsConnecting(true)}>
-                    <IconPlugConnected /> Hubungkan server
-                </Button>
-            </CardFooter>
-            {isConnecting && <ServerConnectionForm onClose={() => setIsConnecting(false)} />}
+            {isAdmin && (
+                <CardFooter className="px-2 py-1.5">
+                    <Button variant="ghost" size="sm" onClick={() => setIsConnecting(true)}>
+                        <IconPlugConnected /> Hubungkan server
+                    </Button>
+                </CardFooter>
+            )}
+            {isAdmin && isConnecting && <ServerConnectionForm onClose={() => setIsConnecting(false)} />}
         </Card>
     );
 }

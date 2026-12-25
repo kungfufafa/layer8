@@ -155,7 +155,7 @@ export const sources: Record<Source, SourceDetails> = {
         credentials: [secret('Personal access token')],
         tokenUrl: 'https://cloud.digitalocean.com/account/api/tokens/new',
         permissions:
-            'Pilih Custom Scopes: droplet (read) dan domain (read, create, delete). Read Only juga bisa, tapi DNS-nya tidak bisa diubah dari sini.',
+            'Pilih Custom Scopes: droplet (read), load_balancer (read), reserved_ip (read), dan domain (read, create, delete). Read Only juga bisa, tapi DNS-nya tidak bisa diubah dari sini.',
     },
     vultr: {
         label: 'Vultr',
@@ -170,7 +170,8 @@ export const sources: Record<Source, SourceDetails> = {
         aliases: ['Akamai'],
         credentials: [secret('Personal access token')],
         tokenUrl: 'https://cloud.linode.com/profile/tokens',
-        permissions: 'Linodes cukup Read Only. Domains pilih Read/Write supaya DNS-nya bisa diubah dari sini.',
+        permissions:
+            'Linodes, NodeBalancers, dan IPs cukup Read Only. Domains pilih Read/Write supaya DNS-nya bisa diubah dari sini.',
     },
     hetzner: {
         label: 'Hetzner',
@@ -197,7 +198,8 @@ export const sources: Record<Source, SourceDetails> = {
         group: 'VPS & cloud',
         credentials: [secret('Token API')],
         tokenUrl: 'https://console.idcloudhost.com',
-        permissions: 'Buat token API di console-nya. Yang terbaca cuma server, belum termasuk domain dan harga.',
+        permissions:
+            'Buat token API di console-nya. Yang terbaca server, load balancer, dan floating IP, belum termasuk domain dan harga.',
     },
     proxmox: {
         label: 'Proxmox',
@@ -262,7 +264,7 @@ export const sources: Record<Source, SourceDetails> = {
         group: 'Router',
         credentials: [{ label: 'Key', example: 'dari file apikey.txt' }, secret('Secret')],
         permissions:
-            'Buat API key di System → Access → Users, di user yang boleh membuka halaman Firewall dan Interfaces.',
+            'Buat API key di System → Access → Users, di user yang boleh membuka halaman Firewall dan Interfaces, termasuk Firewall: Rules untuk aturan firewall.',
         server: {
             example: 'https://192.168.1.1',
             hint: 'Yang biasa dibuka di browser.',
@@ -273,7 +275,8 @@ export const sources: Record<Source, SourceDetails> = {
         label: 'pfSense',
         group: 'Router',
         credentials: [secret('API key')],
-        permissions: 'Butuh paket pfSense-pkg-RESTAPI. Setelah terpasang, buat kuncinya di System → REST API → Keys.',
+        permissions:
+            'Butuh paket pfSense-pkg-RESTAPI. Setelah terpasang, buat kuncinya di System → REST API → Keys. Kalau user-nya bukan admin, beri juga izin api-v2-firewall-rules-get untuk aturan firewall.',
         server: {
             example: 'https://192.168.1.1',
             hint: 'Yang biasa dibuka di browser.',

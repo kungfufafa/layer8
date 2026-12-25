@@ -90,6 +90,7 @@ export const alertKinds: Record<AlertKind, { label: string; initial: string }> =
     down: { label: 'Mati', initial: '🔴 <b>{nama}</b> mati\n{alasan}\n\n{daftar}\n\nSejak {jam}' },
     up: { label: 'Nyala lagi', initial: '🟢 <b>{nama}</b> nyala lagi\nMati selama {lama}, sejak {jam}\n\n{daftar}' },
     certificate: { label: 'SSL hampir habis', initial: '🟡 SSL <b>{nama}</b> hampir habis\n{alasan}\n\n{daftar}' },
+    problem: { label: 'Masalah lain', initial: '🟠 <b>{nama}</b>\n{alasan}\n\n{daftar}\n\n{link}' },
 };
 
 interface Variable {
@@ -100,29 +101,49 @@ interface Variable {
 }
 
 const variables: Variable[] = [
-    { name: 'nama', label: 'Apa yang mati atau nyala' },
-    { name: 'alasan', label: 'Kenapa', kinds: ['down', 'certificate'] },
+    { name: 'nama', label: 'Apa yang kena masalah' },
+    { name: 'alasan', label: 'Kenapa', kinds: ['down', 'certificate', 'problem'] },
     { name: 'daftar', label: 'Semua yang kena, kalau lebih dari satu' },
-    { name: 'server', label: 'Servernya' },
+    { name: 'server', label: 'Servernya', kinds: ['down', 'up', 'certificate'] },
     { name: 'jam', label: 'Sejak kapan matinya', kinds: ['down', 'up'] },
     { name: 'lama', label: 'Berapa lama matinya', kinds: ['up'] },
-    { name: 'link', label: 'Link ke halaman ini' },
+    { name: 'link', label: 'Link ke halaman untuk membereskannya' },
 ];
 
 export const variablesOf = (kind: AlertKind) => variables.filter(({ kinds }) => !kinds || kinds.includes(kind));
 
-/** Fills in a message the way the server does, with a server that has two sites on it as the example. */
-export function exampleOf(kind: AlertKind, message: string) {
+/** What the server fills in, with a server that has two sites on it, or two subscriptions, as the example. */
+function valuesOf(kind: AlertKind): Record<string, string> {
+    const { origin } = window.location;
+
+    if (kind === 'problem') {
+        return {
+            nama: '2 langganan hampir habis',
+            alasan: '',
+            daftar: '• example.com: Langganannya habis 31/12/2026, 7 hari lagi.\n• server-1: Langganannya sudah habis sejak 20/12/2026.',
+            server: '',
+            jam: '',
+            lama: '',
+            link: `${origin}/renewals`,
+        };
+    }
+
     const isCertificate = kind === 'certificate';
-    const values: Record<string, string> = {
+
+    return {
         nama: isCertificate ? 'app.example.com' : 'server-1 dan semua isinya (2)',
         alasan: isCertificate ? 'Habis 31/12/2026 07.00, 7 hari lagi.' : 'Terlalu lama tidak menjawab.',
         daftar: isCertificate ? '' : '• app.example.com\n• www.example.com',
         server: 'server-1',
         jam: isCertificate ? '' : '24/12/2026 14.02',
         lama: kind === 'up' ? '12 menit' : '',
-        link: `${window.location.origin}/monitors`,
+        link: `${origin}/monitors`,
     };
+}
+
+/** Fills in a message the way the server does. */
+export function exampleOf(kind: AlertKind, message: string) {
+    const values = valuesOf(kind);
 
     return message
         .trim()

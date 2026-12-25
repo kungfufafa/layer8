@@ -290,6 +290,8 @@ export interface LinkedAccount {
     programs: number;
     resources: number;
     forwards: number;
+    /** The rules of a router's firewall for requests from the internet, or `null` when they couldn't be read. */
+    firewall_rules: number | null;
     apps: number;
     /** The rules of a router that don't lead one port to one server, such as a long range of ports. */
     left_out: number;

@@ -84,15 +84,24 @@ impl LinkedAccount {
         })
     }
 
-    /// The accounts where DNS records can be changed, by the domain they host.
+    /// The zones whose records can be changed here.
+    pub fn dns_zones(&self) -> impl Iterator<Item = &str> {
+        let hosted = self
+            .observation
+            .domains
+            .iter()
+            .filter(|domain| domain.records.is_some());
+
+        hosted.map(|domain| domain.name.as_str())
+    }
+
+    /// The accounts where DNS records can be changed, by the zone they host.
     pub async fn dns_hosts() -> laravel::Result<BTreeMap<String, Self>> {
         let mut hosts = BTreeMap::new();
 
         for account in Self::query().order_by(Self::id).get().await? {
-            for domain in &account.observation.domains {
-                if domain.records.is_some() {
-                    hosts.entry(domain.name.clone()).or_insert_with(|| account.clone());
-                }
+            for zone in account.dns_zones() {
+                hosts.entry(zone.to_owned()).or_insert_with(|| account.clone());
             }
         }
 

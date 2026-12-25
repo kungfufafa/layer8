@@ -16,6 +16,7 @@ const PAGE: usize = 100;
 struct Domain {
     name: String,
     expires_on: Option<Date>,
+    auto_renew: Option<bool>,
     is_hosted_here: bool,
 }
 
@@ -61,6 +62,7 @@ pub async fn observe(access: &Access) -> Result<Observation, ObserveError> {
             name: domain.name,
             is_registered: true,
             expires_on: domain.expires_on,
+            auto_renew: domain.auto_renew,
             nameservers,
             records,
         })
@@ -185,6 +187,9 @@ impl Domain {
             expires_on: node
                 .attribute("Expires")
                 .and_then(|date| Date::strptime("%m/%d/%Y", date).ok()),
+            auto_renew: node
+                .attribute("AutoRenew")
+                .and_then(|flag| flag.to_ascii_lowercase().parse().ok()),
             is_hosted_here: node.attribute("IsOurDNS") == Some("true"),
         })
     }

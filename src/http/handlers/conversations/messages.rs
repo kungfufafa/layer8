@@ -37,7 +37,7 @@ pub async fn store(
     let connection = AiConnection::find_or_fail(input.ai_connection_id).await?;
     let access = connection.access()?;
     let text = input.text.trim().to_owned();
-    let assistant = Assistant::new(input.page, input.item, input.timezone).await?;
+    let assistant = Assistant::new(input.page, input.item, input.timezone, user.role).await?;
     conversation.settle(&text).await?;
 
     Ok(EventStream::channel(async move |sender| {

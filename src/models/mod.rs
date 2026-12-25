@@ -27,7 +27,7 @@ mod user;
 mod zone;
 
 pub use ai_connection::{AiConnection, AiProvider};
-pub use alert::{Alert, AlertKind, format_time};
+pub use alert::{Alert, AlertKind, Announcement, format_time};
 pub use app::{App, AppFactory, Deployment, DeploymentFactory, Workload};
 pub use backup::{
     Backup, BackupDestination, BackupFile, BackupFiles, BackupPlan, BackupStatus, DestinationKind, Engine, Frequency,
@@ -58,5 +58,5 @@ pub use provider::{BillingCycle, Provider, ProviderFactory, ServiceKind, Subscri
 pub use relation::{Relation, RelationType};
 pub use server_connection::{ServerConnection, SshKey};
 pub use team::{Person, Team};
-pub use user::{User, UserFactory};
+pub use user::{Role, User, UserFactory};
 pub use zone::{DeadEnds, ZoneCheck, ZoneEdit, ZoneRecords};

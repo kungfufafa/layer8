@@ -361,8 +361,28 @@ impl Graph {
         }
 
         let listeners = listeners.into_iter().map(EntityKey::from);
+        // A router or load balancer that only knows where it passes requests to still reaches that server...
+        let server = self
+            .server_passed_to(rule)
+            .filter(|_| workload.is_none() && hop.is_none());
 
-        workload.into_iter().chain(hop).chain(listeners).collect()
+        workload
+            .into_iter()
+            .chain(hop)
+            .chain(listeners)
+            .chain(server.map(EntityKey::from))
+            .collect()
+    }
+
+    fn server_passed_to(&self, rule: &HopRule) -> Option<&ComputeNode> {
+        let listener = self.find::<HopListener>(rule.listener_id)?;
+        self.find::<Hop>(listener.hop_id)
+            .filter(|hop| hop.category == HopCategory::Forwarding)?;
+
+        match Destination::of(rule.service()?) {
+            Destination::Web { host, .. } | Destination::Other { host, .. } => self.server_at(&host),
+            Destination::Socket(_) | Destination::Itself => None,
+        }
     }
 
     /// The active listeners at an IP or of a hop.

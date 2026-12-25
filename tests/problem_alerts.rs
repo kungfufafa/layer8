@@ -1,0 +1,550 @@
+use app::actions::send_alerts;
+use app::models::{
+    Announcement, Backup, BackupDestination, BackupPlan, BackupStatus, ComputeCategory, ComputeNode, DataStore,
+    DestinationKind, DnsRecord, Engine, Frequency, Hop, HopCategory, Lifecycle, LinkedAccount, NotificationChannel,
+    ServiceKind, Source, Subdomain, Subscription, SyncFailure, User,
+};
+use app::sources::{Observation, ObservedEdge, ObservedTunnel, TUNNEL_SUFFIX, TunnelStatus};
+use laravel::db::{self, values};
+use laravel::http::client::{self, HttpFake};
+use laravel::model::{create, update};
+use laravel::testing::prelude::*;
+use laravel::time::Timestamp;
+use laravel::time::civil::Date;
+use laravel::{crypt, url};
+
+const TOKEN: &str = "123456:very-secret";
+const TELEGRAM: &str = "api.telegram.org/*";
+const TUNNEL: &str = "11111111-2222-4333-8444-555555555555";
+
+fn at(time: &str) -> Timestamp {
+    time.parse().expect("the time is valid")
+}
+
+fn on(date: &str) -> Date {
+    date.parse().expect("the date is valid")
+}
+
+/// Adds a channel with a message of its own for problems, of which Telegram knows the chat.
+async fn add_channel(app: &Application) -> laravel::Result<NotificationChannel> {
+    let user = User::factory().create().await?;
+    let _http = client::fake().with(
+        TELEGRAM,
+        json!({ "ok": true, "result": { "id": -100200, "title": "Infra", "type": "supergroup" } }),
+    );
+    app.post("/notification-channels")
+        .json(
+            json!({ "name": "Grup infra", "token": TOKEN, "chat_id": "-100200", "is_silent": false,
+            "timezone": "Asia/Jakarta", "down_message": "MATI {nama}", "up_message": "NYALA {nama}",
+            "certificate_message": "SSL {nama}", "problem_message": "MASALAH {nama} | {alasan}\n{daftar}\n{link}" }),
+        )
+        .acting_as(&user)
+        .await
+        .assert_valid(&[]);
+
+    NotificationChannel::query().first_or_fail().await
+}
+
+fn telegram() -> HttpFake {
+    client::fake().with(TELEGRAM, json!({ "ok": true, "result": {} }))
+}
+
+fn messages(http: &HttpFake) -> Vec<String> {
+    http.sent()
+        .iter()
+        .filter(|request| request.url().ends_with("/sendMessage"))
+        .map(|request| request.data()["text"].as_str().unwrap_or_default().to_owned())
+        .collect()
+}
+
+/// What `send_alerts` says this time.
+async fn told(app: &Application) -> laravel::Result<Vec<String>> {
+    let http = telegram();
+    send_alerts().await?;
+    app.travel(1.minutes());
+
+    Ok(messages(&http))
+}
+
+fn link(path: &str) -> String {
+    url::to(path).to_string()
+}
+
+/// Something is told once while it lasts, again when it comes back after it was solved, and tried
+/// again after Telegram didn't take it.
+async fn is_told_once_while_it_lasts(
+    app: &Application,
+    go_wrong: impl AsyncFn() -> laravel::Result<()>,
+    solve: impl AsyncFn() -> laravel::Result<()>,
+    message: &str,
+) -> laravel::Result<()> {
+    go_wrong().await?;
+    {
+        let _http = client::fake().with(
+            TELEGRAM,
+            client::response()
+                .status(401)
+                .json(json!({ "ok": false, "error_code": 401, "description": "Unauthorized" })),
+        );
+        send_alerts().await?;
+        assert!(NotificationChannel::query().first_or_fail().await?.failure.is_some());
+        assert_eq!(Announcement::query().count().await?, 0);
+    }
+
+    assert_eq!(told(app).await?, [message]);
+    assert!(told(app).await?.is_empty());
+
+    solve().await?;
+    assert!(told(app).await?.is_empty());
+    assert_eq!(Announcement::query().count().await?, 0);
+
+    go_wrong().await?;
+    assert_eq!(told(app).await?, [message]);
+
+    Ok(())
+}
+
+async fn subscription(name: &str, expires_on: &str, auto_renew: Option<bool>) -> laravel::Result<Subscription> {
+    create!(Subscription {
+        service_kind: ServiceKind::Domain,
+        plan_name: name,
+        expires_on: on(expires_on),
+        auto_renew,
+    })
+    .await
+}
+
+async fn backup_plan() -> laravel::Result<BackupPlan> {
+    let server = create!(ComputeNode {
+        name: "vps-1",
+        category: ComputeCategory::Host
+    })
+    .await?;
+    let store = create!(DataStore {
+        name: "db-toko",
+        kind: "postgresql"
+    })
+    .await?;
+    let destination = create!(BackupDestination {
+        name: "R2",
+        kind: DestinationKind::S3,
+        config: "",
+    })
+    .await?;
+
+    create!(BackupPlan {
+        data_store_id: store.id,
+        compute_node_id: server.id,
+        backup_destination_id: destination.id,
+        engine: Engine::Postgres,
+        frequency: Frequency::Daily,
+        hour: 2,
+        timezone: "Asia/Jakarta",
+        keep_days: 7,
+    })
+    .await
+}
+
+async fn back_up(plan: &BackupPlan, failure: Option<&str>) -> laravel::Result<Backup> {
+    create!(Backup {
+        backup_plan_id: plan.id,
+        backup_destination_id: plan.backup_destination_id,
+        status: if failure.is_some() {
+            BackupStatus::Failed
+        } else {
+            BackupStatus::Succeeded
+        },
+        failure: failure.map(str::to_owned),
+        started_at: laravel::now().timestamp(),
+        finished_at: laravel::now().timestamp(),
+    })
+    .await
+}
+
+fn tunnel_reported(status: TunnelStatus) -> Observation {
+    Observation {
+        edge: Some(ObservedEdge {
+            tunnels: vec![ObservedTunnel {
+                id: TUNNEL.to_owned(),
+                name: "kantor".to_owned(),
+                status,
+                connectors: Vec::new(),
+                ingress: None,
+                is_private_network: false,
+            }],
+            ..ObservedEdge::default()
+        }),
+        ..Observation::default()
+    }
+}
+
+/// A site that goes through a tunnel to an office, which Cloudflare reports on.
+async fn tunnel() -> laravel::Result<LinkedAccount> {
+    let subdomain = create!(Subdomain {
+        hostname: "kasir.example.com"
+    })
+    .await?;
+    create!(DnsRecord {
+        subdomain_id: subdomain.id,
+        record_type: "CNAME",
+        target: format!("{TUNNEL}{TUNNEL_SUFFIX}"),
+    })
+    .await?;
+    create!(Hop {
+        name: "kantor",
+        category: HopCategory::Forwarding,
+        kind: "tunnel",
+        attributes: json!({ "tunnel_id": TUNNEL }),
+    })
+    .await?;
+
+    create!(LinkedAccount::factory() {
+        source: Source::Cloudflare,
+        name: "Cloudflare kantor",
+        token: crypt::encrypt_string("token")?,
+        observation: tunnel_reported(TunnelStatus::Healthy),
+    })
+    .await
+}
+
+#[laravel::test]
+async fn a_subscription_is_told_about_before_it_expires_and_when_it_has(app: Application) -> laravel::Result<()> {
+    add_channel(&app).await?;
+    app.travel_to(at("2026-12-24T03:00:00Z"));
+    let mut domain = subscription("toko.example", "2027-01-10", None).await?;
+    subscription("later.example", "2027-03-01", None).await?;
+
+    let renewals = link("/renewals");
+    assert_eq!(
+        told(&app).await?,
+        [format!(
+            "MASALAH toko.example | Langganannya habis 10/01/2027, 17 hari lagi.\n\n{renewals}"
+        )]
+    );
+    assert!(told(&app).await?.is_empty());
+
+    app.travel_to(at("2027-01-03T03:00:00Z"));
+    assert_eq!(
+        told(&app).await?,
+        [format!(
+            "MASALAH toko.example | Langganannya habis 10/01/2027, 7 hari lagi.\n\n{renewals}"
+        )]
+    );
+    assert!(told(&app).await?.is_empty());
+
+    app.travel_to(at("2027-01-11T03:00:00Z"));
+    assert_eq!(
+        told(&app).await?,
+        [format!(
+            "MASALAH toko.example | Langganannya sudah habis sejak 10/01/2027.\n\n{renewals}"
+        )]
+    );
+    assert!(told(&app).await?.is_empty());
+
+    // A renewal that is still in the warning window starts over...
+    update!(domain {
+        expires_on: on("2027-02-01")
+    })
+    .await?;
+    assert_eq!(
+        told(&app).await?,
+        [format!(
+            "MASALAH toko.example | Langganannya habis 01/02/2027, 21 hari lagi.\n\n{renewals}"
+        )]
+    );
+
+    update!(domain {
+        expires_on: on("2028-01-11")
+    })
+    .await?;
+    assert!(told(&app).await?.is_empty());
+    assert_eq!(Announcement::query().count().await?, 0);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_subscription_that_renews_itself_is_only_told_about_when_it_did_not(app: Application) -> laravel::Result<()> {
+    add_channel(&app).await?;
+    app.travel_to(at("2026-12-24T03:00:00Z"));
+    subscription("toko.example", "2027-01-10", Some(true)).await?;
+    assert!(told(&app).await?.is_empty());
+
+    app.travel_to(at("2027-01-08T03:00:00Z"));
+    assert!(told(&app).await?.is_empty());
+
+    app.travel_to(at("2027-01-11T03:00:00Z"));
+    assert_eq!(
+        told(&app).await?,
+        [format!(
+            "MASALAH toko.example | Langganannya sudah habis sejak 10/01/2027.\n\n{}",
+            link("/renewals")
+        )]
+    );
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_expiring_subscription_is_told_once_while_it_lasts(app: Application) -> laravel::Result<()> {
+    add_channel(&app).await?;
+    app.travel_to(at("2026-12-24T03:00:00Z"));
+    let domain = subscription("toko.example", "2027-03-01", None).await?;
+    let expire_on = async |date: &str| {
+        let mut domain = Subscription::find_or_fail(domain.id).await?;
+        update!(domain { expires_on: on(date) }).await
+    };
+
+    is_told_once_while_it_lasts(
+        &app,
+        async || expire_on("2027-01-01").await,
+        async || expire_on("2027-03-01").await,
+        &format!(
+            "MASALAH toko.example | Langganannya habis 01/01/2027, 8 hari lagi.\n\n{}",
+            link("/renewals")
+        ),
+    )
+    .await
+}
+
+#[laravel::test]
+async fn a_failed_backup_is_told_once_until_one_succeeds(app: Application) -> laravel::Result<()> {
+    add_channel(&app).await?;
+    app.travel_to(at("2026-12-24T03:00:00Z"));
+    let plan = backup_plan().await?;
+    back_up(&plan, None).await?;
+    assert!(told(&app).await?.is_empty());
+
+    is_told_once_while_it_lasts(
+        &app,
+        async || {
+            back_up(&plan, Some("The disk is full.")).await?;
+            // Failing again is the same problem...
+            app.travel(1.hours());
+            back_up(&plan, Some("The disk is full.")).await.map(drop)
+        },
+        async || back_up(&plan, None).await.map(drop),
+        &format!(
+            "MASALAH db-toko | Backup terakhir gagal: The disk is full.\n\n{}",
+            link("/backups")
+        ),
+    )
+    .await?;
+
+    app.travel(1.hours());
+    back_up(&plan, Some("The disk is full.")).await?;
+    assert!(told(&app).await?.is_empty());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_backup_that_could_not_be_restored_is_told(app: Application) -> laravel::Result<()> {
+    add_channel(&app).await?;
+    app.travel_to(at("2026-12-24T03:00:00Z"));
+    let plan = backup_plan().await?;
+    let backup = back_up(&plan, None).await?;
+    let test = async |failure: Option<&str>| {
+        let mut backup = Backup::find_or_fail(backup.id).await?;
+        update!(backup {
+            tested_at: laravel::now().timestamp(),
+            test_failure: failure.map(str::to_owned),
+        })
+        .await
+    };
+
+    is_told_once_while_it_lasts(
+        &app,
+        async || test(Some("The dump is empty.")).await,
+        async || test(None).await,
+        &format!(
+            "MASALAH db-toko | Backup-nya gagal dipulihkan: The dump is empty.\n\n{}",
+            link("/backups")
+        ),
+    )
+    .await
+}
+
+#[laravel::test]
+async fn a_disconnected_tunnel_is_told_once_while_it_lasts(app: Application) -> laravel::Result<()> {
+    add_channel(&app).await?;
+    let account = tunnel().await?;
+    let report = async |status: TunnelStatus| {
+        let mut account = LinkedAccount::find_or_fail(account.id).await?;
+        update!(account {
+            observation: tunnel_reported(status)
+        })
+        .await
+    };
+
+    // It still works while only some connections are lost...
+    report(TunnelStatus::Degraded).await?;
+    assert!(told(&app).await?.is_empty());
+
+    is_told_once_while_it_lasts(
+        &app,
+        async || report(TunnelStatus::Down).await,
+        async || report(TunnelStatus::Healthy).await,
+        &format!("MASALAH kantor | Tunnel-nya terputus.\n\n{}", link("/hops")),
+    )
+    .await
+}
+
+#[laravel::test]
+async fn a_refused_token_is_told_once_while_it_lasts(app: Application) -> laravel::Result<()> {
+    add_channel(&app).await?;
+    let account = create!(LinkedAccount::factory() {
+        source: Source::Cloudflare,
+        name: "Cloudflare utama",
+    })
+    .await?;
+    let fail = async |failure: Option<SyncFailure>| {
+        let mut account = LinkedAccount::find_or_fail(account.id).await?;
+        update!(account { failure: failure }).await
+    };
+
+    // Only a token that is refused needs someone to replace it...
+    fail(Some(SyncFailure::Unreachable)).await?;
+    assert!(told(&app).await?.is_empty());
+
+    is_told_once_while_it_lasts(
+        &app,
+        async || fail(Some(SyncFailure::Unauthorized)).await,
+        async || fail(None).await,
+        &format!(
+            "MASALAH Cloudflare utama | Cloudflare menolak tokennya.\n\n{}",
+            link("/syncs")
+        ),
+    )
+    .await
+}
+
+#[laravel::test]
+async fn what_is_wrong_at_once_is_one_message_of_each_kind(app: Application) -> laravel::Result<()> {
+    add_channel(&app).await?;
+    app.travel_to(at("2026-12-24T03:00:00Z"));
+    subscription("a.example", "2027-01-10", None).await?;
+    subscription("b.example", "2026-12-20", None).await?;
+    subscription("c.example", "2026-12-26", Some(false)).await?;
+    let plan = backup_plan().await?;
+    back_up(&plan, Some("The disk is full.")).await?;
+    for name in ["Cloudflare utama", "Cloudflare cadangan"] {
+        create!(LinkedAccount::factory() {
+            source: Source::Cloudflare,
+            name,
+            failure: SyncFailure::Unauthorized,
+        })
+        .await?;
+    }
+
+    assert_eq!(
+        told(&app).await?,
+        [
+            format!(
+                "MASALAH 3 langganan hampir habis | \n• b.example: Langganannya sudah habis sejak 20/12/2026.\n\
+                 • c.example: Langganannya habis 26/12/2026, 2 hari lagi.\n\
+                 • a.example: Langganannya habis 10/01/2027, 17 hari lagi.\n{}",
+                link("/renewals")
+            ),
+            format!(
+                "MASALAH db-toko | Backup terakhir gagal: The disk is full.\n\n{}",
+                link("/backups")
+            ),
+            format!(
+                "MASALAH 2 akun menolak tokennya | \n• Cloudflare utama: Cloudflare menolak tokennya.\n\
+                 • Cloudflare cadangan: Cloudflare menolak tokennya.\n{}",
+                link("/syncs")
+            ),
+        ]
+    );
+    assert!(told(&app).await?.is_empty());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn nothing_is_told_about_what_was_decommissioned_or_to_a_paused_channel(app: Application) -> laravel::Result<()> {
+    let mut channel = add_channel(&app).await?;
+    app.travel_to(at("2026-12-24T03:00:00Z"));
+    let mut domain = subscription("toko.example", "2027-01-10", None).await?;
+    update!(domain {
+        lifecycle: Lifecycle::Decommissioned
+    })
+    .await?;
+    subscription("baru.example", "2027-01-10", None).await?;
+    assert_eq!(
+        told(&app).await?,
+        [format!(
+            "MASALAH baru.example | Langganannya habis 10/01/2027, 17 hari lagi.\n\n{}",
+            link("/renewals")
+        )]
+    );
+
+    subscription("lain.example", "2027-01-10", None).await?;
+    update!(channel { is_paused: true }).await?;
+    assert!(told(&app).await?.is_empty());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_problem_message_can_be_tried_out(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let http = telegram();
+    app.post("/telegram-messages")
+        .json(
+            json!({ "kind": "problem", "message": "<b>{nama}</b>\n{daftar}\n{link}", "token": TOKEN,
+            "chat_id": "-100200", "is_silent": false, "timezone": "Asia/Jakarta" }),
+        )
+        .acting_as(&user)
+        .await
+        .assert_valid(&[]);
+
+    assert_eq!(
+        messages(&http),
+        [format!(
+            "Ini cuma tes.\n\n<b>2 langganan hampir habis</b>\n• example.com: Langganannya habis 31/12/2026, 7 hari \
+             lagi.\n• server-1: Langganannya sudah habis sejak 20/12/2026.\n{}",
+            link("/renewals")
+        )]
+    );
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_channel_from_before_has_a_problem_message(app: Application) -> laravel::Result<()> {
+    db::table("notification_channels")
+        .insert(values! {
+            name: "Lama",
+            token: crypt::encrypt_string(TOKEN)?,
+            chat_id: "-100200",
+            chat_name: "Infra",
+            timezone: "Asia/Jakarta",
+            down_message: "MATI {nama}",
+            up_message: "NYALA {nama}",
+            certificate_message: "SSL {nama}",
+        })
+        .await?;
+    create!(LinkedAccount::factory() {
+        source: Source::Cloudflare,
+        name: "Cloudflare utama",
+        failure: SyncFailure::Unauthorized,
+    })
+    .await?;
+
+    let channel = NotificationChannel::query().first_or_fail().await?;
+    assert_eq!(
+        channel.problem_message,
+        "🟠 <b>{nama}</b>\n{alasan}\n\n{daftar}\n\n{link}"
+    );
+    assert_eq!(
+        told(&app).await?,
+        [format!(
+            "🟠 <b>Cloudflare utama</b>\nCloudflare menolak tokennya.\n\n{}",
+            link("/syncs")
+        )]
+    );
+
+    Ok(())
+}

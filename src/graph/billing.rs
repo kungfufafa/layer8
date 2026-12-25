@@ -76,6 +76,16 @@ impl Graph {
             .map_or(0, |difference| i64::from(difference.get_days()))
     }
 
+    /// How many days a subscription still lasts, once someone has to renew it. One that renews by itself
+    /// only needs that after it didn't.
+    pub fn days_left_to_renew(&self, subscription: &Subscription) -> Option<i64> {
+        let days = self.days_left(subscription.expires_on?);
+        let renews_by_itself = subscription.auto_renew == Some(true) && days >= 0;
+        let needs_renewing = days <= self.expiry_warn_days && !renews_by_itself && !subscription.skips_expiry();
+
+        needs_renewing.then_some(days)
+    }
+
     pub fn subscriptions_covering(&self, entity: impl Into<EntityKey>) -> impl Iterator<Item = &Subscription> {
         self.relating(entity, RelationType::Covers)
             .filter_map(|key| self.find::<Subscription>(key.id))

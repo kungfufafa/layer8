@@ -49,6 +49,16 @@ impl Hop {
     pub fn tunnel_id(&self) -> Option<&str> {
         self.attributes["tunnel_id"].as_str()
     }
+
+    /// Whether this spreads the requests to a port over several servers.
+    pub fn is_load_balancer(&self) -> bool {
+        self.kind == "load_balancer"
+    }
+
+    /// What the provider calls the load balancer, when it was read from there.
+    pub fn load_balancer_id(&self) -> Option<&str> {
+        self.attributes["load_balancer_id"].as_str()
+    }
 }
 
 #[model(hooks)]

@@ -34,6 +34,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::models::{BillingCycle, HostType, Ownership, ServiceKind, Source};
 
+pub use clouds::{BalancedPort, ObservedBalancer};
 pub use databases::{FoundDatabase, FoundStore, Place, dump_script, find_databases, restore_script};
 pub use discovery::{
     ObservedDaemon, ObservedEndpoint, ObservedProxy, ObservedResource, ObservedRule, ObservedStore, ObservedWorkload,
@@ -49,7 +50,7 @@ pub use mail::{MailRecords, MailServer, Spf, SpfFault, greet, has_key, read_mail
 pub use panels::{ObservedHost, ObservedNode};
 pub use publish::{PublishError, RecordChange};
 pub use registry::{Lookup, Registration, Registries, RegistryError, ask_whois, look_up_address, parse_whois};
-pub use routers::{ObservedForward, ObservedGateway};
+pub use routers::{ObservedFirewallRule, ObservedForward, ObservedGateway};
 pub use server::{Disk, Reading, Specs, read_server};
 pub use website::Page;
 pub use zone::{ZoneRecord, edit_zone, find_dead_ends, read_public_zone, read_zone};
@@ -101,6 +102,10 @@ pub struct Observation {
     pub gateway: Option<ObservedGateway>,
     /// The servers that a panel runs apps on.
     pub hosts: Vec<ObservedHost>,
+    /// The load balancers of a cloud, or `None` when they couldn't be read.
+    pub balancers: Option<Vec<ObservedBalancer>>,
+    /// The public addresses that are kept apart from any server, whether or not one has them now.
+    pub reserved_addresses: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -108,6 +113,9 @@ pub struct ObservedDomain {
     pub name: String,
     pub is_registered: bool,
     pub expires_on: Option<Date>,
+    /// Whether the registrar renews it by itself, or `None` when it doesn't tell.
+    #[serde(default)]
+    pub auto_renew: Option<bool>,
     pub nameservers: Vec<String>,
     /// Every record that leads to a server, or `None` when the domain's DNS is hosted elsewhere.
     pub records: Option<Vec<ObservedRecord>>,

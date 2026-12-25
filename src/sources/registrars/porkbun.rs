@@ -30,6 +30,8 @@ struct Domains {
 struct Domain {
     domain: String,
     expire_date: Option<String>,
+    #[serde(default)]
+    auto_renew: Value,
     /// Someone has to allow this for every domain, before anything but its name can be read.
     #[serde(default)]
     api_access: Value,
@@ -102,6 +104,7 @@ pub async fn observe(access: &Access) -> Result<Observation, ObserveError> {
 
 async fn observe_domain(api: &PendingRequest, domain: Domain) -> Result<ObservedDomain, ObserveError> {
     let name = clean(&domain.domain);
+    let is_registered = number(&domain.not_local) != Some(1);
     let is_open = number(&domain.api_access) == Some(1);
     let nameservers: Vec<String> = if is_open {
         let answer: Nameservers = api
@@ -124,10 +127,14 @@ async fn observe_domain(api: &PendingRequest, domain: Domain) -> Result<Observed
 
     Ok(ObservedDomain {
         name,
-        is_registered: number(&domain.not_local) != Some(1),
+        is_registered,
         expires_on: domain
             .expire_date
             .and_then(|time| time.split_whitespace().next()?.parse::<Date>().ok()),
+        // What it says about a domain that is registered elsewhere means nothing...
+        auto_renew: number(&domain.auto_renew)
+            .map(|flag| flag == 1)
+            .filter(|_| is_registered),
         nameservers,
         records,
     })

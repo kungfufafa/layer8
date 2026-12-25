@@ -86,7 +86,7 @@ pub(super) async fn add_program(
     Ok((&workload).into())
 }
 
-/// A tunnel that was deleted takes its rules along, which nothing else would tell.
+/// A tunnel or load balancer that was deleted takes its rules along, which nothing else would tell.
 pub(super) async fn retire_rules(tunnel: &Hop) -> laravel::Result<()> {
     let listeners = HopListener::query()
         .filter(HopListener::hop_id.eq(tunnel.id))

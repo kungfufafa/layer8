@@ -3,7 +3,7 @@ use laravel::http::client::Client;
 use laravel::{Application, inertia, model};
 
 use crate::ai::wait_for_thinking;
-use crate::http::middleware::{HandleInertiaRequests, require_setup};
+use crate::http::middleware::{HandleInertiaRequests, authorize_role, require_setup};
 use crate::models::User;
 use crate::routes;
 
@@ -41,10 +41,19 @@ pub fn configure() -> ApplicationBuilder {
             middleware.web(|web| {
                 web.append(inertia::middleware(HandleInertiaRequests));
                 web.append(require_setup);
+                web.append(authorize_role);
             });
         })
         .with_errors(|errors, _| {
-            errors.dont_flash(["token", "api_key", "secret_access_key", "client_secret", "config"]);
+            errors.dont_flash([
+                "token",
+                "api_key",
+                "secret_access_key",
+                "client_secret",
+                "config",
+                "code",
+                "recovery_code",
+            ]);
         })
 }
 

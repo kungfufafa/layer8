@@ -1,4 +1,6 @@
+mod balancers;
 mod edge;
+mod firewall;
 
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
@@ -175,6 +177,13 @@ async fn apply_from_account(difference: &Difference, account: &LinkedAccount) ->
         Fix::AddEdge(name) => Some(edge::add_edge(name, account).await?),
         Fix::AddTunnel { id, name } => Some(edge::add_tunnel(id, name, account).await?),
         Fix::AddGateway(name) => Some(add_gateway(name, account).await?),
+        Fix::AddFirewallRule {
+            hop_id,
+            reference,
+            name,
+            notes,
+        } => Some(firewall::add_rule(*hop_id, reference, name, notes, account).await?),
+        Fix::AddBalancer { id, name } => Some(balancers::add_balancer(id, name, account).await?),
         Fix::AddPanelServer {
             reference,
             name,
@@ -615,6 +624,7 @@ async fn change(entity: EntityKey, fix: &Fix, account: Option<&LinkedAccount>) -
         EntityType::Hop => change_hop(Hop::find_or_fail(entity.id).await?, fix).await,
         EntityType::HopListener => change_listener(HopListener::find_or_fail(entity.id).await?, fix).await,
         EntityType::HopRule => change_rule(HopRule::find_or_fail(entity.id).await?, fix).await,
+        EntityType::Policy => firewall::change_policy(entity.id, fix).await,
         EntityType::App => change_app(App::find_or_fail(entity.id).await?, fix).await,
         EntityType::Deployment => change_deployment(Deployment::find_or_fail(entity.id).await?, fix).await,
         EntityType::Workload => change_workload(Workload::find_or_fail(entity.id).await?, fix).await,
@@ -707,7 +717,7 @@ async fn change_hop(mut hop: Hop, fix: &Fix) -> laravel::Result<()> {
             update!(hop { attributes }).await
         }
         Fix::Decommission => {
-            if hop.is_tunnel() {
+            if hop.is_tunnel() || hop.is_load_balancer() {
                 edge::retire_rules(&hop).await?;
             }
 
