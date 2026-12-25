@@ -1,3 +1,5 @@
+use std::mem;
+
 use laravel::http::client::{self, PendingRequest};
 use laravel::str;
 use laravel::task;
@@ -143,6 +145,7 @@ pub async fn observe(access: &Access) -> Result<Observation, ObserveError> {
             Some(domain) => {
                 *domain = ObservedDomain {
                     records: domain.records.take(),
+                    delegated: mem::take(&mut domain.delegated),
                     ..owned
                 }
             }
@@ -260,6 +263,7 @@ impl Domain {
             auto_renew: None,
             nameservers: self.nameservers.iter().map(|nameserver| clean(nameserver)).collect(),
             records: None,
+            delegated: Vec::new(),
         }
     }
 }

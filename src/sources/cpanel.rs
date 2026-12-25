@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use crate::models::Source;
 use crate::sources::own_server::OwnServer;
 use crate::sources::publish::PublishError;
-use crate::sources::zone::{is_served, text_parts};
+use crate::sources::zone::{delegated_in, is_served, text_parts};
 use crate::sources::{Access, Observation, ObserveError, ObservedDomain, ObservedRouting, ZoneRecord, clean};
 
 /// How many domains are read at a time, on servers that many others use too.
@@ -179,6 +179,7 @@ async fn observe_domain(
                 .filter_map(ZoneRecord::for_visitors)
                 .collect()
         }),
+        delegated: delegated_in(&name, &records),
         name,
     })
 }

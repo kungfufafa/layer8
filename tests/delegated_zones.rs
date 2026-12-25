@@ -5,9 +5,12 @@ use std::sync::{Arc, Mutex};
 
 use app::actions::{check_zones, refresh_inventory, relate, sync_accounts};
 use app::graph::{Graph, ProblemCode};
-use app::models::{DnsRecord, Domain, Lifecycle, LinkedAccount, Provider, RelationType, Source, Subdomain, User};
+use app::models::{
+    DnsRecord, Domain, Lifecycle, LinkedAccount, Provider, RelationType, Source, Subdomain, User, ZoneEdit,
+};
 use app::sources::{Observation, ObservedDomain, ObservedEdge, ZoneRecord};
-use app::support::zones::zone_of;
+use app::support::zones::{self, zone_of};
+use laravel::db::{self, values};
 use laravel::http::client::{self, HttpFake, Request};
 use laravel::model::create;
 use laravel::testing::prelude::*;
@@ -267,9 +270,10 @@ async fn a_zone_inside_another_is_read_once_without_the_other(_app: Application)
     refreshes_change_nothing(&[Source::Digitalocean]).await
 }
 
-#[laravel::test]
-async fn a_record_is_only_compared_with_the_zone_it_is_in(_app: Application) -> laravel::Result<()> {
+/// Puts the records of example.com in the inventory by hand.
+async fn write_down() -> laravel::Result<()> {
     let domain = create!(Domain::factory() { name: "example.com" }).await?;
+
     for record in RECORDS {
         let [hostname, record_type, target] = record.splitn(3, ' ').collect::<Vec<_>>()[..] else {
             unreachable!("every record has a name, a type, and a target");
@@ -287,6 +291,13 @@ async fn a_record_is_only_compared_with_the_zone_it_is_in(_app: Application) -> 
         })
         .await?;
     }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_record_is_only_compared_with_the_zone_it_is_in(_app: Application) -> laravel::Result<()> {
+    write_down().await?;
     let (cloudflare, digitalocean) = (cloudflare_zone(), digitalocean_zone());
     let _http = providers(&cloudflare, &digitalocean);
     link(&[Source::Cloudflare, Source::Digitalocean]).await?;
@@ -488,6 +499,7 @@ async fn a_tunnel_is_looked_for_where_the_zone_of_its_record_is(_app: Applicatio
                 auto_renew: None,
                 nameservers: Vec::new(),
                 records: Some(Vec::new()),
+                delegated: Vec::new(),
             }],
             edge: Some(ObservedEdge::default()),
             ..Observation::default()
@@ -523,9 +535,218 @@ async fn a_tunnel_is_looked_for_where_the_zone_of_its_record_is(_app: Applicatio
     Ok(())
 }
 
+#[laravel::test]
+async fn what_is_written_down_below_a_zone_handed_on_elsewhere_isnt_gone(_app: Application) -> laravel::Result<()> {
+    write_down().await?;
+    let (cloudflare, digitalocean) = (cloudflare_zone(), digitalocean_zone());
+    let _http = providers(&cloudflare, &digitalocean);
+    link(&[Source::Cloudflare]).await?;
+
+    for _ in 0..3 {
+        refresh_inventory().await?;
+    }
+
+    // Nobody asks Cloudflare about k8s.example.com, so it can't miss what DigitalOcean answers with...
+    assert_eq!(records().await?, RECORDS);
+    assert_eq!(differences().await?, Vec::<String>::new());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn what_is_left_below_a_part_handed_on_elsewhere_isnt_proposed(_app: Application) -> laravel::Result<()> {
+    let (cloudflare, digitalocean) = (cloudflare_zone(), digitalocean_zone());
+    let _http = providers(&cloudflare, &digitalocean);
+    link(&[Source::Cloudflare]).await?;
+
+    for _ in 0..3 {
+        refresh_inventory().await?;
+    }
+
+    assert_eq!(
+        records().await?,
+        ["example.com A 192.0.2.10", "www.example.com CNAME example.com"]
+    );
+    assert_eq!(differences().await?, Vec::<String>::new());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn nothing_is_sent_for_a_name_handed_on_elsewhere(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    write_down().await?;
+    let (cloudflare, digitalocean) = (cloudflare_zone(), digitalocean_zone());
+    let http = providers(&cloudflare, &digitalocean);
+    link(&[Source::Cloudflare]).await?;
+    refresh_inventory().await?;
+
+    let new = create!(Subdomain::factory() {
+        hostname: "new.k8s.example.com"
+    })
+    .await?;
+    let apex = record_of("k8s.example.com").await?;
+    let wildcard = record_of("*.k8s.example.com").await?;
+    let www = record_of("www.example.com").await?;
+
+    app.post("/dns-records")
+        .json(input(new.id, "A", "192.0.2.30"))
+        .acting_as(&user)
+        .await
+        .assert_invalid_messages(&[("publish", "new.k8s.example.com A")]);
+    app.put(format!("/dns-records/{}", apex.id))
+        .json(input(apex.subdomain_id, "A", "192.0.2.31"))
+        .acting_as(&user)
+        .await
+        .assert_invalid_messages(&[("publish", "k8s.example.com A")]);
+    app.delete(format!("/dns-records/{}?publish=1", wildcard.id))
+        .acting_as(&user)
+        .await
+        .assert_invalid(&["publish"]);
+    assert_eq!(changes_at(&http, "api.cloudflare.com"), Vec::<String>::new());
+    assert_eq!(records().await?, RECORDS);
+
+    app.get("/dns-records")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals(&format!("dns_hosts.{}", www.subdomain_id), "Cloudflare")
+        .missing(&format!("dns_hosts.{}", new.id))
+        .missing(&format!("dns_hosts.{}", apex.subdomain_id))
+        .missing(&format!("dns_hosts.{}", wildcard.subdomain_id));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_zone_handed_on_elsewhere_can_be_linked_later(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let (cloudflare, digitalocean) = (cloudflare_zone(), digitalocean_zone());
+    let http = providers(&cloudflare, &digitalocean);
+    link(&[Source::Cloudflare]).await?;
+    refresh_inventory().await?;
+
+    link(&[Source::Digitalocean]).await?;
+    for _ in 0..3 {
+        refresh_inventory().await?;
+    }
+    assert_eq!(records().await?, RECORDS);
+    assert_eq!(differences().await?, Vec::<String>::new());
+
+    let api = record_of("api.k8s.example.com").await?;
+    app.put(format!("/dns-records/{}", api.id))
+        .json(input(api.subdomain_id, "A", "192.0.2.31"))
+        .acting_as(&user)
+        .await
+        .assert_valid(&[]);
+    let path = "/v2/domains/k8s.example.com/records";
+    assert_eq!(
+        changes_at(&http, "api.digitalocean.com"),
+        [format!("DELETE {path}/3"), format!("POST {path}")]
+    );
+    assert_eq!(changes_at(&http, "api.cloudflare.com"), Vec::<String>::new());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_observation_from_before_hands_nothing_on(_app: Application) -> laravel::Result<()> {
+    let account = create!(LinkedAccount::factory() {
+        source: Source::Cloudflare,
+        name: "Cloudflare"
+    })
+    .await?;
+    let before = json!({ "domains": [{
+        "name": "example.com", "is_registered": false, "expires_on": null, "nameservers": [], "records": [],
+    }] });
+    db::table("linked_accounts")
+        .filter(db::col("id").eq(account.id))
+        .update(values! { observation: before })
+        .await?;
+
+    let graph = Graph::load().await?;
+    assert_eq!(graph.dns_zone_of("api.k8s.example.com"), Some("example.com"));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_dns_of_a_domain_is_edited_without_a_zone_it_hands_on_elsewhere(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    write_down().await?;
+    let (cloudflare, digitalocean) = (cloudflare_zone(), digitalocean_zone());
+    let _http = providers(&cloudflare, &digitalocean);
+    link(&[Source::Cloudflare]).await?;
+    refresh_inventory().await?;
+    assert_eq!(check_zones().await?, 0);
+    let domain = Domain::query().first_or_fail().await?;
+    let remove = async |record: ZoneRecord| {
+        app.post("/zone-edits")
+            .json(json!({ "domain_id": domain.id, "remove": [record.key()] }))
+            .acting_as(&user)
+            .await
+    };
+
+    // What DigitalOcean answers with stays, when Cloudflare lets go of what it still had there...
+    remove(ZoneRecord::new("api.k8s.example.com", "A", "192.0.2.21"))
+        .await
+        .assert_valid(&[]);
+    assert_eq!(records().await?, RECORDS);
+    assert_eq!(differences().await?, Vec::<String>::new());
+
+    // Without the NS record, Cloudflare is asked about k8s.example.com again, and it has nothing there...
+    remove(ZoneRecord::new("k8s.example.com", "NS", "ns1.digitalocean.com"))
+        .await
+        .assert_valid(&[]);
+    assert_eq!(
+        differences().await?,
+        [
+            "Gone *.k8s.example.com A at Cloudflare",
+            "Gone api.k8s.example.com A at Cloudflare",
+            "Gone k8s.example.com A at Cloudflare",
+        ]
+    );
+
+    let done = ZoneEdit::query().order_by(ZoneEdit::id.desc()).first_or_fail().await?;
+    app.post(format!("/zone-edits/{}/reversal", done.id))
+        .acting_as(&user)
+        .await
+        .assert_valid(&[]);
+    assert_eq!(cloudflare.lock().expect("nothing failed").len(), 4);
+    assert_eq!(differences().await?, Vec::<String>::new());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn digitalocean_tells_what_its_zone_hands_on(_app: Application) -> laravel::Result<()> {
+    let digitalocean = digitalocean_zone();
+    digitalocean.lock().expect("nothing failed").push(json!(
+        { "id": 5, "type": "NS", "name": "edge", "data": "ns1.example.net.", "ttl": 1800 }
+    ));
+    let _http = providers(&cloudflare_zone(), &digitalocean);
+    link(&[Source::Digitalocean]).await?;
+    sync_accounts().await?;
+
+    let account = LinkedAccount::query().first_or_fail().await?;
+    let handed_on: Vec<_> = account
+        .observation
+        .domains
+        .iter()
+        .map(|domain| (domain.name.as_str(), domain.delegated.clone()))
+        .collect();
+    assert_eq!(
+        handed_on,
+        [("k8s.example.com", vec!["edge.k8s.example.com".to_owned()])]
+    );
+
+    Ok(())
+}
+
 #[test]
 fn hostnames_are_in_the_closest_zone() {
-    let zones = ["example.com", "k8s.example.com", "example.co.id"];
+    let hosted = ["example.com", "k8s.example.com", "example.co.id"].map(|name| zones::Zone { name, delegated: &[] });
 
     for (hostname, zone) in [
         ("example.com", Some("example.com")),
@@ -535,6 +756,7 @@ fn hostnames_are_in_the_closest_zone() {
         ("*.k8s.example.com", Some("k8s.example.com")),
         ("*.example.com", Some("example.com")),
         ("API.K8s.Example.COM", Some("k8s.example.com")),
+        ("api.k8s.example.com.", Some("k8s.example.com")),
         ("notk8s.example.com", Some("example.com")),
         ("notexample.com", None),
         ("www.notexample.com", None),
@@ -542,7 +764,45 @@ fn hostnames_are_in_the_closest_zone() {
         ("co.id", None),
         ("example.org", None),
     ] {
-        assert_eq!(zone_of(hostname, zones), zone, "{hostname}");
-        assert_eq!(zone_of(hostname, zones.into_iter().rev()), zone, "{hostname}");
+        assert_eq!(zone_of(hostname, hosted), zone, "{hostname}");
+        assert_eq!(zone_of(hostname, hosted.into_iter().rev()), zone, "{hostname}");
     }
+}
+
+#[test]
+fn a_name_that_the_closest_zone_hands_on_is_in_none_of_them() {
+    let handed_on = ["k8s.example.com".to_owned()];
+    let example = zones::Zone {
+        name: "example.com",
+        delegated: &handed_on,
+    };
+    let inside = zones::Zone {
+        name: "app.k8s.example.com",
+        delegated: &[],
+    };
+
+    for (hostname, zone) in [
+        ("example.com", Some("example.com")),
+        ("www.example.com.", Some("example.com")),
+        ("notk8s.example.com", Some("example.com")),
+        ("k8s.example.com", None),
+        ("api.k8s.example.com", None),
+        ("*.k8s.example.com", None),
+        ("API.K8s.Example.COM.", None),
+        // A zone inside the part that was handed on is closer...
+        ("app.k8s.example.com", Some("app.k8s.example.com")),
+        ("*.app.k8s.example.com", Some("app.k8s.example.com")),
+    ] {
+        assert_eq!(zone_of(hostname, [example, inside]), zone, "{hostname}");
+        assert_eq!(zone_of(hostname, [inside, example]), zone, "{hostname}");
+    }
+
+    let handed = zones::Zone {
+        name: "k8s.example.com",
+        delegated: &[],
+    };
+    assert_eq!(
+        zone_of("api.k8s.example.com", [example, handed]),
+        Some("k8s.example.com")
+    );
 }

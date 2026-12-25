@@ -53,7 +53,7 @@ pub use registry::{Lookup, Registration, Registries, RegistryError, ask_whois, l
 pub use routers::{IpFamily, ObservedFirewallRule, ObservedForward, ObservedGateway};
 pub use server::{Disk, Reading, Specs, read_server};
 pub use website::Page;
-pub use zone::{ZoneRecord, edit_zone, find_dead_ends, read_public_zone, read_zone};
+pub use zone::{ZoneRecord, delegated_in, edit_zone, find_dead_ends, read_public_zone, read_zone};
 
 /// The types of records that lead visitors to a server.
 pub const RECORD_TYPES: [&str; 3] = ["A", "AAAA", "CNAME"];
@@ -119,6 +119,9 @@ pub struct ObservedDomain {
     pub nameservers: Vec<String>,
     /// Every record that leads to a server, or `None` when the domain's DNS is hosted elsewhere.
     pub records: Option<Vec<ObservedRecord>>,
+    /// The names below the zone that its own NS records hand on to another zone, such as `k8s.example.com`.
+    #[serde(default)]
+    pub delegated: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

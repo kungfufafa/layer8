@@ -7,7 +7,8 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::sources::publish::{PublishError, RecordChange, Step};
-use crate::sources::{Observation, ObservedDomain, ObservedRecord, ZoneRecord, api, normalize_target, writing_api};
+use crate::sources::zone::delegated_in;
+use crate::sources::{Observation, ObservedDomain, ZoneRecord, api, normalize_target, writing_api};
 
 const URL: &str = "https://api.cloudflare.com/client/v4";
 
@@ -79,22 +80,17 @@ pub async fn observe(token: &str) -> Result<Observation, Error> {
 }
 
 async fn observe_domain(api: &PendingRequest, zone: Zone) -> Result<ObservedDomain, Error> {
-    let records = records_of(api, &zone).await?;
+    let records: Vec<ZoneRecord> = records_of(api, &zone).await?.iter().map(Record::in_zone).collect();
+    let name = zone.name.to_lowercase();
 
     Ok(ObservedDomain {
-        name: zone.name.to_lowercase(),
         is_registered: false,
         expires_on: None,
         auto_renew: None,
         nameservers: zone.name_servers,
-        records: Some(
-            records
-                .iter()
-                .filter_map(|record| {
-                    ObservedRecord::new(&record.name, &record.record_type, &record.content, record.proxied)
-                })
-                .collect(),
-        ),
+        records: Some(records.iter().filter_map(ZoneRecord::for_visitors).collect()),
+        delegated: delegated_in(&name, &records),
+        name,
     })
 }
 

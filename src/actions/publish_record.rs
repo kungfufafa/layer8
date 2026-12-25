@@ -7,7 +7,6 @@ use serde_json::{Value, json};
 use crate::graph::{DifferenceKind, Graph};
 use crate::models::{Change, ChangeAction, DnsRecord, LinkedAccount, Source, Subdomain, SyncFailure};
 use crate::sources::{self, ObservedRecord, PublishError, RECORD_TYPES, RecordChange, normalize_target};
-use crate::support::zones;
 
 /// What happened to a record in the inventory that should now happen at the provider too.
 #[derive(Clone, Copy, Debug)]
@@ -22,13 +21,13 @@ pub enum RecordEdit<'a> {
 pub async fn publish_record(record: &DnsRecord, edit: RecordEdit<'_>) -> laravel::Result<Change> {
     let subdomain = Subdomain::find_or_fail(record.subdomain_id).await?;
     let name = format!("{} {}", subdomain.hostname, record.record_type);
-    let mut hosts = LinkedAccount::dns_hosts().await?;
-    let zone = zones::zone_of(&subdomain.hostname, hosts.keys().map(String::as_str)).map(str::to_owned);
-    let host = zone.and_then(|zone| hosts.remove_entry(&zone));
+    let accounts = LinkedAccount::query().order_by(LinkedAccount::id).get().await?;
+    let host = LinkedAccount::dns_host_of(&subdomain.hostname, &accounts);
 
     let Some((zone, account)) = host.filter(|_| RECORD_TYPES.contains(&record.record_type.as_str())) else {
         invalid!(publish => lang::get!(":name can't be changed at a provider from here.", name = name));
     };
+    let (zone, account) = (zone.to_owned(), account.clone());
 
     let siblings = DnsRecord::query()
         .filter(DnsRecord::subdomain_id.eq(record.subdomain_id) & DnsRecord::record_type.eq(&record.record_type))

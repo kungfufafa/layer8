@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::models::{BillingCycle, HostType, Ownership, ServiceKind};
-use crate::sources::zone::is_served;
+use crate::sources::zone::{delegated_in, is_served};
 use crate::sources::{
     Disk, Observation, ObserveError, ObservedDomain, ObservedServer, ObservedSubscription, Specs, ZoneRecord, is_public,
 };
@@ -277,6 +277,7 @@ async fn hosted_domain(zone: &str, records: &[ZoneRecord], endings: &[&str]) -> 
         auto_renew: None,
         nameservers: Vec::new(),
         records: is_hosted_here.then(|| records.iter().filter_map(ZoneRecord::for_visitors).collect()),
+        delegated: delegated_in(zone, records),
     }
 }
 

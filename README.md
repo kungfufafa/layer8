@@ -41,7 +41,7 @@ Yang perlu diketahui:
 
 - Yang bisa diubah di penyedianya cuma DNS, dan rute email di cPanel dan WHM. Token yang cuma boleh membaca juga cukup, asal DNS-nya tidak perlu diubah dari Layer8.
 - DNS di Namecheap cuma dibaca. API-nya hanya bisa mengganti semua record sekaligus, padahal daftarnya tidak lengkap, jadi sebagian bisa hilang.
-- Subdomain yang DNS-nya diserahkan ke penyedia lain, misalnya `k8s.example.com` di DigitalOcean sementara `example.com` di Cloudflare, dibaca dan diubah di penyedia yang memegangnya. Hubungkan kedua akunnya. **Rapikan DNS** cuma mencakup zona domain induknya.
+- Subdomain yang DNS-nya diserahkan ke penyedia lain, misalnya `k8s.example.com` di DigitalOcean sementara `example.com` di Cloudflare, dibaca dan diubah di penyedia yang memegangnya. Hubungkan kedua akunnya supaya semuanya terbaca. Kalau penyedia itu belum dihubungkan, record di bagiannya dibiarkan seperti yang Anda catat, dan tidak bisa diubah dari sini. **Rapikan DNS** cuma mencakup zona domain induknya.
 - Satu token WHM berlaku untuk semua akun cPanel di server itu.
 - GoDaddy, Porkbun, dan Namecheap memberi tahu apakah sebuah domain diperpanjang otomatis. Langganan yang diperpanjang otomatis baru diperingatkan kalau tanggalnya sudah lewat. Untuk domain di penyedia lain, yang dipakai isian Anda di langganannya.
 - Kalau tokennya tidak boleh membaca load balancer, akunnya tetap terbaca dan load balancer yang sudah tercatat dibiarkan. Token DigitalOcean butuh izin baca `load_balancer` dan `reserved_ip`, dan token Linode butuh NodeBalancers dan IPs.

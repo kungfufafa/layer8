@@ -8,6 +8,7 @@ use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::sources::{Access, Observation, ObserveError};
+use crate::support::zones::{self, Zone};
 
 /// An account at a provider that Layer8 reads, and where it can change DNS records.
 #[model]
@@ -85,14 +86,28 @@ impl LinkedAccount {
     }
 
     /// The zones whose records can be changed here.
-    pub fn dns_zones(&self) -> impl Iterator<Item = &str> {
+    pub fn dns_zones(&self) -> impl Iterator<Item = Zone<'_>> {
         let hosted = self
             .observation
             .domains
             .iter()
             .filter(|domain| domain.records.is_some());
 
-        hosted.map(|domain| domain.name.as_str())
+        hosted.map(|domain| Zone {
+            name: &domain.name,
+            delegated: &domain.delegated,
+        })
+    }
+
+    /// The account out of these where the records of a hostname can be changed, and the zone there that has
+    /// them. Of several accounts with the same zone, that is the first one.
+    pub fn dns_host_of<'a>(hostname: &str, accounts: &'a [Self]) -> Option<(&'a str, &'a Self)> {
+        let zone = zones::zone_of(hostname, accounts.iter().flat_map(Self::dns_zones))?;
+        let account = accounts
+            .iter()
+            .find(|account| account.dns_zones().any(|own| own.name == zone))?;
+
+        Some((zone, account))
     }
 
     /// The accounts where DNS records can be changed, by the zone they host.
@@ -101,7 +116,7 @@ impl LinkedAccount {
 
         for account in Self::query().order_by(Self::id).get().await? {
             for zone in account.dns_zones() {
-                hosts.entry(zone.to_owned()).or_insert_with(|| account.clone());
+                hosts.entry(zone.name.to_owned()).or_insert_with(|| account.clone());
             }
         }
 
