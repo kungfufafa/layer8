@@ -7,11 +7,11 @@ Layer8 mencatat semua infrastruktur Anda di satu tempat: domain, DNS, server, ap
 - **Beranda:** halaman pertama setelah masuk. Isinya langkah penyiapan yang belum selesai, kondisi singkat, dan yang paling perlu dibereskan. Tiap masalah punya tombol ke tempat memperbaikinya, dan sesudah disimpan Anda kembali ke daftarnya.
 - **Inventaris:** 24 jenis data yang saling terhubung, dengan pencarian, riwayat perubahan, dan pengembalian data yang terhapus.
 - **Topologi:** peta jalur request dari internet sampai ke aplikasi dan database, tersusun sendiri dari data inventaris. Bisa diunduh sebagai PNG, SVG, atau Mermaid.
-- **Sinkronisasi:** domain, DNS, server, langganan, port forwarding, dan aplikasi dibaca tiap jam dari [21 penyedia, router, dan panel](#yang-bisa-dihubungkan). DNS-nya bisa diubah langsung dari Layer8. Satu penyedia boleh lebih dari satu akun.
+- **Sinkronisasi:** domain, DNS, server, load balancer, langganan, port forwarding, aturan firewall, dan aplikasi dibaca tiap jam dari [21 penyedia, router, dan panel](#yang-bisa-dihubungkan). DNS-nya bisa diubah langsung dari Layer8. Satu penyedia boleh lebih dari satu akun.
 - **Cloudflare:** selain DNS, yang ikut terbaca adalah tunnel, Workers, Pages, R2, D1, KV, dan Queues. Semuanya masuk ke peta: subdomain mana lewat CDN, tunnel mana menuju server dan aplikasi yang mana, dan Worker mana memakai data apa. Tunnel yang putus muncul di Masalah.
 - **Server dari dalam:** spesifikasi, aplikasi, database, dan reverse proxy (Nginx, Apache, Caddy, Traefik, atau HAProxy) dibaca lewat SSH.
-- **Dari router sampai aplikasi:** port forwarding dibaca dari MikroTik, OPNsense, atau pfSense, jadi jalur dari IP publik ke server di jaringan lokal tersambung sendiri.
-- **Status:** semua subdomain dicek tiap menit, juga server dan database yang bisa dijangkau. Kabar mati, nyala lagi, dan SSL hampir habis dikirim ke Telegram, dengan isi pesan yang bisa diubah.
+- **Dari router sampai aplikasi:** port forwarding dibaca dari MikroTik, OPNsense, atau pfSense, jadi jalur dari IP publik ke server di jaringan lokal tersambung sendiri. Aturan firewall-nya ikut tercatat, jadi kelihatan apa saja yang dibolehkan masuk dari internet.
+- **Status:** semua subdomain dicek tiap menit, juga server dan database yang bisa dijangkau. Kabar mati, nyala lagi, dan SSL hampir habis dikirim ke Telegram, juga domain dan langganan yang hampir habis, backup yang gagal, tunnel yang terputus, dan token akun yang ditolak. Tiap masalah dikabarkan sekali, dan dikabarkan lagi kalau muncul lagi sesudah beres. Isi pesannya bisa diubah.
 - **Email:** rute email tiap domain, dari tempat mengatur DNS sampai ke kotak suratnya, dibaca tiap jam dari DNS publik. Kelihatan kalau email mampir dulu di tempat lain, atau SPF, DKIM, dan DMARC-nya bermasalah. Email yang lambat bisa dilacak tertahan di server mana.
 - **Rapikan DNS:** semua record tiap domain dijelaskan kegunaannya. Yang bentrok, misalnya sisa email cPanel padahal kotak suratnya sudah di Google Workspace, dan yang sudah tidak dipakai bisa dibereskan sekali klik di penyedia DNS-nya. Setiap perubahan bisa dikembalikan.
 - **Backup database:** PostgreSQL, MySQL, dan MariaDB disalin terjadwal ke Google Drive, S3, R2, SFTP, FTP, atau tempat lain yang didukung rclone. Hasilnya dicoba dipulihkan supaya ketahuan kalau rusak.
@@ -27,12 +27,12 @@ Layer8 mencatat semua infrastruktur Anda di satu tempat: domain, DNS, server, ap
 | | GoDaddy, Porkbun | Domain, masa berlaku, DNS | Ya |
 | | Namecheap | Domain, masa berlaku, DNS | Tidak |
 | VPS & cloud | Hostinger | Domain, DNS, server, langganan | Ya |
-| | DigitalOcean, Vultr, Linode, Hetzner | DNS, server, harga per bulan | Ya |
-| | Contabo | Domain, DNS, server | Ya |
-| | IDCloudHost | Server | - |
+| | DigitalOcean, Vultr, Linode, Hetzner | DNS, server, load balancer, IP cadangan, harga per bulan | Ya |
+| | Contabo | Domain, DNS, server, VIP | Ya |
+| | IDCloudHost | Server, load balancer, floating IP | - |
 | Hosting & server sendiri | cPanel, WHM | Domain, DNS, rute email | Ya |
 | | Proxmox | Node, VM, container, spesifikasinya | - |
-| Router | MikroTik, OPNsense, pfSense | IP publik dan port forwarding | - |
+| Router | MikroTik, OPNsense, pfSense | IP publik, port forwarding, aturan firewall | - |
 | Panel aplikasi | Coolify, Dokploy, Portainer, Kubernetes | Server, aplikasi beserta domainnya, database | - |
 | Lewat SSH | Server Linux mana saja | Spesifikasi, reverse proxy, aplikasi, database | - |
 
@@ -40,7 +40,11 @@ Yang perlu diketahui:
 
 - Yang bisa diubah di penyedianya cuma DNS, dan rute email di cPanel dan WHM. Token yang cuma boleh membaca juga cukup, asal DNS-nya tidak perlu diubah dari Layer8.
 - DNS di Namecheap cuma dibaca. API-nya hanya bisa mengganti semua record sekaligus, padahal daftarnya tidak lengkap, jadi sebagian bisa hilang.
+- Subdomain yang DNS-nya diserahkan ke penyedia lain, misalnya `k8s.example.com` di DigitalOcean sementara `example.com` di Cloudflare, dibaca dan diubah di penyedia yang memegangnya. Hubungkan kedua akunnya. **Rapikan DNS** cuma mencakup zona domain induknya.
 - Satu token WHM berlaku untuk semua akun cPanel di server itu.
+- GoDaddy, Porkbun, dan Namecheap memberi tahu apakah sebuah domain diperpanjang otomatis. Langganan yang diperpanjang otomatis baru diperingatkan kalau tanggalnya sudah lewat. Untuk domain di penyedia lain, yang dipakai isian Anda di langganannya.
+- Kalau tokennya tidak boleh membaca load balancer, akunnya tetap terbaca dan load balancer yang sudah tercatat dibiarkan. Token DigitalOcean butuh izin baca `load_balancer` dan `reserved_ip`, dan token Linode butuh NodeBalancers dan IPs.
+- Aturan firewall yang dicatat cuma yang menentukan permintaan baru dari internet. Aturan bawaan, aturan floating, dan aturan khusus IPv6 dilewati. Di OPNsense butuh versi 26.1 ke atas.
 - Rentang port yang panjang di router, lebih dari 20 port, tidak dicatat satu per satu. Jumlah aturan yang dilewati ditulis di akunnya.
 - Portainer cuma mencatat container yang port-nya dibuka, dan Kubernetes cuma aplikasi yang punya Service.
 - Kalau servernya juga dihubungkan lewat SSH, hasil SSH yang dipakai untuk reverse proxy, situs, dan database. Panel melengkapi sisanya.
