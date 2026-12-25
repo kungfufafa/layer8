@@ -361,7 +361,7 @@
     "Turn two-factor login on first.": "Aktifkan dulu login dua langkah.",
     "Two-factor login is off.": "Login dua langkah dimatikan.",
     "Two-factor login is on already.": "Login dua langkah sudah aktif.",
-    "Two-factor login is on.": "Login dua langkah aktif. Simpan kode cadangannya.",
+    "Two-factor login is on. Your other devices have to log in again.": "Login dua langkah aktif. Simpan kode cadangannya. Perangkat Anda yang lain harus masuk lagi.",
     "Use a three-letter currency code, such as IDR.": "Pakai kode mata uang tiga huruf, misalnya IDR.",
     "Use the button below to verify the email address for your :app account.": "Klik tombol di bawah untuk memverifikasi email akun :app Anda.",
     "VLAN": "VLAN",

@@ -2,6 +2,7 @@
 
 pub mod recovery_codes;
 
+use laravel::auth::Auth;
 use laravel::hash::Password;
 use laravel::prelude::*;
 use laravel::{inertia, lang};
@@ -33,13 +34,18 @@ pub async fn store(Authenticated(user): Authenticated<User>) -> laravel::Result<
 }
 
 pub async fn update(
+    auth: Auth<User>,
     Authenticated(user): Authenticated<User>,
     Valid(input): Valid<Confirmation>,
 ) -> laravel::Result<Redirect> {
     let codes = confirm_two_factor(&user, &input.code).await?;
+    // Saving the same password again logs out every other device, which got in without a code...
+    auth.update_password(&input.current_password).await?;
     inertia::flash("recovery_codes", codes)?;
 
-    toast(&lang::get!("Two-factor login is on."))
+    toast(&lang::get!(
+        "Two-factor login is on. Your other devices have to log in again."
+    ))
 }
 
 pub async fn destroy(

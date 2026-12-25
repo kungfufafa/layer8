@@ -104,6 +104,37 @@ async fn two_factor_login_is_on_after_the_password_and_one_code(app: Application
 }
 
 #[laravel::test]
+async fn turning_it_on_logs_out_every_other_device(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let remembered = async || {
+        app.post("/login")
+            .json(json!({ "email": user.email, "password": "password", "remember": true }))
+            .await
+    };
+    let (here, elsewhere) = (remembered().await, remembered().await);
+    app.get("/").with_cookies_from(&elsewhere).await.assert_ok();
+
+    start_two_factor(&user).await?;
+    let pending = User::find_or_fail(user.id).await?;
+    let secret = crypt::decrypt_string(pending.two_factor_secret.as_deref().unwrap_or_default())?;
+    let confirmed = app
+        .put("/two-factor")
+        .with_cookies_from(&here)
+        .json(json!({ "current_password": "password", "code": code(&secret, 0) }))
+        .await;
+    confirmed.assert_valid(&[]);
+
+    // Someone else may have been remembered there, with the password alone...
+    app.get("/")
+        .with_cookies_from(&elsewhere)
+        .await
+        .assert_redirect_to("/login");
+    app.get("/").with_cookies_from(&confirmed).await.assert_ok();
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_code_is_asked_after_the_password_and_works_once(app: Application) -> laravel::Result<()> {
     let user = User::factory().create().await?;
     let (secret, _) = turn_on(&user).await?;
