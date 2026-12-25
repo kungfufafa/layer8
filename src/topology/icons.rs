@@ -1,11 +1,21 @@
 use crate::topology::TopologyKind;
 
 /// The words in a name or a kind that have an icon of their own, the most telling ones first.
-const HINTS: [(&str, &str); 32] = [
+const HINTS: [(&str, &str); 51] = [
+    ("cloudflare_worker", "simple-icons:cloudflareworkers"),
+    ("cloudflare_pages", "simple-icons:cloudflarepages"),
     ("kubernetes", "simple-icons:kubernetes"),
+    ("k3s", "simple-icons:kubernetes"),
     ("kafka", "simple-icons:apachekafka"),
     ("nginx", "simple-icons:nginx"),
     ("apache", "simple-icons:apache"),
+    ("traefik", "simple-icons:traefikproxy"),
+    ("haproxy", "simple-icons:haproxy"),
+    ("mikrotik", "simple-icons:mikrotik"),
+    ("opnsense", "simple-icons:opnsense"),
+    ("pfsense", "simple-icons:pfsense"),
+    ("coolify", "simple-icons:coolify"),
+    ("portainer", "simple-icons:portainer"),
     ("proxmox", "simple-icons:proxmox"),
     ("laravel", "simple-icons:laravel"),
     ("mariadb", "simple-icons:mariadb"),
@@ -23,6 +33,15 @@ const HINTS: [(&str, &str); 32] = [
     ("hostinger", "simple-icons:hostinger"),
     ("digitalocean", "simple-icons:digitalocean"),
     ("digital ocean", "simple-icons:digitalocean"),
+    ("vultr", "simple-icons:vultr"),
+    ("linode", "simple-icons:akamai"),
+    ("akamai", "simple-icons:akamai"),
+    ("hetzner", "simple-icons:hetzner"),
+    ("contabo", "simple-icons:contabo"),
+    ("namecheap", "simple-icons:namecheap"),
+    ("godaddy", "simple-icons:godaddy"),
+    ("porkbun", "simple-icons:porkbun"),
+    ("cpanel", "simple-icons:cpanel"),
     ("amazon", "simple-icons:amazonwebservices"),
     ("aws", "simple-icons:amazonwebservices"),
     ("google cloud", "simple-icons:googlecloud"),

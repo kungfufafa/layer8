@@ -2,17 +2,24 @@
 //! and changes DNS records at providers.
 
 mod cloudflare;
+mod clouds;
 mod cpanel;
 mod databases;
 mod discovery;
 mod dns;
+mod edge;
 mod health;
 mod hostinger;
 mod mail;
+mod own_server;
+mod panels;
 mod proxmox;
 mod publish;
+mod registrars;
 mod registry;
+mod routers;
 mod server;
+mod traefik;
 mod website;
 mod zone;
 
@@ -29,13 +36,20 @@ use crate::models::{BillingCycle, HostType, Ownership, ServiceKind, Source};
 
 pub use databases::{FoundDatabase, FoundStore, Place, dump_script, find_databases, restore_script};
 pub use discovery::{
-    ObservedProxy, ObservedResource, ObservedRule, ObservedStore, ObservedWorkload, ServerDiscovery, parse_discovery,
+    ObservedDaemon, ObservedEndpoint, ObservedProxy, ObservedResource, ObservedRule, ObservedStore, ObservedWorkload,
+    ServerDiscovery, parse_discovery,
 };
 pub use dns::{A, DnsError, read_records, resolve};
+pub use edge::{
+    Destination, EdgePart, ObservedConnector, ObservedEdge, ObservedIngress, ObservedProgram, ObservedRoute,
+    ObservedTunnel, ProgramKind, TUNNEL_SUFFIX, TunnelStatus, UsedData, is_local_host,
+};
 pub use health::{Answer, Finding, Probe, Prober, explain_status};
 pub use mail::{MailRecords, MailServer, Spf, SpfFault, greet, has_key, read_mail_records, read_mail_server};
+pub use panels::{ObservedHost, ObservedNode};
 pub use publish::{PublishError, RecordChange};
 pub use registry::{Lookup, Registration, Registries, RegistryError, ask_whois, look_up_address, parse_whois};
+pub use routers::{ObservedForward, ObservedGateway};
 pub use server::{Disk, Reading, Specs, read_server};
 pub use website::Page;
 pub use zone::{ZoneRecord, edit_zone, find_dead_ends, read_public_zone, read_zone};
@@ -63,6 +77,12 @@ pub enum ObserveError {
     Untrusted(String),
     #[error("the token isn't allowed to see anything")]
     NothingVisible,
+    /// The provider said why it doesn't accept the token.
+    #[error("{0}")]
+    NotAllowed(String),
+    /// A token that consists of several parts misses one of them.
+    #[error("the token misses a part")]
+    Incomplete,
     /// The provider answered with what it didn't like.
     #[error("{0}")]
     Refused(String),
@@ -75,6 +95,12 @@ pub struct Observation {
     pub servers: Vec<ObservedServer>,
     pub subscriptions: Vec<ObservedSubscription>,
     pub mail_routings: Vec<ObservedRouting>,
+    /// What runs at the provider itself, or `None` when nothing is known about that.
+    pub edge: Option<ObservedEdge>,
+    /// What a router does with requests from the internet.
+    pub gateway: Option<ObservedGateway>,
+    /// The servers that a panel runs apps on.
+    pub hosts: Vec<ObservedHost>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -162,12 +188,42 @@ pub fn proves_ownership(target: &str) -> bool {
     target.ends_with(".dv.googlehosted.com") || matches!(target, "verify.bing.com" | "zmverify.zoho.com")
 }
 
+impl Access {
+    /// The parts of a token that has several, such as a user and a password. Only the last one can have a
+    /// colon in it.
+    fn parts<const COUNT: usize>(&self) -> Result<[&str; COUNT], ObserveError> {
+        let parts: Vec<&str> = self.token.splitn(COUNT, ':').map(str::trim).collect();
+
+        <[&str; COUNT]>::try_from(parts)
+            .ok()
+            .filter(|parts| parts.iter().all(|part| !part.is_empty()))
+            .ok_or(ObserveError::Incomplete)
+    }
+}
+
 pub async fn observe(access: &Access) -> Result<Observation, ObserveError> {
     match access.source {
         Source::Cloudflare => Ok(cloudflare::observe(&access.token).await?),
         Source::Hostinger => Ok(hostinger::observe(&access.token).await?),
         Source::Proxmox => proxmox::observe(access).await,
         Source::Cpanel => cpanel::observe(access).await,
+        Source::Whm => cpanel::whm::observe(access).await,
+        Source::Digitalocean => clouds::digitalocean::observe(access).await,
+        Source::Vultr => clouds::vultr::observe(access).await,
+        Source::Linode => clouds::linode::observe(access).await,
+        Source::Hetzner => clouds::hetzner::observe(access).await,
+        Source::Contabo => clouds::contabo::observe(access).await,
+        Source::Idcloudhost => clouds::idcloudhost::observe(access).await,
+        Source::Namecheap => registrars::namecheap::observe(access).await,
+        Source::Godaddy => registrars::godaddy::observe(access).await,
+        Source::Porkbun => registrars::porkbun::observe(access).await,
+        Source::Mikrotik => routers::mikrotik::observe(access).await,
+        Source::Opnsense => routers::opnsense::observe(access).await,
+        Source::Pfsense => routers::pfsense::observe(access).await,
+        Source::Coolify => panels::coolify::observe(access).await,
+        Source::Dokploy => panels::dokploy::observe(access).await,
+        Source::Portainer => panels::portainer::observe(access).await,
+        Source::Kubernetes => panels::kubernetes::observe(access).await,
     }
 }
 
@@ -175,22 +231,21 @@ pub async fn publish(access: &Access, change: &RecordChange) -> Result<(), Publi
     match access.source {
         Source::Cloudflare => cloudflare::publish(&access.token, change).await,
         Source::Hostinger => hostinger::publish(&access.token, change).await,
-        Source::Cpanel => cpanel::publish(access, change).await,
-        Source::Proxmox => Err(PublishError::NoZone),
+        _ => publish::edit_record(access, change).await,
     }
 }
 
 /// Makes a hosting server keep the email of a domain, or hand it to the mail servers in DNS.
 pub async fn route_mail(access: &Access, domain: &str, is_local: bool) -> Result<(), PublishError> {
     match access.source {
-        Source::Cpanel => cpanel::route_mail(access, domain, is_local).await,
+        Source::Cpanel | Source::Whm => cpanel::route_mail(access, domain, is_local).await,
         _ => Err(PublishError::NoZone),
     }
 }
 
 /// Whether a provider gives a name to its own programs, which aren't part of anyone's infrastructure.
 pub fn is_made_by_host(source: Source, label: &str) -> bool {
-    source == Source::Cpanel && cpanel::OWN_NAMES.contains(&label)
+    matches!(source, Source::Cpanel | Source::Whm) && cpanel::OWN_NAMES.contains(&label)
 }
 
 /// An ALIAS is a CNAME that is also allowed on the domain itself.

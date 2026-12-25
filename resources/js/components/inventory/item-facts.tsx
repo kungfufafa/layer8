@@ -6,9 +6,18 @@ import { Facts, Row } from '@/components/inventory/facts';
 import { ConnectionSection } from '@/components/inventory/server-facts';
 import { MonitorStatus } from '@/components/monitors/monitor-status';
 import { Badge } from '@/components/ui/badge';
-import { coverages, expiryBuckets, formatDate, formatDateTime, formatDaysLeft, formatMoney } from '@/lib/inventory';
+import { Status } from '@/components/ui/status';
+import {
+    coverages,
+    expiryBuckets,
+    formatDate,
+    formatDateTime,
+    formatDaysLeft,
+    formatMoney,
+    tunnelStatuses,
+} from '@/lib/inventory';
 import { formatResponse } from '@/lib/monitors';
-import type { Billing, DomainCare, Item } from '@/types/inventory';
+import type { Billing, DomainCare, Item, Tunnel } from '@/types/inventory';
 import type { MailRoute } from '@/types/mail';
 import type { Monitor } from '@/types/monitors';
 
@@ -100,13 +109,61 @@ function MailFacts({ id, route }: { id: number; route: MailRoute }) {
     );
 }
 
+/** Where a tunnel sends requests, which can also be an answer that it gives by itself. */
+const describeService = (service: string) => service.replace(/^http_status:/, 'Dijawab ');
+
+function TunnelFacts({ tunnel }: { tunnel: Tunnel }) {
+    const { status, connectors, ingress, is_private_network } = tunnel;
+    const { label, color } = tunnelStatuses[status];
+    const known = (values: (string | null)[]) => [...new Set(values.filter(Boolean))].join(', ');
+    const addresses = known(connectors.map(({ address }) => address));
+    const places = known(connectors.flatMap((connector) => connector.places));
+    const versions = known(connectors.map(({ version }) => version));
+
+    return (
+        <>
+            <Facts title="Tunnel">
+                <Row label="Sekarang">
+                    <Status color={color}>{label}</Status>
+                </Row>
+                {addresses && <Row label="Tersambung dari">{addresses}</Row>}
+                {places && <Row label="Pusat data">{places}</Row>}
+                {versions && <Row label="Versi cloudflared">{versions}</Row>}
+                <Row label="Aturannya">{ingress ? 'Diatur di Cloudflare' : 'Diatur di servernya'}</Row>
+                {is_private_network && <Row label="Jaringan privat">Ikut dibuka</Row>}
+            </Facts>
+            {ingress && ingress.length > 0 && (
+                <Facts title="Diteruskan ke mana">
+                    {ingress.map(({ hostname, path, service }) => (
+                        <Row
+                            key={`${hostname}${path}`}
+                            label={<span className="truncate">{`${hostname ?? 'Host lain'}${path ?? ''}`}</span>}
+                        >
+                            <span className="font-mono text-xs">{describeService(service)}</span>
+                        </Row>
+                    ))}
+                </Facts>
+            )}
+        </>
+    );
+}
+
 /** What is worked out for an item from everything around it. */
 export function ItemFacts({ item, isDomain }: { item: Item; isDomain: boolean }) {
-    const { care, billing, coverage, subscriptions, cost, monitor, mail } = item.facts ?? {};
+    const { care, billing, coverage, subscriptions, cost, monitor, mail, tunnel } = item.facts ?? {};
+    const { service } = item.values.attributes;
 
     return (
         <>
             {monitor && <MonitorFacts monitor={monitor} />}
+            {tunnel && <TunnelFacts tunnel={tunnel} />}
+            {typeof service === 'string' && (
+                <Facts title="Tujuan">
+                    <Row label="Diteruskan ke">
+                        <span className="font-mono text-xs">{describeService(service)}</span>
+                    </Row>
+                </Facts>
+            )}
             {care && !isDomain && <CareFacts care={care} />}
             {mail && <MailFacts id={item.id} route={mail} />}
             {billing && <BillingFacts billing={billing} currency={String(item.values.currency)} />}

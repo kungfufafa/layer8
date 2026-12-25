@@ -149,6 +149,8 @@ const KINDS: [(&str, &[(&str, &str)]); 9] = [
             ("ruby", "Ruby"),
             ("bun", "Bun"),
             ("elixir", "Elixir"),
+            ("cloudflare_worker", "Cloudflare Workers"),
+            ("cloudflare_pages", "Cloudflare Pages"),
         ],
     ),
     (
@@ -167,6 +169,10 @@ const KINDS: [(&str, &[(&str, &str)]); 9] = [
             ("rabbitmq", "RabbitMQ"),
             ("kafka", "Kafka"),
             ("clickhouse", "ClickHouse"),
+            ("r2", "Cloudflare R2"),
+            ("d1", "Cloudflare D1"),
+            ("workers_kv", "Cloudflare KV"),
+            ("queues", "Cloudflare Queues"),
         ],
     ),
     (
@@ -177,6 +183,7 @@ const KINDS: [(&str, &[(&str, &str)]); 9] = [
             ("bucket", "Bucket"),
             ("cache", "Cache"),
             ("queue", "Antrean"),
+            ("kv_namespace", "Namespace KV"),
         ],
     ),
     (

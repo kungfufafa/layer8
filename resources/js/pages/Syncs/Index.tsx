@@ -8,13 +8,11 @@ import { DifferencesTable } from '@/components/inventory/differences-table';
 import { LinkedAccountRow } from '@/components/inventory/linked-account-row';
 import { ServerConnectionForm } from '@/components/inventory/server-connection-form';
 import { ServerConnectionRow } from '@/components/inventory/server-connection-row';
-import { SourceIcon } from '@/components/inventory/source-icon';
 import { Page, Section, Sections } from '@/components/page';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardFooter } from '@/components/ui/card';
 import { useConnecting } from '@/hooks/use-connecting';
-import { sources } from '@/lib/differences';
-import type { Difference, LinkedAccount, ServerConnection, Source } from '@/types/inventory';
+import type { Difference, LinkedAccount, ServerConnection } from '@/types/inventory';
 
 interface Props {
     accounts: LinkedAccount[];
@@ -53,7 +51,7 @@ export default function Index({ accounts, connections, differences, auto_apply_s
             <Sections isWide>
                 <Section
                     title="Akun terhubung"
-                    description="Domain, DNS, server, dan langganannya dibaca otomatis tiap jam, dan DNS-nya bisa diatur dari Layer8."
+                    description="Isi akun penyedia, router, dan panel aplikasi dibaca otomatis tiap jam. DNS-nya juga bisa diatur dari Layer8."
                 >
                     <Accounts accounts={accounts} />
                 </Section>
@@ -94,39 +92,27 @@ export default function Index({ accounts, connections, differences, auto_apply_s
 }
 
 function Accounts({ accounts }: { accounts: LinkedAccount[] }) {
-    const [isAsked] = useConnecting('account');
-    const [linking, setLinking] = useState<Source | null>(isAsked ? 'hostinger' : null);
+    const [isLinking, setIsLinking] = useConnecting('account');
 
     return (
         <Card>
-            {accounts.length > 0 ? (
-                <>
-                    <CardContent className="p-0">
-                        <ul className="divide-y">
-                            {accounts.map((account) => (
-                                <LinkedAccountRow key={account.id} account={account} accounts={accounts} />
-                            ))}
-                        </ul>
-                    </CardContent>
-                    <CardFooter className="px-2 py-1.5">
-                        <Button variant="ghost" size="sm" onClick={() => setLinking('hostinger')}>
-                            <IconPlus /> Hubungkan akun
-                        </Button>
-                    </CardFooter>
-                </>
-            ) : (
-                <>
-                    <CardContent className="px-4 py-2.5 text-muted-foreground">Belum ada akun terhubung</CardContent>
-                    <CardFooter className="flex-wrap justify-center gap-2 py-4">
-                        {(Object.keys(sources) as Source[]).map((source) => (
-                            <Button key={source} variant="outline" onClick={() => setLinking(source)}>
-                                <SourceIcon source={source} className="size-4" /> Hubungkan {sources[source].label}
-                            </Button>
+            <CardContent className="p-0">
+                {accounts.length > 0 ? (
+                    <ul className="divide-y">
+                        {accounts.map((account) => (
+                            <LinkedAccountRow key={account.id} account={account} accounts={accounts} />
                         ))}
-                    </CardFooter>
-                </>
-            )}
-            {linking && <AccountForm initialSource={linking} accounts={accounts} onClose={() => setLinking(null)} />}
+                    </ul>
+                ) : (
+                    <p className="px-4 py-2.5 text-muted-foreground">Belum ada akun terhubung</p>
+                )}
+            </CardContent>
+            <CardFooter className="px-2 py-1.5">
+                <Button variant="ghost" size="sm" onClick={() => setIsLinking(true)}>
+                    <IconPlus /> Hubungkan akun
+                </Button>
+            </CardFooter>
+            {isLinking && <AccountForm accounts={accounts} onClose={() => setIsLinking(false)} />}
         </Card>
     );
 }

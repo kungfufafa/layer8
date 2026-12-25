@@ -3,6 +3,7 @@
 
 mod billing;
 mod differences;
+mod edge;
 mod facts;
 mod labels;
 mod mail;
@@ -29,7 +30,9 @@ use crate::models::{
 };
 
 pub use billing::{Coverage, DomainCare, ExpiryBucket, ProjectCost, SubscriptionBilling};
-pub use differences::{Comparison, Confirmation, Difference, DifferenceKind, DifferenceOrigin, Fix, Report, Reports};
+pub use differences::{
+    Comparison, Confirmation, Difference, DifferenceKind, DifferenceOrigin, Fix, Report, Reports, RuleTarget,
+};
 pub use facts::{Connection, Listing};
 pub use mail::MailRoute;
 pub use monitoring::Target;

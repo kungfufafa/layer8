@@ -5,6 +5,7 @@ use crate::models::{
     App, ComputeCategory, ComputeNode, DataStore, Deployment, EntityKey, EntityType, Exposure, Hop, HopCategory,
     HopListener, HopRule, HostType, Ip, Lifecycle, Provider, RelationType, Subdomain, Workload,
 };
+use crate::sources::Destination;
 use crate::topology::draft::Draft;
 use crate::topology::icons::icon_for;
 use crate::topology::places::{Place, Places};
@@ -86,8 +87,8 @@ struct Spot {
 struct Builder<'a> {
     graph: &'a Graph,
     paths: Vec<&'a Path>,
-    /// The IPs that the DNS records of each subdomain lead to in the end.
-    addresses: HashMap<u64, Vec<u64>>,
+    /// The IPs and tunnels that the DNS records of each subdomain lead to in the end.
+    leads: HashMap<u64, Vec<EntityKey>>,
     shown: Shown,
     troubled: HashSet<EntityKey>,
     troubled_hosts: HashSet<&'a str>,
@@ -101,12 +102,17 @@ struct Builder<'a> {
 
 impl<'a> Builder<'a> {
     fn new(graph: &'a Graph, paths: &'a [Path], problems: &'a [Problem], scope: Option<EntityKey>) -> Self {
-        let addresses = paths
+        let is_tunnel = |key: EntityKey| graph.find::<Hop>(key.id).is_some_and(Hop::is_tunnel);
+        let leads = paths
             .iter()
             .map(|path| {
-                let ips = path.reached.iter().filter(|key| key.entity_type == EntityType::Ip);
+                let leads = path.reached.iter().copied().filter(|key| match key.entity_type {
+                    EntityType::Ip => true,
+                    EntityType::Hop => is_tunnel(*key),
+                    _ => false,
+                });
 
-                (path.subdomain_id, ips.map(|ip| ip.id).collect())
+                (path.subdomain_id, leads.collect())
             })
             .collect();
         let paths = paths_in(graph, paths, scope);
@@ -127,7 +133,7 @@ impl<'a> Builder<'a> {
                 .flat_map(|path| entities_of(path, StepKind::Hop))
                 .collect(),
             paths,
-            addresses,
+            leads,
             places: HashMap::new(),
             spots: HashMap::new(),
             draft: Draft::default(),
@@ -373,7 +379,16 @@ impl<'a> Builder<'a> {
 
         for server in &servers {
             let outermost = self.outermost(server);
-            let place = places.place_of(outermost);
+
+            // This comes before every server, and isn't at a place of its own...
+            if graph.is_edge_platform(outermost) {
+                continue;
+            }
+
+            let place = match graph.hosts_of(outermost).first() {
+                Some(node) if is_spread(graph, outermost) => places.place_of(self.outermost(node)),
+                _ => places.place_of(outermost),
+            };
             self.places.insert(server.id, place.id.clone());
 
             if outermost.id == server.id {
@@ -422,16 +437,25 @@ impl<'a> Builder<'a> {
 
     fn add_server(&mut self, server: &ComputeNode) {
         let host = self.host_of(server).filter(|host| self.shows(*host));
-        let mut tenants = self
+        let tenants: Vec<EntityKey> = self
             .graph
             .relating(server, RelationType::RunsOn)
             .filter(|key| self.shows(*key))
-            .map(|key| key.entity_type)
-            .collect::<Vec<_>>()
-            .into_iter();
-        let has_guests = tenants.clone().any(|tenant| tenant == EntityType::ComputeNode);
-        let kind = kind_of(server, has_guests, tenants.any(|tenant| tenant == EntityType::Workload));
-        let node = self.node(host_id(server.id), TopologyLayer::Compute, kind, server.into());
+            .collect();
+        // To the machines that it runs on, a cluster is only a program...
+        let has_guests = tenants
+            .iter()
+            .filter(|key| key.entity_type == EntityType::ComputeNode)
+            .filter_map(|key| self.graph.find::<ComputeNode>(key.id))
+            .any(|guest| guest.category != ComputeCategory::Cluster);
+        let has_apps = tenants.iter().any(|key| key.entity_type == EntityType::Workload);
+        let kind = kind_of(server, has_guests, has_apps);
+        let layer = if self.graph.is_edge_platform(server) {
+            TopologyLayer::Edge
+        } else {
+            TopologyLayer::Compute
+        };
+        let node = self.node(host_id(server.id), layer, kind, server.into());
 
         self.draft.add(TopologyItem {
             parent_id: host
@@ -439,7 +463,11 @@ impl<'a> Builder<'a> {
                 .or_else(|| self.places.get(&server.id).cloned()),
             group: true,
             title: server.name.clone(),
-            subtitle: name_of(kind, server).to_owned(),
+            subtitle: if is_spread(self.graph, server) {
+                format!("Cluster di {} server", self.graph.hosts_of(server).len())
+            } else {
+                name_of(kind, server).to_owned()
+            },
             icon: icon_for(kind, &self.hint_of(server)),
             ..node
         });
@@ -456,6 +484,10 @@ impl<'a> Builder<'a> {
 
     /// The machine that hosts a server, unless they were recorded as hosting each other.
     fn host_of(&self, server: &ComputeNode) -> Option<&'a ComputeNode> {
+        if is_spread(self.graph, server) {
+            return None;
+        }
+
         let host = *self.graph.servers_of(server).first()?;
         let is_circular = self.graph.servers_of(host).iter().any(|parent| parent.id == server.id);
 
@@ -504,10 +536,12 @@ impl<'a> Builder<'a> {
     fn add_hop(&mut self, hop: &Hop, id: String, parent_id: Option<String>) {
         let (layer, kind) = match hop.category {
             HopCategory::Forwarding => (TopologyLayer::Nat, TopologyKind::Nat),
+            HopCategory::Proxy if hop.is_edge() => (TopologyLayer::Edge, TopologyKind::Proxy),
             HopCategory::Proxy => (TopologyLayer::Proxy, TopologyKind::Proxy),
         };
         let subtitle = match hop.category {
             HopCategory::Forwarding => self.forwarded_ports(hop),
+            HopCategory::Proxy if hop.is_edge() => None,
             HopCategory::Proxy => self.addresses_of(hop),
         };
         let hint = [
@@ -526,6 +560,8 @@ impl<'a> Builder<'a> {
             subtitle: subtitle.unwrap_or_else(|| {
                 match hop.category {
                     HopCategory::Forwarding => "NAT",
+                    HopCategory::Proxy if hop.is_edge() => "CDN & proxy",
+                    HopCategory::Proxy if hop.is_tunnel() => "Tunnel",
                     HopCategory::Proxy => "Reverse proxy",
                 }
                 .to_owned()
@@ -565,6 +601,7 @@ impl<'a> Builder<'a> {
     /// Whether hostnames get stuck at a proxy that no hostname was recorded for.
     fn is_unknown_proxy(&self, hop: &Hop) -> bool {
         hop.category == HopCategory::Proxy
+            && !hop.is_edge()
             && self.dead_ends.contains(&hop.id)
             && self.rules_of(hop).all(|(_, rule)| rule.match_host.is_none())
     }
@@ -742,8 +779,8 @@ impl<'a> Builder<'a> {
 
     fn add_store(&mut self, store: &DataStore, server: Option<&ComputeNode>) {
         let kind = match store.kind.as_str() {
-            "redis" | "memcached" => TopologyKind::Cache,
-            "object_storage" => TopologyKind::Storage,
+            "redis" | "memcached" | "workers_kv" => TopologyKind::Cache,
+            "object_storage" | "r2" => TopologyKind::Storage,
             _ => TopologyKind::Database,
         };
         let resources: Vec<_> = self
@@ -826,27 +863,60 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// The lines from the DNS records to the addresses, and on to what answers there.
+    /// The lines from the DNS records to the addresses, and on to what answers there. Requests that go
+    /// through the edge of a provider get there first.
     fn add_requests(&mut self) {
-        for record in self
-            .graph
+        let graph = self.graph;
+
+        for record in graph
             .dns_records
             .iter()
             .filter(|record| self.shows(*record))
             .collect::<Vec<_>>()
         {
-            let ips = match record.record_type.as_str() {
-                "CNAME" => self.addresses.get(&record.subdomain_id).cloned().unwrap_or_default(),
-                _ => self
-                    .graph
+            let host = graph.label(EntityType::Subdomain.key(record.subdomain_id));
+            let edge = graph.edge_of(record, &host);
+            let is_answered = edge.is_some_and(|edge| graph.answer_at(edge, &host).is_some());
+            let leads: Vec<EntityKey> = match record.record_type.as_str() {
+                _ if is_answered => Vec::new(),
+                "CNAME" => self.leads.get(&record.subdomain_id).cloned().unwrap_or_default(),
+                _ => graph
                     .edges_from(record.into())
                     .filter(|edge| edge.via == "target")
-                    .map(|edge| edge.to.id)
+                    .map(|edge| edge.to)
                     .collect(),
             };
+            let mut from = vec![dns_id(record.id)];
+            let mut label = record.record_type.as_str();
 
-            for ip in ips {
-                self.request(&dns_id(record.id), &ip_id(ip), &record.record_type, false);
+            if let Some(edge) = edge {
+                let spots = self
+                    .spots_of(edge)
+                    .iter()
+                    .map(|spot| spot.node.clone())
+                    .collect::<Vec<_>>();
+
+                for spot in &spots {
+                    self.request(&from[0], spot, label, false);
+                }
+
+                if !spots.is_empty() {
+                    (from, label) = (spots, "");
+                }
+            }
+
+            for lead in leads {
+                let targets = match lead.entity_type {
+                    EntityType::Ip => vec![ip_id(lead.id)],
+                    _ => self.spots_of(lead).iter().map(|spot| spot.node.clone()).collect(),
+                };
+
+                for (from, target) in from
+                    .iter()
+                    .flat_map(|from| targets.iter().map(move |target| (from, target)))
+                {
+                    self.request(from, target, label, false);
+                }
             }
         }
 
@@ -868,15 +938,20 @@ impl<'a> Builder<'a> {
     /// The lines that the rules of the hops draw to other hops and to the apps.
     fn add_routes(&mut self) {
         let mut forwards: BTreeMap<(u64, u64), (BTreeSet<u16>, bool)> = BTreeMap::new();
+        let mut servers = forwards.clone();
 
         for hop in &self.graph.hops {
             for (listener, rule) in self.rules_of(hop) {
-                let is_wrong = rule.target_port.is_none() || self.has_problem(rule);
+                let is_wrong = (rule.target_port.is_none() && rule.service().is_none()) || self.has_problem(rule);
 
                 if let Some(target) = rule.target_hop_id.and_then(|id| self.graph.find::<Hop>(id)) {
                     let (ports, problem) = forwards.entry((hop.id, target.id)).or_default();
                     ports.extend(rule.target_port.or(listener.port));
                     *problem |= is_wrong || self.is_unknown_proxy(target);
+                } else if let Some((server, port)) = self.server_behind(hop, rule) {
+                    let (ports, problem) = servers.entry((hop.id, server.id)).or_default();
+                    ports.extend(port.or(listener.port));
+                    *problem |= self.has_problem(rule);
                 }
             }
         }
@@ -884,6 +959,14 @@ impl<'a> Builder<'a> {
         for ((from, to), (ports, problem)) in forwards {
             let (from, to) = (EntityType::Hop.key(from), EntityType::Hop.key(to));
             self.connect(from, to, &list(ports), TopologyEdgeKind::Request, problem);
+        }
+
+        for ((from, to), (ports, problem)) in servers {
+            let ports = list(ports);
+
+            for spot in self.spots_of(EntityType::Hop.key(from)).to_vec() {
+                self.request(&spot.node, &host_id(to), &ports, problem);
+            }
         }
 
         for (workload, routes) in self.routes_to_workloads() {
@@ -901,17 +984,36 @@ impl<'a> Builder<'a> {
                     .or(workload.listen_port)
                     .map(|port| port.to_string())
                     .or_else(|| workload.socket.clone());
-                let label: Vec<_> = from.into_iter().chain(to).collect();
-                let is_wrong =
-                    (rule.target_port.is_none() && workload.socket.is_none() && workload.runtime_kind != "static")
-                        || self.has_problem(rule);
+                let label = if workload.is_at_edge() {
+                    rule.match_path.clone().unwrap_or_default()
+                } else {
+                    from.into_iter().chain(to).collect::<Vec<_>>().join(" → ")
+                };
+                let needs_port =
+                    workload.socket.is_none() && workload.runtime_kind != "static" && !workload.is_at_edge();
+                let is_wrong = (rule.target_port.is_none() && needs_port) || self.has_problem(rule);
                 let own = self.spots_of(hop).to_vec();
 
                 for (source, target) in pairs.iter().filter(|(source, _)| own.contains(source)) {
-                    self.request(&source.node, &target.node, &label.join(" → "), is_wrong);
+                    self.request(&source.node, &target.node, &label, is_wrong);
                 }
             }
         }
+    }
+
+    /// The server that a router passes requests on to, as long as nothing on it is known to answer them.
+    fn server_behind(&self, hop: &Hop, rule: &HopRule) -> Option<(&'a ComputeNode, Option<u16>)> {
+        if hop.category != HopCategory::Forwarding || rule.target_workload_id.is_some() {
+            return None;
+        }
+
+        let (host, port) = match Destination::of(rule.service()?) {
+            Destination::Web { host, port } => (host, Some(port)),
+            Destination::Other { host, port } => (host, port),
+            Destination::Socket(_) | Destination::Itself => return None,
+        };
+
+        Some((self.graph.server_at(&host)?, port))
     }
 
     fn routes_to_workloads(&self) -> Vec<(&'a Workload, Vec<Route<'a>>)> {
@@ -938,7 +1040,9 @@ impl<'a> Builder<'a> {
             let Some(workload) = path.workload_id.filter(|_| path.has(StepNote::RouteUnknown)) else {
                 continue;
             };
-            let Some(hop) = entities_of(path, StepKind::Hop).last() else {
+            let hop = entities_of(path, StepKind::Hop).last();
+            // The server comes after the edge of a provider, even when nothing on it is known...
+            let Some(hop) = hop.filter(|hop| !self.graph.find::<Hop>(*hop).is_some_and(Hop::is_edge)) else {
                 continue;
             };
             let (hop, workload) = (EntityType::Hop.key(hop), EntityType::Workload.key(workload));
@@ -1084,6 +1188,11 @@ fn describe(app: &App, workload: Option<&Workload>, node: TopologyItem) -> Topol
     let address = workload.and_then(|workload| address(workload.listen_address.as_deref(), workload.listen_port));
     let runtime = workload.map_or("", |workload| &workload.runtime_kind);
     let hint = [app.framework_kind.as_deref().unwrap_or_default(), runtime].join(" ");
+    let runtime = match runtime {
+        "cloudflare_worker" => "Worker",
+        "cloudflare_pages" => "Pages",
+        runtime => runtime,
+    };
 
     TopologyItem {
         title: if app.service_name.is_empty() {
@@ -1167,6 +1276,11 @@ pub fn entities_of(path: &Path, kind: StepKind) -> impl Iterator<Item = u64> {
         .iter()
         .filter(move |step| step.kind == kind)
         .filter_map(|step| Some(step.entity?.id))
+}
+
+/// Whether a cluster runs on several machines, so that it isn't inside any of them.
+fn is_spread(graph: &Graph, server: &ComputeNode) -> bool {
+    server.category == ComputeCategory::Cluster && graph.hosts_of(server).len() > 1
 }
 
 fn kind_of(server: &ComputeNode, has_guests: bool, has_apps: bool) -> TopologyKind {

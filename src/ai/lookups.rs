@@ -189,6 +189,8 @@ pub async fn read_accounts_and_servers(assistant: &Assistant) -> laravel::Result
             "provider": account.source,
             "read_at": account.synced_at.and_then(|at| assistant.time(at)),
             "failure": account.failure,
+            "token_may_not_read": account.observation.edge.as_ref().map(|edge| &edge.unread),
+            "router_rules_left_out": account.observation.gateway.as_ref().map(|gateway| gateway.left_out),
         })).collect::<Vec<_>>(),
         "servers": graph.connections.iter().map(|connection| {
             let server = EntityType::ComputeNode.key(connection.compute_node_id);

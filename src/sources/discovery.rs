@@ -1,13 +1,16 @@
 //! Discovers reverse proxies, listening services, apps, and databases on a Linux server from one
 //! read-only SSH script.
 
+mod haproxy;
+mod traefik;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::IpAddr;
 
 use laravel::db;
 use serde::{Deserialize, Serialize};
 
-use crate::sources::databases;
+use crate::sources::{ObservedIngress, databases, is_local_host};
 
 pub(super) const MARKER: &str = "---layer8-discovery---";
 
@@ -44,6 +47,10 @@ extract_db_name() {
         }
     ' 2>/dev/null
 }
+published() {
+    docker inspect --format '{{range $p, $b := .NetworkSettings.Ports}}{{range $b}}{{println $p .HostPort}}{{end}}{{end}}' "$1" 2>/dev/null |
+        sort -u | awk 'NF == 2 { print "published\t" $1 "\t" $2 }'
+}
 
 echo "===listeners==="
 {
@@ -58,6 +65,7 @@ echo "===listeners==="
         cwd="$(readlink "/proc/$pid/cwd" 2>/dev/null || true)"
         printf 'proc\t%s\t%s\t%s\t%s\n' "$pid" "$comm" "$exe" "$cwd"
     done
+    ip -o addr show 2>/dev/null | awk '{ sub(/\/.*/, "", $4); print "own\t" $4 }'
 } 2>/dev/null || true
 
 echo "===docker==="
@@ -124,6 +132,81 @@ echo "===apache==="
         echo ">>>source:/etc/httpd/conf.d"
         cat /etc/httpd/conf.d/*.conf 2>/dev/null || true
     fi
+} 2>/dev/null || true
+
+echo "===haproxy==="
+{
+@haproxy
+} 2>/dev/null || true
+
+echo "===traefik==="
+{
+@traefik
+} 2>/dev/null || true
+
+echo "===cloudflared==="
+{
+    uuid='[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}'
+    option() {
+        printf '%s\n' "$args" | awk -v name="--$1" '
+            $0 == name { getline; print; exit }
+            index($0, name "=") == 1 { print substr($0, length(name) + 2); exit }
+        '
+    }
+    variable() { printf '%s\n' "$environment" | sed -n "s/^$1=//p" | head -n 1; }
+    # A program in a container sees other files...
+    file() { as root cat "/proc/$pid/root$1" 2>/dev/null || cat "$1" 2>/dev/null; }
+    # The token is a password, so nothing leaves the server but the ID of the tunnel in it...
+    tunnel_in() { printf '%s\n' "$1" | base64 -d 2>/dev/null | grep -oE "\"t\":\"$uuid\"" | grep -oE "$uuid"; }
+    for dir in /proc/[0-9]*; do
+        [ "$(cat "$dir/comm" 2>/dev/null)" = cloudflared ] || continue
+        pid="${dir##*/}"
+        args="$(tr '\0' '\n' < "$dir/cmdline" 2>/dev/null)"
+        environment="$({ as root cat "$dir/environ" 2>/dev/null || cat "$dir/environ" 2>/dev/null; } | tr '\0' '\n')"
+        token="$(option token)"
+        [ -n "$token" ] || token="$(variable TUNNEL_TOKEN)"
+        token_file="$(option token-file)"
+        [ -n "$token_file" ] || token_file="$(variable TUNNEL_TOKEN_FILE)"
+        [ -n "$token" ] || [ -z "$token_file" ] || token="$(file "$token_file")"
+        if [ -n "$token" ]; then
+            tunnel="$(tunnel_in "$token")"
+            [ -n "$tunnel" ] && printf 'daemon\t%s\t\n' "$tunnel"
+            continue
+        fi
+        home="$(variable HOME)"
+        config="$(option config)"
+        [ -n "$config" ] || config="$(variable TUNNEL_CONFIG)"
+        content=""
+        for path in "$config" "${home:-/root}/.cloudflared/config.yml" "${home:-/root}/.cloudflared/config.yaml" \
+            /etc/cloudflared/config.yml /etc/cloudflared/config.yaml /usr/local/etc/cloudflared/config.yml; do
+            [ -n "$path" ] || continue
+            content="$(file "$path")"
+            [ -n "$content" ] && break
+        done
+        setting() { printf '%s\n' "$content" | sed -n "s/^$1:[[:space:]]*//p" | head -n 1 | tr -d "\"'\r"; }
+        # The name comes last, unless that is a command or the value of an option...
+        tunnel="$(printf '%s\n' "$args" | awk '
+            /^run$/ { is_run = 1; name = ""; next }
+            is_run { name = (/^-/ || before ~ /^--[^=]*$/) ? "" : $0 }
+            { before = $0 }
+            END { print name }
+        ')"
+        [ -n "$tunnel" ] || tunnel="$(setting tunnel)"
+        credentials="$(option credentials-file)"
+        [ -n "$credentials" ] || credentials="$(option cred-file)"
+        [ -n "$credentials" ] || credentials="$(setting credentials-file)"
+        if [ -n "$credentials" ] && ! printf '%s' "$tunnel" | grep -qE "^$uuid$"; then
+            id="$(printf '%s' "${credentials##*/}" | grep -oE "$uuid")"
+            [ -n "$id" ] || id="$(file "$credentials" | grep -oE "\"TunnelID\":\"$uuid\"" | grep -oE "$uuid")"
+            tunnel="${id:-$tunnel}"
+        fi
+        [ -n "$tunnel" ] || continue
+        printf 'daemon\t%s\t%s\n' "$tunnel" "${content:+$path}"
+        printf '%s\n' "$content" | awk '
+            /^[[:space:]]*(-[[:space:]]+)?(ingress|hostname|path|service):/ { print "config\t" $0; next }
+            match($0, /^[[:space:]]*-/) { print "config\t" substr($0, 1, RLENGTH) }
+        '
+    done
 } 2>/dev/null || true
 
 echo "===approots==="
@@ -199,6 +282,31 @@ pub struct ServerDiscovery {
     pub proxies: Vec<ObservedProxy>,
     pub workloads: Vec<ObservedWorkload>,
     pub stores: Vec<ObservedStore>,
+    /// The programs that keep a tunnel to Cloudflare open.
+    pub tunnels: Vec<ObservedDaemon>,
+    /// Everything that a tunnel can send requests to, when there is one.
+    pub endpoints: Vec<ObservedEndpoint>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ObservedDaemon {
+    /// The ID of its tunnel, or the name when only that is known here.
+    pub tunnel: String,
+    pub config_location: Option<String>,
+    /// Its rules, or `None` when they are kept at Cloudflare.
+    pub ingress: Option<Vec<ObservedIngress>>,
+}
+
+/// A program that listens on a server.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ObservedEndpoint {
+    /// `localhost`, or the name or address of a container.
+    pub host: String,
+    /// Any port, when it's a container.
+    pub port: Option<u16>,
+    pub runtime_kind: String,
+    pub framework_kind: Option<String>,
+    pub databases: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -234,8 +342,18 @@ pub struct ObservedWorkload {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ObservedStore {
     pub kind: String,
+    /// What people call it, when that isn't the name of its container.
+    #[serde(default)]
+    pub name: Option<String>,
     pub container: Option<String>,
     pub resources: Vec<ObservedResource>,
+}
+
+impl ObservedStore {
+    /// What tells it apart from other stores on the same server.
+    pub fn label(&self) -> Option<&str> {
+        self.name.as_deref().or(self.container.as_deref())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -246,6 +364,8 @@ pub struct ObservedResource {
 
 #[derive(Debug, Default)]
 struct Context {
+    /// The addresses of the server itself.
+    own: Vec<String>,
     tcp: Vec<TcpListener>,
     unix: Vec<UnixListener>,
     procs: HashMap<u32, ProcInfo>,
@@ -299,14 +419,22 @@ struct AppRoot {
 
 #[derive(Debug, Clone)]
 enum UpstreamTarget {
-    Tcp { host: String, port: u16 },
+    Tcp {
+        host: String,
+        port: u16,
+    },
     Unix(String),
     Static,
+    /// On another server, so that nothing is known about it here.
+    Elsewhere {
+        port: u16,
+    },
 }
 
 #[derive(Debug, Clone)]
 struct RawRule {
-    host: String,
+    /// `None` when it's for any host.
+    host: Option<String>,
     path: Option<String>,
     listener_port: u16,
     target: UpstreamTarget,
@@ -322,10 +450,61 @@ struct RawProxy {
     rules: Vec<RawRule>,
 }
 
+impl RawProxy {
+    fn new(program: &str) -> Self {
+        Self {
+            program: program.to_owned(),
+            config_location: None,
+            terminates_tls: false,
+            ports: BTreeSet::new(),
+            rules: Vec::new(),
+        }
+    }
+
+    fn if_used(self) -> Option<Self> {
+        (!self.ports.is_empty() || !self.rules.is_empty()).then_some(self)
+    }
+}
+
+impl Context {
+    /// Where an address leads to from a proxy that is often in front of other servers.
+    fn target_at(&self, address: &str, usual_port: u16) -> Option<UpstreamTarget> {
+        let address = ["ipv4@", "ipv6@", "unix@"]
+            .iter()
+            .find_map(|kind| address.strip_prefix(kind))
+            .unwrap_or(address);
+
+        if address.starts_with('/') {
+            return Some(UpstreamTarget::Unix(address.to_owned()));
+        }
+
+        let address = address.replace("h2c://", "http://");
+        let target = parse_endpoint(&address).or_else(|| parse_endpoint(&format!("{address}:{usual_port}")))?;
+        let UpstreamTarget::Tcp { host, port } = target else {
+            return Some(target);
+        };
+        let is_here = self.own.contains(&host) || host == "host.docker.internal";
+        let is_contained = || find_container(self, &host, port).is_some();
+
+        Some(if is_here {
+            UpstreamTarget::Tcp {
+                host: "127.0.0.1".to_owned(),
+                port,
+            }
+        } else if !is_local_host(&host) && host.contains(['.', ':']) && !is_contained() {
+            UpstreamTarget::Elsewhere { port }
+        } else {
+            UpstreamTarget::Tcp { host, port }
+        })
+    }
+}
+
 pub(super) fn script() -> String {
     SCRIPT
         .replace("@tools", databases::TOOLS)
         .replace("@databases", &databases::discovery_script())
+        .replace("@haproxy", haproxy::SCRIPT)
+        .replace("@traefik", traefik::SCRIPT)
 }
 
 pub fn parse_discovery(text: &str) -> ServerDiscovery {
@@ -337,15 +516,25 @@ pub fn parse_discovery(text: &str) -> ServerDiscovery {
     raw_proxies.extend(parse_nginx(sections.get("nginx").copied().unwrap_or_default()));
     raw_proxies.extend(parse_caddy(sections.get("caddy").copied().unwrap_or_default()));
     raw_proxies.extend(parse_apache(sections.get("apache").copied().unwrap_or_default()));
+    raw_proxies.extend(haproxy::parse(
+        sections.get("haproxy").copied().unwrap_or_default(),
+        &context,
+    ));
+    raw_proxies.extend(traefik::parse(
+        sections.get("traefik").copied().unwrap_or_default(),
+        &context,
+    ));
 
     let mut proxies = Vec::new();
     let mut workloads: BTreeMap<String, ObservedWorkload> = BTreeMap::new();
 
     for raw in raw_proxies {
-        let mut deduped: BTreeMap<(String, Option<String>), RawRule> = BTreeMap::new();
+        let mut deduped: BTreeMap<_, RawRule> = BTreeMap::new();
 
         for rule in raw.rules {
-            let key = (rule.host.clone(), rule.path.clone());
+            // What is for any host differs by port...
+            let port = rule.host.is_none().then_some(rule.listener_port);
+            let key = (rule.host.clone(), rule.path.clone(), port);
             match deduped.get(&key) {
                 Some(existing) if existing.listener_port == 443 => {}
                 _ => {
@@ -381,12 +570,167 @@ pub fn parse_discovery(text: &str) -> ServerDiscovery {
         });
     }
 
+    let tunnels = parse_tunnels(sections.get("cloudflared").copied().unwrap_or_default());
+
     ServerDiscovery {
         scanned: true,
         proxies,
         workloads: workloads.into_values().collect(),
         stores,
+        endpoints: if tunnels.is_empty() {
+            Vec::new()
+        } else {
+            endpoints_of(&context)
+        },
+        tunnels,
     }
+}
+
+impl ServerDiscovery {
+    /// What answers at an address as seen from the server.
+    pub fn endpoint(&self, host: &str, port: u16) -> Option<&ObservedEndpoint> {
+        let host = if is_local_host(host) { "localhost" } else { host };
+
+        self.endpoints
+            .iter()
+            .find(|endpoint| endpoint.host.eq_ignore_ascii_case(host) && endpoint.port.is_none_or(|own| own == port))
+    }
+}
+
+fn parse_tunnels(section: &str) -> Vec<ObservedDaemon> {
+    let mut daemons: Vec<ObservedDaemon> = Vec::new();
+    let mut config = String::new();
+    let finish = |daemons: &mut Vec<ObservedDaemon>, config: &mut String| {
+        if let Some(daemon) = daemons.last_mut()
+            && daemon.config_location.is_some()
+        {
+            daemon.ingress = parse_ingress(config);
+        }
+
+        config.clear();
+    };
+
+    for line in section.lines() {
+        if let Some(line) = line.strip_prefix("config\t") {
+            config.push_str(line);
+            config.push('\n');
+        } else if let ["daemon", tunnel, path] = line.split('\t').collect::<Vec<_>>()[..] {
+            finish(&mut daemons, &mut config);
+            daemons.push(ObservedDaemon {
+                tunnel: tunnel.to_owned(),
+                config_location: (!path.is_empty()).then(|| path.to_owned()),
+                ingress: None,
+            });
+        }
+    }
+
+    finish(&mut daemons, &mut config);
+
+    // Several copies keep the same tunnel open while one of them is being replaced...
+    let mut seen = BTreeSet::new();
+    daemons.retain(|daemon| seen.insert(daemon.tunnel.clone()));
+
+    daemons
+}
+
+/// Reads the list of rules in the settings of `cloudflared`, which has one level of its own.
+fn parse_ingress(config: &str) -> Option<Vec<ObservedIngress>> {
+    let mut rules: Vec<[Option<&str>; 3]> = Vec::new();
+    let mut level = None;
+    let mut lines = config.lines();
+
+    lines.find(|line| line.trim_end() == "ingress:")?;
+
+    for line in lines {
+        let content = line.trim_start();
+        let indent = line.len() - content.len();
+
+        let field = match content.strip_prefix('-') {
+            // Lists inside of a rule are about other things...
+            Some(_) if level.is_some_and(|level| indent > level) => continue,
+            Some(field) => {
+                level = Some(indent);
+                rules.push([None; 3]);
+                field.trim_start()
+            }
+            None => content,
+        };
+        let Some((name, value)) = field.split_once(':') else {
+            continue;
+        };
+        let value = value
+            .split(" #")
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .trim_matches(['"', '\'']);
+        let (Some(rule), false) = (rules.last_mut(), value.is_empty()) else {
+            continue;
+        };
+
+        match name {
+            "hostname" => rule[0] = Some(value),
+            "path" => rule[1] = Some(value),
+            "service" => rule[2] = Some(value),
+            _ => {}
+        }
+    }
+
+    let rules = rules
+        .into_iter()
+        .filter_map(|[hostname, path, service]| ObservedIngress::new(hostname, path, service));
+
+    Some(rules.collect())
+}
+
+fn endpoints_of(context: &Context) -> Vec<ObservedEndpoint> {
+    let endpoint = |host: &str, port: u16| {
+        let rule = RawRule {
+            host: Some(String::new()),
+            path: None,
+            listener_port: port,
+            target: UpstreamTarget::Tcp {
+                host: host.to_owned(),
+                port,
+            },
+            root: None,
+            is_apache_php: false,
+        };
+        let workload = resolve_rule(&rule, context).1?;
+
+        Some(ObservedEndpoint {
+            host: host.to_owned(),
+            port: Some(port),
+            runtime_kind: workload.runtime_kind,
+            framework_kind: workload.framework_kind,
+            databases: workload.databases,
+        })
+    };
+    let ports: BTreeSet<u16> = context
+        .tcp
+        .iter()
+        .map(|listener| listener.port)
+        .chain(
+            context
+                .containers
+                .iter()
+                .flat_map(|c| c.port_maps.iter().map(|m| m.host_port)),
+        )
+        .collect();
+    let local = ports.into_iter().filter_map(|port| endpoint("localhost", port));
+    let in_containers = context.containers.iter().flat_map(|container| {
+        std::iter::once(&container.name)
+            .chain(&container.ips)
+            .filter_map(|host| {
+                Some(ObservedEndpoint {
+                    port: None,
+                    ..endpoint(host, 0)?
+                })
+            })
+            .collect::<Vec<_>>()
+    });
+
+    local.chain(in_containers).collect()
 }
 
 fn split_sections(text: &str) -> HashMap<&str, &str> {
@@ -433,7 +777,9 @@ fn parse_context(sections: &HashMap<&str, &str>) -> Context {
             continue;
         }
 
-        if let Some(unix) = parse_unix_listener(line) {
+        if let Some(address) = line.strip_prefix("own\t") {
+            context.own.push(address.to_owned());
+        } else if let Some(unix) = parse_unix_listener(line) {
             context.unix.push(unix);
         } else if let Some(tcp) = parse_tcp_listener(line) {
             context.tcp.push(tcp);
@@ -585,6 +931,7 @@ fn parse_stores(section: &str) -> Vec<ObservedStore> {
         .into_iter()
         .map(|store| ObservedStore {
             kind: store.kind().to_owned(),
+            name: None,
             container: store.place.container,
             resources: store
                 .databases
@@ -607,6 +954,7 @@ fn parse_stores(section: &str) -> Vec<ObservedStore> {
             if !already {
                 stores.push(ObservedStore {
                     kind: "redis".to_owned(),
+                    name: None,
                     container,
                     resources: vec![ObservedResource {
                         name: "cache".to_owned(),
@@ -641,6 +989,26 @@ fn split_sources(text: &str) -> Vec<(Option<String>, &str)> {
     }
 
     parts
+}
+
+/// The ports of a container, with the ones of the server that lead there.
+fn published_in(body: &str) -> HashMap<u16, u16> {
+    body.lines()
+        .filter_map(|line| {
+            let (inside, outside) = line.strip_prefix("published\t")?.split_once('\t')?;
+
+            Some((inside.strip_suffix("/tcp")?.parse().ok()?, outside.trim().parse().ok()?))
+        })
+        .collect()
+}
+
+/// The port of the server for one of a proxy, which only differs when that runs in a container.
+fn outside(port: u16, published: &HashMap<u16, u16>) -> Option<u16> {
+    if published.is_empty() {
+        Some(port)
+    } else {
+        published.get(&port).copied()
+    }
 }
 
 fn parse_nginx(section: &str) -> Option<RawProxy> {
@@ -845,7 +1213,7 @@ fn parse_nginx_server(body: &str, upstreams: &HashMap<String, UpstreamTarget>) -
             found_location_rule = true;
             for host in &hosts {
                 rules.push(RawRule {
-                    host: host.clone(),
+                    host: Some(host.clone()),
                     path: match_path.clone(),
                     listener_port,
                     target: target.clone(),
@@ -861,7 +1229,7 @@ fn parse_nginx_server(body: &str, upstreams: &HashMap<String, UpstreamTarget>) -
         if let Some(target) = fallback {
             for host in &hosts {
                 rules.push(RawRule {
-                    host: host.clone(),
+                    host: Some(host.clone()),
                     path: None,
                     listener_port,
                     target: target.clone(),
@@ -962,7 +1330,7 @@ fn parse_caddy(section: &str) -> Option<RawProxy> {
                             found_rule = true;
                             for host in &hosts {
                                 rules.push(RawRule {
-                                    host: host.clone(),
+                                    host: Some(host.clone()),
                                     path: path.clone(),
                                     listener_port,
                                     target: target.clone(),
@@ -978,7 +1346,7 @@ fn parse_caddy(section: &str) -> Option<RawProxy> {
                             found_rule = true;
                             for host in &hosts {
                                 rules.push(RawRule {
-                                    host: host.clone(),
+                                    host: Some(host.clone()),
                                     path: path.clone(),
                                     listener_port,
                                     target: target.clone(),
@@ -998,7 +1366,7 @@ fn parse_caddy(section: &str) -> Option<RawProxy> {
             {
                 for host in &hosts {
                     rules.push(RawRule {
-                        host: host.clone(),
+                        host: Some(host.clone()),
                         path: None,
                         listener_port,
                         target: UpstreamTarget::Static,
@@ -1145,7 +1513,7 @@ fn parse_apache(section: &str) -> Option<RawProxy> {
                 for (path, target) in proxy_rules {
                     for host in &hosts {
                         rules.push(RawRule {
-                            host: host.clone(),
+                            host: Some(host.clone()),
                             path: path.clone(),
                             listener_port: port,
                             target: target.clone(),
@@ -1157,7 +1525,7 @@ fn parse_apache(section: &str) -> Option<RawProxy> {
             } else if let Some(sock) = socket {
                 for host in &hosts {
                     rules.push(RawRule {
-                        host: host.clone(),
+                        host: Some(host.clone()),
                         path: None,
                         listener_port: port,
                         target: UpstreamTarget::Unix(sock.clone()),
@@ -1168,7 +1536,7 @@ fn parse_apache(section: &str) -> Option<RawProxy> {
             } else if !is_redirect && let Some(root_dir) = root {
                 for host in &hosts {
                     rules.push(RawRule {
-                        host: host.clone(),
+                        host: Some(host.clone()),
                         path: None,
                         listener_port: port,
                         target: UpstreamTarget::Static,
@@ -1194,6 +1562,21 @@ fn parse_apache(section: &str) -> Option<RawProxy> {
 }
 
 fn resolve_rule(rule: &RawRule, context: &Context) -> (ObservedRule, Option<ObservedWorkload>) {
+    let target_port = match rule.target {
+        UpstreamTarget::Tcp { port, .. } | UpstreamTarget::Elsewhere { port } => Some(port),
+        UpstreamTarget::Unix(_) | UpstreamTarget::Static => None,
+    };
+    let observed_rule = ObservedRule {
+        match_host: rule.host.clone(),
+        match_path: rule.path.clone(),
+        listener_port: rule.listener_port,
+        target_port,
+        target_service: rule.host.clone(),
+    };
+    // Without a host, nobody knows what the app behind it is called...
+    let Some(service_name) = rule.host.clone() else {
+        return (observed_rule, None);
+    };
     let approot = rule.root.as_deref().and_then(|root| find_approot(root, context));
 
     match &rule.target {
@@ -1251,20 +1634,13 @@ fn resolve_rule(rule: &RawRule, context: &Context) -> (ObservedRule, Option<Obse
             }
 
             let workload = ObservedWorkload {
-                service_name: rule.host.clone(),
+                service_name,
                 framework_kind,
                 runtime_kind,
                 listen_address,
                 listen_port,
                 socket: None,
                 databases: databases.into_iter().collect(),
-            };
-            let observed_rule = ObservedRule {
-                match_host: Some(rule.host.clone()),
-                match_path: rule.path.clone(),
-                listener_port: rule.listener_port,
-                target_port: Some(*port),
-                target_service: Some(rule.host.clone()),
             };
 
             (observed_rule, Some(workload))
@@ -1292,20 +1668,13 @@ fn resolve_rule(rule: &RawRule, context: &Context) -> (ObservedRule, Option<Obse
             }
 
             let workload = ObservedWorkload {
-                service_name: rule.host.clone(),
+                service_name,
                 framework_kind,
                 runtime_kind,
                 listen_address: None,
                 listen_port: None,
                 socket: Some(socket.clone()),
                 databases: databases.into_iter().collect(),
-            };
-            let observed_rule = ObservedRule {
-                match_host: Some(rule.host.clone()),
-                match_path: rule.path.clone(),
-                listener_port: rule.listener_port,
-                target_port: None,
-                target_service: Some(rule.host.clone()),
             };
 
             (observed_rule, Some(workload))
@@ -1319,7 +1688,7 @@ fn resolve_rule(rule: &RawRule, context: &Context) -> (ObservedRule, Option<Obse
             };
             let databases = approot.map(|a| a.databases.clone()).unwrap_or_default();
             let workload = ObservedWorkload {
-                service_name: rule.host.clone(),
+                service_name,
                 framework_kind,
                 runtime_kind: runtime_kind.to_owned(),
                 listen_address: None,
@@ -1327,16 +1696,10 @@ fn resolve_rule(rule: &RawRule, context: &Context) -> (ObservedRule, Option<Obse
                 socket: None,
                 databases,
             };
-            let observed_rule = ObservedRule {
-                match_host: Some(rule.host.clone()),
-                match_path: rule.path.clone(),
-                listener_port: rule.listener_port,
-                target_port: None,
-                target_service: Some(rule.host.clone()),
-            };
 
             (observed_rule, Some(workload))
         }
+        UpstreamTarget::Elsewhere { .. } => (observed_rule, None),
     }
 }
 
@@ -1362,7 +1725,11 @@ fn listener_for_approot<'a>(dir: &str, context: &'a Context) -> Option<&'a TcpLi
 
 fn find_container<'a>(context: &'a Context, host: &str, port: u16) -> Option<&'a DockerContainer> {
     context.containers.iter().find(|container| {
+        // Docker Swarm numbers the containers of a service, such as `web.1.x7k2`...
+        let service = container.name.split('.').next().unwrap_or_default();
+
         container.name.eq_ignore_ascii_case(host)
+            || service.eq_ignore_ascii_case(host)
             || container.ips.iter().any(|ip| ip == host)
             || (is_local_host(host) && container.port_maps.iter().any(|m| m.host_port == port))
     })
@@ -1512,10 +1879,6 @@ fn clean_hostname(raw: &str) -> Option<String> {
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '*'));
     valid.then_some(host)
-}
-
-fn is_local_host(host: &str) -> bool {
-    matches!(host, "127.0.0.1" | "localhost" | "::1" | "0.0.0.0" | "::")
 }
 
 fn strip_comments(text: &str) -> String {

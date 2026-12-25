@@ -16,6 +16,8 @@ const dnsReasons: Record<string, string> = {
     ip_decommissioned: 'IP itu sudah dihentikan. Arahkan DNS ke IP yang masih dipakai.',
     outside_inventory: 'Nama itu tidak ada di inventaris. Abaikan kalau memang milik pihak lain.',
     subdomain_decommissioned: 'Subdomain itu sudah dihentikan. Arahkan CNAME ke yang masih dipakai.',
+    tunnel_missing: 'Tunnel itu sudah tidak ada di Cloudflare, jadi alamat ini mati. Arahkan ke tunnel yang masih ada.',
+    tunnel_unknown: 'Tunnel itu milik akun Cloudflare yang belum terhubung, atau tokennya belum boleh membaca tunnel.',
 };
 
 const weakReasons: Record<string, string> = {
@@ -23,6 +25,12 @@ const weakReasons: Record<string, string> = {
     environment: 'bukan environment produksi',
     deprecated: 'akan dihentikan',
     owner: 'belum punya tim pemilik',
+};
+
+const tunnelStates: Record<string, string> = {
+    down: 'tunnel-nya mati',
+    inactive: 'tunnel-nya belum pernah tersambung',
+    degraded: 'sebagian sambungan tunnel-nya putus',
 };
 
 const spfFaults: Record<string, (detail: string) => string> = {
@@ -79,6 +87,13 @@ const describers: Record<string, Describe> = {
     dns_dangling: (label, { target, reason }) => ({
         title: `${label} mengarah ke ${target}`,
         hint: dnsReasons[String(reason)],
+    }),
+    tunnel_down: (label, { status }) => ({
+        title: `${label}: ${tunnelStates[String(status)]}`,
+        hint:
+            status === 'degraded'
+                ? 'Masih bisa dibuka. Periksa jaringan server tempat cloudflared berjalan.'
+                : 'Alamat yang lewat sini tidak bisa dibuka. Periksa cloudflared di servernya.',
     }),
     dns_without_zone: (label) => ({
         title: `${label}: tidak punya domain induk`,
@@ -359,8 +374,13 @@ const nextSteps: Record<string, (problem: Problem) => NextStep> = {
 
 /** Where to go to settle a problem. */
 export function nextStepOf(problem: Problem): NextStep {
-    const { code, entity } = problem;
+    const { code, entity, values } = problem;
     const field = fieldsToFix[code];
+
+    // These aren't mistakes in what was recorded, but something that nobody has let Layer8 read yet...
+    if (values.reason === 'tunnel_unknown' || values.note === 'tunnel_rules_unknown') {
+        return { label: 'Buka Sinkronisasi', href: '/syncs' };
+    }
 
     if (field) {
         return { label: 'Perbaiki', href: `${hrefOf(entity)}&edit&focus=${field}` };

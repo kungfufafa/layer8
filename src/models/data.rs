@@ -35,6 +35,13 @@ pub struct DataStore {
 
 slug_from!(DataStore: name);
 
+impl DataStore {
+    /// Whether a provider looks after it, without any way to back it up from here.
+    pub fn is_kept_by_provider(&self) -> bool {
+        matches!(self.kind.as_str(), "r2" | "d1" | "workers_kv" | "queues")
+    }
+}
+
 #[model(hooks)]
 #[derive(Deserialize)]
 pub struct DataResource {

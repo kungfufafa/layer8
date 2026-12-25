@@ -3,6 +3,7 @@ import type { TopologyItem, TopologyLayer } from '@/types/topology';
 export const layers = {
     internet: 'Internet',
     dns: 'DNS',
+    edge: 'CDN dan tunnel',
     ip: 'IP',
     nat: 'NAT',
     proxy: 'Proxy',

@@ -284,7 +284,7 @@ export const entities: Record<EntityType, EntityConfig> = {
         label: 'Hop',
         path: '/hops',
         icon: IconRouter,
-        description: 'Yang dilewati trafik sebelum sampai ke aplikasi: NAT, firewall, proxy, atau load balancer.',
+        description: 'Yang dilewati trafik sebelum sampai ke aplikasi: CDN, tunnel, NAT, proxy, atau load balancer.',
         fields: [
             name('proxy-production'),
             {

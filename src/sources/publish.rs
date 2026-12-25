@@ -2,7 +2,7 @@ use std::fmt::{self, Display};
 
 use laravel::http::client::Error;
 
-use crate::sources::ObserveError;
+use crate::sources::{Access, ObserveError, ZoneRecord, edit_zone, general_type, read_zone};
 
 /// One record to add, change, or remove at the provider that hosts a domain's DNS.
 #[derive(Clone, Debug)]
@@ -59,6 +59,45 @@ impl RecordChange {
     }
 }
 
+/// Changes one record wherever a whole zone can be read and edited.
+pub(super) async fn edit_record(access: &Access, change: &RecordChange) -> Result<(), PublishError> {
+    let current: Vec<ZoneRecord> = read_zone(access, &change.zone)
+        .await?
+        .into_iter()
+        .filter(|record| record.name == change.hostname && general_type(&record.record_type) == change.record_type)
+        .collect();
+    let targets: Vec<String> = current.iter().map(|record| record.content.clone()).collect();
+    let after = |record_type: &str| {
+        let after = change.after.iter();
+
+        after
+            .map(|target| ZoneRecord::new(&change.hostname, record_type, target))
+            .collect::<Vec<_>>()
+    };
+
+    match change.step(&targets)? {
+        Step::Add => {
+            let is_whole_domain = change.hostname == change.zone;
+            let record_type = match change.record_type.as_str() {
+                "CNAME" if is_whole_domain && access.source.has_alias_records() => "ALIAS",
+                record_type => record_type,
+            };
+
+            edit_zone(access, &change.zone, &[], &after(record_type)).await
+        }
+        Step::Replace(index) => {
+            let after: Vec<_> = after(&current[index].record_type)
+                .into_iter()
+                .map(|record| record.with_ttl(current[index].ttl))
+                .collect();
+
+            edit_zone(access, &change.zone, &current[index..=index], &after).await
+        }
+        Step::Remove(index) => edit_zone(access, &change.zone, &current[index..=index], &[]).await,
+        Step::Keep(_) | Step::Nothing => Ok(()),
+    }
+}
+
 impl From<Error> for PublishError {
     fn from(error: Error) -> Self {
         Self::Request(error)
@@ -70,8 +109,8 @@ impl From<ObserveError> for PublishError {
         match error {
             ObserveError::Request(error) => Self::Request(error),
             ObserveError::Untrusted(_) => Self::Untrusted,
-            ObserveError::Refused(reason) => Self::Refused(reason),
-            ObserveError::NothingVisible => Self::NoZone,
+            ObserveError::Refused(reason) | ObserveError::NotAllowed(reason) => Self::Refused(reason),
+            ObserveError::NothingVisible | ObserveError::Incomplete => Self::NoZone,
         }
     }
 }

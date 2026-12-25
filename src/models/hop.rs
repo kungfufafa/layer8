@@ -34,6 +34,23 @@ pub struct Hop {
 
 slug_from!(Hop: name);
 
+impl Hop {
+    /// Whether this is a provider that visitors come in at, wherever the server is.
+    pub fn is_edge(&self) -> bool {
+        self.kind == "cdn"
+    }
+
+    /// Whether a server opened this connection to a provider by itself, so that nobody has to reach it.
+    pub fn is_tunnel(&self) -> bool {
+        self.kind == "tunnel"
+    }
+
+    /// What the provider calls the tunnel.
+    pub fn tunnel_id(&self) -> Option<&str> {
+        self.attributes["tunnel_id"].as_str()
+    }
+}
+
 #[model(hooks)]
 #[derive(Deserialize)]
 pub struct HopListener {
@@ -96,6 +113,13 @@ pub struct HopRule {
 }
 
 slug_from!(HopRule: listener_id -> HopListener, match_host, match_path);
+
+impl HopRule {
+    /// Where a tunnel sends the requests, as seen from the server, such as `http://localhost:8080`.
+    pub fn service(&self) -> Option<&str> {
+        self.attributes["service"].as_str()
+    }
+}
 
 #[model(hooks)]
 #[derive(Deserialize)]

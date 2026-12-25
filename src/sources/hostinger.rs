@@ -120,10 +120,10 @@ pub async fn observe(token: &str) -> Result<Observation, Error> {
     match_domains(&mut subscriptions, &domains);
 
     Ok(Observation {
-        mail_routings: Vec::new(),
         domains,
         servers,
         subscriptions,
+        ..Observation::default()
     })
 }
 

@@ -6,7 +6,7 @@ use laravel::time::Timestamp;
 use serde_json::{Map, Value, json};
 
 use crate::graph::{Difference, FieldKind, Graph, Path, Problem, ProblemCode, ZoneReview};
-use crate::models::{ComputeNode, Domain, EntityKey, EntityType, Finding, Lifecycle};
+use crate::models::{ComputeNode, Domain, EntityKey, EntityType, Finding, Hop, Lifecycle};
 use crate::sources::ZoneRecord;
 
 /// What an AI has no use for, or has no business knowing.
@@ -147,8 +147,10 @@ pub fn describe(graph: &Graph, key: EntityKey) -> Option<Map<String, Value>> {
     if graph.lifecycle(key) != Some("active") {
         item.insert("lifecycle".to_owned(), row["lifecycle"].clone());
     }
-    if let Some(address) = row["attributes"].get("recorded_public_ip") {
-        item.insert("recorded_public_ip".to_owned(), address.clone());
+    for field in ["recorded_public_ip", "service"] {
+        if let Some(value) = row["attributes"].get(field) {
+            item.insert(field.to_owned(), value.clone());
+        }
     }
 
     let mut links: BTreeMap<&str, Vec<String>> = BTreeMap::new();
@@ -172,6 +174,11 @@ pub fn describe(graph: &Graph, key: EntityKey) -> Option<Map<String, Value>> {
 
             if let Some(known) = server.and_then(|server| graph.specs(server)) {
                 item.insert("specs".to_owned(), json!(known.specs));
+            }
+        }
+        EntityType::Hop => {
+            if let Some(tunnel) = graph.find::<Hop>(key.id).and_then(|hop| graph.observed_tunnel(hop)) {
+                item.insert("tunnel".to_owned(), json!(tunnel));
             }
         }
         EntityType::Domain => {
@@ -260,6 +267,7 @@ pub fn describe_zone(domain: &Domain, review: &ZoneReview) -> Value {
         "domain": EntityKey::from(domain).to_string(),
         "name": domain.name,
         "changed_at_account": review.account.map(|account| &account.name),
+        "provider": review.account.map(|account| account.source),
         "mailboxes_at": review.mail.place,
         "mail_servers_of": review.mail.choices,
         "findings": findings.collect::<Vec<_>>(),
@@ -284,7 +292,9 @@ pub fn explain_problem(code: ProblemCode) -> Option<&'static str> {
             "The way of this host ends too early. no_listener: nothing is recorded at the address. When a company \
              hosts the website of the domain there, link the domain to it with hosted_at. When it's a server of \
              their own, that server has to be connected, or recorded with this address. no_matching_rule: the proxy \
-             has no rule for this name, so visitors get its default website."
+             has no rule for this name, so visitors get its default website. forward_target_unknown: a router \
+             passes the requests on to an address in the private network that no recorded server has. Connect that \
+             server, or link the account of what it runs on."
         }
         PortMismatch => "A rule sends requests to another port than the one that the app listens at.",
         ListenerConflict => "Two listeners have the same address and port, and at most one is right.",

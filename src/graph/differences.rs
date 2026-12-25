@@ -1,3 +1,7 @@
+mod edge;
+mod gateway;
+mod hosts;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use laravel::numeric::Decimal;
@@ -15,8 +19,9 @@ use crate::models::{
     ServerConnection, ServiceKind, Source, Subdomain, Subscription, TlsMode, Workload,
 };
 use crate::sources::{
-    Observation, ObservedDomain, ObservedProxy, ObservedRecord, ObservedRule, ObservedServer, ObservedStore,
-    ObservedSubscription, ObservedWorkload, normalize_target, proves_ownership,
+    Observation, ObservedDomain, ObservedProgram, ObservedProxy, ObservedRecord, ObservedRule, ObservedServer,
+    ObservedStore, ObservedSubscription, ObservedWorkload, ServerDiscovery, is_public, normalize_target,
+    proves_ownership,
 };
 use crate::support::zones;
 
@@ -115,24 +120,24 @@ pub enum Fix {
     SetHopConfig(String),
     AddHopListener {
         hop_id: u64,
-        ip_id: u64,
-        port: u16,
+        ip_id: Option<u64>,
+        port: Option<u16>,
+        protocol: String,
+        notes: String,
     },
     SetListenerIp(u64),
     AddHopRule {
         listener_id: u64,
         match_host: Option<String>,
         match_path: Option<String>,
-        target_workload_id: Option<u64>,
-        target_port: Option<u16>,
+        target: RuleTarget,
     },
-    SetRuleTarget {
-        target_workload_id: Option<u64>,
-        target_port: Option<u16>,
-    },
+    SetRuleTarget(RuleTarget),
     AddWorkload {
         server_id: u64,
         workload: Box<ObservedWorkload>,
+        /// Whether the server itself reported it, and so also tells when it's gone.
+        is_discovered: bool,
     },
     SetAppFramework(String),
     SetWorkloadRuntime(String),
@@ -153,8 +158,45 @@ pub enum Fix {
         name: String,
         kind: String,
     },
+    /// Adds where the programs and data at a provider itself are, by its name.
+    AddPlatform(String),
+    /// Adds the hop that visitors come in at when a provider passes their requests on.
+    AddEdge(String),
+    AddTunnel {
+        id: String,
+        name: String,
+    },
+    SetTunnel(String),
+    /// Adds a server to the ones that something already runs on.
+    AddHost(EntityKey),
+    /// Adds a router, by the name of its account.
+    AddGateway(String),
+    /// Adds a server that is only known because a panel runs apps on it.
+    AddPanelServer {
+        reference: String,
+        name: String,
+        address: Option<String>,
+        is_cluster: bool,
+    },
+    AddProgram {
+        platform_id: u64,
+        app: String,
+        environment_id: Option<u64>,
+        program: Box<ObservedProgram>,
+    },
+    DependOn(EntityKey),
     Delete,
     Decommission,
+}
+
+/// Where a rule sends requests.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RuleTarget {
+    pub hop_id: Option<u64>,
+    pub workload_id: Option<u64>,
+    pub port: Option<u16>,
+    /// The address as a tunnel knows it.
+    pub service: Option<String>,
 }
 
 impl Graph {
@@ -203,15 +245,8 @@ impl Graph {
             else {
                 continue;
             };
-            let mut comparing = ComparingServer {
-                graph: self,
-                connection,
-                server,
-                differences: Vec::new(),
-                recognized: HashSet::new(),
-                reports: HashMap::new(),
-            };
-            comparing.compare();
+            let mut comparing = ComparingServer::new(self, server, None, DifferenceOrigin::Server(connection.id));
+            comparing.compare(&connection.discovery, &self.addresses_of(server, connection));
 
             comparison.differences.extend(comparing.differences);
             comparison.reports.extend(comparing.reports);
@@ -372,6 +407,16 @@ impl<'a> Comparing<'a> {
             self.compare_subscription(subscription, covered);
         }
 
+        if let Some(edge) = &observation.edge {
+            self.compare_edge(edge, &observation.domains);
+        }
+
+        if let Some(gateway) = &observation.gateway {
+            self.compare_gateway(gateway);
+        }
+
+        self.compare_hosts(&observation.hosts);
+
         self.find_gone(observation);
     }
 
@@ -473,7 +518,7 @@ impl<'a> Comparing<'a> {
         }
 
         for record in observed {
-            if record.record_type != "CNAME" {
+            if record.record_type != "CNAME" && !self.is_answered_at_edge(record) {
                 self.compare_address(&record.target);
             }
 
@@ -704,11 +749,21 @@ impl<'a> Comparing<'a> {
     ) -> Option<&'a Subscription> {
         let graph = self.graph;
         let is_for_domain = observed.service_kind == ServiceKind::Domain;
+        // Two providers can number what they rent out the same way...
+        let is_elsewhere = |subscription: &Subscription| {
+            graph.accounts.iter().any(|account| {
+                account.provider_id.is_some()
+                    && account.provider_id == subscription.provider_id
+                    && account.provider_id != self.account.provider_id
+            })
+        };
 
         graph
             .subscriptions
             .iter()
-            .find(|subscription| subscription.provider_ref.as_ref() == Some(&observed.reference))
+            .find(|subscription| {
+                subscription.provider_ref.as_ref() == Some(&observed.reference) && !is_elsewhere(subscription)
+            })
             .or_else(|| {
                 graph
                     .subscriptions_covering(covered?)
@@ -728,8 +783,26 @@ impl<'a> Comparing<'a> {
         // Not everything that is recorded at a provider was once reported by it...
         let is_reported = |server: &ComputeNode| match source {
             Source::Hostinger => server.host_type == Some(HostType::Vps),
-            Source::Proxmox => server.provider_ref.is_some(),
-            Source::Cloudflare | Source::Cpanel => false,
+            Source::Proxmox
+            | Source::Digitalocean
+            | Source::Vultr
+            | Source::Linode
+            | Source::Hetzner
+            | Source::Contabo
+            | Source::Idcloudhost => server.provider_ref.is_some(),
+            Source::Cloudflare
+            | Source::Cpanel
+            | Source::Whm
+            | Source::Namecheap
+            | Source::Godaddy
+            | Source::Porkbun
+            | Source::Mikrotik
+            | Source::Opnsense
+            | Source::Pfsense
+            | Source::Coolify
+            | Source::Dokploy
+            | Source::Portainer
+            | Source::Kubernetes => false,
         };
 
         for server in &self.graph.compute_nodes {
@@ -742,7 +815,7 @@ impl<'a> Comparing<'a> {
             }
         }
 
-        if source != Source::Hostinger {
+        if !source.lists_subscriptions() {
             return;
         }
 
@@ -807,7 +880,19 @@ impl<'a> Comparing<'a> {
     }
 
     fn missing(&mut self, entity_type: EntityType, label: &str, observed: Value, fix: Fix) {
+        self.missing_in(None, entity_type, label, observed, fix);
+    }
+
+    fn missing_in(
+        &mut self,
+        parent: Option<EntityKey>,
+        entity_type: EntityType,
+        label: &str,
+        observed: Value,
+        fix: Fix,
+    ) {
         self.add(Difference {
+            parent,
             observed,
             ..self.difference(DifferenceKind::Missing, entity_type, label.to_owned(), fix)
         });
@@ -849,37 +934,24 @@ impl<'a> Comparing<'a> {
     }
 }
 
+/// The programs that can be told apart by the name of a proxy.
+const PROXY_PROGRAMS: [&str; 5] = ["nginx", "caddy", "apache", "haproxy", "traefik"];
+
+/// Compares what runs on a server with what the server itself or a panel says about it.
 struct ComparingServer<'a> {
     graph: &'a Graph,
-    connection: &'a ServerConnection,
     server: &'a ComputeNode,
+    /// The account of the panel, or `None` when the server says it itself.
+    panel: Option<&'a LinkedAccount>,
+    origin: DifferenceOrigin,
     differences: Vec<Difference>,
     recognized: HashSet<EntityKey>,
     reports: Reports,
 }
 
-impl<'a> ComparingServer<'a> {
-    fn compare(&mut self) {
-        let discovery = &self.connection.discovery;
-        let listener_ips = self.listener_ips();
-
-        if !discovery.proxies.is_empty() {
-            for address in &listener_ips {
-                if !self.graph.ips.iter().any(|ip| ip.address == *address) {
-                    self.missing(EntityType::Ip, None, address, Value::Null, Fix::AddIp(address.clone()));
-                }
-            }
-        }
-
-        let server_stores = self.compare_stores(&discovery.stores);
-        self.compare_workloads(&discovery.workloads, &server_stores, !discovery.proxies.is_empty());
-
-        for proxy in &discovery.proxies {
-            self.compare_proxy(proxy, &listener_ips);
-        }
-    }
-
-    fn listener_ips(&self) -> Vec<String> {
+impl Graph {
+    /// The addresses that visitors can find the proxies of a server at, with the likeliest one first.
+    fn addresses_of(&self, server: &ComputeNode, connection: &ServerConnection) -> Vec<String> {
         let mut addresses = Vec::new();
         let mut push = |address: &str| {
             let trimmed = address.trim();
@@ -888,25 +960,18 @@ impl<'a> ComparingServer<'a> {
             }
         };
 
-        if let Some(public) = self.server.recorded_public_ip() {
+        if let Some(public) = server.recorded_public_ip() {
             push(public);
-        } else if let Some(public) = self
-            .connection
-            .specs
-            .addresses
-            .iter()
-            .find(|address| crate::sources::is_public(address))
-        {
+        } else if let Some(public) = connection.specs.addresses.iter().find(|address| is_public(address)) {
             push(public);
-        } else if self.connection.host.parse::<std::net::IpAddr>().is_ok() {
-            push(&self.connection.host);
-        } else if let Some(first) = self.connection.specs.addresses.first() {
+        } else if connection.host.parse::<std::net::IpAddr>().is_ok() {
+            push(&connection.host);
+        } else if let Some(first) = connection.specs.addresses.first() {
             push(first);
         }
 
-        for address in &self.connection.specs.addresses {
+        for address in &connection.specs.addresses {
             let is_dns_target = self
-                .graph
                 .dns_records
                 .iter()
                 .any(|record| record.lifecycle != Lifecycle::Decommissioned && record.target == *address);
@@ -918,11 +983,71 @@ impl<'a> ComparingServer<'a> {
         addresses
     }
 
+    /// Whether something was added because of what a panel said, or the server itself without one. Only
+    /// then does it also know when it's gone. What an unlinked panel said is up to the one that comes after.
+    fn was_added_by(&self, panel: Option<&LinkedAccount>, attributes: &Value) -> bool {
+        let account_id = attributes["account_id"].as_u64();
+        let is_own = match (panel, account_id) {
+            (Some(panel), Some(id)) => id == panel.id || !self.accounts.iter().any(|account| account.id == id),
+            (None, None) => true,
+            _ => false,
+        };
+
+        attributes["discovered"] == true && is_own
+    }
+}
+
+impl<'a> ComparingServer<'a> {
+    fn new(
+        graph: &'a Graph,
+        server: &'a ComputeNode,
+        panel: Option<&'a LinkedAccount>,
+        origin: DifferenceOrigin,
+    ) -> Self {
+        Self {
+            graph,
+            server,
+            panel,
+            origin,
+            differences: Vec::new(),
+            recognized: HashSet::new(),
+            reports: HashMap::new(),
+        }
+    }
+
+    fn compare(&mut self, discovery: &ServerDiscovery, listener_ips: &[String]) {
+        if !discovery.proxies.is_empty() {
+            for address in listener_ips {
+                if !self.graph.ips.iter().any(|ip| ip.address == *address) {
+                    self.missing(EntityType::Ip, None, address, Value::Null, Fix::AddIp(address.clone()));
+                }
+            }
+        }
+
+        let server_stores = self.compare_stores(&discovery.stores);
+        self.compare_workloads(&discovery.workloads, &server_stores);
+
+        // Without a proxy, a server can't tell which apps it has...
+        if self.panel.is_none() && !discovery.proxies.is_empty() {
+            self.find_gone_workloads(&discovery.workloads);
+        }
+
+        for proxy in &discovery.proxies {
+            self.compare_proxy(proxy, listener_ips);
+        }
+    }
+
+    /// What the source of this is called.
+    fn source(&self) -> &'a str {
+        self.panel.map_or(&self.server.name, |panel| &panel.name)
+    }
+
     fn compare_stores(&mut self, stores: &[ObservedStore]) -> Vec<u64> {
+        let panel = self.panel;
         let mut server_store_ids = Vec::new();
 
         for observed in stores {
-            let expected_name = store_name(&self.server.name, &observed.kind, observed.container.as_deref());
+            let expected_name = store_name(&self.server.name, &observed.kind, observed.label().map(without_task));
             let matched = self.find_store(observed, &expected_name);
 
             let Some(store) = matched else {
@@ -973,7 +1098,7 @@ impl<'a> ComparingServer<'a> {
                 for resource in self.graph.data_resources.iter().filter(|resource| {
                     resource.store_id == store.id
                         && matches!(resource.lifecycle, Lifecycle::Active | Lifecycle::Deprecated)
-                        && resource.attributes["discovered"] == json!(true)
+                        && self.graph.was_added_by(panel, &resource.attributes)
                 }) {
                     let still_exists = observed
                         .resources
@@ -1023,20 +1148,27 @@ impl<'a> ComparingServer<'a> {
                 self.graph.data_stores.iter().find(|store| {
                     store.lifecycle != Lifecycle::Decommissioned
                         && self.is_on_server(store)
-                        && store.attributes["container"].as_str() == observed.container.as_deref()
-                        && store.kind == observed.kind
+                        && is_same_store(store, observed)
                 })
             })
             .or_else(|| {
                 self.graph.data_stores.iter().find(|store| {
-                    store.lifecycle != Lifecycle::Decommissioned && store.name.eq_ignore_ascii_case(expected_name)
+                    let is_other = store.attributes["container"].is_string() && !is_same_store(store, observed);
+
+                    store.lifecycle != Lifecycle::Decommissioned
+                        && store.name.eq_ignore_ascii_case(expected_name)
+                        && !is_other
                 })
             })
     }
 
-    fn compare_workloads(&mut self, workloads: &[ObservedWorkload], server_stores: &[u64], has_proxies: bool) {
+    fn compare_workloads(&mut self, workloads: &[ObservedWorkload], server_stores: &[u64]) {
         for observed in workloads {
             let Some((app, deployment, workload)) = self.find_workload(&observed.service_name) else {
+                if self.is_retired(&observed.service_name) {
+                    continue;
+                }
+
                 self.missing(
                     EntityType::Workload,
                     None,
@@ -1045,6 +1177,7 @@ impl<'a> ComparingServer<'a> {
                     Fix::AddWorkload {
                         server_id: self.server.id,
                         workload: Box::new(observed.clone()),
+                        is_discovered: true,
                     },
                 );
                 continue;
@@ -1064,7 +1197,10 @@ impl<'a> ComparingServer<'a> {
                 );
             }
 
-            if !observed.runtime_kind.is_empty() {
+            // A panel only knows that an app is in a container, and not what runs in there...
+            let is_known = self.panel.is_some() && !workload.runtime_kind.is_empty();
+
+            if !observed.runtime_kind.is_empty() && !is_known {
                 self.field(
                     workload,
                     "runtime_kind",
@@ -1142,14 +1278,14 @@ impl<'a> ComparingServer<'a> {
                 }
             }
         }
+    }
 
-        if !has_proxies {
-            return;
-        }
+    fn find_gone_workloads(&mut self, workloads: &[ObservedWorkload]) {
+        let panel = self.panel;
 
         for workload in self.graph.workloads.iter().filter(|workload| {
             matches!(workload.lifecycle, Lifecycle::Active | Lifecycle::Deprecated)
-                && workload.attributes["discovered"] == json!(true)
+                && self.graph.was_added_by(panel, &workload.attributes)
         }) {
             let hosts: Vec<_> = self.graph.related(workload, RelationType::RunsOn).collect();
             if hosts != [EntityKey::from(self.server)] {
@@ -1258,8 +1394,10 @@ impl<'a> ComparingServer<'a> {
                         json!(hop.name),
                         Fix::AddHopListener {
                             hop_id: hop.id,
-                            ip_id: ip.id,
-                            port,
+                            ip_id: Some(ip.id),
+                            port: Some(port),
+                            protocol: "tcp".to_owned(),
+                            notes: String::new(),
                         },
                     );
                 }
@@ -1310,8 +1448,11 @@ impl<'a> ComparingServer<'a> {
                         listener_id: listener.id,
                         match_host: observed.match_host.clone(),
                         match_path: observed.match_path.clone(),
-                        target_workload_id,
-                        target_port: observed.target_port,
+                        target: RuleTarget {
+                            workload_id: target_workload_id,
+                            port: observed.target_port,
+                            ..RuleTarget::default()
+                        },
                     },
                 ),
                 Some(rule) => {
@@ -1321,6 +1462,12 @@ impl<'a> ComparingServer<'a> {
                         target_workload_id.is_some() && rule.target_workload_id != target_workload_id;
 
                     let expected = target_workload_id.map(|id| self.graph.label(EntityType::Workload.key(id)));
+                    let target = RuleTarget {
+                        hop_id: rule.target_hop_id,
+                        workload_id: target_workload_id.or(rule.target_workload_id),
+                        port: observed.target_port.or(rule.target_port),
+                        service: None,
+                    };
 
                     if observed.target_port.is_some() {
                         self.report(rule.into(), "target_port", json!(observed.target_port));
@@ -1335,10 +1482,7 @@ impl<'a> ComparingServer<'a> {
                             "target_port",
                             json!(rule.target_port),
                             json!(observed.target_port),
-                            Fix::SetRuleTarget {
-                                target_workload_id: target_workload_id.or(rule.target_workload_id),
-                                target_port: observed.target_port,
-                            },
+                            Fix::SetRuleTarget(target),
                         );
                     } else if workload_changed {
                         let recorded = rule
@@ -1349,10 +1493,7 @@ impl<'a> ComparingServer<'a> {
                             "target_workload_id",
                             json!(recorded),
                             json!(expected),
-                            Fix::SetRuleTarget {
-                                target_workload_id,
-                                target_port: observed.target_port.or(rule.target_port),
-                            },
+                            Fix::SetRuleTarget(target),
                         );
                     } else {
                         self.recognized.insert(rule.into());
@@ -1361,12 +1502,17 @@ impl<'a> ComparingServer<'a> {
             }
         }
 
+        // The rules of a panel can also be gone along with everything else at its proxy...
+        if self.panel.is_some() {
+            return;
+        }
+
         for listener in primary_listeners {
             for rule in self.graph.rules.iter().filter(|rule| {
                 rule.listener_id == listener.id
                     && matches!(rule.lifecycle, Lifecycle::Active | Lifecycle::Deprecated)
                     && !matched_rules.contains(&rule.id)
-                    && (hop.managed_by.as_deref() == Some("ssh") || rule.attributes["discovered"] == json!(true))
+                    && (hop.managed_by.as_deref() == Some("ssh") || rule.attributes["discovered"] == true)
             }) {
                 self.gone(rule, json!(rule.target_port), Fix::Decommission);
             }
@@ -1389,11 +1535,20 @@ impl<'a> ComparingServer<'a> {
             .collect();
         let needle = proxy.program.to_lowercase();
 
+        // A name that someone gave says nothing about the program, but the name of another program does...
+        let is_other = |hop: &Hop| {
+            let name = hop.name.to_lowercase();
+
+            PROXY_PROGRAMS
+                .iter()
+                .any(|program| *program != needle && name.contains(program))
+        };
+
         on_server
             .iter()
             .copied()
             .find(|hop| hop.name.to_lowercase().contains(&needle))
-            .or_else(|| (on_server.len() == 1).then(|| on_server[0]))
+            .or_else(|| (on_server.len() == 1 && !is_other(on_server[0])).then(|| on_server[0]))
     }
 
     fn find_workload(&self, service_name: &str) -> Option<(&'a crate::models::App, &'a Deployment, &'a Workload)> {
@@ -1433,6 +1588,22 @@ impl<'a> ComparingServer<'a> {
         Some((app, deployment, workload))
     }
 
+    /// Whether someone retired the app that a workload would be added to, which has the last word on it.
+    fn is_retired(&self, service_name: &str) -> bool {
+        let Some(app) = self.graph.apps.iter().find(|app| app.service_name == service_name) else {
+            return false;
+        };
+        let environment_id = self.target_environment_id();
+        let deployment = self
+            .graph
+            .deployments
+            .iter()
+            .find(|deployment| deployment.app_id == app.id && Some(deployment.environment_id) == environment_id);
+
+        app.lifecycle == Lifecycle::Decommissioned
+            || deployment.is_some_and(|deployment| deployment.lifecycle == Lifecycle::Decommissioned)
+    }
+
     fn target_environment_id(&self) -> Option<u64> {
         self.server
             .environment_id
@@ -1468,7 +1639,7 @@ impl<'a> ComparingServer<'a> {
     }
 
     fn report(&mut self, entity: EntityKey, field: &'static str, value: Value) {
-        let source = self.server.name.clone();
+        let source = self.source().to_owned();
         self.reports.insert((entity, field), Report { source, value });
     }
 
@@ -1493,9 +1664,9 @@ impl<'a> ComparingServer<'a> {
     fn difference(&self, kind: DifferenceKind, entity_type: EntityType, label: String, fix: Fix) -> Difference {
         Difference {
             key: String::new(),
-            origin: DifferenceOrigin::Server(self.connection.id),
+            origin: self.origin,
             parent: None,
-            source: self.server.name.clone(),
+            source: self.source().to_owned(),
             kind,
             entity_type,
             entity: None,
@@ -1527,6 +1698,29 @@ fn difference_key(difference: &Difference) -> String {
     .join("|")
 }
 
+/// The name of a container without the number and ID that Docker Swarm puts behind the one of its service,
+/// which are different after every update.
+fn without_task(container: &str) -> &str {
+    let mut parts = container.rsplitn(3, '.');
+
+    match (parts.next(), parts.next(), parts.next()) {
+        (Some(id), Some(number), Some(service))
+            if id.len() == 25
+                && id.chars().all(|letter| letter.is_ascii_alphanumeric())
+                && number.parse::<u32>().is_ok() =>
+        {
+            service
+        }
+        _ => container,
+    }
+}
+
+fn is_same_store(store: &DataStore, observed: &ObservedStore) -> bool {
+    let recorded = store.attributes["container"].as_str().map(without_task);
+
+    store.kind == observed.kind && recorded == observed.container.as_deref().map(without_task)
+}
+
 fn store_name(server: &str, kind: &str, container: Option<&str>) -> String {
     match container {
         Some(container) => format!("{container} ({server})"),
@@ -1536,6 +1730,10 @@ fn store_name(server: &str, kind: &str, container: Option<&str>) -> String {
                 "mariadb" => "MariaDB",
                 "mysql" => "MySQL",
                 "redis" => "Redis",
+                "r2" => "R2",
+                "d1" => "D1",
+                "workers_kv" => "KV",
+                "queues" => "Queues",
                 other => other,
             };
             format!("{label} ({server})")

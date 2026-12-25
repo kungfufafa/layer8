@@ -11,6 +11,15 @@ domain:3, and items point at each other. A request normally goes from a subdomai
 record, an IP, a listener and rule of a hop, to a workload that runs on a compute node. A workload \
 belongs to a deployment, which is an app in one environment.
 
+Cloudflare is different, and that's fine. Its CDN and tunnels are hops, and Workers and Pages are \
+workloads on a compute node that stands for the platform, without a port, size, or IP of their own. A \
+server behind a tunnel needs no public IP either.
+
+A router in front of a private network is a hop of the category forwarding, with a listener for every open \
+port. Several servers behind it share its public IP, and a rule of it can lead to an address instead of an \
+app. A Kubernetes cluster is a compute node that runs on its own nodes. A server that is paid for as long as \
+it exists has a subscription without an end date.
+
 The owner wants three things: to find records that are wrong or don't match, to keep the inventory \
 from going stale, and to hear how the infrastructure itself could be better.
 
@@ -22,7 +31,8 @@ provider, an environment that doesn't fit the name, or the same thing recorded t
 is recorded as a server, or several apps recorded as one.
 - advice: the records are fine, but the infrastructure is fragile, wasteful, or needlessly \
 complicated. Think of single points of failure, data without a tested backup, production next to \
-experiments, subscriptions that nothing uses, and detours.
+experiments, subscriptions that nothing uses, detours, and ports of a router that open up something \
+private to everyone, such as a database or remote access.
 
 How to work:
 - Use only what is in the inventory. Never make up items, addresses, dates, prices, or versions. When \

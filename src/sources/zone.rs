@@ -8,7 +8,10 @@ use sha2::{Digest, Sha256};
 
 use crate::models::Source;
 use crate::sources::dns::{A, AAAA, CAA, CNAME, DnsError, MX, NS, SRV, TXT, resolve, resolve_if_any, unquote};
-use crate::sources::{Access, ObservedRecord, PublishError, clean, cloudflare, cpanel, hostinger, proves_ownership};
+use crate::sources::{
+    Access, ObservedRecord, PublishError, TUNNEL_SUFFIX, clean, cloudflare, clouds, cpanel, hostinger,
+    proves_ownership, registrars,
+};
 use crate::support::mail_services;
 
 /// How many questions public DNS is asked at the same time about one domain.
@@ -46,6 +49,9 @@ const TEXTS: [&str; 3] = ["_dmarc", "_acme-challenge", "_cpanel-dcv-test-record"
 /// A name that nobody would choose, which only answers when every name does.
 const UNLIKELY: &str = "layer8-tidak-ada";
 
+/// The longest text that fits in one part of a TXT record.
+const TEXT_PART: usize = 255;
+
 /// The types that can be added again after they were removed.
 const EDITABLE: [&str; 9] = ["A", "AAAA", "ALIAS", "CAA", "CNAME", "MX", "NS", "SRV", "TXT"];
 
@@ -61,6 +67,18 @@ pub struct ZoneRecord {
     pub ttl: Option<u32>,
     #[serde(default)]
     pub proxied: Option<bool>,
+}
+
+/// A record for providers that keep the numbers in it apart from the name that it leads to.
+#[derive(Debug, Default)]
+pub(super) struct Parts {
+    /// What is left, with a dot at the end of a name.
+    pub data: String,
+    pub priority: Option<u16>,
+    pub weight: Option<u16>,
+    pub port: Option<u16>,
+    pub flags: Option<u8>,
+    pub tag: Option<String>,
 }
 
 impl ZoneRecord {
@@ -86,6 +104,60 @@ impl ZoneRecord {
             content,
             ttl: None,
             proxied: None,
+        }
+    }
+
+    pub(super) fn from_parts(name: &str, record_type: &str, parts: &Parts) -> Self {
+        let Parts {
+            data,
+            priority,
+            weight,
+            port,
+            flags,
+            tag,
+        } = parts;
+        let number = |number: &Option<u16>| number.unwrap_or_default();
+        let content = match record_type {
+            "MX" => format!("{} {data}", number(priority)),
+            "SRV" => format!("{} {} {} {data}", number(priority), number(weight), number(port)),
+            "CAA" => format!(
+                "{} {} {data}",
+                flags.unwrap_or_default(),
+                tag.as_deref().unwrap_or("issue")
+            ),
+            _ => data.clone(),
+        };
+
+        Self::new(name, record_type, &content)
+    }
+
+    pub(super) fn parts(&self) -> Parts {
+        let content = self.absolute_content();
+        let words: Vec<&str> = content.split(' ').collect();
+
+        match (self.record_type.as_str(), words.as_slice()) {
+            ("MX", [priority, host]) => Parts {
+                data: (*host).to_owned(),
+                priority: priority.parse().ok(),
+                ..Parts::default()
+            },
+            ("SRV", [priority, weight, port, host]) => Parts {
+                data: (*host).to_owned(),
+                priority: priority.parse().ok(),
+                weight: weight.parse().ok(),
+                port: port.parse().ok(),
+                ..Parts::default()
+            },
+            ("CAA", [flags, tag, value @ ..]) => Parts {
+                data: value.join(" "),
+                flags: flags.parse().ok(),
+                tag: Some((*tag).to_owned()),
+                ..Parts::default()
+            },
+            _ => Parts {
+                data: content,
+                ..Parts::default()
+            },
         }
     }
 
@@ -134,6 +206,23 @@ impl ZoneRecord {
         }
     }
 
+    /// Writes texts in quotes too, like in the file that DNS was once managed with.
+    pub(super) fn quoted_content(&self) -> String {
+        match (
+            self.record_type.as_str(),
+            self.content.splitn(3, ' ').collect::<Vec<_>>().as_slice(),
+        ) {
+            ("TXT", _) => {
+                let parts = text_parts(&self.content).into_iter();
+                let quoted = parts.map(|part| format!("\"{}\"", part.replace('"', "\\\"")));
+
+                quoted.collect::<Vec<_>>().join(" ")
+            }
+            ("CAA", [flags, tag, value]) => format!("{flags} {tag} \"{value}\""),
+            _ => self.absolute_content(),
+        }
+    }
+
     /// The record as part of what leads visitors to a server, if it does.
     pub fn for_visitors(&self) -> Option<ObservedRecord> {
         ObservedRecord::new(&self.name, &self.record_type, &self.content, self.proxied)
@@ -145,8 +234,24 @@ pub async fn read_zone(access: &Access, zone: &str) -> Result<Vec<ZoneRecord>, P
     let mut records = match access.source {
         Source::Cloudflare => cloudflare::read_zone(&access.token, zone).await?,
         Source::Hostinger => hostinger::read_zone(&access.token, zone).await?,
-        Source::Cpanel => cpanel::read_zone(access, zone).await?,
-        Source::Proxmox => return Err(PublishError::NoZone),
+        Source::Cpanel | Source::Whm => cpanel::read_zone(access, zone).await?,
+        Source::Digitalocean => clouds::digitalocean::read_zone(access, zone).await?,
+        Source::Vultr => clouds::vultr::read_zone(access, zone).await?,
+        Source::Linode => clouds::linode::read_zone(access, zone).await?,
+        Source::Hetzner => clouds::hetzner::read_zone(access, zone).await?,
+        Source::Contabo => clouds::contabo::read_zone(access, zone).await?,
+        Source::Namecheap => registrars::namecheap::read_zone(access, zone).await?,
+        Source::Godaddy => registrars::godaddy::read_zone(access, zone).await?,
+        Source::Porkbun => registrars::porkbun::read_zone(access, zone).await?,
+        Source::Proxmox
+        | Source::Idcloudhost
+        | Source::Mikrotik
+        | Source::Opnsense
+        | Source::Pfsense
+        | Source::Coolify
+        | Source::Dokploy
+        | Source::Portainer
+        | Source::Kubernetes => return Err(PublishError::NoZone),
     };
     sort(&mut records, zone);
 
@@ -164,9 +269,107 @@ pub async fn edit_zone(
     match access.source {
         Source::Cloudflare => cloudflare::edit_zone(&access.token, zone, remove, add).await,
         Source::Hostinger => hostinger::edit_zone(&access.token, zone, remove, add).await,
-        Source::Cpanel => cpanel::edit_zone(access, zone, remove, add).await,
-        Source::Proxmox => Err(PublishError::NoZone),
+        Source::Cpanel | Source::Whm => cpanel::edit_zone(access, zone, remove, add).await,
+        Source::Digitalocean => clouds::digitalocean::edit_zone(access, zone, remove, add).await,
+        Source::Vultr => clouds::vultr::edit_zone(access, zone, remove, add).await,
+        Source::Linode => clouds::linode::edit_zone(access, zone, remove, add).await,
+        Source::Hetzner => clouds::hetzner::edit_zone(access, zone, remove, add).await,
+        Source::Contabo => clouds::contabo::edit_zone(access, zone, remove, add).await,
+        Source::Namecheap => Err(registrars::namecheap::refuse_changes()),
+        Source::Godaddy => registrars::godaddy::edit_zone(access, zone, remove, add).await,
+        Source::Porkbun => registrars::porkbun::edit_zone(access, zone, remove, add).await,
+        Source::Proxmox
+        | Source::Idcloudhost
+        | Source::Mikrotik
+        | Source::Opnsense
+        | Source::Pfsense
+        | Source::Coolify
+        | Source::Dokploy
+        | Source::Portainer
+        | Source::Kubernetes => Err(PublishError::NoZone),
     }
+}
+
+/// The DNS of one domain at a provider that gives every record an ID.
+pub(super) trait RecordsById: Sync {
+    type Id: Sync;
+
+    fn delete(&self, id: &Self::Id) -> impl Future<Output = Result<(), PublishError>> + Send;
+
+    fn create(&self, record: &ZoneRecord) -> impl Future<Output = Result<(), PublishError>> + Send;
+}
+
+/// Changes a zone one record at a time. A name can't have two aliases, so what has to go is removed first,
+/// and put back when the provider then refuses what should take its place.
+pub(super) async fn edit_by_id<Zone: RecordsById>(
+    zone: &Zone,
+    found: &[(Zone::Id, ZoneRecord)],
+    remove: &[ZoneRecord],
+    add: &[ZoneRecord],
+) -> Result<(), PublishError> {
+    let is_in = |records: &[ZoneRecord], record: &ZoneRecord| records.iter().any(|other| other.is_same(record));
+    let (gone, kept): (Vec<_>, Vec<_>) = found.iter().partition(|(_, record)| is_in(remove, record));
+
+    for (index, (id, _)) in gone.iter().enumerate() {
+        if let Err(error) = zone.delete(id).await {
+            put_back(zone, &gone[..index]).await;
+
+            return Err(error);
+        }
+    }
+
+    for record in add {
+        if kept.iter().any(|(_, other)| other.is_same(record)) {
+            continue;
+        }
+
+        if let Err(error) = zone.create(record).await {
+            put_back(zone, &gone).await;
+
+            return Err(error);
+        }
+    }
+
+    Ok(())
+}
+
+async fn put_back<Zone: RecordsById>(zone: &Zone, removed: &[&(Zone::Id, ZoneRecord)]) {
+    for (_, record) in removed {
+        if let Err(error) = zone.create(record).await {
+            tracing::error!(%error, ?record, "a removed DNS record couldn't be put back");
+        }
+    }
+}
+
+/// Whether the world asks a provider about a domain: at nameservers with one of these endings, or at the
+/// ones that the zone itself names. Many providers also keep zones that nobody reads.
+pub(super) async fn is_served(zone: &str, records: &[ZoneRecord], endings: &[&str]) -> bool {
+    let is_named = |nameserver: &str| {
+        records
+            .iter()
+            .any(|record| record.record_type == "NS" && record.name == zone && record.content == nameserver)
+    };
+
+    resolve_if_any(zone, NS).await.is_ok_and(|asked| {
+        asked
+            .iter()
+            .map(|nameserver| clean(nameserver))
+            .any(|nameserver| is_named(&nameserver) || endings.iter().any(|ending| nameserver.ends_with(ending)))
+    })
+}
+
+/// The whole name of a record, of which most providers leave out the domain.
+pub(super) fn full_name(label: &str, zone: &str) -> String {
+    match label {
+        "" | "@" => zone.to_owned(),
+        label => clean(&format!("{label}.{zone}")),
+    }
+}
+
+pub(super) fn text_parts(text: &str) -> Vec<String> {
+    let letters: Vec<char> = text.chars().collect();
+
+    letters.chunks(TEXT_PART).map(|part| part.iter().collect()).collect()
 }
 
 /// Asks public DNS for the names that domains usually have, because nobody outside can list them all.
@@ -267,6 +470,8 @@ pub async fn find_dead_ends(zone: &str, records: &[ZoneRecord]) -> Vec<String> {
         .iter()
         .filter(|record| matches!(record.record_type.as_str(), "CNAME" | "ALIAS"))
         .filter(|record| record.for_visitors().is_some() && !proves_ownership(&record.content))
+        // A tunnel only exists inside Cloudflare, so its name never has an address...
+        .filter(|record| !record.content.ends_with(TUNNEL_SUFFIX))
         .map(|record| record.content.clone())
         .filter(|target| target != zone && !records.iter().any(|record| record.name == *target))
         .collect();

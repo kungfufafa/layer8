@@ -44,6 +44,23 @@ pub enum Source {
     Cloudflare,
     Proxmox,
     Cpanel,
+    Whm,
+    Digitalocean,
+    Vultr,
+    Linode,
+    Hetzner,
+    Contabo,
+    Idcloudhost,
+    Namecheap,
+    Godaddy,
+    Porkbun,
+    Mikrotik,
+    Opnsense,
+    Pfsense,
+    Coolify,
+    Dokploy,
+    Portainer,
+    Kubernetes,
 }
 
 /// Why a provider or a server couldn't be read.
@@ -90,7 +107,60 @@ impl Source {
             Self::Cloudflare => "Cloudflare",
             Self::Proxmox => "Proxmox",
             Self::Cpanel => "cPanel",
+            Self::Whm => "WHM",
+            Self::Digitalocean => "DigitalOcean",
+            Self::Vultr => "Vultr",
+            Self::Linode => "Linode",
+            Self::Hetzner => "Hetzner",
+            Self::Contabo => "Contabo",
+            Self::Idcloudhost => "IDCloudHost",
+            Self::Namecheap => "Namecheap",
+            Self::Godaddy => "GoDaddy",
+            Self::Porkbun => "Porkbun",
+            Self::Mikrotik => "MikroTik",
+            Self::Opnsense => "OPNsense",
+            Self::Pfsense => "pfSense",
+            Self::Coolify => "Coolify",
+            Self::Dokploy => "Dokploy",
+            Self::Portainer => "Portainer",
+            Self::Kubernetes => "Kubernetes",
         }
+    }
+
+    /// The port that it listens on, when everyone runs it at an address of their own.
+    pub fn usual_port(self) -> Option<u16> {
+        match self {
+            Self::Proxmox => Some(8006),
+            Self::Cpanel => Some(2083),
+            Self::Whm => Some(2087),
+            Self::Portainer => Some(9443),
+            Self::Kubernetes => Some(6443),
+            Self::Mikrotik | Self::Opnsense | Self::Pfsense | Self::Coolify | Self::Dokploy => Some(443),
+            Self::Hostinger
+            | Self::Cloudflare
+            | Self::Digitalocean
+            | Self::Vultr
+            | Self::Linode
+            | Self::Hetzner
+            | Self::Contabo
+            | Self::Idcloudhost
+            | Self::Namecheap
+            | Self::Godaddy
+            | Self::Porkbun => None,
+        }
+    }
+
+    /// Whether a domain itself can be an alias there, which a CNAME can't be.
+    pub fn has_alias_records(self) -> bool {
+        matches!(self, Self::Hostinger | Self::Porkbun)
+    }
+
+    /// Whether it says what every server costs, so that a subscription it doesn't list is over.
+    pub fn lists_subscriptions(self) -> bool {
+        matches!(
+            self,
+            Self::Hostinger | Self::Digitalocean | Self::Vultr | Self::Linode | Self::Hetzner
+        )
     }
 }
 
@@ -110,7 +180,7 @@ impl From<&ObserveError> for SyncFailure {
         match error {
             ObserveError::Request(error) => error.into(),
             ObserveError::Untrusted(_) => Self::Untrusted,
-            ObserveError::NothingVisible => Self::Unauthorized,
+            ObserveError::NothingVisible | ObserveError::NotAllowed(_) | ObserveError::Incomplete => Self::Unauthorized,
             ObserveError::Refused(_) => Self::Unexpected,
         }
     }

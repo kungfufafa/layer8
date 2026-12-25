@@ -3,6 +3,7 @@ import { IconDotsVertical, IconPencil, IconUnlink } from '@tabler/icons-react';
 import { useState } from 'react';
 
 import { AccountForm } from '@/components/inventory/account-form';
+import { AccountPermissions } from '@/components/inventory/account-permissions';
 import { SourceIcon } from '@/components/inventory/source-icon';
 import {
     AlertDialog,
@@ -22,18 +23,26 @@ import {
     DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Status } from '@/components/ui/status';
-import { sources, syncFailures } from '@/lib/differences';
+import { listUnread, syncFailures } from '@/lib/differences';
 import { entities } from '@/lib/entities';
 import { formatDateTime } from '@/lib/inventory';
 import { hrefOf } from '@/lib/navigation';
+import { sources } from '@/lib/sources';
 import type { LinkedAccount } from '@/types/inventory';
 
-function countsOf({ domains, records, servers, subscriptions }: LinkedAccount) {
+function countsOf(account: LinkedAccount) {
+    const { domains, records, servers, subscriptions, tunnels, programs, resources, forwards, apps } = account;
+
     return [
         [domains, 'domain'],
         [records, 'DNS record'],
         [servers, 'server'],
         [subscriptions, 'langganan'],
+        [tunnels, 'tunnel'],
+        [programs, 'Worker & Pages'],
+        [resources, 'penyimpanan'],
+        [forwards, 'port forwarding'],
+        [apps, 'aplikasi'],
     ]
         .filter(([count]) => count)
         .map(([count, name]) => `${count} ${name}`)
@@ -46,8 +55,8 @@ interface Props {
 }
 
 export function LinkedAccountRow({ account, accounts }: Props) {
-    const [action, setAction] = useState<'edit' | 'unlink' | null>(null);
-    const { id, name, source, provider, failure, synced_at } = account;
+    const [action, setAction] = useState<'edit' | 'allow' | 'unlink' | null>(null);
+    const { id, name, source, provider, failure, synced_at, unread, left_out } = account;
     const ProviderIcon = entities.provider.icon;
     const close = () => setAction(null);
 
@@ -65,6 +74,24 @@ export function LinkedAccountRow({ account, accounts }: Props) {
                         ? `${countsOf(account) || 'Masih kosong'} · dibaca ${formatDateTime(synced_at)}`
                         : 'Belum pernah dibaca'}
                 </p>
+                {left_out > 0 && (
+                    <p className="text-muted-foreground">
+                        {left_out} aturan tidak dicatat, karena membuka banyak port sekaligus atau tidak menuju satu
+                        server.
+                    </p>
+                )}
+                {!failure && unread.length > 0 && (
+                    <p className="text-muted-foreground">
+                        Tokennya belum boleh membaca {listUnread(unread)}.{' '}
+                        <button
+                            type="button"
+                            className="cursor-pointer text-primary hover:underline"
+                            onClick={() => setAction('allow')}
+                        >
+                            Tambah izin
+                        </button>
+                    </p>
+                )}
             </div>
             {(failure === 'unauthorized' || failure === 'untrusted') && (
                 <Button
@@ -101,6 +128,7 @@ export function LinkedAccountRow({ account, accounts }: Props) {
                 </DropdownMenuContent>
             </DropdownMenu>
             {action === 'edit' && <AccountForm account={account} accounts={accounts} onClose={close} />}
+            {action === 'allow' && unread.length > 0 && <AccountPermissions account={account} onClose={close} />}
             {action === 'unlink' && (
                 <AlertDialog open onOpenChange={(isOpen) => !isOpen && close()}>
                     <AlertDialogContent>

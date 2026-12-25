@@ -8,7 +8,7 @@ use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::graph::{Graph, Path, StepNote};
-use crate::models::{Domain, Lifecycle, LinkedAccount, MonitorStatus, Provider, RelationType, Source};
+use crate::models::{Domain, Lifecycle, LinkedAccount, MonitorStatus, Provider, RelationType};
 use crate::sources::{SpfFault, ZoneRecord, has_key, proves_ownership};
 use crate::support::mail_services::{CPANEL_DKIM, MailService};
 use crate::support::spf::{self, SpfTerm, has_version, is_spf};
@@ -998,12 +998,9 @@ impl Graph {
     /// The linked hosting account that keeps the email of a domain on its own server.
     pub fn hosting_that_keeps_mail(&self, domain: &str) -> Option<&LinkedAccount> {
         self.accounts.iter().find(|account| {
-            account.source == Source::Cpanel
-                && account
-                    .observation
-                    .mail_routings
-                    .iter()
-                    .any(|routing| routing.domain == domain && routing.is_local)
+            let mut routings = account.observation.mail_routings.iter();
+
+            routings.any(|routing| routing.domain == domain && routing.is_local)
         })
     }
 

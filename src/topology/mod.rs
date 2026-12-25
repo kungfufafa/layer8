@@ -72,6 +72,8 @@ pub struct TopologyEdge {
 pub enum TopologyLayer {
     Internet,
     Dns,
+    /// What a provider has in front of servers, such as Cloudflare.
+    Edge,
     Ip,
     Nat,
     Proxy,

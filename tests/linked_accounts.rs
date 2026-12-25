@@ -4,7 +4,8 @@ use app::models::{
     ComputeCategory, ComputeNode, DnsRecord, EntityType, HostType, LinkedAccount, Provider, Source, Subdomain,
     SyncFailure, User,
 };
-use laravel::http::client::{self, HttpFake, Request};
+use app::sources::Observation;
+use laravel::http::client::{self, FakeHandler, HttpFake, Request};
 use laravel::model::{create, update};
 use laravel::testing::prelude::*;
 
@@ -249,6 +250,101 @@ async fn an_account_is_only_linked_with_a_token_that_works(app: Application) -> 
 }
 
 #[laravel::test]
+async fn a_router_or_panel_is_only_linked_once(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    // Everyone sees other servers in Portainer, but there is only one router at an address...
+    let _http = client::fake()
+        .with("/rest/system/identity", json!({ "name": "MikroTik" }))
+        .with("/rest/*", json!([]))
+        .with("/docker/containers/json*", json!([]))
+        .with("/api/endpoints*", |request: &Request| {
+            let id = if request.has_header("x-api-key", "toko") { 1 } else { 2 };
+
+            json!([{ "Id": id, "Name": format!("docker-{id}"), "Type": 1, "Status": 1, "URL": "unix:///var/run/docker.sock" }])
+        });
+    let link = async |source: &str, name: &str, address: &str, token: &str| {
+        app.post("/linked-accounts")
+            .json(json!({ "source": source, "name": name, "address": address, "token": token }))
+            .acting_as(&user)
+            .await
+    };
+    let is_known = [("token", "sudah terhubung")];
+
+    link("mikrotik", "Kantor", "192.0.2.1", "admin:a")
+        .await
+        .assert_valid(&[]);
+    link("mikrotik", "Kantor 2", "192.0.2.1", "other:b")
+        .await
+        .assert_invalid_messages(&is_known);
+    link("mikrotik", "Gudang", "192.0.2.2", "admin:a")
+        .await
+        .assert_valid(&[]);
+
+    link("portainer", "Toko", "192.0.2.3", "toko").await.assert_valid(&[]);
+    link("portainer", "Toko 2", "192.0.2.3", "toko")
+        .await
+        .assert_invalid_messages(&is_known);
+    link("portainer", "Kasir", "192.0.2.3", "kasir").await.assert_valid(&[]);
+    link("portainer", "Cabang", "192.0.2.4", "toko").await.assert_valid(&[]);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn it_is_said_what_is_wrong_with_an_own_address(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let answers: [(FakeHandler, &str); 6] = [
+        (401.into(), "token"),
+        (403.into(), "token"),
+        (404.into(), "address"),
+        (500.into(), "address"),
+        ("<html>Selamat datang</html>".into(), "address"),
+        (client::failed_connection(), "address"),
+    ];
+
+    for (answer, field) in answers {
+        let _http = client::fake().with("192.0.2.1*", answer);
+        app.post("/linked-accounts")
+            .json(json!({ "source": "mikrotik", "name": "Kantor", "address": "192.0.2.1", "token": "admin:a" }))
+            .acting_as(&user)
+            .await
+            .assert_invalid(&[field]);
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_wrong_password_at_contabo_is_told_from_an_outage(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let refused = json!({ "error": "invalid_grant", "error_description": "Account is not fully set up" });
+    let answers = [(400, "menolak"), (401, "menolak"), (503, "tidak bisa dihubungi")];
+
+    for (status, message) in answers {
+        let _http = client::fake().with(
+            "auth.contabo.com/*",
+            client::response().status(status).json(refused.clone()),
+        );
+        app.post("/linked-accounts")
+            .json(json!({ "source": "contabo", "name": "Contabo", "token": "id:secret:user:password" }))
+            .acting_as(&user)
+            .await
+            .assert_invalid_messages(&[("token", message)]);
+    }
+
+    // One of the four parts is missing...
+    let http = client::fake();
+    app.post("/linked-accounts")
+        .json(json!({ "source": "contabo", "name": "Contabo", "token": "id:secret:user" }))
+        .acting_as(&user)
+        .await
+        .assert_invalid_messages(&[("token", "menolak")]);
+    http.assert_nothing_sent();
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn an_account_can_be_renamed_get_a_new_token_or_be_unlinked(app: Application) -> laravel::Result<()> {
     let user = User::factory().create().await?;
     let _http = hostinger();
@@ -320,6 +416,51 @@ async fn a_token_that_cant_be_decrypted_only_has_to_be_entered_again(app: Applic
     let account = LinkedAccount::find_or_fail(account.id).await?;
     assert_eq!(account.failure, None::<SyncFailure>);
     assert!(account.synced_at.is_some());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn it_is_shown_how_much_an_account_holds(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let router = json!({
+        "gateway": {
+            "name": "kantor",
+            "addresses": ["203.0.113.5"],
+            "forwards": [{
+                "address": "203.0.113.5",
+                "protocol": "tcp",
+                "port": 443,
+                "target": "10.0.0.10",
+                "target_port": 443,
+                "note": ""
+            }],
+            "left_out": 2
+        }
+    });
+    let app_named = |name: &str| json!({ "service_name": name, "runtime_kind": "docker", "databases": [] });
+    let panel = json!({
+        "hosts": [{ "found": { "workloads": [app_named("toko.example"), app_named("worker")] } }]
+    });
+    for (source, name, observation) in [(Source::Mikrotik, "Kantor", router), (Source::Coolify, "Panel", panel)] {
+        create!(LinkedAccount::factory() {
+            source,
+            name,
+            observation: serde_json::from_value::<Observation>(observation)?
+        })
+        .await?;
+    }
+
+    app.get("/syncs")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("accounts.0.forwards", 1)
+        .equals("accounts.0.left_out", 2)
+        .equals("accounts.0.apps", 0)
+        .equals("accounts.1.servers", 1)
+        .equals("accounts.1.apps", 2);
 
     Ok(())
 }

@@ -97,6 +97,18 @@ export interface Facts {
     connection?: ServerConnection | null;
     monitor?: Monitor | null;
     mail?: MailRoute | null;
+    tunnel?: Tunnel | null;
+}
+
+export type TunnelStatus = 'healthy' | 'degraded' | 'down' | 'inactive' | 'unknown';
+
+/** A connection that a server keeps open to Cloudflare, as Cloudflare sees it. */
+export interface Tunnel {
+    status: TunnelStatus;
+    connectors: { address: string | null; version: string | null; places: string[] }[];
+    /** Where its requests go, or null when only the server that it runs on knows. */
+    ingress: { hostname: string | null; path: string | null; service: string }[] | null;
+    is_private_network: boolean;
 }
 
 /** What a server has, as far as it's known, with sizes in bytes. */
@@ -149,7 +161,11 @@ export type StepNote =
     | 'rule_without_target'
     | 'hop_loop'
     | 'route_unknown'
-    | 'server_unknown';
+    | 'server_unknown'
+    | 'tunnel_unknown'
+    | 'tunnel_rules_unknown'
+    | 'tunnel_host_unknown'
+    | 'forward_target_unknown';
 
 export interface Step {
     kind: StepKind;
@@ -218,7 +234,28 @@ export interface Kind {
     label: string;
 }
 
-export type Source = 'hostinger' | 'cloudflare' | 'cpanel' | 'proxmox';
+export type Source =
+    | 'hostinger'
+    | 'cloudflare'
+    | 'proxmox'
+    | 'cpanel'
+    | 'whm'
+    | 'digitalocean'
+    | 'vultr'
+    | 'linode'
+    | 'hetzner'
+    | 'contabo'
+    | 'idcloudhost'
+    | 'namecheap'
+    | 'godaddy'
+    | 'porkbun'
+    | 'mikrotik'
+    | 'opnsense'
+    | 'pfsense'
+    | 'coolify'
+    | 'dokploy'
+    | 'portainer'
+    | 'kubernetes';
 export type DifferenceKind = 'missing' | 'changed' | 'gone';
 
 export interface Difference {
@@ -235,6 +272,8 @@ export interface Difference {
     ignored_id: number | null;
 }
 
+export type EdgePart = 'tunnels' | 'workers' | 'routes' | 'pages' | 'buckets' | 'databases' | 'namespaces';
+
 export interface LinkedAccount {
     id: number;
     source: Source;
@@ -247,6 +286,15 @@ export interface LinkedAccount {
     records: number;
     servers: number;
     subscriptions: number;
+    tunnels: number;
+    programs: number;
+    resources: number;
+    forwards: number;
+    apps: number;
+    /** The rules of a router that don't lead one port to one server, such as a long range of ports. */
+    left_out: number;
+    /** What its token isn't allowed to read. */
+    unread: EdgePart[];
 }
 
 export type ChangeAction = 'create' | 'update' | 'delete' | 'restore' | 'assign_project' | 'apply_template';

@@ -20,31 +20,48 @@ import Shield from '~icons/lucide/shield';
 import Split from '~icons/lucide/split';
 import Waypoints from '~icons/lucide/waypoints';
 import Workflow from '~icons/lucide/workflow';
+import Akamai from '~icons/simple-icons/akamai';
 import AmazonWebServices from '~icons/simple-icons/amazonwebservices';
 import Apache from '~icons/simple-icons/apache';
 import Kafka from '~icons/simple-icons/apachekafka';
 import ClickHouse from '~icons/simple-icons/clickhouse';
 import Cloudflare from '~icons/simple-icons/cloudflare';
+import CloudflarePages from '~icons/simple-icons/cloudflarepages';
+import CloudflareWorkers from '~icons/simple-icons/cloudflareworkers';
+import Contabo from '~icons/simple-icons/contabo';
+import Coolify from '~icons/simple-icons/coolify';
+import CPanel from '~icons/simple-icons/cpanel';
 import Debian from '~icons/simple-icons/debian';
 import DigitalOcean from '~icons/simple-icons/digitalocean';
 import Elasticsearch from '~icons/simple-icons/elasticsearch';
+import GoDaddy from '~icons/simple-icons/godaddy';
 import GoogleCloud from '~icons/simple-icons/googlecloud';
 import GoogleMaps from '~icons/simple-icons/googlemaps';
+import HaProxy from '~icons/simple-icons/haproxy';
+import Hetzner from '~icons/simple-icons/hetzner';
 import Hostinger from '~icons/simple-icons/hostinger';
 import Kubernetes from '~icons/simple-icons/kubernetes';
 import Laravel from '~icons/simple-icons/laravel';
 import MariaDb from '~icons/simple-icons/mariadb';
 import MicrosoftAzure from '~icons/simple-icons/microsoftazure';
+import MikroTik from '~icons/simple-icons/mikrotik';
 import MongoDb from '~icons/simple-icons/mongodb';
 import MySql from '~icons/simple-icons/mysql';
+import Namecheap from '~icons/simple-icons/namecheap';
 import Nginx from '~icons/simple-icons/nginx';
+import OpnSense from '~icons/simple-icons/opnsense';
+import PfSense from '~icons/simple-icons/pfsense';
 import Php from '~icons/simple-icons/php';
+import Porkbun from '~icons/simple-icons/porkbun';
+import Portainer from '~icons/simple-icons/portainer';
 import PostgreSql from '~icons/simple-icons/postgresql';
 import Proxmox from '~icons/simple-icons/proxmox';
 import RabbitMq from '~icons/simple-icons/rabbitmq';
 import Redis from '~icons/simple-icons/redis';
 import Sqlite from '~icons/simple-icons/sqlite';
+import Traefik from '~icons/simple-icons/traefikproxy';
 import Ubuntu from '~icons/simple-icons/ubuntu';
+import Vultr from '~icons/simple-icons/vultr';
 import WhatsApp from '~icons/simple-icons/whatsapp';
 
 interface NamedIcon {
@@ -78,8 +95,17 @@ export const icons: Record<string, NamedIcon> = {
     'simple-icons:kubernetes': { label: 'Kubernetes', icon: Kubernetes },
     'simple-icons:nginx': { label: 'Nginx', icon: Nginx },
     'simple-icons:apache': { label: 'Apache', icon: Apache },
+    'simple-icons:haproxy': { label: 'HAProxy', icon: HaProxy },
+    'simple-icons:traefikproxy': { label: 'Traefik', icon: Traefik },
     'simple-icons:cloudflare': { label: 'Cloudflare', icon: Cloudflare },
+    'simple-icons:cloudflareworkers': { label: 'Cloudflare Workers', icon: CloudflareWorkers },
+    'simple-icons:cloudflarepages': { label: 'Cloudflare Pages', icon: CloudflarePages },
     'simple-icons:proxmox': { label: 'Proxmox', icon: Proxmox },
+    'simple-icons:coolify': { label: 'Coolify', icon: Coolify },
+    'simple-icons:mikrotik': { label: 'MikroTik', icon: MikroTik },
+    'simple-icons:opnsense': { label: 'OPNsense', icon: OpnSense },
+    'simple-icons:pfsense': { label: 'pfSense', icon: PfSense },
+    'simple-icons:portainer': { label: 'Portainer', icon: Portainer },
     'simple-icons:ubuntu': { label: 'Ubuntu', icon: Ubuntu },
     'simple-icons:debian': { label: 'Debian', icon: Debian },
     'simple-icons:laravel': { label: 'Laravel', icon: Laravel },
@@ -96,6 +122,14 @@ export const icons: Record<string, NamedIcon> = {
     'simple-icons:rabbitmq': { label: 'RabbitMQ', icon: RabbitMq },
     'simple-icons:hostinger': { label: 'Hostinger', icon: Hostinger },
     'simple-icons:digitalocean': { label: 'DigitalOcean', icon: DigitalOcean },
+    'simple-icons:akamai': { label: 'Linode', icon: Akamai },
+    'simple-icons:contabo': { label: 'Contabo', icon: Contabo },
+    'simple-icons:cpanel': { label: 'cPanel', icon: CPanel },
+    'simple-icons:godaddy': { label: 'GoDaddy', icon: GoDaddy },
+    'simple-icons:hetzner': { label: 'Hetzner', icon: Hetzner },
+    'simple-icons:namecheap': { label: 'Namecheap', icon: Namecheap },
+    'simple-icons:porkbun': { label: 'Porkbun', icon: Porkbun },
+    'simple-icons:vultr': { label: 'Vultr', icon: Vultr },
     'simple-icons:amazonwebservices': { label: 'AWS', icon: AmazonWebServices },
     'simple-icons:googlecloud': { label: 'Google Cloud', icon: GoogleCloud },
     'simple-icons:microsoftazure': { label: 'Microsoft Azure', icon: MicrosoftAzure },

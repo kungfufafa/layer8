@@ -9,21 +9,15 @@ use crate::models::{LinkedAccount, Source};
 use crate::sources::Access;
 use crate::support::urls;
 
-/// Where Proxmox listens, unless someone puts it behind something else.
-const PROXMOX_PORT: u16 = 8006;
-
-/// Where cPanel listens on every server.
-const CPANEL_PORT: u16 = 2083;
-
 #[laravel::input]
 #[validate(authenticated)]
 pub struct NewAccountInput {
     source: Source,
     #[validate(max_length(100), unique(LinkedAccount::name), label = "name")]
     name: String,
-    #[validate(max_length(1000), label = "token")]
+    #[validate(max_length(5000), label = "token")]
     token: String,
-    #[validate(max_length(255), required_if(source, ["proxmox", "cpanel"]), label = "address")]
+    #[validate(max_length(255), label = "address")]
     address: Option<String>,
     #[validate(max_length(100))]
     fingerprint: Option<String>,
@@ -35,7 +29,7 @@ pub struct AccountInput {
     #[validate(max_length(100), unique(LinkedAccount::name, ignore = route), label = "name")]
     name: String,
     /// Left out to keep the current one.
-    #[validate(max_length(1000), label = "token")]
+    #[validate(max_length(5000), label = "token")]
     token: Option<String>,
     #[validate(max_length(255), label = "address")]
     address: Option<String>,
@@ -44,10 +38,16 @@ pub struct AccountInput {
 }
 
 pub async fn store(Valid(input): Valid<NewAccountInput>) -> laravel::Result<Redirect> {
+    let address = address_of(input.source, input.address.as_deref())?;
+
+    if address.is_none() && input.source.usual_port().is_some() {
+        invalid!(address => lang::get!("The :attribute field is required.", attribute = lang::get!("address")));
+    }
+
     let access = Access {
         source: input.source,
         token: input.token,
-        address: address_of(input.source, input.address.as_deref())?,
+        address,
         fingerprint: input.fingerprint,
     };
     let account = link_account(&input.name, &access).await?;
@@ -95,15 +95,16 @@ pub async fn destroy(linked_account: LinkedAccount) -> laravel::Result<Redirect>
 }
 
 fn address_of(source: Source, address: Option<&str>) -> laravel::Result<Option<String>> {
-    let (port, example) = match source {
-        Source::Proxmox => (PROXMOX_PORT, "https://192.0.2.10:8006"),
-        Source::Cpanel => (CPANEL_PORT, "https://cpanel.example.com:2083"),
-        Source::Cloudflare | Source::Hostinger => return Ok(None),
+    let Some(port) = source.usual_port() else {
+        return Ok(None);
     };
     let Some(address) = address else { return Ok(None) };
 
     match urls::secure_origin(address, port) {
         Some(origin) => Ok(Some(origin)),
-        None => invalid!(address => lang::get!("Enter an address such as :example.", example = example)),
+        None => {
+            let example = format!("https://192.0.2.10:{port}");
+            invalid!(address => lang::get!("Enter an address such as :example.", example = example))
+        }
     }
 }

@@ -1,7 +1,9 @@
 use std::net::Ipv6Addr;
 
 use crate::graph::{Graph, Path, StepKind};
-use crate::models::{BackupPlan, ComputeNode, DataStore, EntityKey, EntityType, Monitor, ServerConnection, Subdomain};
+use crate::models::{
+    BackupPlan, ComputeNode, DataStore, EntityKey, EntityType, Lifecycle, Monitor, ServerConnection, Subdomain,
+};
 use crate::sources::Probe;
 
 /// A monitor, with what it takes to check it.
@@ -138,12 +140,39 @@ impl Graph {
 
     /// The server that is known to have an address, by what was recorded or by what it reported.
     pub fn server_at(&self, address: &str) -> Option<&ComputeNode> {
-        self.compute_nodes.iter().find(|server| {
-            server.recorded_public_ip() == Some(address)
-                || self.connection(server).is_some_and(|connection| {
-                    connection.host == address || connection.specs.addresses.iter().any(|own| own == address)
-                })
-        })
+        self.compute_nodes
+            .iter()
+            .filter(|server| self.has_address(server, address))
+            // Another one may have got the address of a server that was turned off...
+            .min_by_key(|server| server.lifecycle == Lifecycle::Decommissioned)
+    }
+
+    pub(super) fn has_address(&self, server: &ComputeNode, address: &str) -> bool {
+        server.recorded_public_ip() == Some(address)
+            || self.connection(server).is_some_and(|connection| {
+                connection.host == address || connection.specs.addresses.iter().any(|own| own == address)
+            })
+            || self.reported_addresses(server).any(|own| own == address)
+    }
+
+    /// The addresses that a provider, hypervisor, or panel gave for a server, also the ones in a private
+    /// network.
+    fn reported_addresses(&self, server: &ComputeNode) -> impl Iterator<Item = &String> {
+        let of_panel = self
+            .accounts
+            .iter()
+            .filter(|account| server.attributes["account_id"] == account.id)
+            .flat_map(|account| &account.observation.hosts)
+            .filter(|host| server.attributes["panel_ref"] == host.reference)
+            .filter_map(|host| host.address.as_ref());
+
+        self.accounts
+            .iter()
+            .filter(|account| account.provider_id.is_some() && account.provider_id == server.provider_id)
+            .flat_map(|account| &account.observation.servers)
+            .filter(|observed| observed.reference.is_some() && observed.reference == server.provider_ref)
+            .flat_map(|observed| &observed.specs.addresses)
+            .chain(of_panel)
     }
 
     fn plan_of(&self, data_store_id: u64) -> Option<&BackupPlan> {

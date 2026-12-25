@@ -1,6 +1,16 @@
 import type { EntityType } from '@/types/inventory';
 
-export type TopologyLayer = 'internet' | 'dns' | 'ip' | 'nat' | 'proxy' | 'compute' | 'app' | 'data' | 'external';
+export type TopologyLayer =
+    | 'internet'
+    | 'dns'
+    | 'edge'
+    | 'ip'
+    | 'nat'
+    | 'proxy'
+    | 'compute'
+    | 'app'
+    | 'data'
+    | 'external';
 
 export interface TopologyItem {
     id: string;

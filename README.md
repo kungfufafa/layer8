@@ -7,15 +7,44 @@ Layer8 mencatat semua infrastruktur Anda di satu tempat: domain, DNS, server, ap
 - **Beranda:** halaman pertama setelah masuk. Isinya langkah penyiapan yang belum selesai, kondisi singkat, dan yang paling perlu dibereskan. Tiap masalah punya tombol ke tempat memperbaikinya, dan sesudah disimpan Anda kembali ke daftarnya.
 - **Inventaris:** 24 jenis data yang saling terhubung, dengan pencarian, riwayat perubahan, dan pengembalian data yang terhapus.
 - **Topologi:** peta jalur request dari internet sampai ke aplikasi dan database, tersusun sendiri dari data inventaris. Bisa diunduh sebagai PNG, SVG, atau Mermaid.
-- **Sinkronisasi:** domain, DNS, server, dan langganan dibaca tiap jam dari Hostinger, Cloudflare, dan cPanel. DNS-nya bisa diubah langsung dari Layer8. Satu penyedia boleh lebih dari satu akun.
-- **Spesifikasi server:** CPU, memori, disk, dan alamat dibaca lewat SSH, atau dari Proxmox.
+- **Sinkronisasi:** domain, DNS, server, langganan, port forwarding, dan aplikasi dibaca tiap jam dari [21 penyedia, router, dan panel](#yang-bisa-dihubungkan). DNS-nya bisa diubah langsung dari Layer8. Satu penyedia boleh lebih dari satu akun.
+- **Cloudflare:** selain DNS, yang ikut terbaca adalah tunnel, Workers, Pages, R2, D1, KV, dan Queues. Semuanya masuk ke peta: subdomain mana lewat CDN, tunnel mana menuju server dan aplikasi yang mana, dan Worker mana memakai data apa. Tunnel yang putus muncul di Masalah.
+- **Server dari dalam:** spesifikasi, aplikasi, database, dan reverse proxy (Nginx, Apache, Caddy, Traefik, atau HAProxy) dibaca lewat SSH.
+- **Dari router sampai aplikasi:** port forwarding dibaca dari MikroTik, OPNsense, atau pfSense, jadi jalur dari IP publik ke server di jaringan lokal tersambung sendiri.
 - **Status:** semua subdomain dicek tiap menit, juga server dan database yang bisa dijangkau. Kabar mati, nyala lagi, dan SSL hampir habis dikirim ke Telegram, dengan isi pesan yang bisa diubah.
 - **Email:** rute email tiap domain, dari tempat mengatur DNS sampai ke kotak suratnya, dibaca tiap jam dari DNS publik. Kelihatan kalau email mampir dulu di tempat lain, atau SPF, DKIM, dan DMARC-nya bermasalah. Email yang lambat bisa dilacak tertahan di server mana.
-- **Rapikan DNS:** semua record tiap domain dijelaskan kegunaannya. Yang bentrok, misalnya sisa email cPanel padahal kotak suratnya sudah di Google Workspace, dan yang sudah tidak dipakai bisa dibereskan sekali klik di Cloudflare, Hostinger, atau cPanel. Setiap perubahan bisa dikembalikan.
+- **Rapikan DNS:** semua record tiap domain dijelaskan kegunaannya. Yang bentrok, misalnya sisa email cPanel padahal kotak suratnya sudah di Google Workspace, dan yang sudah tidak dipakai bisa dibereskan sekali klik di penyedia DNS-nya. Setiap perubahan bisa dikembalikan.
 - **Backup database:** PostgreSQL, MySQL, dan MariaDB disalin terjadwal ke Google Drive, S3, R2, SFTP, FTP, atau tempat lain yang didukung rclone. Hasilnya dicoba dipulihkan supaya ketahuan kalau rusak.
 - **Tanya AI:** ngobrol dengan AI dari halaman mana saja. Jawabannya dicari di inventaris, atau langsung ke sumbernya: registry domain dan IP, DNS publik, situsnya, dan akun provider serta server yang terhubung. Langkah mencarinya bisa dilihat. AI juga bisa menyiapkan perubahan atau data baru, yang baru disimpan setelah Anda setujui.
 - **Evaluasi AI:** Claude, Gemini, atau layanan lain yang cocok dengan OpenAI membaca seluruh inventaris, lalu menunjukkan data yang salah, basi, atau belum terhubung, dan saran untuk susunannya. Usulan perbaikannya baru disimpan setelah Anda menekan **Terapkan**.
 - **Masalah dan biaya:** daftar hal yang perlu dibereskan, perpanjangan yang dekat, dan biaya bulanan per proyek.
+
+## Yang bisa dihubungkan
+
+| Jenis | Penyedia | Yang dibaca | DNS bisa diubah |
+| --- | --- | --- | --- |
+| Domain & DNS | Cloudflare | DNS, tunnel, Workers, Pages, R2, D1, KV, Queues | Ya |
+| | GoDaddy, Porkbun | Domain, masa berlaku, DNS | Ya |
+| | Namecheap | Domain, masa berlaku, DNS | Tidak |
+| VPS & cloud | Hostinger | Domain, DNS, server, langganan | Ya |
+| | DigitalOcean, Vultr, Linode, Hetzner | DNS, server, harga per bulan | Ya |
+| | Contabo | Domain, DNS, server | Ya |
+| | IDCloudHost | Server | - |
+| Hosting & server sendiri | cPanel, WHM | Domain, DNS, rute email | Ya |
+| | Proxmox | Node, VM, container, spesifikasinya | - |
+| Router | MikroTik, OPNsense, pfSense | IP publik dan port forwarding | - |
+| Panel aplikasi | Coolify, Dokploy, Portainer, Kubernetes | Server, aplikasi beserta domainnya, database | - |
+| Lewat SSH | Server Linux mana saja | Spesifikasi, reverse proxy, aplikasi, database | - |
+
+Yang perlu diketahui:
+
+- Yang bisa diubah di penyedianya cuma DNS, dan rute email di cPanel dan WHM. Token yang cuma boleh membaca juga cukup, asal DNS-nya tidak perlu diubah dari Layer8.
+- DNS di Namecheap cuma dibaca. API-nya hanya bisa mengganti semua record sekaligus, padahal daftarnya tidak lengkap, jadi sebagian bisa hilang.
+- Satu token WHM berlaku untuk semua akun cPanel di server itu.
+- Rentang port yang panjang di router, lebih dari 20 port, tidak dicatat satu per satu. Jumlah aturan yang dilewati ditulis di akunnya.
+- Portainer cuma mencatat container yang port-nya dibuka, dan Kubernetes cuma aplikasi yang punya Service.
+- Kalau servernya juga dihubungkan lewat SSH, hasil SSH yang dipakai untuk reverse proxy, situs, dan database. Panel melengkapi sisanya.
+- Router dan panel harus bisa dijangkau dari Layer8 lewat HTTPS. Sertifikat buatan sendiri boleh, setelah sidik jarinya Anda cocokkan sekali.
 
 ## Yang dibutuhkan
 
@@ -60,7 +89,7 @@ npm run dev
 
 Kunjungan pertama membuka halaman penyiapan. Buat akun pertama di sana. Setelah akun itu ada, halaman penyiapan tidak bisa dibuka lagi, dan masuk memakai email serta password tadi.
 
-Sesudah itu **Beranda** menunjukkan langkah berikutnya: menghubungkan akun Hostinger, Cloudflare, cPanel, atau Proxmox, server lewat SSH, bot Telegram, backup, dan AI. Mulai dari akun, karena domain, DNS, server, dan langganannya langsung terisi sendiri. Semua token dan kuncinya diisi di Layer8, bukan di `.env`. Formulirnya juga bisa dibuka kapan saja lewat **Cari** (⌘K atau Ctrl+K), misalnya dengan mengetik "hubungkan".
+Sesudah itu **Beranda** menunjukkan langkah berikutnya: menghubungkan akun penyedia, router, atau panel, server lewat SSH, bot Telegram, backup, dan AI. Mulai dari akun, karena domain, DNS, server, dan langganannya langsung terisi sendiri. Semua token dan kuncinya diisi di Layer8, bukan di `.env`. Formulirnya juga bisa dibuka kapan saja lewat **Cari** (⌘K atau Ctrl+K), misalnya dengan mengetik "hubungkan".
 
 ## Memasang di server
 

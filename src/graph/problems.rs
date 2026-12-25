@@ -8,14 +8,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::graph::billing::split_list;
+use crate::graph::edge::{EdgeTarget, NO_SERVER};
 use crate::graph::paths::covers_host;
 use crate::graph::{Coverage, Graph, IssueKind, Path, StepNote, Target, ZoneIssue};
 use crate::models::{
-    App, Backup, Certificate, DataResource, DataStore, Deployment, DnsRecord, Domain, EntityKey, EntityType,
-    Environment, EnvironmentClass, Exposure, FieldState, Hop, HopCategory, HopListener, HopRule, Ip, Lifecycle,
-    MonitorStatus, Network, Person, RelationType, ServiceKind, Subdomain, TlsMode, Workload,
+    App, Backup, Certificate, ComputeCategory, DataResource, DataStore, Deployment, DnsRecord, Domain, EntityKey,
+    EntityType, Environment, EnvironmentClass, Exposure, FieldState, Hop, HopCategory, HopListener, HopRule, Ip,
+    Lifecycle, MonitorStatus, Network, Person, RelationType, ServiceKind, Subdomain, TlsMode, Workload,
 };
-use crate::sources::{MailRecords, SpfFault, proves_ownership};
+use crate::sources::{MailRecords, SpfFault, TunnelStatus, proves_ownership};
 use crate::support::cidr::Cidr;
 use crate::support::mail_services::MailService;
 
@@ -60,6 +61,7 @@ pub enum ProblemCode {
     DuplicateMatch,
     ListenerConflict,
     ListenConflict,
+    TunnelDown,
     DnsMissing,
     DnsDangling,
     DnsWithoutZone,
@@ -236,15 +238,26 @@ impl Findings<'_> {
             let dead_end = path.steps.iter().find(|step| {
                 matches!(
                     step.note,
-                    Some(StepNote::NoListener | StepNote::NoMatchingRule | StepNote::RuleWithoutTarget)
+                    Some(
+                        StepNote::NoListener
+                            | StepNote::NoMatchingRule
+                            | StepNote::RuleWithoutTarget
+                            | StepNote::TunnelRulesUnknown
+                            | StepNote::TunnelHostUnknown
+                            | StepNote::ForwardTargetUnknown
+                    )
                 )
             });
 
             if let Some(step) = dead_end {
-                let severity = if step.note == Some(StepNote::NoListener) {
-                    Severity::Info
-                } else {
-                    Severity::Warning
+                let severity = match step.note {
+                    Some(
+                        StepNote::NoListener
+                        | StepNote::TunnelRulesUnknown
+                        | StepNote::TunnelHostUnknown
+                        | StepNote::ForwardTargetUnknown,
+                    ) => Severity::Info,
+                    _ => Severity::Warning,
                 };
                 let note = serde_json::to_value(step.note).unwrap_or_default();
                 self.add(severity, ProblemCode::PathIncomplete, subdomain)
@@ -258,6 +271,8 @@ impl Findings<'_> {
             if self.graph.is_production(workload.id)
                 && workload.serves_requests()
                 && !used.contains(&workload.into())
+                // Its address at the provider itself, such as `name.workers.dev`, may be all it needs...
+                && !workload.is_at_edge()
                 && !self.graph.is_called(workload.deployment_id)
             {
                 self.add(Severity::Warning, ProblemCode::ProdWorkloadUnused, workload);
@@ -273,8 +288,24 @@ impl Findings<'_> {
                         .is_some_and(|ip| ip.exposure == Some(Exposure::Public))
             });
 
-            if !used.contains(&hop.into()) && (is_public || hop.category == HopCategory::Proxy) {
-                self.add(Severity::Info, ProblemCode::HopUnused, hop);
+            let tunnel = self.graph.observed_tunnel(hop);
+            // Nothing in DNS shows that a private network goes through it...
+            let is_private = tunnel.is_some_and(|tunnel| tunnel.is_private_network);
+            // A router says itself what it's for, and much of that never has a hostname...
+            let is_read = hop.category == HopCategory::Forwarding && !hop.attributes["account_id"].is_null();
+
+            if !used.contains(&hop.into()) {
+                if !is_private && !is_read && (is_public || hop.category == HopCategory::Proxy) {
+                    self.add(Severity::Info, ProblemCode::HopUnused, hop);
+                }
+            } else if let Some(tunnel) = tunnel {
+                let severity = match tunnel.status {
+                    TunnelStatus::Down | TunnelStatus::Inactive => Severity::Error,
+                    TunnelStatus::Degraded => Severity::Warning,
+                    TunnelStatus::Healthy | TunnelStatus::Unknown => continue,
+                };
+                self.add(severity, ProblemCode::TunnelDown, hop)
+                    .with("status", json!(tunnel.status));
             }
         }
     }
@@ -283,8 +314,10 @@ impl Findings<'_> {
         for rule in &self.graph.rules {
             let target = rule.target_workload_id.and_then(|id| self.graph.find::<Workload>(id));
 
-            // A path such as /ws can go to another process of the same app, which isn't found by itself...
-            let is_own_process = rule.match_path.is_some() && rule.attributes["discovered"] == json!(true);
+            // A path such as /ws can go to another process of the same app, which isn't found by itself. And a
+            // panel knows for every domain which port of the app it's for...
+            let is_own_process = rule.attributes["discovered"] == json!(true)
+                && (rule.match_path.is_some() || !rule.attributes["account_id"].is_null());
 
             if let (Some(target_port), Some(listen_port)) =
                 (rule.target_port, target.and_then(|workload| workload.listen_port))
@@ -319,14 +352,21 @@ impl Findings<'_> {
             |listener| Some((listener.ip_id?, listener.port?, listener.protocol.to_lowercase())),
         ) {
             // Servers behind one router share its public address, and only the router decides who gets what...
-            let server_of = |listener: &&HopListener| {
+            let is_router = |listener: &&&HopListener| {
+                let hop = self.graph.find::<Hop>(listener.hop_id);
+
+                hop.is_some_and(|hop| hop.category == HopCategory::Forwarding)
+            };
+            let (routers, others): (Vec<&&HopListener>, Vec<_>) = listeners.iter().partition(is_router);
+            let server_of = |listener: &&&HopListener| {
                 let hop = EntityType::Hop.key(listener.hop_id);
 
                 self.graph.servers_of(hop).first().map(|server| server.id)
             };
-            let servers: HashSet<Option<u64>> = listeners.iter().map(server_of).collect();
+            let servers: HashSet<Option<u64>> = others.iter().map(server_of).collect();
+            let are_apart = servers.len() == others.len() && !servers.contains(&None);
 
-            if servers.len() == listeners.len() && !servers.contains(&None) {
+            if routers.len() <= 1 && (others.len() == 1 || are_apart) {
                 continue;
             }
 
@@ -448,6 +488,12 @@ impl Findings<'_> {
     fn check_target(&mut self, record: &DnsRecord) {
         let host = self.graph.label(EntityType::Subdomain.key(record.subdomain_id));
         let target = record.target.trim_end_matches('.');
+        let edge = self.graph.edge_of(record, &host);
+
+        // Nobody gets to the target when something at the edge answers instead...
+        if edge.is_some_and(|edge| target == NO_SERVER || self.graph.answer_at(edge, &host).is_some()) {
+            return;
+        }
 
         let (severity, reason) = match record.record_type.as_str() {
             "A" | "AAAA" => match self.graph.ips.iter().find(|ip| ip.address == target) {
@@ -455,13 +501,19 @@ impl Findings<'_> {
                 Some(_) => return,
                 None => (Severity::Error, "ip_unknown"),
             },
-            "CNAME" => match self.graph.subdomain_named(target) {
-                Some(subdomain) if subdomain.lifecycle == Lifecycle::Decommissioned => {
+            "CNAME" => match (self.graph.subdomain_named(target), EdgeTarget::of(target)) {
+                (Some(subdomain), _) if subdomain.lifecycle == Lifecycle::Decommissioned => {
                     (Severity::Error, "subdomain_decommissioned")
                 }
-                Some(_) => return,
-                None if proves_ownership(&target.to_lowercase()) => return,
-                None => (Severity::Warning, "outside_inventory"),
+                (Some(_), _) => return,
+                (None, _) if proves_ownership(&target.to_lowercase()) => return,
+                (None, Some(EdgeTarget::Bucket)) if edge.is_some() => return,
+                (None, Some(EdgeTarget::Tunnel(id))) if self.graph.tunnel(id).is_some() => return,
+                (None, Some(EdgeTarget::Tunnel(_))) if self.graph.knows_all_tunnels(record) => {
+                    (Severity::Error, "tunnel_missing")
+                }
+                (None, Some(EdgeTarget::Tunnel(_))) => (Severity::Info, "tunnel_unknown"),
+                (None, _) => (Severity::Warning, "outside_inventory"),
             },
             _ => return,
         };
@@ -607,7 +659,11 @@ impl Findings<'_> {
             self.add(Severity::Error, ProblemCode::SharedData, resource);
         }
 
-        for server in shared_servers {
+        // What runs at a provider is kept apart there...
+        for server in shared_servers
+            .into_iter()
+            .filter(|server| server.category != ComputeCategory::ManagedPlatform)
+        {
             self.add(Severity::Warning, ProblemCode::SharedHost, server);
         }
     }
@@ -1120,6 +1176,7 @@ impl Findings<'_> {
 
         for workload in &self.graph.workloads {
             if workload.serves_requests()
+                && !workload.is_at_edge()
                 && workload.runtime_kind != "static"
                 && workload.listen_port.is_none()
                 && workload.socket.is_none()

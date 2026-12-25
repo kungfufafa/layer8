@@ -23,7 +23,7 @@ const steps: Step[] = [
         what: 'account',
         title: 'Hubungkan akun penyedia',
         description:
-            'Domain, DNS, server, dan langganan terisi sendiri dari Hostinger, Cloudflare, cPanel, atau Proxmox.',
+            'Domain, DNS, server, dan langganan terisi sendiri dari Cloudflare, Hostinger, cPanel, MikroTik, Coolify, dan belasan lainnya.',
         action: 'Hubungkan',
     },
     {

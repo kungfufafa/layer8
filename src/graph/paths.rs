@@ -4,10 +4,12 @@ use laravel::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::graph::Graph;
+use crate::graph::edge::{EdgeTarget, NO_SERVER};
 use crate::models::{
-    ComputeNode, DataStore, DnsRecord, EntityKey, EntityType, Environment, EnvironmentClass, Hop, HopListener, HopRule,
-    Lifecycle, Provider, RelationType, Subdomain, Workload,
+    ComputeNode, DataStore, DnsRecord, EntityKey, EntityType, Environment, EnvironmentClass, Hop, HopCategory,
+    HopListener, HopRule, Lifecycle, Provider, RelationType, Subdomain, Workload,
 };
+use crate::sources::Destination;
 
 const MAX_CNAMES: usize = 8;
 
@@ -82,6 +84,22 @@ pub enum StepNote {
     HopLoop,
     RouteUnknown,
     ServerUnknown,
+    /// The tunnel that DNS leads to isn't in the inventory.
+    TunnelUnknown,
+    /// The rules of a tunnel are only known on the server that it runs on.
+    TunnelRulesUnknown,
+    /// It isn't known on which server a tunnel runs.
+    TunnelHostUnknown,
+    /// The server that a router passes requests on to isn't in the inventory.
+    ForwardTargetUnknown,
+}
+
+/// Where requests go once DNS and the edge of a provider are behind them.
+enum Lead<'a> {
+    Address(&'a str),
+    Tunnel(&'a Hop),
+    /// There is nowhere to go on to, whether or not something answered.
+    End,
 }
 
 impl Path {
@@ -153,10 +171,16 @@ impl Graph {
             reached: self.reached_from(subdomain),
         };
 
-        self.follow_dns(subdomain, &mut path);
-
-        if let Some(address) = path.address.clone() {
-            self.follow_hops(&address, &mut path);
+        match self.follow_dns(subdomain, &mut path) {
+            Lead::Address(address) => {
+                path.address = Some(address.to_owned());
+                self.follow_address(address, &mut path);
+            }
+            Lead::Tunnel(tunnel) => {
+                let listeners = self.active_listeners_of(tunnel.into());
+                self.follow_hops(tunnel.id, listeners, &mut path);
+            }
+            Lead::End => {}
         }
 
         if path.workload_id.is_none()
@@ -260,21 +284,34 @@ impl Graph {
         match key.entity_type {
             EntityType::Subdomain => self.address_records(key.id).map(EntityKey::from).collect(),
             EntityType::DnsRecord => {
-                let alias = self
-                    .find::<DnsRecord>(key.id)
-                    .filter(|record| record.record_type == "CNAME")
-                    .and_then(|record| self.subdomain_named(record.target.trim_end_matches('.')));
-                let addresses = self.edges_from(key).filter(|edge| edge.via == "target");
+                let Some(record) = self.find::<DnsRecord>(key.id) else {
+                    return Vec::new();
+                };
+                let edge = self.edge_of(record, host);
+                let mut hops: Vec<&Hop> = edge.into_iter().collect();
+                let mut next = Vec::new();
 
-                addresses
-                    .map(|edge| edge.to)
-                    .chain(alias.map(EntityKey::from))
-                    .collect()
+                if edge.is_none_or(|edge| self.answer_at(edge, host).is_none()) {
+                    let alias = Some(record)
+                        .filter(|record| record.record_type == "CNAME")
+                        .and_then(|record| self.subdomain_named(record.target.trim_end_matches('.')));
+                    let addresses = self.edges_from(key).filter(|edge| edge.via == "target");
+
+                    next.extend(addresses.map(|edge| edge.to).chain(alias.map(EntityKey::from)));
+
+                    if let Some(EdgeTarget::Tunnel(id)) = EdgeTarget::of(&record.target) {
+                        hops.extend(self.tunnel(id));
+                    }
+                }
+
+                for hop in hops {
+                    next.push(hop.into());
+                    next.extend(self.active_listeners_of(hop.into()).into_iter().map(EntityKey::from));
+                }
+
+                next
             }
-            EntityType::Ip => entry_points(self.active_listeners_of(key))
-                .into_iter()
-                .map(EntityKey::from)
-                .collect(),
+            EntityType::Ip => self.entrances_at(key, host).into_iter().map(EntityKey::from).collect(),
             EntityType::HopListener => self
                 .rules_for(key, host)
                 .into_iter()
@@ -329,12 +366,41 @@ impl Graph {
     }
 
     /// The active listeners at an IP or of a hop.
-    fn active_listeners_of(&self, key: EntityKey) -> Vec<&HopListener> {
+    pub(super) fn active_listeners_of(&self, key: EntityKey) -> Vec<&HopListener> {
         self.edges_to(key)
             .filter(|edge| edge.from.entity_type == EntityType::HopListener)
             .filter_map(|edge| self.find::<HopListener>(edge.from.id))
             .filter(|listener| listener.lifecycle == Lifecycle::Active)
             .collect()
+    }
+
+    /// The listeners that the requests for a host come in at, from the likeliest one on.
+    fn entrances_at(&self, ip: EntityKey, host: &str) -> Vec<&HopListener> {
+        let listeners = self.active_listeners_of(ip);
+        // Servers behind a router share its address, but it decides itself which one gets the requests...
+        let routed: Vec<_> = listeners
+            .iter()
+            .copied()
+            .filter(|listener| {
+                matches!(listener.port, None | Some(80 | 443))
+                    && !listener.protocol.eq_ignore_ascii_case("udp")
+                    && self.is_passed_on(listener, host)
+            })
+            .collect();
+
+        entry_points(if routed.is_empty() { listeners } else { routed })
+    }
+
+    /// Whether a router is known to pass the requests that come in here on to something.
+    fn is_passed_on(&self, listener: &HopListener, host: &str) -> bool {
+        let is_router = self
+            .find::<Hop>(listener.hop_id)
+            .is_some_and(|hop| hop.category == HopCategory::Forwarding);
+
+        is_router
+            && self.matching_rule(&[listener], host).is_some_and(|rule| {
+                rule.target_hop_id.is_some() || rule.target_workload_id.is_some() || rule.service().is_some()
+            })
     }
 
     fn address_records(&self, subdomain_id: u64) -> impl Iterator<Item = &DnsRecord> {
@@ -347,9 +413,11 @@ impl Graph {
             })
     }
 
-    fn follow_dns(&self, subdomain: &Subdomain, path: &mut Path) {
+    fn follow_dns<'a>(&'a self, subdomain: &'a Subdomain, path: &mut Path) -> Lead<'a> {
         let mut subdomain = subdomain;
         let mut seen = HashSet::from([subdomain.id]);
+        // Whoever takes the requests for the first name also does for the ones that it's an alias of...
+        let mut edge = None;
 
         for _ in 0..MAX_CNAMES {
             let Some(record) = self.address_records(subdomain.id).next() else {
@@ -358,8 +426,10 @@ impl Graph {
                 } else {
                     StepNote::CnameOutsideInventory
                 };
+                self.pass(edge, path);
+                path.stuck(StepKind::Dns, StepStatus::Unknown, note, &subdomain.hostname);
 
-                return path.stuck(StepKind::Dns, StepStatus::Unknown, note, &subdomain.hostname);
+                return Lead::End;
             };
 
             path.found(
@@ -368,21 +438,65 @@ impl Graph {
                 record.target.clone(),
                 Some(record.record_type.clone()),
             );
+            edge = edge.or_else(|| self.edge_of(record, &path.host));
 
-            if record.record_type != "CNAME" {
-                path.address = Some(record.target.clone());
-                return;
+            if let Some(workload) = edge.and_then(|edge| self.answer_at(edge, &path.host)) {
+                self.pass(edge, path);
+                path.workload_id = Some(workload.id);
+                path.found(
+                    StepKind::Workload,
+                    workload.into(),
+                    self.label(workload.into()),
+                    Some(self.name_of_kind("runtime", &workload.runtime_kind)),
+                );
+
+                return Lead::End;
             }
 
             let target = record.target.trim_end_matches('.');
 
+            if record.record_type != "CNAME" {
+                self.pass(edge, path);
+
+                let Some(edge) = edge.filter(|_| target == NO_SERVER) else {
+                    return Lead::Address(target);
+                };
+                path.stuck(StepKind::Hop, StepStatus::Unknown, StepNote::NoMatchingRule, &edge.name);
+
+                return Lead::End;
+            }
+
+            if let Some(EdgeTarget::Tunnel(id)) = EdgeTarget::of(target) {
+                self.pass(edge, path);
+
+                let Some(tunnel) = self.tunnel(id) else {
+                    path.stuck(StepKind::Hop, StepStatus::Unknown, StepNote::TunnelUnknown, id);
+                    return Lead::End;
+                };
+
+                return Lead::Tunnel(tunnel);
+            }
+
             let Some(next) = self.subdomain_named(target) else {
-                return path.stuck(
-                    StepKind::Dns,
-                    StepStatus::Unknown,
-                    StepNote::CnameOutsideInventory,
-                    target,
-                );
+                self.pass(edge, path);
+
+                match edge.filter(|_| EdgeTarget::of(target) == Some(EdgeTarget::Bucket)) {
+                    Some(edge) => {
+                        let provider = edge.attributes["provider_id"].as_u64().and_then(|id| self.find(id));
+                        let provider: Option<&Provider> = provider;
+                        let name = provider.map_or(&edge.name, |provider| &provider.name).clone();
+                        let entity = provider.map_or(edge.into(), EntityKey::from);
+                        path.found(StepKind::Hosting, entity, name, Some("R2".to_owned()));
+                    }
+                    None => path.stuck(
+                        StepKind::Dns,
+                        StepStatus::Unknown,
+                        StepNote::CnameOutsideInventory,
+                        target,
+                    ),
+                }
+
+                return Lead::End;
             };
 
             if !seen.insert(next.id) {
@@ -398,6 +512,15 @@ impl Graph {
             StepNote::CnameLoop,
             &subdomain.hostname,
         );
+
+        Lead::End
+    }
+
+    /// Goes through the edge of a provider, if there is one on the way.
+    fn pass(&self, edge: Option<&Hop>, path: &mut Path) {
+        if let Some(edge) = edge {
+            path.found(StepKind::Hop, edge.into(), edge.name.clone(), None);
+        }
     }
 
     pub fn subdomain_named(&self, hostname: &str) -> Option<&Subdomain> {
@@ -406,7 +529,7 @@ impl Graph {
             .find(|subdomain| subdomain.hostname.eq_ignore_ascii_case(hostname))
     }
 
-    fn follow_hops(&self, address: &str, path: &mut Path) {
+    fn follow_address(&self, address: &str, path: &mut Path) {
         let Some(ip) = self.ips.iter().find(|ip| ip.address == address) else {
             return path.stuck(StepKind::Ip, StepStatus::Problem, StepNote::IpNotInInventory, address);
         };
@@ -414,10 +537,7 @@ impl Graph {
         let network = ip.network_id.map(|id| self.label(EntityType::Network.key(id)));
         path.found(StepKind::Ip, ip.into(), ip.address.clone(), network);
 
-        let mut listeners = entry_points(self.active_listeners_of(ip.into()));
-
-        // HTTPS is what visitors end up on when a hop also listens on port 80...
-        listeners.sort_by_key(|listener| listener.port != Some(443));
+        let mut listeners = self.entrances_at(ip.into(), &path.host);
 
         // Several hops can share a public address behind one router. Then it's the one that knows the host...
         let knowing = self
@@ -432,17 +552,7 @@ impl Graph {
                 });
 
                 if !server_has_hop {
-                    if self.recorded_workload(&path.host).is_none() {
-                        let place = server.site.clone().or_else(|| server.location.clone());
-                        path.servers.push(server.id);
-                        path.found(StepKind::Server, server.into(), server.name.clone(), place);
-                        for parent in self.servers_of(server) {
-                            let place = parent.site.clone().or_else(|| parent.location.clone());
-                            path.servers.push(parent.id);
-                            path.found(StepKind::Server, parent.into(), parent.name.clone(), place);
-                        }
-                    }
-                    return;
+                    return self.end_at(server, path);
                 }
             } else if let Some(provider) = self.hosting_of(&path.host) {
                 return path.found(StepKind::Hosting, provider.into(), provider.name.clone(), None);
@@ -452,7 +562,10 @@ impl Graph {
         };
 
         listeners.retain(|listener| listener.hop_id == hop_id);
+        self.follow_hops(hop_id, listeners, path);
+    }
 
+    fn follow_hops(&self, hop_id: u64, listeners: Vec<&HopListener>, path: &mut Path) {
         let mut seen = HashSet::new();
         let mut next = Some((hop_id, listeners));
 
@@ -471,12 +584,32 @@ impl Graph {
             let port = listener
                 .and_then(|listener| listener.port)
                 .map(|port| format!(":{port}"));
+            let service = rule.and_then(HopRule::service).map(str::to_owned);
 
-            path.found(StepKind::Hop, EntityType::Hop.key(hop_id), label.clone(), port);
+            path.found(
+                StepKind::Hop,
+                EntityType::Hop.key(hop_id),
+                label.clone(),
+                port.or(service),
+            );
             path.listeners.extend(listener.map(|listener| listener.id));
 
+            let hop = self.find::<Hop>(hop_id);
+            let tunnel = hop.filter(|hop| hop.is_tunnel());
+            let is_router = hop.is_some_and(|hop| hop.category == HopCategory::Forwarding);
+
             let Some(rule) = rule else {
-                return path.stuck(StepKind::Hop, StepStatus::Unknown, StepNote::NoMatchingRule, label);
+                let has_rules = self
+                    .rules
+                    .iter()
+                    .any(|rule| listeners.iter().any(|listener| listener.id == rule.listener_id));
+                let note = if tunnel.is_some() && !has_rules {
+                    StepNote::TunnelRulesUnknown
+                } else {
+                    StepNote::NoMatchingRule
+                };
+
+                return path.stuck(StepKind::Hop, StepStatus::Unknown, note, label);
             };
 
             if let Some(workload) = rule.target_workload_id.and_then(|id| self.find::<Workload>(id)) {
@@ -491,16 +624,83 @@ impl Graph {
             }
 
             let Some(target) = rule.target_hop_id.and_then(|id| self.find::<Hop>(id)) else {
+                if let (Some(tunnel), Some(service)) = (tunnel, rule.service()) {
+                    return self.follow_service(tunnel, service, path);
+                }
+                if let Some(service) = rule.service().filter(|_| is_router) {
+                    return self.follow_forward(service, path);
+                }
+
                 return path.stuck(StepKind::Hop, StepStatus::Unknown, StepNote::RuleWithoutTarget, label);
             };
 
             let mut listeners = self.active_listeners_of(target.into());
+            listeners.sort_by_key(|listener| likeliness(listener.port));
 
             if listeners.iter().any(|listener| listener.port == rule.target_port) {
                 listeners.retain(|listener| listener.port == rule.target_port);
             }
 
             next = Some((target.id, listeners));
+        }
+    }
+
+    /// Ends at the server when a tunnel leads to something that isn't a website, such as SSH.
+    fn follow_service(&self, tunnel: &Hop, service: &str, path: &mut Path) {
+        let server = self.hosts_of(tunnel).first().copied();
+
+        match (Destination::of(service), server) {
+            (_, None) => path.stuck(
+                StepKind::Server,
+                StepStatus::Unknown,
+                StepNote::TunnelHostUnknown,
+                service,
+            ),
+            (Destination::Web { .. }, Some(_)) => path.stuck(
+                StepKind::Workload,
+                StepStatus::Unknown,
+                StepNote::RuleWithoutTarget,
+                service,
+            ),
+            (_, Some(server)) => {
+                let place = server.site.clone().or_else(|| server.location.clone());
+                path.servers.push(server.id);
+                path.found(StepKind::Server, server.into(), server.name.clone(), place);
+            }
+        }
+    }
+
+    /// Ends at the server that a router passes requests on to when it isn't known what listens there.
+    fn follow_forward(&self, service: &str, path: &mut Path) {
+        let server = match Destination::of(service) {
+            Destination::Web { host, .. } | Destination::Other { host, .. } => self.server_at(&host),
+            _ => None,
+        };
+
+        match server {
+            Some(server) => self.end_at(server, path),
+            None => {
+                let (_, address) = service.split_once("://").unwrap_or(("", service));
+                path.stuck(
+                    StepKind::Server,
+                    StepStatus::Unknown,
+                    StepNote::ForwardTargetUnknown,
+                    address,
+                );
+            }
+        }
+    }
+
+    /// Ends at a server itself, unless an app was recorded for the host. That one leads to its own servers.
+    fn end_at(&self, server: &ComputeNode, path: &mut Path) {
+        if self.recorded_workload(&path.host).is_some() {
+            return;
+        }
+
+        for server in std::iter::once(server).chain(self.servers_of(server)) {
+            let place = server.site.clone().or_else(|| server.location.clone());
+            path.servers.push(server.id);
+            path.found(StepKind::Server, server.into(), server.name.clone(), place);
         }
     }
 
@@ -513,14 +713,20 @@ impl Graph {
             .find_map(|key| self.find(key.id))
     }
 
-    /// The most specific active rule for a host: its own name, then a wildcard, then any host.
-    fn matching_rule(&self, listeners: &[&HopListener], host: &str) -> Option<&HopRule> {
+    /// The most specific active rule for a host: its own name, then a wildcard, then any host. Between
+    /// rules that are equally specific, the listener that comes first decides.
+    pub(super) fn matching_rule(&self, listeners: &[&HopListener], host: &str) -> Option<&HopRule> {
         self.rules
             .iter()
-            .filter(|rule| {
-                rule.lifecycle == Lifecycle::Active && listeners.iter().any(|listener| listener.id == rule.listener_id)
+            .filter(|rule| rule.lifecycle == Lifecycle::Active)
+            .filter_map(|rule| {
+                let place = listeners.iter().position(|listener| listener.id == rule.listener_id)?;
+
+                Some((
+                    (specificity(rule, host)?, rule.match_path.is_some(), place, rule.id),
+                    rule,
+                ))
             })
-            .filter_map(|rule| Some(((specificity(rule, host)?, rule.match_path.is_some(), rule.id), rule)))
             .min_by_key(|(rank, _)| *rank)
             .map(|(_, rule)| rule)
     }
@@ -592,8 +798,19 @@ fn entry_points(mut listeners: Vec<&HopListener>) -> Vec<&HopListener> {
     if listeners.iter().any(is_web) {
         listeners.retain(is_web);
     }
+    listeners.sort_by_key(|listener| likeliness(listener.port));
 
     listeners
+}
+
+/// Ranks the ports that visitors of a website end up at. That is the one for HTTPS when a hop also
+/// listens on port 80, and one without a number can be any port.
+fn likeliness(port: Option<u16>) -> u8 {
+    match port {
+        Some(443) => 0,
+        None => 1,
+        Some(_) => 2,
+    }
 }
 
 fn workload_detail(workload: &Workload) -> Option<String> {

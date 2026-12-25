@@ -280,6 +280,22 @@ async fn servers_behind_one_router_can_listen_at_the_same_address(_app: Applicat
     }
     assert_eq!(count(ProblemCode::ListenerConflict).await?, 0);
 
+    // The router itself has the port open too, but there can only be one...
+    for (name, conflicts) in [("router-1", 0), ("router-2", 1)] {
+        let router = create!(Hop {
+            name,
+            category: HopCategory::Forwarding
+        })
+        .await?;
+        create!(HopListener {
+            hop: &router,
+            ip: &ip,
+            port: 80u16
+        })
+        .await?;
+        assert_eq!(count(ProblemCode::ListenerConflict).await?, conflicts, "{name}");
+    }
+
     Ok(())
 }
 

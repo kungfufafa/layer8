@@ -190,6 +190,88 @@ async fn a_shared_address_leads_to_the_proxy_that_knows_the_host(_app: Applicati
 }
 
 #[laravel::test]
+async fn a_router_decides_which_server_gets_the_requests(_app: Application) -> laravel::Result<()> {
+    let mut proxies = Vec::new();
+
+    // Both servers know the host, and were recorded with the address that they share...
+    for (address, hostname) in [("192.0.2.10", "www.example.com"), ("192.0.2.20", "git.example.com")] {
+        let ip = create!(Ip { address }).await?;
+        let subdomain = create!(Subdomain::factory() { hostname }).await?;
+        create!(DnsRecord {
+            subdomain: &subdomain,
+            record_type: "A",
+            target: address
+        })
+        .await?;
+
+        for name in ["old", "new"] {
+            let proxy = create!(Hop {
+                name: format!("{name} {hostname}"),
+                category: HopCategory::Proxy
+            })
+            .await?;
+            let listener = create!(HopListener {
+                hop: &proxy,
+                ip: &ip,
+                port: 443u16
+            })
+            .await?;
+            let deployment = Deployment::factory().create().await?;
+            let workload = create!(Workload {
+                deployment: &deployment,
+                role: "web"
+            })
+            .await?;
+            create!(HopRule {
+                listener: &listener,
+                match_host: hostname,
+                target_workload: &workload,
+                target_port: 8080u16
+            })
+            .await?;
+            proxies.push(proxy);
+        }
+    }
+
+    let mut routers = Vec::new();
+    for (address, port, target) in [("192.0.2.10", 443u16, Some(&proxies[1])), ("192.0.2.20", 22u16, None)] {
+        let ip = Ip::query().filter(Ip::address.eq(address)).first_or_fail().await?;
+        let router = create!(Hop {
+            name: format!("router {address}"),
+            category: HopCategory::Forwarding
+        })
+        .await?;
+        let listener = create!(HopListener {
+            hop: &router,
+            ip: &ip,
+            port
+        })
+        .await?;
+        create!(HopRule {
+            listener: &listener,
+            target_hop_id: target.map(|proxy| proxy.id),
+            target_port: port,
+            attributes: json!({ "service": format!("tcp://10.0.0.2:{port}") })
+        })
+        .await?;
+        routers.push(router);
+    }
+
+    let path = path_of("www.example.com").await?;
+    assert_eq!(path.steps[2].label, "router 192.0.2.10");
+    assert_eq!(path.steps[3].label, "new www.example.com");
+    assert!(path.reached.contains(&EntityKey::from(&routers[0])));
+    assert!(!path.reached.contains(&EntityKey::from(&proxies[0])));
+
+    // One that only passes SSH on has nothing to do with the website...
+    let path = path_of("git.example.com").await?;
+    assert_eq!(path.steps[2].label, "old git.example.com");
+    assert!(!path.reached.contains(&EntityKey::from(&routers[1])));
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn the_most_specific_rule_wins(_app: Application) -> laravel::Result<()> {
     let ip = create!(Ip { address: "192.0.2.10" }).await?;
     let proxy = create!(Hop {

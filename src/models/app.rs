@@ -100,6 +100,11 @@ impl Workload {
         !matches!(self.role.as_str(), "worker" | "scheduler")
     }
 
+    /// Whether a provider runs it wherever its visitors are, without a server or a port.
+    pub fn is_at_edge(&self) -> bool {
+        matches!(self.runtime_kind.as_str(), "cloudflare_worker" | "cloudflare_pages")
+    }
+
     /// How many instances run at the quietest moment, if known.
     pub fn fewest_instances(&self) -> Option<u32> {
         self.min_instances.or(self.instance_count)

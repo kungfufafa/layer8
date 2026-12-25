@@ -1,3 +1,5 @@
+mod edge;
+
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
 
@@ -7,14 +9,14 @@ use laravel::{db, lang};
 use serde_json::{Value, json};
 
 use crate::actions::{delete_entity, parent_domain, relate, set_domain_expiry};
-use crate::graph::{Difference, DifferenceKind, DifferenceOrigin, Fix, Graph};
+use crate::graph::{Difference, DifferenceKind, DifferenceOrigin, Fix, Graph, RuleTarget};
 use crate::models::{
     App, BillingCycle, Change, ChangeAction, ComputeCategory, ComputeNode, DataResource, DataStore, Deployment,
-    DnsRecord, Domain, EntityKey, EntityType, Environment, EnvironmentClass, Exposure, GraphSetting, Hop, HopCategory,
-    HopListener, HopRule, Ip, Lifecycle, LinkedAccount, Provider, Relation, RelationType, ServerConnection, Source,
-    Subdomain, Subscription, TlsMode, Workload,
+    DnsRecord, Domain, EntityKey, EntityType, Environment, EnvironmentClass, Exposure, FieldMeta, FieldState,
+    GraphSetting, Hop, HopCategory, HopListener, HopRule, Ip, Lifecycle, LinkedAccount, Provider, Relation,
+    RelationType, ServerConnection, Source, Subdomain, Subscription, TlsMode, Workload,
 };
-use crate::sources::{ObservedRecord, ObservedServer, ObservedSubscription, ObservedWorkload};
+use crate::sources::{ObservedRecord, ObservedServer, ObservedSubscription, ObservedWorkload, is_public};
 
 /// How often an added entity is compared again, to fill in what is only known once it exists.
 const MAX_PASSES: usize = 6;
@@ -169,12 +171,27 @@ async fn apply_from_account(difference: &Difference, account: &LinkedAccount) ->
         Fix::AddIp(address) => Some(add_ip(address).await?),
         Fix::AddServer(server) => add_server(server, account).await?,
         Fix::AddSubscription(subscription) => add_subscription(subscription, account).await?,
-        fix => {
-            return match difference.entity {
-                Some(entity) => Box::pin(change(entity, fix, Some(account))).await,
-                None => Ok(None),
-            };
-        }
+        Fix::AddPlatform(name) => Some(edge::add_platform(name, account).await?),
+        Fix::AddEdge(name) => Some(edge::add_edge(name, account).await?),
+        Fix::AddTunnel { id, name } => Some(edge::add_tunnel(id, name, account).await?),
+        Fix::AddGateway(name) => Some(add_gateway(name, account).await?),
+        Fix::AddPanelServer {
+            reference,
+            name,
+            address,
+            is_cluster,
+        } => Some(add_panel_server(reference, name, address.as_deref(), *is_cluster, account).await?),
+        Fix::AddProgram {
+            platform_id,
+            app,
+            environment_id,
+            program,
+        } => Some(edge::add_program(*platform_id, app, *environment_id, program).await?),
+        fix => match (add_part(fix, Some(account)).await?, difference.entity) {
+            (Some(added), _) => Some(added),
+            (None, Some(entity)) => return Box::pin(change(entity, fix, Some(account))).await,
+            (None, None) => None,
+        },
     };
 
     if let Some(entity) = added {
@@ -189,52 +206,86 @@ async fn apply_from_server(
     _connection: &ServerConnection,
     source: &str,
 ) -> laravel::Result<Option<EntityKey>> {
-    let added = match &difference.fix {
-        Fix::AddIp(address) => Some(add_ip(address).await?),
+    let added = match (add_part(&difference.fix, None).await?, difference.entity) {
+        (Some(added), _) => added,
+        (None, Some(entity)) => return Box::pin(change(entity, &difference.fix, None)).await,
+        (None, None) => return Ok(None),
+    };
+    record_added(added, &difference.label, source).await?;
+
+    Ok(Some(added))
+}
+
+/// Adds what a server and a provider can both report, if that is what it takes. The provider is
+/// remembered, so that nobody else says that it's gone.
+async fn add_part(fix: &Fix, account: Option<&LinkedAccount>) -> laravel::Result<Option<EntityKey>> {
+    let discovered = match account {
+        Some(account) => json!({ "discovered": true, "account_id": account.id }),
+        None => json!({ "discovered": true }),
+    };
+    let added = match fix {
+        Fix::AddIp(address) => add_ip(address).await?,
         Fix::AddProxy {
             server_id,
             name,
             tls_mode,
             config_location,
-        } => Some(add_proxy(*server_id, name, *tls_mode, config_location.clone()).await?),
-        Fix::AddHopListener { hop_id, ip_id, port } => Some(add_hop_listener(*hop_id, *ip_id, *port).await?),
+        } => add_proxy(*server_id, name, *tls_mode, config_location.clone(), account).await?,
+        Fix::AddHopListener {
+            hop_id,
+            ip_id,
+            port,
+            protocol,
+            notes,
+        } => {
+            let listener = create!(HopListener {
+                hop_id: *hop_id,
+                ip_id: *ip_id,
+                port: *port,
+                protocol,
+                notes,
+                attributes: discovered,
+            })
+            .await?;
+
+            (&listener).into()
+        }
         Fix::AddHopRule {
             listener_id,
             match_host,
             match_path,
-            target_workload_id,
-            target_port,
-        } => Some(
-            add_hop_rule(
-                *listener_id,
-                match_host.clone(),
-                match_path.clone(),
-                *target_workload_id,
-                *target_port,
-            )
-            .await?,
-        ),
-        Fix::AddWorkload { server_id, workload } => Some(add_workload(*server_id, workload).await?),
+            target,
+        } => add_hop_rule(*listener_id, match_host.clone(), match_path.clone(), target, discovered).await?,
+        Fix::AddWorkload {
+            server_id,
+            workload,
+            is_discovered,
+        } => {
+            let attributes = if *is_discovered { discovered } else { json!({}) };
+
+            add_workload(*server_id, workload, attributes).await?
+        }
         Fix::AddDataStore {
             server_id,
             name,
             kind,
             container,
-        } => Some(add_data_store(*server_id, name, kind, container.as_deref()).await?),
-        Fix::AddDataResource { store_id, name, kind } => Some(add_data_resource(*store_id, name, kind).await?),
-        fix => {
-            return match difference.entity {
-                Some(entity) => Box::pin(change(entity, fix, None)).await,
-                None => Ok(None),
-            };
+        } => add_data_store(*server_id, name, kind, container.as_deref(), discovered).await?,
+        Fix::AddDataResource { store_id, name, kind } => {
+            let resource = create!(DataResource {
+                store_id: *store_id,
+                name,
+                kind,
+                attributes: discovered,
+            })
+            .await?;
+
+            (&resource).into()
         }
+        _ => return Ok(None),
     };
 
-    if let Some(entity) = added {
-        record_added(entity, &difference.label, source).await?;
-    }
-
-    Ok(added)
+    Ok(Some(added))
 }
 
 async fn record_added(entity: EntityKey, name: &str, source: &str) -> laravel::Result<()> {
@@ -334,7 +385,59 @@ async fn add_subscription(
     })
     .await?;
 
+    // Something that is paid for as long as it's there has no day that it ends on...
+    if subscription.expires_on.is_none() && subscription.auto_renew == Some(true) {
+        FieldMeta::mark(&subscription, "general", "expires_on", FieldState::NotApplicable).await?;
+    }
+
     Ok(Some((&subscription).into()))
+}
+
+async fn add_gateway(name: &str, account: &LinkedAccount) -> laravel::Result<EntityKey> {
+    let hop = create!(Hop {
+        name,
+        category: HopCategory::Forwarding,
+        kind: "nat",
+        managed_by: account.source.name().to_lowercase(),
+        attributes: json!({ "account_id": account.id }),
+    })
+    .await?;
+    // It passes requests on without looking into them...
+    FieldMeta::mark(&hop, "general", "tls_mode", FieldState::NotApplicable).await?;
+
+    Ok((&hop).into())
+}
+
+/// Adds a server without a provider, because a panel only knows what runs on it.
+async fn add_panel_server(
+    reference: &str,
+    name: &str,
+    address: Option<&str>,
+    is_cluster: bool,
+    account: &LinkedAccount,
+) -> laravel::Result<EntityKey> {
+    let mut attributes = public_ip(address.filter(|address| is_public(address)));
+    attributes["account_id"] = json!(account.id);
+    attributes["panel_ref"] = json!(reference);
+
+    let server = if is_cluster {
+        create!(ComputeNode {
+            name,
+            category: ComputeCategory::Cluster,
+            kind: "kubernetes",
+            attributes,
+        })
+        .await?
+    } else {
+        create!(ComputeNode {
+            name,
+            category: ComputeCategory::Host,
+            attributes,
+        })
+        .await?
+    };
+
+    Ok((&server).into())
 }
 
 async fn add_proxy(
@@ -342,15 +445,21 @@ async fn add_proxy(
     name: &str,
     tls_mode: Option<TlsMode>,
     config_location: Option<String>,
+    account: Option<&LinkedAccount>,
 ) -> laravel::Result<EntityKey> {
     let server = ComputeNode::find_or_fail(server_id).await?;
+    let kind = if server.category == ComputeCategory::Cluster {
+        "ingress"
+    } else {
+        "reverse_proxy"
+    };
     let hop = create!(Hop {
         name,
         category: HopCategory::Proxy,
-        kind: "reverse_proxy",
+        kind,
         tls_mode,
         config_location,
-        managed_by: "ssh",
+        managed_by: account.map_or("ssh".to_owned(), |account| account.source.name().to_lowercase()),
     })
     .await?;
     relate(&hop, RelationType::RunsOn, &server).await?;
@@ -358,41 +467,62 @@ async fn add_proxy(
     Ok((&hop).into())
 }
 
-async fn add_hop_listener(hop_id: u64, ip_id: u64, port: u16) -> laravel::Result<EntityKey> {
-    let listener = create!(HopListener {
-        hop_id,
-        ip_id,
-        port,
-        protocol: "tcp",
-    })
-    .await?;
-
-    Ok((&listener).into())
-}
-
 async fn add_hop_rule(
     listener_id: u64,
     match_host: Option<String>,
     match_path: Option<String>,
-    target_workload_id: Option<u64>,
-    target_port: Option<u16>,
+    target: &RuleTarget,
+    mut attributes: Value,
 ) -> laravel::Result<EntityKey> {
+    if let Some(service) = &target.service {
+        attributes["service"] = json!(service);
+    }
     let rule = create!(HopRule {
         listener_id,
         match_host,
         match_path,
-        target_workload_id,
-        target_port,
-        attributes: json!({ "discovered": true }),
+        target_hop_id: target.hop_id,
+        target_workload_id: target.workload_id,
+        target_port: target.port,
+        attributes,
     })
     .await?;
 
     Ok((&rule).into())
 }
 
-async fn add_workload(server_id: u64, observed: &ObservedWorkload) -> laravel::Result<EntityKey> {
+async fn add_workload(server_id: u64, observed: &ObservedWorkload, attributes: Value) -> laravel::Result<EntityKey> {
     let server = ComputeNode::find_or_fail(server_id).await?;
-    let env_id = match server.environment_id {
+    let deployment = deployment_for(
+        &observed.service_name,
+        observed.framework_kind.clone(),
+        server.environment_id,
+    )
+    .await?;
+
+    let workload = create!(Workload {
+        deployment: &deployment,
+        role: "web",
+        runtime_category: "runtime",
+        runtime_kind: &observed.runtime_kind,
+        listen_address: observed.listen_address.clone(),
+        listen_port: observed.listen_port,
+        socket: observed.socket.clone(),
+        attributes,
+    })
+    .await?;
+    relate(&workload, RelationType::RunsOn, &server).await?;
+
+    Ok((&workload).into())
+}
+
+/// Finds or adds an app in an environment, which is production unless something else is known.
+async fn deployment_for(
+    name: &str,
+    framework_kind: Option<String>,
+    environment_id: Option<u64>,
+) -> laravel::Result<Deployment> {
+    let environment_id = match environment_id {
         Some(id) => id,
         None => {
             if let Some(env) = Environment::query()
@@ -416,76 +546,50 @@ async fn add_workload(server_id: u64, observed: &ObservedWorkload) -> laravel::R
         }
     };
 
-    let app = match App::query()
-        .filter(App::service_name.eq(&observed.service_name))
-        .first()
-        .await?
-    {
+    let app = match App::query().filter(App::service_name.eq(name)).first().await? {
         Some(app) => app,
         None => {
             create!(App {
-                service_name: &observed.service_name,
-                framework_kind: observed.framework_kind.clone(),
+                service_name: name,
+                framework_kind,
             })
             .await?
         }
     };
 
-    let deployment = match Deployment::query()
-        .filter(Deployment::app_id.eq(app.id) & Deployment::environment_id.eq(env_id))
+    match Deployment::query()
+        .filter(Deployment::app_id.eq(app.id) & Deployment::environment_id.eq(environment_id))
         .first()
         .await?
     {
-        Some(deployment) => deployment,
-        None => {
-            create!(Deployment {
-                app: &app,
-                environment_id: env_id,
-            })
-            .await?
-        }
-    };
-
-    let workload = create!(Workload {
-        deployment: &deployment,
-        role: "web",
-        runtime_category: "runtime",
-        runtime_kind: &observed.runtime_kind,
-        listen_address: observed.listen_address.clone(),
-        listen_port: observed.listen_port,
-        socket: observed.socket.clone(),
-        attributes: json!({ "discovered": true }),
-    })
-    .await?;
-    relate(&workload, RelationType::RunsOn, &server).await?;
-
-    Ok((&workload).into())
+        Some(deployment) => Ok(deployment),
+        None => Ok(create!(Deployment {
+            app: &app,
+            environment_id,
+        })
+        .await?),
+    }
 }
 
-async fn add_data_store(server_id: u64, name: &str, kind: &str, container: Option<&str>) -> laravel::Result<EntityKey> {
-    let mut attributes = json!({
-        "discovered": true,
-        "server_id": server_id,
-    });
+async fn add_data_store(
+    server_id: u64,
+    name: &str,
+    kind: &str,
+    container: Option<&str>,
+    mut attributes: Value,
+) -> laravel::Result<EntityKey> {
+    attributes["server_id"] = json!(server_id);
     if let Some(container) = container {
         attributes["container"] = json!(container);
     }
     let store = create!(DataStore { name, kind, attributes }).await?;
     relate(&store, RelationType::RunsOn, EntityType::ComputeNode.key(server_id)).await?;
 
+    if store.is_kept_by_provider() {
+        FieldMeta::mark(&store, "general", "backup_schedule", FieldState::NotApplicable).await?;
+    }
+
     Ok((&store).into())
-}
-
-async fn add_data_resource(store_id: u64, name: &str, kind: &str) -> laravel::Result<EntityKey> {
-    let resource = create!(DataResource {
-        store_id,
-        name,
-        kind,
-        attributes: json!({ "discovered": true }),
-    })
-    .await?;
-
-    Ok((&resource).into())
 }
 
 /// Returns the subscription that was added for a domain, if any.
@@ -570,6 +674,7 @@ async fn change_server(mut server: ComputeNode, fix: &Fix, account: Option<&Link
         }
         Fix::SetReference(provider_ref) => update!(server { provider_ref }).await,
         Fix::SetHost(host) => set_host((&server).into(), *host).await,
+        Fix::AddHost(host) => relate(&server, RelationType::RunsOn, *host).await.map(|_| ()),
         Fix::Decommission => {
             update!(server {
                 lifecycle: Lifecycle::Decommissioned
@@ -595,7 +700,17 @@ async fn change_hop(mut hop: Hop, fix: &Fix) -> laravel::Result<()> {
         Fix::SetHopTlsMode(tls_mode) => update!(hop { tls_mode: *tls_mode }).await,
         Fix::SetHopConfig(config_location) => update!(hop { config_location }).await,
         Fix::SetHost(host) => set_host((&hop).into(), *host).await,
+        Fix::AddHost(host) => relate(&hop, RelationType::RunsOn, *host).await.map(|_| ()),
+        Fix::SetTunnel(id) => {
+            let mut attributes = hop.attributes.clone();
+            attributes["tunnel_id"] = json!(id);
+            update!(hop { attributes }).await
+        }
         Fix::Decommission => {
+            if hop.is_tunnel() {
+                edge::retire_rules(&hop).await?;
+            }
+
             update!(hop {
                 lifecycle: Lifecycle::Decommissioned
             })
@@ -608,19 +723,29 @@ async fn change_hop(mut hop: Hop, fix: &Fix) -> laravel::Result<()> {
 async fn change_listener(mut listener: HopListener, fix: &Fix) -> laravel::Result<()> {
     match fix {
         Fix::SetListenerIp(ip_id) => update!(listener { ip_id: *ip_id }).await,
+        Fix::Decommission => {
+            edge::retire_rules_of(&listener).await?;
+            update!(listener {
+                lifecycle: Lifecycle::Decommissioned
+            })
+            .await
+        }
         _ => Ok(()),
     }
 }
 
 async fn change_rule(mut rule: HopRule, fix: &Fix) -> laravel::Result<()> {
     match fix {
-        Fix::SetRuleTarget {
-            target_workload_id,
-            target_port,
-        } => {
+        Fix::SetRuleTarget(target) => {
+            let mut attributes = rule.attributes.clone();
+            if let Some(service) = &target.service {
+                attributes["service"] = json!(service);
+            }
             update!(rule {
-                target_workload_id: target_workload_id.or(rule.target_workload_id),
-                target_port: target_port.or(rule.target_port),
+                target_hop_id: target.hop_id,
+                target_workload_id: target.workload_id,
+                target_port: target.port,
+                attributes,
             })
             .await
         }
@@ -645,6 +770,10 @@ async fn change_deployment(deployment: Deployment, fix: &Fix) -> laravel::Result
     match fix {
         Fix::BindData(resource) => {
             relate(&deployment, RelationType::BindsTo, *resource).await?;
+            Ok(())
+        }
+        Fix::DependOn(called) => {
+            relate(&deployment, RelationType::DependsOn, *called).await?;
             Ok(())
         }
         _ => Ok(()),
@@ -781,7 +910,24 @@ async fn add_provider(account: &LinkedAccount) -> laravel::Result<Provider> {
         ),
         Source::Cloudflare => ("dns_host,cdn", Some("https://dash.cloudflare.com")),
         Source::Proxmox => ("cloud", account.address.as_deref()),
-        Source::Cpanel => ("dns_host,web_hosting,email", account.address.as_deref()),
+        Source::Cpanel | Source::Whm => ("dns_host,web_hosting,email", account.address.as_deref()),
+        Source::Digitalocean => ("cloud,vps,dns_host", Some("https://cloud.digitalocean.com")),
+        Source::Vultr => ("cloud,vps,dns_host", Some("https://my.vultr.com")),
+        Source::Linode => ("cloud,vps,dns_host", Some("https://cloud.linode.com")),
+        Source::Hetzner => ("cloud,vps,dns_host", Some("https://console.hetzner.com")),
+        Source::Contabo => ("registrar,vps,dns_host", Some("https://my.contabo.com")),
+        Source::Idcloudhost => ("cloud,vps", Some("https://console.idcloudhost.com")),
+        Source::Namecheap => ("registrar,dns_host", Some("https://ap.www.namecheap.com")),
+        Source::Godaddy => ("registrar,dns_host", Some("https://dcc.godaddy.com")),
+        Source::Porkbun => ("registrar,dns_host", Some("https://porkbun.com/account/domainsSpeedy")),
+        // Nobody pays these, because they are programs on a router or server of one's own...
+        Source::Mikrotik
+        | Source::Opnsense
+        | Source::Pfsense
+        | Source::Coolify
+        | Source::Dokploy
+        | Source::Portainer
+        | Source::Kubernetes => ("cloud", account.address.as_deref()),
     };
     let provider = create!(Provider {
         name: &account.name,

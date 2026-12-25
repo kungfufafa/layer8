@@ -178,8 +178,14 @@ fn reason(error: &client::Error) -> Option<String> {
     };
     let body: Value = response.json().unwrap_or_else(|_| json!(null));
 
-    ["/errors/0/message", "/message"]
-        .iter()
-        .find_map(|path| body.pointer(path)?.as_str())
-        .map(str::to_owned)
+    [
+        "/errors/0/message",
+        "/errors/0/reason",
+        "/error/message",
+        "/message",
+        "/error",
+    ]
+    .iter()
+    .find_map(|path| body.pointer(path)?.as_str())
+    .map(str::to_owned)
 }

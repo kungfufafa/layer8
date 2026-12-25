@@ -1,6 +1,6 @@
 use serde::Serialize;
 
-use crate::graph::{Graph, Path, Problem, Severity};
+use crate::graph::{Graph, Path, Problem, ProblemCode, Severity};
 use crate::models::{Deployment, Domain, EntityKey, EntityType, RelationType, Subdomain, Subscription, Workload};
 
 const MAX_FINDINGS: usize = 8;
@@ -32,7 +32,11 @@ impl Graph {
         let subscriptions = self.subscriptions_of(&path).into_iter().map(EntityKey::from).collect();
         let findings = problems
             .iter()
-            .filter(|problem| problem.severity != Severity::Info && problem.host.as_ref() == Some(&path.host))
+            .filter(|problem| {
+                let is_on_the_way = problem.code == ProblemCode::TunnelDown && path.reached.contains(&problem.entity);
+
+                problem.severity != Severity::Info && (problem.host.as_ref() == Some(&path.host) || is_on_the_way)
+            })
             .take(MAX_FINDINGS)
             .cloned()
             .collect();

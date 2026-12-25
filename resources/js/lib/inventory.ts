@@ -8,6 +8,7 @@ import type {
     Severity,
     StepKind,
     StepNote,
+    TunnelStatus,
 } from '@/types/inventory';
 
 export const lifecycles = {
@@ -67,6 +68,14 @@ export const stepKinds: Record<StepKind, string> = {
     hosting: 'Hosting',
 };
 
+export const tunnelStatuses = {
+    healthy: { label: 'Tersambung', color: 'green' },
+    degraded: { label: 'Sebagian putus', color: 'orange' },
+    down: { label: 'Mati', color: 'red' },
+    inactive: { label: 'Belum pernah tersambung', color: 'gray' },
+    unknown: { label: 'Tidak diketahui', color: 'gray' },
+} as const satisfies Record<TunnelStatus, unknown>;
+
 export const stepNotes: Record<StepNote, string> = {
     dns_unknown: 'DNS record-nya belum dicatat.',
     cname_outside_inventory: 'CNAME ini mengarah ke nama di luar inventaris.',
@@ -78,6 +87,12 @@ export const stepNotes: Record<StepNote, string> = {
     hop_loop: 'Trafiknya berputar balik ke hop yang sama.',
     route_unknown: 'Dicocokkan dari nama aplikasi. Rute ke sini belum dicatat.',
     server_unknown: 'Servernya belum dicatat.',
+    tunnel_unknown: 'Tunnel ini tidak ada di akun Cloudflare yang terhubung.',
+    tunnel_rules_unknown: 'Tujuannya diatur di server tunnel itu. Hubungkan servernya lewat SSH supaya terbaca.',
+    tunnel_host_unknown:
+        'Belum diketahui tunnel ini berjalan di server mana. Hubungkan servernya lewat SSH, atau isi “Berjalan di” pada tunnel-nya.',
+    forward_target_unknown:
+        'Router meneruskannya ke alamat lokal ini, tapi belum ada server dengan alamat itu. Hubungkan servernya lewat SSH, atau akun Proxmox-nya.',
 };
 
 export function splitTags(tags: string) {

@@ -7,7 +7,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::graph::Graph;
 use crate::models::{
-    ComputeNode, Domain, EntityKey, EntityType, Ownership, Provider, RelationType, ServiceKind, Subscription,
+    ComputeNode, Domain, EntityKey, EntityType, FieldState, Ownership, Provider, RelationType, ServiceKind,
+    Subscription,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Enum)]
@@ -121,8 +122,9 @@ impl Graph {
 
     pub fn billing(&self, subscription: &Subscription) -> SubscriptionBilling {
         let days_left = subscription.expires_on.map(|date| self.days_left(date));
+        let states = self.field_states(subscription.into());
 
-        let bucket = if subscription.skips_expiry() {
+        let bucket = if states.get("expires_on") == Some(&FieldState::NotApplicable) {
             ExpiryBucket::NotApplicable
         } else {
             match days_left {

@@ -424,3 +424,310 @@ approot	/var/www/docs	laravel
 
     Ok(())
 }
+
+#[laravel::test]
+async fn haproxy_shows_which_host_goes_where(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let balancer = r#"---layer8-discovery---
+===listeners===
+LISTEN 0 511 127.0.0.1:3000 0.0.0.0:* users:(("node",pid=101,fd=18))
+proc	101	node	/usr/bin/node	/srv/shop
+own	127.0.0.1
+own	10.0.0.2
+===haproxy===
+>>>source:/etc/haproxy/haproxy.cfg
+global
+defaults
+frontend www
+bind *:80
+bind :::443 ssl
+  acl is_api hdr(host) -i api.example.com api.example.net:443
+  acl is_docs req.hdr(host),lower -m end .docs.example.com
+  acl is_old path_beg /v1 /v2
+  use_backend api_old if is_api is_old
+  use_backend api if is_api !is_blocked
+  use_backend web if { ssl_fc_sni shop.example.com } { other } || { hdr(host) -i shop.example.net }
+  use_backend web if is_docs
+  use_backend %[req.hdr(host),lower,map(/etc/haproxy/hosts.map)]
+default_backend web
+backend api
+server api1 10.0.0.5:4000
+server api2 10.0.0.6:4000
+backend api_old
+server spare 10.0.0.7:4000 spare
+server old 10.0.0.8:4000
+backend web
+server web1 10.0.0.2:3000
+listen stats
+bind *:8404
+peers
+server lb1 10.0.0.2:1024
+===approots===
+approot	/srv/shop	nextjs	
+===databases===
+"#;
+    let discovery = parse_discovery(balancer);
+    let haproxy = &discovery.proxies[0];
+    assert_eq!(haproxy.ports, [80, 443]);
+    assert!(haproxy.terminates_tls);
+
+    let rules: Vec<_> = haproxy
+        .rules
+        .iter()
+        .map(|rule| (rule.match_host.as_deref(), rule.match_path.as_deref(), rule.target_port))
+        .collect();
+    assert_eq!(
+        rules,
+        [
+            (None, None, Some(3000)),
+            (Some("*.docs.example.com"), None, Some(3000)),
+            (Some("api.example.com"), None, Some(4000)),
+            (Some("api.example.com"), Some("/v1"), Some(4000)),
+            (Some("api.example.com"), Some("/v2"), Some(4000)),
+            (Some("api.example.net"), None, Some(4000)),
+            (Some("api.example.net"), Some("/v1"), Some(4000)),
+            (Some("api.example.net"), Some("/v2"), Some(4000)),
+            (Some("shop.example.com"), None, Some(3000)),
+            (Some("shop.example.net"), None, Some(3000)),
+        ]
+    );
+
+    let output = Arc::new(Mutex::new(format!("{BASE_SPECS}{balancer}")));
+    let _ssh = ssh_with(output);
+
+    app.post("/server-connections")
+        .json(connect_payload())
+        .acting_as(&user)
+        .await
+        .assert_valid(&[]);
+
+    // The API is on other servers, which know themselves what runs there...
+    let names = App::query()
+        .order_by(App::service_name)
+        .pluck(App::service_name)
+        .await?;
+    assert_eq!(names, ["*.docs.example.com", "shop.example.com", "shop.example.net"]);
+
+    let hop = Hop::query().first_or_fail().await?;
+    assert_eq!(hop.name, "haproxy (app-vps)");
+    assert_eq!(hop.config_location.as_deref(), Some("/etc/haproxy/haproxy.cfg"));
+    assert_eq!(HopRule::query().count().await?, 10);
+
+    let shop = Workload::query()
+        .filter(Workload::listen_port.eq(3000))
+        .first_or_fail()
+        .await?;
+    assert_eq!(shop.runtime_kind, "nodejs");
+    assert!(Graph::load().await?.compare().differences.is_empty());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn haproxy_in_a_container_is_reached_at_the_ports_of_the_server(_app: Application) -> laravel::Result<()> {
+    let discovery = parse_discovery(
+        "===docker===
+container	web	ghcr.io/example/node:22	172.18.0.4,	
+===haproxy===
+>>>source:docker:lb
+published	8443/tcp	443
+listen www
+bind :8080,:8443 ssl
+bind 127.0.0.1:9000
+server web1 web:3000
+",
+    );
+
+    let proxy = &discovery.proxies[0];
+    assert_eq!(proxy.config_location.as_deref(), Some("docker:lb"));
+    assert_eq!(proxy.ports, [443]);
+    assert_eq!(proxy.rules.len(), 1);
+    assert_eq!(proxy.rules[0].match_host, None);
+    assert_eq!(proxy.rules[0].listener_port, 443);
+    assert!(discovery.workloads.is_empty());
+
+    Ok(())
+}
+
+const TRAEFIK_DISCOVERY: &str = r#"---layer8-discovery---
+===listeners===
+LISTEN 0 511 0.0.0.0:5000 0.0.0.0:* users:(("python3",pid=77,fd=5))
+proc	77	python3	/usr/bin/python3.12	/opt/reports
+own	172.17.0.1
+===docker===
+container	proxy	traefik:v3.1	172.18.0.2,	0.0.0.0:80->80/tcp,0.0.0.0:443->8443/tcp,
+container	shop-app	ghcr.io/example/shop-node:latest	172.18.0.5,	
+container_db	shop-app	shop_db
+container	docs.1.x7k2	nginx:alpine	10.0.1.5,	
+===traefik===
+>>>source:docker:proxy
+published	80/tcp	80
+published	8443/tcp	443
+option	--providers.file.directory=/etc/traefik/dynamic
+file	/etc/traefik/traefik.yml
+line	entryPoints:
+line	  web:
+line	    address: ":80"
+line	  public:
+line	    address: ":8443/tcp"
+line	  traefik:
+line	    address: ":8080"
+file	/etc/traefik/dynamic/sites.yml
+line	http:
+line	  routers:
+line	    "reports.example.com":
+line	      rule: 'Host(`reports.example.com`) && (PathPrefix(`/daily`) || PathPrefix(`/weekly`))'
+line	      entryPoints:
+line	      - public
+line	      service: reports
+line	    remote:
+line	      rule: "Host(`remote.example.com`)"
+line	      service: remote
+line	      tls: {}
+line	  services:
+line	    reports:
+line	      loadBalancer:
+line	        servers:
+line	        - url: "http://host.docker.internal:5000"
+line	    remote:
+line	      loadBalancer:
+line	        servers:
+line	          - url: "http://10.9.0.3:8080"
+file	/etc/traefik/dynamic/docs.toml
+line	[http.routers.docs]
+line	  rule = "Host(`docs.example.com`)"
+line	  entryPoints = [
+line	    "web",
+line	    "public"
+line	]
+line	  service = "docs"
+line	  [http.routers.docs.tls]
+line	[[http.services.docs.loadBalancer.servers]]
+line	  url = "http://docs:80"
+container	shop-app	9229/tcp,3000/tcp,
+label	traefik.enable=true
+label	traefik.http.routers.shop.rule=Host(`shop.example.com`) || Host(`www.shop.example.com`)
+label	traefik.http.routers.shop.entrypoints=web
+label	traefik.http.routers.shop.service=noop@internal
+label	traefik.http.routers.shop-secure.rule=Host(`shop.example.com`) || Host(`www.shop.example.com`)
+label	traefik.http.routers.shop-secure.entrypoints=public
+label	traefik.http.routers.shop-secure.tls.certresolver=le
+container	hidden	80/tcp,
+label	traefik.enable=false
+label	traefik.http.routers.hidden.rule=Host(`hidden.example.com`)
+===databases===
+container	pg-main
+store	postgres	17.2
+database	8192000	shop_db
+"#;
+
+#[laravel::test]
+async fn traefik_shows_the_apps_in_its_labels_and_files(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let domain = create!(Domain::factory() { name: "example.com" }).await?;
+    let shop = create!(Subdomain::factory() { hostname: "shop.example.com", domain: &domain }).await?;
+    create!(DnsRecord {
+        subdomain: &shop,
+        record_type: "A",
+        target: "203.0.113.10",
+    })
+    .await?;
+
+    let discovery = parse_discovery(TRAEFIK_DISCOVERY);
+    let traefik = &discovery.proxies[0];
+    assert_eq!(traefik.program, "traefik");
+    assert_eq!(traefik.ports, [80, 443]);
+
+    let rules: Vec<_> = traefik
+        .rules
+        .iter()
+        .map(|rule| {
+            (
+                rule.match_host.as_deref().unwrap_or_default(),
+                rule.match_path.as_deref(),
+                rule.listener_port,
+                rule.target_port,
+            )
+        })
+        .collect();
+    assert_eq!(
+        rules,
+        [
+            ("docs.example.com", None, 443, Some(80)),
+            ("remote.example.com", None, 443, Some(8080)),
+            ("reports.example.com", Some("/daily"), 443, Some(5000)),
+            ("reports.example.com", Some("/weekly"), 443, Some(5000)),
+            ("shop.example.com", None, 443, Some(3000)),
+            ("www.shop.example.com", None, 443, Some(3000)),
+        ]
+    );
+
+    let output = Arc::new(Mutex::new(format!("{BASE_SPECS}{TRAEFIK_DISCOVERY}")));
+    let _ssh = ssh_with(output);
+
+    app.post("/server-connections")
+        .json(connect_payload())
+        .acting_as(&user)
+        .await
+        .assert_valid(&[]);
+
+    let apps = App::query()
+        .order_by(App::service_name)
+        .pluck(App::service_name)
+        .await?;
+    assert_eq!(
+        apps,
+        [
+            "docs.example.com",
+            "reports.example.com",
+            "shop.example.com",
+            "www.shop.example.com"
+        ]
+    );
+
+    let graph = Graph::load().await?;
+    let path = graph.path(graph.find::<Subdomain>(shop.id).expect("shop exists"));
+    let trace = graph.trace(path.clone(), &[]);
+    let shop_db = DataResource::query()
+        .filter(DataResource::name.eq("shop_db"))
+        .first_or_fail()
+        .await?;
+    assert_eq!(path.status, PathStatus::Complete);
+    assert_eq!(trace.data, [EntityKey::from(&shop_db)]);
+    assert!(graph.compare().differences.is_empty());
+
+    let reports = Workload::query()
+        .filter(Workload::listen_port.eq(5000))
+        .first_or_fail()
+        .await?;
+    assert_eq!(reports.runtime_kind, "python");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_second_proxy_on_a_server_is_not_taken_for_the_first(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let output = Arc::new(Mutex::new(format!("{BASE_SPECS}{FULL_DISCOVERY}")));
+    let _ssh = ssh_with(output.clone());
+
+    app.post("/server-connections")
+        .json(connect_payload())
+        .acting_as(&user)
+        .await
+        .assert_valid(&[]);
+    assert_eq!(Hop::query().count().await?, 1);
+
+    let traefik = "===traefik===
+>>>source:/etc/traefik/traefik.toml
+option	--entrypoints.other.address=:8088
+===databases===";
+    *output.lock().expect("output lock") =
+        format!("{BASE_SPECS}{}", FULL_DISCOVERY.replace("===databases===", traefik));
+    app.post("/syncs").acting_as(&user).await.assert_redirect();
+
+    let names = Hop::query().order_by(Hop::name).pluck(Hop::name).await?;
+    assert_eq!(names, ["nginx (app-vps)", "traefik (app-vps)"]);
+
+    Ok(())
+}

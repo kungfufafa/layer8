@@ -3,7 +3,7 @@ use std::collections::{BTreeSet, HashSet};
 use serde::Serialize;
 
 use crate::graph::Graph;
-use crate::models::{App, DataStore, EntityKey, EntityType, RelationType, Subdomain};
+use crate::models::{App, DataStore, Deployment, EntityKey, EntityType, Lifecycle, RelationType, Subdomain, Workload};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct EffectiveProjects {
@@ -106,25 +106,33 @@ impl Graph {
             .collect()
     }
 
+    /// The domains with a project that an app is at, by its own name or by the rules that lead to it.
     fn app_parents(&self, id: u64) -> Vec<EntityKey> {
         let Some(app) = self.find::<App>(id) else {
             return Vec::new();
         };
-        let Some(domain) = self
+        let is_own = |workload_id: Option<u64>| {
+            workload_id
+                .and_then(|id| self.find::<Workload>(id))
+                .and_then(|workload| self.find::<Deployment>(workload.deployment_id))
+                .is_some_and(|deployment| deployment.app_id == id)
+        };
+        let hosts: Vec<&str> = self
+            .rules
+            .iter()
+            .filter(|rule| rule.lifecycle == Lifecycle::Active && is_own(rule.target_workload_id))
+            .filter_map(|rule| rule.match_host.as_deref())
+            .chain([app.service_name.as_str()])
+            .collect();
+        let domains: BTreeSet<EntityKey> = self
             .subdomains
             .iter()
-            .find(|subdomain| subdomain.hostname.eq_ignore_ascii_case(&app.service_name))
-            .and_then(|subdomain| subdomain.domain_id)
-            .map(|id| EntityType::Domain.key(id))
-        else {
-            return Vec::new();
-        };
+            .filter(|subdomain| hosts.iter().any(|host| subdomain.hostname.eq_ignore_ascii_case(host)))
+            .filter_map(|subdomain| Some(EntityType::Domain.key(subdomain.domain_id?)))
+            .filter(|domain| !self.direct_projects(*domain).is_empty())
+            .collect();
 
-        if self.direct_projects(domain).is_empty() {
-            Vec::new()
-        } else {
-            vec![domain]
-        }
+        domains.into_iter().collect()
     }
 
     fn data_store_parents(&self, id: u64) -> Vec<EntityKey> {

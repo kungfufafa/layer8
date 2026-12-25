@@ -3,14 +3,14 @@ use std::collections::BTreeSet;
 use app::actions::relate;
 use app::graph::Graph;
 use app::models::{
-    App, Certificate, ComputeCategory, ComputeNode, DataStore, Deployment, DnsRecord, EntityType, ExternalService, Hop,
-    HopCategory, HopListener, HopRule, HostType, Ip, Lifecycle, Network, Project, Provider, RelationType, Subdomain,
-    User, Workload,
+    App, Certificate, ComputeCategory, ComputeNode, DataStore, Deployment, DnsRecord, EntityType, Exposure,
+    ExternalService, Hop, HopCategory, HopListener, HopRule, HostType, Ip, Lifecycle, Network, Project, Provider,
+    RelationType, Subdomain, User, Workload,
 };
 use app::seeders;
 use app::topology::{
-    Focus, Selection, TopologyEdge, TopologyLayer, TopologyModel, View, build_topology, collapse_model, path_through,
-    to_mermaid, view,
+    Focus, Selection, TopologyEdge, TopologyKind, TopologyLayer, TopologyModel, View, build_topology, collapse_model,
+    path_through, to_mermaid, view,
 };
 use laravel::model::{create, update};
 use laravel::testing::prelude::*;
@@ -363,6 +363,80 @@ async fn an_app_without_a_rule_gets_a_dashed_line(_app: Application) -> laravel:
     assert!(lines(&model).contains(&"proxy-production ..> www.example.com [rute ?] !".to_owned()));
     // Nobody has written down which hostnames the proxy answers...
     assert!(lines(&model).contains(&"fw-edge -> proxy-production [443] !".to_owned()));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_router_leads_to_the_server_behind_it(_app: Application) -> laravel::Result<()> {
+    let ip = create!(Ip {
+        address: "203.0.113.8",
+        exposure: Exposure::Public
+    })
+    .await?;
+    let server = create!(ComputeNode {
+        name: "nas",
+        category: ComputeCategory::Host,
+        attributes: json!({ "recorded_public_ip": "192.168.88.10" }),
+    })
+    .await?;
+    let router = create!(Hop {
+        name: "Kantor",
+        category: HopCategory::Forwarding,
+        kind: "nat",
+        managed_by: "mikrotik",
+    })
+    .await?;
+    let listener = create!(HopListener {
+        hop: &router,
+        ip: &ip,
+        port: 8443
+    })
+    .await?;
+    create!(HopRule {
+        listener: &listener,
+        attributes: json!({ "service": "tcp://192.168.88.10:5001" }),
+    })
+    .await?;
+
+    let model = map().await?;
+    let nat = model
+        .item(&format!("hop-{}", router.id))
+        .expect("the router is on the map");
+
+    assert_eq!(nat.icon, "simple-icons:mikrotik");
+    assert_eq!(lines(&model), ["203.0.113.8 -> Kantor", "Kantor -> nas [5001]"]);
+    assert!(model.item(&format!("group-host-{}", server.id)).is_some());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_cluster_is_next_to_the_servers_it_runs_on(_app: Application) -> laravel::Result<()> {
+    let production = cluster("k8s-production").await?;
+    let [first, second] = [host("node-1").await?, host("node-2").await?];
+    let small = cluster("k3s-lab").await?;
+    let lab = host("lab").await?;
+
+    for (cluster, node) in [(&production, &first), (&production, &second), (&small, &lab)] {
+        relate(cluster, RelationType::RunsOn, node).await?;
+    }
+
+    let model = map().await?;
+    let item = |server: &ComputeNode| {
+        model
+            .item(&format!("group-host-{}", server.id))
+            .expect("the server is on the map")
+    };
+
+    assert_eq!(item(&production).subtitle, "Cluster di 2 server");
+    assert_eq!(item(&production).parent_id, item(&first).parent_id);
+    assert_eq!(item(&small).parent_id.as_deref(), Some(item(&lab).id.as_str()));
+    assert!(
+        [&first, &second, &lab]
+            .iter()
+            .all(|node| item(node).kind == TopologyKind::Host)
+    );
 
     Ok(())
 }

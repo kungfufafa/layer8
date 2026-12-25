@@ -1,9 +1,12 @@
+use std::collections::HashSet;
+
+use laravel::http::client::Error;
 use laravel::model::{create, update};
 use laravel::validation::invalid;
 use laravel::{crypt, lang};
 
 use crate::graph::Graph;
-use crate::models::{LinkedAccount, Source, SyncFailure};
+use crate::models::{LinkedAccount, SyncFailure};
 use crate::sources::{self, Access, Observation, ObserveError};
 
 /// Links an account after reading it once, so that a wrong token is noticed right away.
@@ -48,10 +51,9 @@ async fn read(access: &Access, account_id: Option<u64>) -> laravel::Result<Obser
         Err(ObserveError::Untrusted(fingerprint)) => invalid!(fingerprint => fingerprint),
         Err(error) => {
             tracing::warn!(source = access.source.name(), %error, "an account couldn't be linked");
-            let is_elsewhere = access.address.is_some() && SyncFailure::from(&error) == SyncFailure::Unreachable;
-            let field = if is_elsewhere { "address" } else { "token" };
+            let (field, message) = explain(&error, access);
 
-            invalid!(field.to_string() => explain(&error, access.source));
+            invalid!(field.to_string() => message);
         }
     };
 
@@ -72,44 +74,79 @@ async fn read(access: &Access, account_id: Option<u64>) -> laravel::Result<Obser
 
 /// Whether everything that was read is already known from another account.
 fn covers(known: &Observation, read: &Observation) -> bool {
-    let mut names = read
-        .domains
-        .iter()
-        .map(|domain| &domain.name)
-        .chain(read.servers.iter().map(|server| &server.name))
-        .peekable();
+    let (known, read) = (contents(known), contents(read));
 
-    names.peek().is_some()
-        && names.all(|name| {
-            known.domains.iter().any(|domain| domain.name == *name)
-                || known.servers.iter().any(|server| server.name == *name)
-        })
+    !read.is_empty() && read.is_subset(&known)
 }
 
-fn explain(error: &ObserveError, source: Source) -> String {
-    let source = source.name();
-    let failure = match error {
-        ObserveError::NothingVisible => {
-            return lang::get!(
-                ":source accepted this token, but doesn't let it see anything. Check its permissions.",
-                source = source
-            );
-        }
-        // Cloudflare doesn't recognize a token that was cut off as one at all...
-        ObserveError::Request(error) if error.response().is_some_and(|response| response.status() == 400) => {
-            SyncFailure::Unauthorized
-        }
-        error => SyncFailure::from(error),
-    };
+/// What tells accounts at the same place apart. Two people can see different things there.
+fn contents(observation: &Observation) -> HashSet<(&str, &str)> {
+    let domains = observation.domains.iter().map(|domain| ("domain", &*domain.name));
+    let servers = observation.servers.iter().map(|server| ("server", &*server.name));
+    let hosts = observation.hosts.iter().map(|host| ("host", &*host.reference));
+    // There is only one router at an address, whatever it's called by now...
+    let gateway = observation.gateway.iter().map(|_| ("gateway", ""));
 
-    match failure {
-        SyncFailure::Unauthorized => lang::get!(
+    domains.chain(servers).chain(hosts).chain(gateway).collect()
+}
+
+/// Says what is wrong, and with which field.
+fn explain(error: &ObserveError, access: &Access) -> (&'static str, String) {
+    let source = access.source.name();
+    let is_own_address = access.address.is_some();
+    let status = match error {
+        ObserveError::Request(Error::Status(response)) => Some(response.status().as_u16()),
+        _ => None,
+    };
+    let refused = || {
+        lang::get!(
             ":source refused this token. Check that it was copied completely and has the right permissions.",
             source = source
+        )
+    };
+
+    match (error, status) {
+        (ObserveError::NotAllowed(reason), _) => (
+            "token",
+            lang::get!(":source refused this token: :reason", source = source, reason = reason),
         ),
-        SyncFailure::Unreachable => lang::get!(":source couldn't be reached. Try again later.", source = source),
-        SyncFailure::Untrusted | SyncFailure::Unexpected => {
-            lang::get!(":source gave an answer that couldn't be read.", source = source)
-        }
+        (ObserveError::NothingVisible, _) => (
+            "token",
+            lang::get!(
+                ":source accepted this token, but doesn't let it see anything. Check its permissions.",
+                source = source
+            ),
+        ),
+        (ObserveError::Request(Error::Connection(_)), _) if is_own_address => (
+            "address",
+            lang::get!("Nothing answered at this address. Check it, and whether a firewall lets Layer8 through."),
+        ),
+        (_, Some(403)) if is_own_address => (
+            "token",
+            lang::get!(
+                ":source refuses this login, or what is asked with it. Check its permissions, and from which addresses it may be used.",
+                source = source
+            ),
+        ),
+        (ObserveError::Request(Error::Decode(_)), _) | (_, Some(404)) if is_own_address => (
+            "address",
+            lang::get!(
+                "Something answered at this address, but not like :source. Check the address, and whether its API is turned on.",
+                source = source
+            ),
+        ),
+        // Cloudflare doesn't recognize a token that was cut off as one at all...
+        (_, Some(400)) => ("token", refused()),
+        (error, _) => match SyncFailure::from(error) {
+            SyncFailure::Unauthorized => ("token", refused()),
+            SyncFailure::Unreachable => (
+                if is_own_address { "address" } else { "token" },
+                lang::get!(":source couldn't be reached. Try again later.", source = source),
+            ),
+            SyncFailure::Untrusted | SyncFailure::Unexpected => (
+                "token",
+                lang::get!(":source gave an answer that couldn't be read.", source = source),
+            ),
+        },
     }
 }

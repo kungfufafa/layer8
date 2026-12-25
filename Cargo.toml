@@ -22,6 +22,7 @@ laravel-rust = { version = "0.5", features = [
 mimalloc = "0.1"
 psl = "2"
 regex = "1"
+roxmltree = "0.21"
 rustls = { version = "0.23", default-features = false, features = ["std"] }
 rustls-platform-verifier = "0.7"
 serde = { version = "1", features = ["derive"] }

@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use crate::graph::{Graph, Path, Problem, ProjectCost};
 use crate::models::{
-    ComputeNode, Domain, EntityKey, EntityType, FieldState, Lifecycle, Project, ServerConnection, Subdomain,
+    ComputeNode, Domain, EntityKey, EntityType, FieldState, Hop, Lifecycle, Project, ServerConnection, Subdomain,
     Subscription,
 };
 use crate::sources::Specs;
@@ -118,6 +118,9 @@ impl Graph {
                     "connection": self.connection(server),
                     "monitor": self.monitor_of(key),
                 })
+            }),
+            EntityType::Hop => json!({
+                "tunnel": self.find::<Hop>(key.id).and_then(|hop| self.observed_tunnel(hop)),
             }),
             EntityType::Project => json!({ "cost": self.project_cost(key.id) }),
             EntityType::Client => json!({ "cost": self.client_cost(key.id) }),

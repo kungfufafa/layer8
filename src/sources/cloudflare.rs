@@ -1,3 +1,5 @@
+mod edge;
+
 use laravel::http::client::{Error, PendingRequest};
 use laravel::task;
 use serde::Deserialize;
@@ -18,6 +20,9 @@ struct Page<T> {
 #[derive(Deserialize)]
 struct PageInfo {
     total_pages: Option<u32>,
+    /// Some lists only tell how many items there are.
+    total_count: Option<u32>,
+    per_page: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -28,6 +33,13 @@ struct Zone {
     setup: String,
     #[serde(default)]
     name_servers: Vec<String>,
+    account: Option<Owner>,
+}
+
+/// The account that a domain is in, of which a token can see several.
+#[derive(Deserialize)]
+struct Owner {
+    id: String,
 }
 
 #[derive(Deserialize)]
@@ -47,33 +59,41 @@ struct Record {
 
 pub async fn observe(token: &str) -> Result<Observation, Error> {
     let api = api(URL, token);
-    // Other zones aren't in use yet, or are only partly served by Cloudflare...
+    // Other zones aren't in use yet...
     let zones: Vec<Zone> = all_pages(&api.get("/zones").query([("status", "active"), ("per_page", "50")])).await?;
-    let zones = zones.into_iter().filter(|zone| zone.setup == "full");
+    let accounts = zones.iter().filter_map(|zone| Some(zone.account.as_ref()?.id.clone()));
+    let (accounts, ids) = (accounts.collect(), zones.iter().map(|zone| zone.id.clone()).collect());
+    // The DNS of the rest is hosted elsewhere, or only partly served by Cloudflare...
+    let hosted = zones.into_iter().filter(|zone| zone.setup == "full");
 
-    let domains = task::map(zones, 4, async |zone: Zone| {
-        let records = records_of(&api, &zone).await?;
-
-        Ok::<_, Error>(ObservedDomain {
-            name: zone.name.to_lowercase(),
-            is_registered: false,
-            expires_on: None,
-            nameservers: zone.name_servers,
-            records: Some(
-                records
-                    .iter()
-                    .filter_map(|record| {
-                        ObservedRecord::new(&record.name, &record.record_type, &record.content, record.proxied)
-                    })
-                    .collect(),
-            ),
-        })
-    })
-    .await?;
+    let (domains, edge) = task::try_join!(
+        task::map(hosted, 4, async |zone: Zone| observe_domain(&api, zone).await),
+        edge::observe(&api, accounts, ids),
+    )?;
 
     Ok(Observation {
         domains,
+        edge,
         ..Observation::default()
+    })
+}
+
+async fn observe_domain(api: &PendingRequest, zone: Zone) -> Result<ObservedDomain, Error> {
+    let records = records_of(api, &zone).await?;
+
+    Ok(ObservedDomain {
+        name: zone.name.to_lowercase(),
+        is_registered: false,
+        expires_on: None,
+        nameservers: zone.name_servers,
+        records: Some(
+            records
+                .iter()
+                .filter_map(|record| {
+                    ObservedRecord::new(&record.name, &record.record_type, &record.content, record.proxied)
+                })
+                .collect(),
+        ),
     })
 }
 
@@ -154,6 +174,13 @@ pub async fn edit_zone(token: &str, zone: &str, remove: &[ZoneRecord], add: &[Zo
         .await?;
 
     Ok(())
+}
+
+impl PageInfo {
+    fn pages(&self) -> Option<u32> {
+        self.total_pages
+            .or_else(|| Some(self.total_count?.div_ceil(self.per_page.filter(|size| *size > 0)?)))
+    }
 }
 
 impl Record {
@@ -247,7 +274,7 @@ async fn all_pages<T: DeserializeOwned>(request: &PendingRequest) -> Result<Vec<
 
     loop {
         let page: Page<T> = request.clone().query([("page", number)]).await?.json()?;
-        let total = page.result_info.and_then(|info| info.total_pages).unwrap_or(1);
+        let total = page.result_info.and_then(|info| info.pages()).unwrap_or(1);
         items.extend(page.result);
 
         if number >= total {

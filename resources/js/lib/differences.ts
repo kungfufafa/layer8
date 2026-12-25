@@ -3,28 +3,28 @@ import { toast } from 'sonner';
 
 import { billingCycles, entities } from '@/lib/entities';
 import { formatDate, formatMoney } from '@/lib/inventory';
-import type { Difference, DifferenceKind, EntityType, Source, SyncFailure, Value } from '@/types/inventory';
+import type { Difference, DifferenceKind, EdgePart, EntityType, SyncFailure, Value } from '@/types/inventory';
 
-export const sources: Record<Source, { label: string; tokenUrl?: string; permissions: string }> = {
-    hostinger: {
-        label: 'Hostinger',
-        tokenUrl: 'https://hpanel.hostinger.com/profile/api',
-        permissions: 'Satu token berlaku untuk seluruh isi akun Hostinger itu.',
-    },
-    cloudflare: {
-        label: 'Cloudflare',
-        tokenUrl: 'https://dash.cloudflare.com/profile/api-tokens',
-        permissions: 'Izin yang dibutuhkan: Zone Read dan DNS Edit. Kalau cuma mau membaca, cukup DNS Read.',
-    },
-    cpanel: {
-        label: 'cPanel',
-        permissions: 'Di cPanel, buka Manage API Tokens, lalu Create. Tokennya cuma muncul sekali.',
-    },
-    proxmox: {
-        label: 'Proxmox',
-        permissions: 'Cukup izin baca. Tempel “full-tokenid” dan “value” dari hasil perintah tadi.',
-    },
+/** What Cloudflare calls the permission to read each part, in the list where it's chosen. */
+export const edgePermissions: Record<EdgePart, { scope: 'Account' | 'Zone'; name: string; reveals: string }> = {
+    tunnels: { scope: 'Account', name: 'Cloudflare Tunnel', reveals: 'tunnel' },
+    workers: { scope: 'Account', name: 'Workers Scripts', reveals: 'Worker' },
+    routes: { scope: 'Zone', name: 'Workers Routes', reveals: 'alamat Worker' },
+    pages: { scope: 'Account', name: 'Cloudflare Pages', reveals: 'Pages' },
+    buckets: { scope: 'Account', name: 'Workers R2 Storage', reveals: 'R2' },
+    databases: { scope: 'Account', name: 'D1', reveals: 'D1' },
+    namespaces: { scope: 'Account', name: 'Workers KV Storage', reveals: 'KV' },
 };
+
+const inWords = new Intl.ListFormat('id');
+
+/** What isn't known, without the addresses of Workers when the Workers themselves aren't known either. */
+export const listUnread = (parts: EdgePart[]) =>
+    inWords.format(
+        parts
+            .filter((part) => part !== 'routes' || !parts.includes('workers'))
+            .map((part) => edgePermissions[part].reveals),
+    );
 
 export const syncFailures: Record<SyncFailure, string> = {
     unauthorized: 'Tokennya ditolak. Ganti tokennya, atau periksa izinnya.',
@@ -47,7 +47,13 @@ export const differenceKinds = {
 } as const satisfies Record<DifferenceKind, unknown>;
 
 /** What can be recorded about every kind of item. */
-const commonFields: Record<string, string> = { lifecycle: 'Status', notes: 'Catatan', tags: 'Tag' };
+const commonFields: Record<string, string> = {
+    lifecycle: 'Status',
+    notes: 'Catatan',
+    tags: 'Tag',
+    service: 'Tujuan',
+    tunnel_id: 'ID tunnel',
+};
 
 export function labelOfField(type: EntityType, field: string) {
     const { fields, links, gaps } = entities[type];
