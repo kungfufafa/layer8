@@ -18,7 +18,7 @@ Layer8 mencatat semua infrastruktur Anda di satu tempat: domain, DNS, server, ap
 - **Tanya AI:** ngobrol dengan AI dari halaman mana saja. Jawabannya dicari di inventaris, atau langsung ke sumbernya: registry domain dan IP, DNS publik, situsnya, dan akun provider serta server yang terhubung. Langkah mencarinya bisa dilihat. AI juga bisa menyiapkan perubahan atau data baru, yang baru disimpan setelah Anda setujui.
 - **Evaluasi AI:** Claude, Gemini, atau layanan lain yang cocok dengan OpenAI membaca seluruh inventaris, lalu menunjukkan data yang salah, basi, atau belum terhubung, dan saran untuk susunannya. Usulan perbaikannya baru disimpan setelah Anda menekan **Terapkan**.
 - **Masalah dan biaya:** daftar hal yang perlu dibereskan, perpanjangan yang dekat, dan biaya bulanan per proyek.
-- **Pengguna dan hak akses:** tiap orang jadi admin, editor, atau viewer, dan boleh menyalakan [login dua langkah](#pengguna-dan-hak-akses).
+- **Pengguna dan hak akses:** tiap orang jadi admin, editor, atau hanya melihat, dan boleh menyalakan [login dua langkah](#pengguna-dan-hak-akses).
 
 ## Yang bisa dihubungkan
 
@@ -104,7 +104,7 @@ Admin menambah orang, mengganti perannya, dan menghapusnya di halaman **Pengguna
 | --- | --- |
 | Admin | Semuanya, termasuk akun dan server yang terhubung, backup, notifikasi, pengaturan, dan mengubah DNS di penyedianya |
 | Editor | Mengubah inventaris, menyinkronkan, menerapkan perbedaan, monitor, dan evaluasi AI. Tidak bisa mengubah apa pun di luar Layer8 |
-| Viewer | Melihat saja, dan ngobrol dengan AI yang juga cuma bisa melihat |
+| Hanya melihat | Membuka semua halaman kecuali **Pengguna**, dan ngobrol dengan AI yang juga cuma bisa melihat |
 
 Login dua langkah dinyalakan masing-masing orang lewat menu akunnya, di **Password dan login dua langkah**. Pindai QR code-nya dengan aplikasi authenticator, lalu simpan 8 kode cadangannya. Begitu menyala, perangkat lain harus masuk lagi.
 
