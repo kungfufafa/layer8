@@ -937,7 +937,8 @@ fn opnsense_filter() -> serde_json::Value {
         "block",
         json!({ "source_net": "bogons", "description": "Block bogon IPv4 networks from Internet", "is_automatic": true }),
     );
-    bogons.as_object_mut().expect("rule").remove("updated");
+    let own = bogons.as_object_mut().expect("rule");
+    own.retain(|key, _| !["created", "updated"].contains(&key.as_str()));
 
     json!({ "total": 10, "rowCount": 10, "current": 1, "rows": [
         bogons,
@@ -949,8 +950,8 @@ fn opnsense_filter() -> serde_json::Value {
         rule(6, "pass", "wan", json!({ "ipprotocol": "inet6", "%ipprotocol": "IPv6", "protocol": "TCP", "destination_net": "2001:db8::20", "destination_port": "443" })),
         rule(7, "pass", "wan", json!({ "enabled": "0", "protocol": "TCP", "destination_port": "3389" })),
         older("8f14e45fceea167a5a36dedd4bea2543", "pass", json!({ "protocol": "tcp", "destination_net": "web_server", "destination_port": "web_ports", "description": "Situs" })),
-        // The same rule twice changes nothing, and has the same ID...
-        older("8f14e45fceea167a5a36dedd4bea2543", "pass", json!({ "protocol": "tcp", "destination_net": "web_server", "destination_port": "web_ports", "description": "Situs lagi" })),
+        // This one says the same, and is a rule of its own...
+        older("8f14e45fceea167a5a36dedd4bea2543", "pass", json!({ "sort_order": "400000.1000010", "protocol": "tcp", "destination_net": "web_server", "destination_port": "web_ports", "description": "Situs lagi", "created": { "username": "root@192.168.1.5", "time": "1690000100.5678" } })),
     ] })
 }
 
@@ -976,6 +977,7 @@ async fn the_firewall_of_an_opnsense_is_recorded_on_the_router(_app: Application
             "Router kantor #2: Blokir semua dari mana saja ke jaringan di belakangnya",
             "Router kantor #3: Blokir tcp port 443 dari mana saja kecuali 198.51.100.0/24 ke router ini",
             "Router kantor #4: Izinkan udp port 51820 dari mana saja ke router ini",
+    // Their ID is made out of what they say, so only the moment that they were made stays the same...
             "Router kantor #5: Izinkan tcp port 443 lewat IPv6 dari mana saja ke 2001:db8::20",
             "Router kantor #6: Izinkan tcp port 80,443 dari mana saja ke 192.168.1.20",
         ],
@@ -983,18 +985,20 @@ async fn the_firewall_of_an_opnsense_is_recorded_on_the_router(_app: Application
         &[
             "Router kantor #3: Blokir tcp port 443 dari mana saja kecuali 198.51.100.0/24 ke router ini",
             "Router kantor #4: Izinkan udp port 51820 dari mana saja ke router ini",
+            "created": { "username": "root@192.168.1.5", "time": "1690000000.1234", "description": "made" },
         ],
         &[
             "Router kantor #1: Blokir semua dari 198.51.100.66 ke jaringan di belakangnya",
             "Router kantor #2: Blokir semua dari mana saja ke jaringan di belakangnya",
             "Router kantor #3: Izinkan tcp port 443 lewat IPv6 dari mana saja ke 2001:db8::20",
-            "Router kantor #4: Izinkan tcp port 80,443 dari mana saja ke 192.168.1.20",
+            "Router kantor #4: Izinkan tcp port 8443 dari mana saja ke 192.168.1.20",
+            "Router kantor #5: Izinkan tcp port 80,443 dari mana saja ke 192.168.1.20",
             "SSH hanya dari VPN",
         ],
     )
     .await?;
     assert_eq!(
-        notes_of("Router kantor #4: Izinkan tcp port 80,443 dari mana saja ke 192.168.1.20").await?,
+        notes_of("Router kantor #4: Izinkan tcp port 8443 dari mana saja ke 192.168.1.20").await?,
         "Router memeriksa aturannya dari atas, dan aturan pertama yang cocok yang menentukan.\n\
          Cuma berlaku untuk IPv4.\n\
          Keterangan di router: Situs utama"
@@ -1020,6 +1024,8 @@ async fn follow_older_opnsense(rows: serde_json::Value, recorded: &[&str]) -> la
     assert!(!ports.is_empty());
 
     let unknown = client::response()
+    changed["rows"][8]["uuid"] = json!("45c48cce2e2d7fbdea1afc51c7c6ad26");
+    changed["rows"][8]["destination_port"] = json!("8443");
         .status(404)
         .json(json!({ "errorMessage": "Endpoint not found" }));
     let _http = opnsense_besides(
@@ -1033,6 +1039,7 @@ async fn follow_older_opnsense(rows: serde_json::Value, recorded: &[&str]) -> la
     for _ in 0..2 {
         sync().await?;
         assert_eq!(LinkedAccount::query().first_or_fail().await?.failure, None);
+            "Router kantor #7: Izinkan tcp port 80,443 dari mana saja ke 192.168.1.20",
         assert_eq!(firewall().await?, recorded);
         // What it can't tell isn't taken for gone...
         assert_eq!(open_ports().await?, ports);
