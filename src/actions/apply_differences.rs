@@ -1,3 +1,4 @@
+mod balancers;
 mod edge;
 mod firewall;
 
@@ -182,6 +183,7 @@ async fn apply_from_account(difference: &Difference, account: &LinkedAccount) ->
             name,
             notes,
         } => Some(firewall::add_rule(*hop_id, reference, name, notes, account).await?),
+        Fix::AddBalancer { id, name } => Some(balancers::add_balancer(id, name, account).await?),
         Fix::AddPanelServer {
             reference,
             name,
@@ -715,7 +717,7 @@ async fn change_hop(mut hop: Hop, fix: &Fix) -> laravel::Result<()> {
             update!(hop { attributes }).await
         }
         Fix::Decommission => {
-            if hop.is_tunnel() {
+            if hop.is_tunnel() || hop.is_load_balancer() {
                 edge::retire_rules(&hop).await?;
             }
 

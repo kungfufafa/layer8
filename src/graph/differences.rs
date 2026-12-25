@@ -1,3 +1,4 @@
+mod balancers;
 mod edge;
 mod firewall;
 mod gateway;
@@ -20,9 +21,9 @@ use crate::models::{
     ServerConnection, ServiceKind, Source, Subdomain, Subscription, TlsMode, Workload,
 };
 use crate::sources::{
-    Observation, ObservedDomain, ObservedProgram, ObservedProxy, ObservedRecord, ObservedRule, ObservedServer,
-    ObservedStore, ObservedSubscription, ObservedWorkload, ServerDiscovery, is_public, normalize_target,
-    proves_ownership,
+    Observation, ObservedBalancer, ObservedDomain, ObservedProgram, ObservedProxy, ObservedRecord, ObservedRule,
+    ObservedServer, ObservedStore, ObservedSubscription, ObservedWorkload, ServerDiscovery, is_public,
+    normalize_target, proves_ownership,
 };
 use crate::support::zones;
 
@@ -183,6 +184,11 @@ pub enum Fix {
     SetFirewallRule {
         name: String,
         notes: String,
+    },
+    /// Adds a load balancer, by what its provider calls it.
+    AddBalancer {
+        id: String,
+        name: String,
     },
     /// Adds a server that is only known because a panel runs apps on it.
     AddPanelServer {
@@ -426,6 +432,14 @@ impl<'a> Comparing<'a> {
 
         if let Some(gateway) = &observation.gateway {
             self.compare_gateway(gateway);
+        }
+
+        for address in &observation.reserved_addresses {
+            self.compare_address(address);
+        }
+
+        if let Some(balancers) = &observation.balancers {
+            self.compare_balancers(balancers);
         }
 
         self.compare_hosts(&observation.hosts);
@@ -847,10 +861,17 @@ impl<'a> Comparing<'a> {
                 .subscriptions
                 .iter()
                 .any(|observed| Some(&observed.reference) == subscription.provider_ref.as_ref());
+            // What pays for a load balancer is only listed along with it...
+            let is_unknown = observation.balancers.is_none()
+                && subscription
+                    .provider_ref
+                    .as_deref()
+                    .is_some_and(ObservedBalancer::pays_for_one);
 
             if is_here(subscription.provider_id, subscription.lifecycle)
                 && subscription.provider_ref.is_some()
                 && !is_listed
+                && !is_unknown
             {
                 self.gone(subscription, json!(subscription.provider_ref), Fix::Decommission);
             }

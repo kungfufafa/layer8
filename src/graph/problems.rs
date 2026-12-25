@@ -1236,10 +1236,16 @@ impl Graph {
             .map(|rule| (rule.target_hop_id, rule.target_workload_id, rule.target_port))
             .collect();
         let app = app_of(&rules[0]);
+        // That is what a load balancer is there for, whatever runs on the servers behind it...
+        let is_balanced = self
+            .find::<HopListener>(rules[0].listener_id)
+            .and_then(|listener| self.find::<Hop>(listener.hop_id))
+            .is_some_and(Hop::is_load_balancer);
 
-        targets.len() == rules.len()
-            && (rules.iter().all(|rule| rule.target_hop_id.is_some())
-                || app.is_some() && rules.iter().all(|rule| app_of(rule) == app))
+        is_balanced
+            || targets.len() == rules.len()
+                && (rules.iter().all(|rule| rule.target_hop_id.is_some())
+                    || app.is_some() && rules.iter().all(|rule| app_of(rule) == app))
     }
 
     fn is_tier_1(&self, deployment: &Deployment) -> bool {

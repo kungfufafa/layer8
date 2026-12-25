@@ -1,8 +1,8 @@
 use crate::graph::Graph;
 use crate::models::{
     App, Certificate, Client, ComputeNode, DataResource, DataStore, Deployment, DnsRecord, Domain, EntityKey,
-    EntityType, Environment, ExternalService, Hop, HopListener, HopRule, Ip, Network, Person, Policy, Project,
-    Provider, Subdomain, Subscription, Team, Workload,
+    EntityType, Environment, ExternalService, Hop, HopListener, HopRule, Ip, Lifecycle, Network, Person, Policy,
+    Project, Provider, Subdomain, Subscription, Team, Workload,
 };
 
 impl Graph {
@@ -36,10 +36,22 @@ impl Graph {
             EntityType::HopListener => {
                 let listener = self.find::<HopListener>(id)?;
                 let hop = self.label(EntityType::Hop.key(listener.hop_id));
+                // A load balancer listens on the same port at each of its addresses, so those tell them apart...
+                let is_balanced = self.find::<Hop>(listener.hop_id).is_some_and(Hop::is_load_balancer);
+                let is_shared = is_balanced
+                    && self.listeners.iter().any(|other| {
+                        other.hop_id == listener.hop_id
+                            && other.id != listener.id
+                            && other.port == listener.port
+                            && other.lifecycle != Lifecycle::Decommissioned
+                    });
+                let ip = listener.ip_id.filter(|_| is_shared).and_then(|id| self.find::<Ip>(id));
 
-                match listener.port {
-                    Some(port) => format!("{hop} :{port}"),
-                    None => hop,
+                match (ip, listener.port) {
+                    (Some(ip), Some(port)) if ip.address.contains(':') => format!("{hop} [{}]:{port}", ip.address),
+                    (Some(ip), Some(port)) => format!("{hop} {}:{port}", ip.address),
+                    (None, Some(port)) => format!("{hop} :{port}"),
+                    (_, None) => hop,
                 }
             }
             EntityType::HopRule => {

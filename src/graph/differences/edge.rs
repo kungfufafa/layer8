@@ -469,7 +469,7 @@ impl<'a> Comparing<'a> {
         })
     }
 
-    fn find_gone_rules(&mut self, listener: &HopListener, matched: &HashSet<u64>) {
+    pub(super) fn find_gone_rules(&mut self, listener: &HopListener, matched: &HashSet<u64>) {
         for rule in &self.graph.rules {
             if rule.listener_id == listener.id
                 && is_in_use(rule.lifecycle)
