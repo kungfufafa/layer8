@@ -12,6 +12,7 @@ mod dns;
 mod entity;
 mod evaluation;
 mod field_meta;
+mod heartbeat;
 mod hop;
 mod linked_account;
 mod mail_check;
@@ -30,7 +31,8 @@ pub use ai_connection::{AiConnection, AiProvider};
 pub use alert::{Alert, AlertKind, Announcement, format_time};
 pub use app::{App, AppFactory, Deployment, DeploymentFactory, Workload};
 pub use backup::{
-    Backup, BackupDestination, BackupFile, BackupFiles, BackupPlan, BackupStatus, DestinationKind, Engine, Frequency,
+    BACKUP_TIMEOUT_HOURS, Backup, BackupDestination, BackupFile, BackupFiles, BackupPlan, BackupStatus,
+    DestinationKind, Engine, Frequency,
 };
 pub use catalog::{GraphKind, GraphSetting, StackTemplate};
 pub use change::{Change, ChangeAction};
@@ -47,6 +49,7 @@ pub use evaluation::{
     EntityKeys, Evaluation, EvaluationStatus, Finding, FindingCategory, SuggestedAction, Suggestion, Suggestions,
 };
 pub use field_meta::{FieldMeta, FieldState};
+pub use heartbeat::{Heartbeat, Process};
 pub use hop::{Certificate, Hop, HopCategory, HopListener, HopRule, TlsMode};
 pub use linked_account::{IgnoredDifference, LinkedAccount, Source, SyncFailure};
 pub use mail_check::MailCheck;

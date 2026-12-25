@@ -1,10 +1,11 @@
 use app::models::{
-    AiConnection, AiProvider, ComputeCategory, ComputeNode, LinkedAccount, Monitor, ServerConnection, Subdomain,
-    SyncFailure, User,
+    AiConnection, AiProvider, ComputeCategory, ComputeNode, Heartbeat, LinkedAccount, Monitor, Process,
+    ServerConnection, Subdomain, SyncFailure, User,
 };
 use app::seeders;
 use laravel::model::create;
 use laravel::testing::prelude::*;
+use laravel::time::Timestamp;
 
 #[laravel::test]
 async fn a_fresh_install_starts_with_everything_left_to_set_up(app: Application) -> laravel::Result<()> {
@@ -76,6 +77,53 @@ async fn what_is_connected_counts_as_set_up(app: Application) -> laravel::Result
         .equals("setup.backup", false)
         .equals("sync.sources", 2)
         .equals("sync.failures", 1);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn what_keeps_layer8_from_staying_up_to_date_is_on_both_pages(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    app.travel_to("2026-12-25T03:00:00Z".parse::<Timestamp>()?);
+    create!(LinkedAccount::factory() {
+        name: "Cloudflare kantor",
+        synced_at: (laravel::now() - 5.days()).timestamp(),
+        failure: SyncFailure::Unauthorized
+    })
+    .await?;
+    create!(LinkedAccount::factory() {
+        synced_at: laravel::now().timestamp()
+    })
+    .await?;
+    for _ in 0..4 {
+        Heartbeat::record(Process::Web).await?;
+        Heartbeat::record(Process::Worker).await?;
+        app.travel(2.minutes());
+    }
+
+    for page in ["/", "/problems"] {
+        app.get(page)
+            .acting_as(&user)
+            .await
+            .assert_ok()
+            .assert_inertia()
+            .has_count("interruptions", 2)
+            .equals(
+                "interruptions.0",
+                json!({ "kind": "process", "process": "scheduler", "since": null }),
+            )
+            .equals("interruptions.1.kind", "account")
+            .equals("interruptions.1.name", "Cloudflare kantor")
+            .equals("interruptions.1.failure", "unauthorized")
+            .equals("interruptions.1.since", "2026-12-20T03:00:00Z");
+    }
+
+    // A source that was read a moment ago doesn't hide an old one...
+    app.get("/")
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("sync.checked_at", "2026-12-20T03:00:00Z");
 
     Ok(())
 }

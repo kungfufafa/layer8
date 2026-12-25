@@ -8,6 +8,10 @@ pub async fn index() -> laravel::Result<Page> {
 
     Ok(inertia::render(
         "Problems/Index",
-        props! { problems, "directory" => graph.directory() },
+        props! {
+            problems,
+            "interruptions" => graph.interruptions(),
+            "directory" => graph.directory(),
+        },
     ))
 }

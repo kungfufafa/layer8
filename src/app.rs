@@ -1,10 +1,12 @@
 use laravel::foundation::ApplicationBuilder;
 use laravel::http::client::Client;
-use laravel::{Application, inertia, model};
+use laravel::prelude::*;
+use laravel::{inertia, model};
 
+use crate::actions::keep_watch;
 use crate::ai::wait_for_thinking;
 use crate::http::middleware::{HandleInertiaRequests, authorize_role, require_setup};
-use crate::models::User;
+use crate::models::{Process, User};
 use crate::routes;
 
 /// The machine itself and private networks, where a reverse proxy or a container calls from.
@@ -43,6 +45,18 @@ pub fn configure() -> ApplicationBuilder {
                 web.append(require_setup);
                 web.append(authorize_role);
             });
+        })
+        .with_ticks(|ticks, _| {
+            ticks
+                .every(1.minutes(), async || keep_watch(Process::Web).await)
+                .name("watch-from-web")
+                .immediately()
+                .when(|host| host.is_server());
+            ticks
+                .every(1.minutes(), async || keep_watch(Process::Worker).await)
+                .name("watch-from-worker")
+                .immediately()
+                .when(|host| host.is_worker());
         })
         .with_errors(|errors, _| {
             errors.dont_flash([

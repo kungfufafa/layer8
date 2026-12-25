@@ -36,7 +36,7 @@ const steps: Step[] = [
         what: 'telegram',
         title: 'Pasang kabar ke Telegram',
         description:
-            'Anda dikabari saat ada yang mati atau nyala lagi, langganan atau SSL hampir habis, dan backup gagal.',
+            'Anda dikabari saat ada yang mati atau nyala lagi, langganan atau SSL hampir habis, backup gagal, dan datanya berhenti diperbarui.',
         action: 'Pasang',
     },
     {

@@ -1,10 +1,10 @@
 use std::collections::BTreeMap;
 
-use laravel::crypt;
 use laravel::http::client;
 use laravel::model::{Faker, IntoCreate, create, factory, model};
 use laravel::prelude::*;
 use laravel::time::Timestamp;
+use laravel::{crypt, lang};
 use serde::{Deserialize, Serialize};
 
 use crate::sources::{Access, Observation, ObserveError};
@@ -185,6 +185,17 @@ impl Source {
             self,
             Self::Hostinger | Self::Digitalocean | Self::Vultr | Self::Linode | Self::Hetzner
         )
+    }
+}
+
+impl SyncFailure {
+    /// Says why a server couldn't be read over SSH.
+    pub fn explain_server(self, name: &str) -> String {
+        match self {
+            Self::Unauthorized => lang::get!(":name doesn't let Layer8 in anymore.", name = name),
+            Self::Untrusted => lang::get!(":name identified itself differently than before.", name = name),
+            Self::Unreachable | Self::Unexpected => lang::get!(":name couldn't be reached.", name = name),
+        }
     }
 }
 

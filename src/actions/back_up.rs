@@ -6,7 +6,7 @@ use crate::actions::backup_plans::describe_plan;
 use crate::jobs::{BackUp, TestBackup};
 use crate::models::{
     Backup, BackupDestination, BackupFile, BackupPlan, BackupStatus, Change, ChangeAction, ComputeNode, DataResource,
-    DataStore, ServerConnection, SshKey, SyncFailure,
+    DataStore, ServerConnection, SshKey,
 };
 use crate::sources::{FoundDatabase, dump_script, find_databases, restore_script};
 use crate::support::rclone::Storage;
@@ -192,7 +192,7 @@ async fn open(backup: &Backup) -> laravel::Result<Result<Route, String>> {
     let private_key = SshKey::current().await?.decrypted()?;
     let found = match find_databases(&login, &private_key).await {
         Ok(found) => found,
-        Err(failure) => return Ok(Err(explain(failure, &server))),
+        Err(failure) => return Ok(Err(failure.explain_server(&server.name))),
     };
 
     let place = plan.place();
@@ -354,16 +354,6 @@ async fn is_test_due(plan: &BackupPlan) -> laravel::Result<bool> {
         .await?;
 
     Ok(!was_tested)
-}
-
-fn explain(failure: SyncFailure, server: &ComputeNode) -> String {
-    match failure {
-        SyncFailure::Unauthorized => lang::get!(":name doesn't let Layer8 in anymore.", name = server.name),
-        SyncFailure::Untrusted => lang::get!(":name identified itself differently than before.", name = server.name),
-        SyncFailure::Unreachable | SyncFailure::Unexpected => {
-            lang::get!(":name couldn't be reached.", name = server.name)
-        }
-    }
 }
 
 /// Makes a name safe to use as a file's, at every kind of destination.

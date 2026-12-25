@@ -9,11 +9,16 @@ use crate::actions::{
     check_mail, check_monitors, check_zones, forget_old_checks, refresh_inventory, send_alerts, start_due_backups,
     start_weekly_evaluations,
 };
+use crate::models::{Heartbeat, Process};
 
 // Being turned off in the middle of a task leaves its lock behind, which shouldn't stop it for a day...
 #[schedule::tasks]
 fn schedule(schedule: &mut Schedule) {
     schedule.command("inspire").hourly();
+    schedule
+        .call(async || Heartbeat::record(Process::Scheduler).await)
+        .name("heartbeat")
+        .every_minute();
     schedule
         .call(refresh_inventory)
         .name("refresh-inventory")

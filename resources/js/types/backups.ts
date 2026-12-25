@@ -59,6 +59,8 @@ export interface Plan extends Schedule {
     server: string;
     engine: Engine;
     last_succeeded_at: string | null;
+    /** Whether there should have been a newer one by now. */
+    is_overdue: boolean;
     /** The latest one first. */
     backups: Backup[];
 }

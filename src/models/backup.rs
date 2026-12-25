@@ -11,6 +11,12 @@ use crate::support::rclone::Storage;
 /// How long after a failure a backup is tried again, unless the next one is due sooner.
 const RETRY_AFTER_HOURS: i64 = 1;
 
+/// How long after its moment a backup should have started, which a scheduler does within a minute.
+const START_WITHIN_HOURS: i64 = 1;
+
+/// How long a backup may take before its job is stopped.
+pub const BACKUP_TIMEOUT_HOURS: i64 = 12;
+
 /// A place that `rclone` can keep backups at.
 #[model]
 pub struct BackupDestination {
@@ -168,6 +174,30 @@ impl BackupPlan {
             BackupStatus::Succeeded => is_overdue,
             BackupStatus::Failed => is_overdue || may_retry,
         })
+    }
+
+    /// Whether there should have been a newer backup by now. The scheduler gets the time to catch up on what
+    /// was missed before `scheduled_since`.
+    pub fn is_overdue(
+        &self,
+        running: Option<&Backup>,
+        finished: Option<&Backup>,
+        scheduled_since: Timestamp,
+    ) -> laravel::Result<bool> {
+        let now = laravel::now();
+
+        if let Some(running) = running {
+            let limit = (now - BACKUP_TIMEOUT_HOURS.hours()).timestamp();
+
+            return Ok(running.started_at.max(scheduled_since) < limit);
+        }
+
+        let Some(finished) = finished else {
+            return Ok(false);
+        };
+        let limit = now - START_WITHIN_HOURS.hours();
+
+        Ok(scheduled_since < limit.timestamp() && finished.started_at < self.last_moment(&limit)?.timestamp())
     }
 
     /// The latest moment at which a backup was planned.
