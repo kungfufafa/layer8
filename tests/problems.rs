@@ -3,8 +3,8 @@ use app::graph::{Coverage, Graph, ProblemCode, Severity};
 use app::models::{
     App, Certificate, ComputeCategory, ComputeNode, DataResource, DataStore, Deployment, DnsRecord, Domain,
     Environment, EnvironmentClass, FieldMeta, FieldState, Hop, HopCategory, HopListener, HopRule, HostType, Ip,
-    Lifecycle, Network, Person, Provider, Relation, RelationType, Subdomain, Subscription, Team, TlsMode, User,
-    Workload,
+    Lifecycle, Network, Person, Project, Provider, Relation, RelationType, Subdomain, Subscription, Team, TlsMode,
+    User, Workload,
 };
 use app::seeders;
 use laravel::db;
@@ -456,8 +456,6 @@ async fn a_server_on_a_covered_machine_is_covered_too(_app: Application) -> lara
 
 #[laravel::test]
 async fn adaptive_rules_avoid_false_warnings_when_details_are_incomplete(_app: Application) -> laravel::Result<()> {
-    use app::models::Project;
-
     let project = Project::factory().create().await?;
     let domain = create!(Domain::factory() { name: "example.com" }).await?;
     relate(&domain, RelationType::BelongsToProject, &project).await?;
@@ -807,6 +805,37 @@ async fn only_production_has_to_keep_running(_app: Application) -> laravel::Resu
             assert_eq!(count(code).await?, expected, "{code:?} in {class:?}");
         }
     }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_client_without_teams_of_its_own_isnt_told_to_pick_one(_app: Application) -> laravel::Result<()> {
+    let team = create!(Team { name: "Platform" }).await?;
+    let mut deployments = Vec::new();
+
+    for service_name in ["owned", "forgotten", "elsewhere"] {
+        let app = create!(App { service_name }).await?;
+        let deployment = create!(Deployment::factory() { app: &app }).await?;
+        deployments.push(deployment);
+    }
+
+    let [bank, warung] = [Project::factory().create().await?, Project::factory().create().await?];
+    relate(&deployments[0], RelationType::BelongsToProject, &bank).await?;
+    relate(&deployments[1], RelationType::BelongsToProject, &bank).await?;
+    relate(&deployments[2], RelationType::BelongsToProject, &warung).await?;
+
+    // Nobody picked one yet, so anyone still can...
+    assert_eq!(count(ProblemCode::ProfileOwner).await?, 3);
+
+    relate(&deployments[0], RelationType::OwnedBy, &team).await?;
+    let found = problems().await?;
+    let found: Vec<_> = found
+        .iter()
+        .filter(|(code, _)| *code == ProblemCode::ProfileOwner)
+        .map(|(_, label)| label.split(' ').next())
+        .collect();
+    assert_eq!(found, [Some("forgotten")]);
 
     Ok(())
 }

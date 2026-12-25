@@ -14,7 +14,7 @@ use crate::graph::{Coverage, Graph, IssueKind, Path, StepNote, Target, ZoneIssue
 use crate::models::{
     App, Backup, BackupPlan, Certificate, ComputeCategory, DataResource, DataStore, Deployment, DnsRecord, Domain,
     EntityKey, EntityType, Environment, EnvironmentClass, Exposure, FieldState, Hop, HopCategory, HopListener, HopRule,
-    Ip, Lifecycle, MonitorStatus, Network, Person, RelationType, ServiceKind, Subdomain, TlsMode, Workload,
+    Ip, Lifecycle, MonitorStatus, Network, Person, Project, RelationType, ServiceKind, Subdomain, TlsMode, Workload,
 };
 use crate::sources::{MailRecords, SpfFault, TunnelStatus, proves_ownership};
 use crate::support::cidr::Cidr;
@@ -1148,6 +1148,19 @@ impl Findings<'_> {
     }
 
     fn check_profiles(&mut self) {
+        let clients_with = |rel_type| -> BTreeSet<u64> {
+            self.graph
+                .deployments
+                .iter()
+                .filter(|deployment| self.graph.related(*deployment, rel_type).next().is_some())
+                .flat_map(|deployment| self.graph.clients_of(deployment))
+                .collect()
+        };
+        let (with_teams, with_people) = (
+            clients_with(RelationType::OwnedBy),
+            clients_with(RelationType::AssignedTo),
+        );
+
         for deployment in &self.graph.deployments {
             let workloads: Vec<_> = self.graph.workloads_of(deployment).collect();
 
@@ -1164,19 +1177,26 @@ impl Findings<'_> {
             } else {
                 Severity::Info
             };
-            for (rel_type, code, is_used) in [
+            let clients = self.graph.clients_of(deployment);
+
+            for (rel_type, code, exists, clients_with) in [
                 (
                     RelationType::OwnedBy,
                     ProblemCode::ProfileOwner,
                     !self.graph.teams.is_empty(),
+                    &with_teams,
                 ),
                 (
                     RelationType::AssignedTo,
                     ProblemCode::ProfilePic,
                     !self.graph.people.is_empty(),
+                    &with_people,
                 ),
             ] {
-                if is_used && self.graph.related(deployment, rel_type).next().is_none() {
+                // Another client's teams and people say nothing about this one...
+                let is_elsewhere = !clients.is_empty() && !clients_with.is_empty() && clients.is_disjoint(clients_with);
+
+                if exists && !is_elsewhere && self.graph.related(deployment, rel_type).next().is_none() {
                     self.missing(ownership_severity, code, deployment, rel_type.name());
                 }
             }
@@ -1285,6 +1305,15 @@ impl Graph {
             || targets.len() == rules.len()
                 && (rules.iter().all(|rule| rule.target_hop_id.is_some())
                     || app.is_some() && rules.iter().all(|rule| app_of(rule) == app))
+    }
+
+    fn clients_of(&self, deployment: &Deployment) -> BTreeSet<u64> {
+        self.effective_projects(deployment)
+            .ids
+            .into_iter()
+            .filter_map(|id| self.find::<Project>(id))
+            .map(|project| project.client_id)
+            .collect()
     }
 
     /// Whether real work stops together with a deployment, unlike where a tier-1 app is only tried out.
