@@ -408,6 +408,36 @@ async fn known_servers_and_subscriptions_are_recognized(_app: Application) -> la
 }
 
 #[laravel::test]
+async fn a_server_with_a_new_address_is_still_known_to_its_panel(_app: Application) -> laravel::Result<()> {
+    let hostinger = create!(Provider::factory() { name: "Hostinger" }).await?;
+    let mut account = link(Source::Hostinger, "Hostinger").await?;
+    update!(account {
+        provider_id: hostinger.id
+    })
+    .await?;
+    let server = create!(ComputeNode {
+        name: "srv7.example.net",
+        category: app::models::ComputeCategory::Host,
+        host_type: HostType::Vps,
+        provider: &hostinger,
+        attributes: json!({ "recorded_public_ip": "192.0.2.29", "account_id": 5, "panel_ref": "srv-own" }),
+    })
+    .await?;
+
+    let _http = with_hostinger(client::fake());
+    sync_accounts().await?;
+    apply_all().await?;
+
+    assert_eq!(ComputeNode::query().count().await?, 1);
+    assert_eq!(
+        ComputeNode::find_or_fail(server.id).await?.attributes,
+        json!({ "recorded_public_ip": "192.0.2.30", "account_id": 5, "panel_ref": "srv-own" })
+    );
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn an_ignored_difference_comes_back_when_it_changes(app: Application) -> laravel::Result<()> {
     link(Source::Cloudflare, "Cloudflare").await?;
     let user = User::factory().create().await?;
