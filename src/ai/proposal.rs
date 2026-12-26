@@ -45,7 +45,7 @@ pub enum Rejection {
     NothingToChange,
     /// Something else in the same proposal gives the field another value.
     Contradiction,
-    Reported(Report),
+    Reported(Box<Report>),
 }
 
 pub struct Proposal<'a> {
@@ -84,9 +84,11 @@ impl Rejection {
             Self::Needed => "This can't be empty.".into(),
             Self::NothingToChange => "It already is like this.".into(),
             Self::Contradiction => "Another change here gives it a different value. Propose only the right one.".into(),
-            Self::Reported(Report { source, value, .. }) => format!(
+            Self::Reported(report) => format!(
                 "{source} reports {value} for this, and the next sync would put that back. When that is wrong, it \
-                 has to be changed at {source} itself."
+                 has to be changed at {source} itself.",
+                source = report.source,
+                value = report.value,
             ),
         }
     }
@@ -131,7 +133,7 @@ impl<'a> Proposal<'a> {
             return Err(Rejection::NothingToChange);
         }
         if let Some(report) = self.graph.objection(&self.reports, &suggestion) {
-            return Err(Rejection::Reported(report.clone()));
+            return Err(Rejection::Reported(Box::new(report.clone())));
         }
         if self.suggestions.iter().any(|other| suggestion.replaces(other)) {
             return Err(Rejection::Contradiction);
