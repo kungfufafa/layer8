@@ -28,6 +28,11 @@ const SQLITE_HEADER: &[u8] = b"SQLite format 3\0";
 /// Layer8's migrations, as the table `migrations` of its database names them.
 const MIGRATIONS: &[&str] = include!(concat!(env!("OUT_DIR"), "/migrations.rs"));
 
+const _: () = assert!(
+    !MIGRATIONS.is_empty(),
+    "build.rs listed no migrations, so every backup would be refused as another's"
+);
+
 /// Every application of Laravel for Rust starts with these, so they don't tell Layer8 apart.
 const STARTER_MIGRATIONS: &str = "0001_01_01_";
 
