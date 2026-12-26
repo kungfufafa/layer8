@@ -84,7 +84,7 @@ impl Rejection {
             Self::Needed => "This can't be empty.".into(),
             Self::NothingToChange => "It already is like this.".into(),
             Self::Contradiction => "Another change here gives it a different value. Propose only the right one.".into(),
-            Self::Reported(Report { source, value }) => format!(
+            Self::Reported(Report { source, value, .. }) => format!(
                 "{source} reports {value} for this, and the next sync would put that back. When that is wrong, it \
                  has to be changed at {source} itself."
             ),

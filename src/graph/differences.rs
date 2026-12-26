@@ -44,13 +44,25 @@ pub struct Report {
     /// The name of the account or server.
     pub source: String,
     pub value: Value,
+    pub naming: Naming,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Confirmation {
-    /// The name of the account that reported it.
+    /// The name of the account or server that reported it.
     pub source: String,
     pub at: Timestamp,
+    #[serde(skip)]
+    pub naming: Naming,
+}
+
+/// The items whose names a difference, report, or confirmation says as its source and its two sides,
+/// so that whoever sees only part of the inventory is told each name only when they see the item.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Naming {
+    pub source: Option<EntityKey>,
+    pub recorded: Option<EntityKey>,
+    pub observed: Option<EntityKey>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,6 +91,8 @@ pub struct Difference {
     pub ignored_id: Option<u64>,
     #[serde(skip)]
     pub fix: Fix,
+    #[serde(skip)]
+    pub naming: Naming,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Enum)]
@@ -253,6 +267,7 @@ impl Graph {
                     let confirmation = Confirmation {
                         source: account.name.clone(),
                         at,
+                        naming: Naming::default(),
                     };
                     (entity, confirmation)
                 }));
@@ -279,6 +294,10 @@ impl Graph {
                 comparison.confirmed.entry(entity).or_insert_with(|| Confirmation {
                     source: server.name.clone(),
                     at,
+                    naming: Naming {
+                        source: Some(server.into()),
+                        ..Naming::default()
+                    },
                 });
             }
         }
@@ -708,11 +727,11 @@ impl<'a> Comparing<'a> {
             .find(|&&recorded| recorded == host)
             .or_else(|| hosts.first());
 
-        self.field(
+        self.naming(
             server,
             RelationType::RunsOn.name(),
-            json!(recorded.map(|&recorded| self.graph.label(recorded))),
-            json!(self.graph.label(host)),
+            recorded.copied(),
+            Some(host),
             Fix::SetHost(host),
         );
     }
@@ -793,13 +812,11 @@ impl<'a> Comparing<'a> {
                 .graph
                 .related(subscription, RelationType::Covers)
                 .any(|covered| covered == entity);
-            let name = json!(self.graph.label(entity));
-
-            self.field(
+            self.naming(
                 subscription,
                 "covers",
-                if is_covered { name.clone() } else { Value::Null },
-                name,
+                is_covered.then_some(entity),
+                Some(entity),
                 Fix::Cover(entity),
             );
         }
@@ -924,29 +941,68 @@ impl<'a> Comparing<'a> {
     }
 
     fn field(&mut self, entity: impl Into<EntityKey>, field: &'static str, recorded: Value, observed: Value, fix: Fix) {
-        let entity = entity.into();
+        self.compared(entity.into(), field, (recorded, None), (observed, None), fix);
+    }
+
+    /// A field whose sides are other items, by their names.
+    fn naming(
+        &mut self,
+        entity: impl Into<EntityKey>,
+        field: &'static str,
+        recorded: Option<EntityKey>,
+        observed: Option<EntityKey>,
+        fix: Fix,
+    ) {
+        let name = |key: Option<EntityKey>| json!(key.map(|key| self.graph.label(key)));
+        self.compared(
+            entity.into(),
+            field,
+            (name(recorded), recorded),
+            (name(observed), observed),
+            fix,
+        );
+    }
+
+    fn compared(
+        &mut self,
+        entity: EntityKey,
+        field: &'static str,
+        (recorded, recorded_item): (Value, Option<EntityKey>),
+        (observed, observed_item): (Value, Option<EntityKey>),
+        fix: Fix,
+    ) {
         self.recognized.insert(entity);
-        self.report(entity, field, observed.clone());
+        self.report(entity, field, observed.clone(), observed_item);
 
         if recorded != observed {
+            let difference = self.difference(
+                DifferenceKind::Changed,
+                entity.entity_type,
+                self.graph.label(entity),
+                fix,
+            );
             self.add(Difference {
                 entity: Some(entity),
                 field: Some(field),
                 recorded,
                 observed,
-                ..self.difference(
-                    DifferenceKind::Changed,
-                    entity.entity_type,
-                    self.graph.label(entity),
-                    fix,
-                )
+                naming: Naming {
+                    recorded: recorded_item,
+                    observed: observed_item,
+                    ..difference.naming
+                },
+                ..difference
             });
         }
     }
 
-    fn report(&mut self, entity: EntityKey, field: &'static str, value: Value) {
+    fn report(&mut self, entity: EntityKey, field: &'static str, value: Value, item: Option<EntityKey>) {
         let source = self.account.name.clone();
-        self.reports.insert((entity, field), Report { source, value });
+        let naming = Naming {
+            observed: item,
+            ..Naming::default()
+        };
+        self.reports.insert((entity, field), Report { source, value, naming });
     }
 
     fn missing(&mut self, entity_type: EntityType, label: &str, observed: Value, fix: Fix) {
@@ -983,6 +1039,7 @@ impl<'a> Comparing<'a> {
             key: String::new(),
             origin: DifferenceOrigin::Account(self.account.id),
             parent: None,
+            naming: Naming::default(),
             source: self.account.name.clone(),
             kind,
             entity_type,
@@ -1113,6 +1170,14 @@ impl<'a> ComparingServer<'a> {
     /// What the source of this is called.
     fn source(&self) -> &'a str {
         self.panel.map_or(&self.server.name, |panel| &panel.name)
+    }
+
+    /// A server that reads itself is an item, whose name a part says only when it sees it.
+    fn naming_of_source(&self) -> Naming {
+        Naming {
+            source: self.panel.is_none().then(|| self.server.into()),
+            ..Naming::default()
+        }
     }
 
     fn compare_stores(&mut self, stores: &[ObservedStore]) -> Vec<u64> {
@@ -1297,7 +1362,7 @@ impl<'a> ComparingServer<'a> {
                 }
 
                 for (field, _, value) in &listens {
-                    self.report(workload.into(), field, value.clone());
+                    self.report(workload.into(), field, value.clone(), None);
                 }
 
                 // All of it is corrected at once...
@@ -1320,12 +1385,11 @@ impl<'a> ComparingServer<'a> {
 
             let hosts: Vec<_> = self.graph.related(workload, RelationType::RunsOn).collect();
             if !hosts.contains(&EntityKey::from(self.server)) {
-                let recorded = hosts.first().map(|&host| self.graph.label(host));
-                self.field(
+                self.naming(
                     workload,
                     RelationType::RunsOn.name(),
-                    json!(recorded),
-                    json!(self.server.name),
+                    hosts.first().copied(),
+                    Some(self.server.into()),
                     Fix::SetHost(self.server.into()),
                 );
             }
@@ -1341,11 +1405,11 @@ impl<'a> ComparingServer<'a> {
                 };
                 let key = EntityKey::from(resource);
                 if !existing_data.contains(&key) {
-                    self.field(
+                    self.naming(
                         deployment,
                         RelationType::BindsTo.name(),
-                        Value::Null,
-                        json!(self.graph.label(key)),
+                        None,
+                        Some(key),
                         Fix::BindData(key),
                     );
                 }
@@ -1530,7 +1594,7 @@ impl<'a> ComparingServer<'a> {
                     let workload_changed =
                         target_workload_id.is_some() && rule.target_workload_id != target_workload_id;
 
-                    let expected = target_workload_id.map(|id| self.graph.label(EntityType::Workload.key(id)));
+                    let expected = target_workload_id.map(|id| EntityType::Workload.key(id));
                     let target = RuleTarget {
                         hop_id: rule.target_hop_id,
                         workload_id: target_workload_id.or(rule.target_workload_id),
@@ -1539,10 +1603,11 @@ impl<'a> ComparingServer<'a> {
                     };
 
                     if observed.target_port.is_some() {
-                        self.report(rule.into(), "target_port", json!(observed.target_port));
+                        self.report(rule.into(), "target_port", json!(observed.target_port), None);
                     }
-                    if expected.is_some() {
-                        self.report(rule.into(), "target_workload_id", json!(expected));
+                    if let Some(expected) = expected {
+                        let name = json!(self.graph.label(expected));
+                        self.report(rule.into(), "target_workload_id", name, Some(expected));
                     }
 
                     if port_changed {
@@ -1554,14 +1619,11 @@ impl<'a> ComparingServer<'a> {
                             Fix::SetRuleTarget(target),
                         );
                     } else if workload_changed {
-                        let recorded = rule
-                            .target_workload_id
-                            .map(|id| self.graph.label(EntityType::Workload.key(id)));
-                        self.field(
+                        self.naming(
                             rule,
                             "target_workload_id",
-                            json!(recorded),
-                            json!(expected),
+                            rule.target_workload_id.map(|id| EntityType::Workload.key(id)),
+                            expected,
                             Fix::SetRuleTarget(target),
                         );
                     } else {
@@ -1687,29 +1749,68 @@ impl<'a> ComparingServer<'a> {
     }
 
     fn field(&mut self, entity: impl Into<EntityKey>, field: &'static str, recorded: Value, observed: Value, fix: Fix) {
-        let entity = entity.into();
+        self.compared(entity.into(), field, (recorded, None), (observed, None), fix);
+    }
+
+    /// A field whose sides are other items, by their names.
+    fn naming(
+        &mut self,
+        entity: impl Into<EntityKey>,
+        field: &'static str,
+        recorded: Option<EntityKey>,
+        observed: Option<EntityKey>,
+        fix: Fix,
+    ) {
+        let name = |key: Option<EntityKey>| json!(key.map(|key| self.graph.label(key)));
+        self.compared(
+            entity.into(),
+            field,
+            (name(recorded), recorded),
+            (name(observed), observed),
+            fix,
+        );
+    }
+
+    fn compared(
+        &mut self,
+        entity: EntityKey,
+        field: &'static str,
+        (recorded, recorded_item): (Value, Option<EntityKey>),
+        (observed, observed_item): (Value, Option<EntityKey>),
+        fix: Fix,
+    ) {
         self.recognized.insert(entity);
-        self.report(entity, field, observed.clone());
+        self.report(entity, field, observed.clone(), observed_item);
 
         if recorded != observed {
+            let difference = self.difference(
+                DifferenceKind::Changed,
+                entity.entity_type,
+                self.graph.label(entity),
+                fix,
+            );
             self.add(Difference {
                 entity: Some(entity),
                 field: Some(field),
                 recorded,
                 observed,
-                ..self.difference(
-                    DifferenceKind::Changed,
-                    entity.entity_type,
-                    self.graph.label(entity),
-                    fix,
-                )
+                naming: Naming {
+                    recorded: recorded_item,
+                    observed: observed_item,
+                    ..difference.naming
+                },
+                ..difference
             });
         }
     }
 
-    fn report(&mut self, entity: EntityKey, field: &'static str, value: Value) {
+    fn report(&mut self, entity: EntityKey, field: &'static str, value: Value, item: Option<EntityKey>) {
         let source = self.source().to_owned();
-        self.reports.insert((entity, field), Report { source, value });
+        let naming = Naming {
+            observed: item,
+            ..self.naming_of_source()
+        };
+        self.reports.insert((entity, field), Report { source, value, naming });
     }
 
     fn missing(&mut self, entity_type: EntityType, parent: Option<EntityKey>, label: &str, observed: Value, fix: Fix) {
@@ -1735,6 +1836,7 @@ impl<'a> ComparingServer<'a> {
             key: String::new(),
             origin: self.origin,
             parent: None,
+            naming: self.naming_of_source(),
             source: self.source().to_owned(),
             kind,
             entity_type,
@@ -1756,7 +1858,7 @@ impl<'a> ComparingServer<'a> {
     }
 }
 
-fn difference_key(difference: &Difference) -> String {
+pub(super) fn difference_key(difference: &Difference) -> String {
     [
         difference.entity_type.name(),
         &difference.label,

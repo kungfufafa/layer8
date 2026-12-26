@@ -9,9 +9,10 @@ use laravel::lang;
 use laravel::validation::invalid;
 use serde_json::{Map, Value, json};
 
+use crate::graph::differences::difference_key;
 use crate::graph::{
-    Comparison, EffectiveProjects, Graph, History, Listing, Path, Problem, ProblemCode, Source, Step, StepStatus,
-    Words, key_of,
+    Comparison, Confirmation, Difference, EffectiveProjects, Graph, History, Listing, Path, Problem, ProblemCode,
+    Report, Source, Step, StepStatus, Words, key_of,
 };
 use crate::models::{
     Change, ChangeAction, Clearance, Domain, EntityKey, EntityType, Lifecycle, Limits, Network, Person, Project,
@@ -634,19 +635,77 @@ impl Graph {
         }
     }
 
-    /// The comparison of the whole graph, with only what the person of a part sees.
+    /// The comparison of the whole graph, with only what the person of a part sees, in its words.
     pub(super) fn whole_comparison(&self) -> Option<Comparison> {
         let whole = &self.limited.as_ref()?.whole;
         let sees = |key: &EntityKey| self.row(*key).is_some();
-        let mut comparison = whole.compare();
-
-        comparison
+        let comparison = whole.compare();
+        let differences = comparison
             .differences
-            .retain(|difference| difference.entity.as_ref().is_some_and(sees));
-        comparison.confirmed.retain(|key, _| sees(key));
-        comparison.reports.retain(|(key, _), _| sees(key));
+            .into_iter()
+            .filter(|difference| difference.entity.as_ref().is_some_and(sees))
+            .map(|difference| self.told_difference(difference))
+            .collect();
+        let confirmed = comparison
+            .confirmed
+            .into_iter()
+            .filter(|(key, _)| sees(key))
+            .map(|(key, confirmation)| {
+                let source = self.told_name(confirmation.naming.source, confirmation.source);
+                (key, Confirmation { source, ..confirmation })
+            });
+        let reports = comparison
+            .reports
+            .into_iter()
+            .filter(|((key, _), _)| sees(key))
+            .map(|(at, report)| {
+                let source = self.told_name(report.naming.source, report.source);
+                let value = self.told_side(report.naming.observed, report.value);
+                (
+                    at,
+                    Report {
+                        source,
+                        value,
+                        ..report
+                    },
+                )
+            });
 
-        Some(comparison)
+        Some(Comparison {
+            differences,
+            confirmed: confirmed.collect(),
+            reports: reports.collect(),
+        })
+    }
+
+    /// A difference as the part tells it: its item, and the items that its source and sides name, in
+    /// the part's words. The key follows the words, while whether it's ignored is the whole graph's.
+    fn told_difference(&self, difference: Difference) -> Difference {
+        let naming = difference.naming;
+        let mut told = Difference {
+            label: difference
+                .entity
+                .map_or_else(|| difference.label.clone(), |key| self.label(key)),
+            source: self.told_name(naming.source, difference.source.clone()),
+            recorded: self.told_side(naming.recorded, difference.recorded.clone()),
+            observed: self.told_side(naming.observed, difference.observed.clone()),
+            ..difference
+        };
+        told.key = difference_key(&told);
+
+        told
+    }
+
+    /// What names an item, decided only by that item: in the part's words, or as another client's item.
+    fn told_name(&self, item: Option<EntityKey>, said: String) -> String {
+        match item {
+            Some(key) => self.label(key),
+            None => said,
+        }
+    }
+
+    fn told_side(&self, item: Option<EntityKey>, said: Value) -> Value {
+        item.map_or(said, |key| json!(self.label(key)))
     }
 
     /// The parents that an entity's own columns point at.
