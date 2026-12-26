@@ -40,7 +40,10 @@ impl Graph {
                 severity: Severity::Error,
                 values: Map::from_iter([
                     ("is_running".to_owned(), json!(running.is_some())),
-                    ("since".to_owned(), json!(running.or(finished).map(|backup| backup.started_at))),
+                    (
+                        "since".to_owned(),
+                        json!(running.or(finished).map(|backup| backup.started_at)),
+                    ),
                 ]),
             });
         }

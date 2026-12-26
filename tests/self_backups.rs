@@ -23,8 +23,14 @@ const TELEGRAM: &str = "api.telegram.org/*";
 
 /// What the dump programs print, which is complete although nothing is in it.
 const DUMPS: [(&str, &str); 3] = [
-    ("pg_dump *", "--\n-- PostgreSQL database dump\n--\n\n--\n-- PostgreSQL database dump complete\n--\n"),
-    ("mysqldump *", "-- MySQL dump 10.13  Distrib 8.4.0, for Linux (x86_64)\n-- Dump completed on 2026-12-26\n"),
+    (
+        "pg_dump *",
+        "--\n-- PostgreSQL database dump\n--\n\n--\n-- PostgreSQL database dump complete\n--\n",
+    ),
+    (
+        "mysqldump *",
+        "-- MySQL dump 10.13  Distrib 8.4.0, for Linux (x86_64)\n-- Dump completed on 2026-12-26\n",
+    ),
     (
         "mariadb-dump *",
         "-- MariaDB dump 10.19-11.8.2-MariaDB, for Linux (x86_64)\n-- Dump completed on 2026-12-26\n",
@@ -88,7 +94,9 @@ fn working_programs() -> ProcessFake {
 
 /// Lets everything work, with a storage that holds these files.
 fn programs_keeping(files: &Value) -> ProcessFake {
-    let fake = DUMPS.iter().fold(process::fake(), |fake, (pattern, dump)| fake.with(pattern, *dump));
+    let fake = DUMPS
+        .iter()
+        .fold(process::fake(), |fake, (pattern, dump)| fake.with(pattern, *dump));
 
     fake.with("rclone lsjson --stat *", r#"{ "Size": 120 }"#)
         .with("rclone lsjson --files-only *", files.to_string())
@@ -139,9 +147,11 @@ async fn add_channel(app: &Application, admin: &User) {
         json!({ "ok": true, "result": { "id": -100200, "title": "Infra", "type": "supergroup" } }),
     );
     app.post("/notification-channels")
-        .json(json!({ "name": "Grup infra", "token": "123456:very-secret", "chat_id": "-100200", "is_silent": false,
+        .json(
+            json!({ "name": "Grup infra", "token": "123456:very-secret", "chat_id": "-100200", "is_silent": false,
             "timezone": "Asia/Jakarta", "down_message": "MATI {nama}", "up_message": "NYALA {nama}",
-            "certificate_message": "SSL {nama}", "problem_message": "MASALAH {nama} | {alasan}\n{daftar}\n{link}" }))
+            "certificate_message": "SSL {nama}", "problem_message": "MASALAH {nama} | {alasan}\n{daftar}\n{link}" }),
+        )
         .acting_as(admin)
         .await
         .assert_valid(&[]);
@@ -163,7 +173,11 @@ async fn told(app: &Application) -> laravel::Result<Vec<String>> {
 async fn problems() -> laravel::Result<Vec<ProblemCode>> {
     let graph = Graph::load().await?;
 
-    Ok(graph.self_backup_problems().iter().map(|problem| problem.code).collect())
+    Ok(graph
+        .self_backup_problems()
+        .iter()
+        .map(|problem| problem.code)
+        .collect())
 }
 
 #[laravel::test]
@@ -220,8 +234,10 @@ async fn a_schedule_starts_the_first_backup_with_the_fingerprint_of_the_key(app:
     let _programs = working_programs();
 
     app.put("/self-backup-plan")
-        .json(json!({ "backup_destination_id": storage.id, "frequency": "daily", "hour": 25, "timezone": "Mars/Base",
-            "keep_days": 0 }))
+        .json(
+            json!({ "backup_destination_id": storage.id, "frequency": "daily", "hour": 25, "timezone": "Mars/Base",
+            "keep_days": 0 }),
+        )
         .acting_as(&admin)
         .await
         .assert_invalid(&["hour", "timezone", "keep_days"]);
@@ -249,7 +265,10 @@ async fn a_schedule_starts_the_first_backup_with_the_fingerprint_of_the_key(app:
     assert!(path.starts_with("layer8/layer8-") && path.ends_with(&ending), "{path}");
     assert_eq!(backup.size, Some(120));
 
-    app.delete("/self-backup-plan").acting_as(&admin).await.assert_valid(&[]);
+    app.delete("/self-backup-plan")
+        .acting_as(&admin)
+        .await
+        .assert_valid(&[]);
     assert!(SelfBackupPlan::current().await?.is_none());
     assert_eq!(SelfBackup::query().count().await?, 1);
 
@@ -262,11 +281,17 @@ async fn a_backup_now_needs_a_schedule_and_waits_for_the_running_one(app: Applic
     let storage = storage("Lokal").await?;
     let _programs = working_programs();
 
-    app.post("/self-backups").acting_as(&admin).await.assert_invalid(&["backup"]);
+    app.post("/self-backups")
+        .acting_as(&admin)
+        .await
+        .assert_invalid(&["backup"]);
 
     plan(&storage).await?;
     SelfBackup::start(storage.id, "0123456789ab").await?;
-    app.post("/self-backups").acting_as(&admin).await.assert_invalid(&["backup"]);
+    app.post("/self-backups")
+        .acting_as(&admin)
+        .await
+        .assert_invalid(&["backup"]);
     assert_eq!(SelfBackup::query().count().await?, 1);
 
     Ok(())
@@ -279,7 +304,10 @@ async fn a_storage_stays_while_layer8_is_backed_up_there(app: Application) -> la
     plan(&storage).await?;
     let url = format!("/backup-destinations/{}", storage.id);
 
-    app.delete(&url).acting_as(&admin).await.assert_invalid(&["destination"]);
+    app.delete(&url)
+        .acting_as(&admin)
+        .await
+        .assert_invalid(&["destination"]);
 
     app.delete("/self-backup-plan").acting_as(&admin).await;
     app.delete(&url).acting_as(&admin).await.assert_valid(&[]);
@@ -296,7 +324,10 @@ async fn a_failed_backup_of_layer8_is_told_once_until_one_succeeds(app: Applicat
     let storage = storage("Lokal").await?;
 
     backup(&storage, Some("The disk is full."), "2026-12-24T02:30:00Z").await?;
-    assert!(problems().await?.is_empty(), "nothing is expected of Layer8 without a schedule");
+    assert!(
+        problems().await?.is_empty(),
+        "nothing is expected of Layer8 without a schedule"
+    );
     assert!(told(&app).await?.is_empty());
 
     plan(&storage).await?;
@@ -304,7 +335,9 @@ async fn a_failed_backup_of_layer8_is_told_once_until_one_succeeds(app: Applicat
     let link = laravel::url::to("/backups");
     assert_eq!(
         told(&app).await?,
-        [format!("MASALAH Database Layer8 sendiri | Backup terakhir gagal: The disk is full.\n\n{link}")]
+        [format!(
+            "MASALAH Database Layer8 sendiri | Backup terakhir gagal: The disk is full.\n\n{link}"
+        )]
     );
     assert!(told(&app).await?.is_empty());
 
@@ -337,7 +370,10 @@ async fn a_backup_of_layer8_that_is_late_is_overdue(app: Application) -> laravel
     .await?;
     let graph = Graph::load().await?;
     let problems = graph.self_backup_problems();
-    assert_eq!(problems.iter().map(|problem| problem.code).collect::<Vec<_>>(), [ProblemCode::BackupOverdue]);
+    assert_eq!(
+        problems.iter().map(|problem| problem.code).collect::<Vec<_>>(),
+        [ProblemCode::BackupOverdue]
+    );
     assert_eq!(problems[0].values["is_running"], false);
 
     Ok(())
@@ -365,7 +401,10 @@ async fn a_storage_lists_the_backups_of_layer8_with_their_keys(app: Application)
         .assert_output_contains("4.0 KB")
         .assert_output_missing("notes.txt");
     let output = listed.output();
-    assert!(output.find(&newest) < output.find("layer8-20261220T190000Z"), "the newest comes first");
+    assert!(
+        output.find(&newest) < output.find("layer8-20261220T190000Z"),
+        "the newest comes first"
+    );
 
     Ok(())
 }
@@ -377,7 +416,11 @@ async fn old_backups_of_layer8_are_deleted_once_there_is_a_new_one(app: Applicat
     let old = backup(&storage, None, "2026-12-10T19:00:00Z").await?;
     let recent = backup(&storage, None, "2026-12-24T19:00:00Z").await?;
     app.travel_to(at("2026-12-26T03:00:00Z"));
-    let newest = format!("layer8-20261226T030000Z-{}.{}", credentials::current_fingerprint()?, engine().extension());
+    let newest = format!(
+        "layer8-20261226T030000Z-{}.{}",
+        credentials::current_fingerprint()?,
+        engine().extension()
+    );
     let programs = programs_keeping(&json!([
         { "Name": "layer8-20261210T190000Z-0123456789ab.sql.gz", "Size": 2048 },
         { "Name": "layer8-20261224T190000Z-0123456789ab.sql.gz", "Size": 2048 },
@@ -428,12 +471,32 @@ async fn a_restore_checks_the_backup_before_it_touches_anything(app: Application
     let folder = TempDir::new()?;
     let engine = engine();
     let complete = complete_backup(engine);
-    let other = if engine == Engine::Sqlite { Engine::Postgres } else { Engine::Sqlite };
+    let other = if engine == Engine::Sqlite {
+        Engine::Postgres
+    } else {
+        Engine::Sqlite
+    };
     let refusals = [
-        ("random.sql.gz", b"not a backup at all".to_vec(), "bukan backup database Layer8"),
-        ("incomplete.sql", complete[..complete.len() - 20].to_vec(), "tidak lengkap atau rusak"),
-        ("cut.sql.gz", packed(&complete)[..30].to_vec(), "tidak lengkap atau rusak"),
-        ("other.sql.gz", packed(&complete_backup(other)), "padahal Layer8 memakai"),
+        (
+            "random.sql.gz",
+            b"not a backup at all".to_vec(),
+            "bukan backup database Layer8",
+        ),
+        (
+            "incomplete.sql",
+            complete[..complete.len() - 20].to_vec(),
+            "tidak lengkap atau rusak",
+        ),
+        (
+            "cut.sql.gz",
+            packed(&complete)[..30].to_vec(),
+            "tidak lengkap atau rusak",
+        ),
+        (
+            "other.sql.gz",
+            packed(&complete_backup(other)),
+            "padahal Layer8 memakai",
+        ),
         ("users.sql.gz", packed(&complete), "--force"),
     ];
 

@@ -92,7 +92,10 @@ pub async fn delete_destination(destination: BackupDestination) -> laravel::Resu
         invalid!(destination => lang::get!("Databases are still backed up here. Move or remove those first."));
     }
 
-    if SelfBackupPlan::current().await?.is_some_and(|plan| plan.backup_destination_id == destination.id) {
+    if SelfBackupPlan::current()
+        .await?
+        .is_some_and(|plan| plan.backup_destination_id == destination.id)
+    {
         invalid!(destination => lang::get!("Layer8 itself is backed up here. Choose another storage for it first."));
     }
 
