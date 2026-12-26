@@ -1,5 +1,6 @@
 use laravel::model::{BelongsTo, HasMany, model};
 use laravel::prelude::*;
+use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -27,6 +28,8 @@ pub struct Network {
 
     #[has_many]
     pub ips: HasMany<Ip>,
+    #[serde(skip)]
+    pub created_at: Option<Timestamp>,
 }
 
 slug_from!(Network: name);
@@ -53,6 +56,8 @@ pub struct Ip {
     pub network: BelongsTo<Option<Network>>,
     #[has_many]
     pub listeners: HasMany<HopListener>,
+    #[serde(skip)]
+    pub created_at: Option<Timestamp>,
 }
 
 slug_from!(Ip: address);

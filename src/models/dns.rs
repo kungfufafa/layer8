@@ -1,4 +1,5 @@
 use laravel::model::{BelongsTo, Faker, HasMany, IntoCreate, create, factory, model};
+use laravel::time::Timestamp;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -26,6 +27,8 @@ pub struct Domain {
 
     #[has_many]
     pub subdomains: HasMany<Subdomain>,
+    #[serde(skip)]
+    pub created_at: Option<Timestamp>,
 }
 
 slug_from!(Domain: name);
@@ -51,6 +54,8 @@ pub struct Subdomain {
     pub domain: BelongsTo<Option<Domain>>,
     #[has_many]
     pub dns_records: HasMany<DnsRecord>,
+    #[serde(skip)]
+    pub created_at: Option<Timestamp>,
 }
 
 slug_from!(Subdomain: hostname);
@@ -76,6 +81,8 @@ pub struct DnsRecord {
 
     #[belongs_to]
     pub subdomain: BelongsTo<Subdomain>,
+    #[serde(skip)]
+    pub created_at: Option<Timestamp>,
 }
 
 slug_from!(DnsRecord: subdomain_id -> Subdomain, record_type);

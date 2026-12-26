@@ -52,7 +52,7 @@ pub use parent_domain::parent_domain;
 pub use publish_record::{RecordEdit, publish_difference, publish_record};
 pub use read_servers::read_servers;
 pub use record_edit::record_edit;
-pub use relate::{relate, relate_from};
+pub use relate::{Maker, relate, relate_from};
 pub use renew_domain::{Renewal, renew_domain, set_domain_expiry};
 pub use reset_password::{RESET_LINK_MINUTES, ResetLink, find_reset_link, make_reset_link, reset_password};
 pub use restore_entity::restore_entity;

@@ -4,6 +4,7 @@ use laravel::db::{self, col};
 use laravel::lang;
 use laravel::model::model;
 use laravel::prelude::*;
+use laravel::time::Timestamp;
 use laravel::time::civil::Date;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -26,6 +27,14 @@ pub struct Relation {
     pub last_verified: Option<Date>,
     #[default]
     pub lifecycle: Lifecycle,
+    /// The account or the server connection whose sync made the link, by what stays when either gets
+    /// a new name. `source` keeps the name.
+    #[serde(skip)]
+    pub account_id: Option<u64>,
+    #[serde(skip)]
+    pub connection_id: Option<u64>,
+    #[serde(skip)]
+    pub created_at: Option<Timestamp>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, Enum)]
@@ -68,6 +77,12 @@ struct UnnamedLink {
 struct OldRow {
     entity_id: u64,
     summary: String,
+}
+
+#[derive(db::FromRow)]
+struct NamedLink {
+    id: u64,
+    source: String,
 }
 
 impl Relation {
@@ -113,6 +128,55 @@ impl Relation {
                             .await?;
                     }
                 }
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Gives each link that a sync made, and that only names it, the account or the server connection
+    /// that goes by that name now, which keeps it the link's maker after a new name. A name that leads
+    /// to nothing, or to more than one, stays as it is.
+    pub async fn find_makers_by_name() -> laravel::Result<()> {
+        let links: Vec<NamedLink> = db::table("relations")
+            .select(["id", "source"])
+            .filter(col("source").ne("") & col("account_id").is_null() & col("connection_id").is_null())
+            .get()
+            .await?;
+        if links.is_empty() {
+            return Ok(());
+        }
+
+        let servers: HashMap<u64, String> = db::table("compute_nodes")
+            .select(["id", "name"])
+            .get::<(u64, String)>()
+            .await?
+            .into_iter()
+            .collect();
+        let mut makers: HashMap<String, Vec<(Option<u64>, Option<u64>)>> = HashMap::new();
+        for (id, name) in db::table("linked_accounts")
+            .select(["id", "name"])
+            .get::<(u64, String)>()
+            .await?
+        {
+            makers.entry(name).or_default().push((Some(id), None));
+        }
+        for (id, server_id) in db::table("server_connections")
+            .select(["id", "compute_node_id"])
+            .get::<(u64, u64)>()
+            .await?
+        {
+            if let Some(name) = servers.get(&server_id) {
+                makers.entry(name.clone()).or_default().push((None, Some(id)));
+            }
+        }
+
+        for link in links {
+            if let Some([(account_id, connection_id)]) = makers.get(&link.source).map(Vec::as_slice) {
+                db::table("relations")
+                    .filter(col("id").eq(link.id))
+                    .update(db::values! { account_id: *account_id, connection_id: *connection_id })
+                    .await?;
             }
         }
 
