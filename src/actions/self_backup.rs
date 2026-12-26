@@ -5,7 +5,7 @@ use std::sync::LazyLock;
 use laravel::model::update;
 use laravel::prelude::*;
 use laravel::time::Dates;
-use laravel::{cache, db, lang};
+use laravel::{cache, db, lang, str};
 use regex::Regex;
 use tempfile::TempDir;
 
@@ -18,12 +18,17 @@ use crate::support::rclone::Storage;
 /// The folder of Layer8's own backups at a storage.
 pub const SELF_BACKUP_FOLDER: &str = "layer8";
 
+/// So many of the newest backups that succeeded stay whatever their age, so that a run of failures never
+/// leaves none.
+const KEPT_AT_LEAST: usize = 3;
+
 /// How the names of backups say when they were made, in UTC, so that they sort in time.
 const MOMENT: &str = "%Y%m%dT%H%M%SZ";
 
-/// Says when a backup was made in UTC, and the fingerprint of the key that its secrets need.
+/// Says when a backup was made in UTC, and the fingerprint of the key that its secrets need. The random
+/// end keeps two servers that share a folder from writing the same file.
 static FILE_NAME: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^layer8-(\d{8}T\d{6}Z)-([0-9a-f]{12})\.(?:sqlite|sql)\.gz$").expect("the pattern is valid")
+    Regex::new(r"^layer8-(\d{8}T\d{6}Z)-([0-9a-f]{12})-[0-9a-z]{6}\.(?:sqlite|sql)\.gz$").expect("the pattern is valid")
 });
 
 /// A backup of Layer8's own database at a storage.
@@ -115,7 +120,7 @@ pub async fn back_up_self(mut backup: SelfBackup) -> laravel::Result<SelfBackup>
         .map(|plan| plan.keep_days);
 
     if let Some(keep_days) = keep_days.filter(|_| is_copied) {
-        delete_expired(&storage, &backup, keep_days).await?;
+        delete_expired(&storage, &destination, keep_days).await?;
     }
 
     destination.keep_config(&storage).await?;
@@ -270,7 +275,7 @@ pub async fn restore_self(file: &Path, force: bool) -> laravel::Result<Result<Re
     }
 
     let name = file.file_name().unwrap_or_default().to_string_lossy();
-    end_copied_backup(&name, fs::metadata(file)?.len()).await?;
+    adopt_copied_backups(&name, fs::metadata(file)?.len()).await?;
 
     Ok(Ok(Restored {
         previous,
@@ -320,43 +325,49 @@ async fn finish(backup: &mut SelfBackup, copied: Result<(String, u64), String>) 
     .await
 }
 
-/// Deletes the backups that were kept long enough, and their history, but never the newest one. The files
-/// at the storage count, so that those from before a restore are deleted too.
-async fn delete_expired(storage: &Storage, latest: &SelfBackup, keep_days: i64) -> laravel::Result<()> {
-    let expiry = laravel::now() - keep_days.days();
-    let made_before = expiry.format(MOMENT).to_string();
+/// Deletes the backups at a storage that this Layer8 made and kept long enough, with their history, but
+/// never the newest ones that succeeded. Another Layer8 may share the folder, so its files stay.
+async fn delete_expired(storage: &Storage, destination: &BackupDestination, keep_days: i64) -> laravel::Result<()> {
+    let expiry = (laravel::now() - keep_days.days()).timestamp();
+    let own = SelfBackup::query()
+        .filter(SelfBackup::backup_destination_id.eq(destination.id))
+        .filter(SelfBackup::is_inherited.eq(false))
+        .filter(SelfBackup::status.ne(BackupStatus::Running))
+        .latest(SelfBackup::started_at)
+        .get()
+        .await?;
+    let newest: Vec<u64> = own
+        .iter()
+        .filter(|backup| backup.status == BackupStatus::Succeeded)
+        .take(KEPT_AT_LEAST)
+        .map(|backup| backup.id)
+        .collect();
+    let expired = own
+        .into_iter()
+        .filter(|backup| backup.started_at < expiry && !newest.contains(&backup.id));
 
-    match self_backup_files(storage).await {
-        Ok(mut files) => {
-            files.pop();
-
-            for file in files.iter().filter(|file| file.made_at < made_before) {
-                let path = format!("{SELF_BACKUP_FOLDER}/{}", file.name);
-
-                if let Err(failure) = storage.delete(&path).await {
-                    tracing::warn!(path, failure, "an expired backup of Layer8 couldn't be deleted");
-                }
-            }
+    for backup in expired {
+        if let Some(path) = &backup.path
+            && let Err(failure) = storage.delete(path).await
+        {
+            tracing::warn!(path, failure, "an expired backup of Layer8 couldn't be deleted");
+            continue;
         }
-        Err(failure) => tracing::warn!(failure, "the backups of Layer8 couldn't be listed"),
+
+        backup.delete().await?;
     }
 
     if let Err(failure) = storage.tidy(SELF_BACKUP_FOLDER).await {
         tracing::warn!(failure, "leftovers of backups of Layer8 couldn't be deleted");
     }
 
-    SelfBackup::query()
-        .filter(SelfBackup::started_at.lt(expiry.timestamp()))
-        .filter(SelfBackup::id.ne(latest.id))
-        .delete()
-        .await?;
-
     Ok(())
 }
 
 /// The backup that made a copy was still running in it, and is over, because the copy is here. When it ended
-/// isn't in the copy. The copy of an older Layer8 is read only as far as it has what the newer one reads.
-async fn end_copied_backup(name: &str, size: u64) -> laravel::Result<()> {
+/// isn't in the copy. What was made before belongs to the Layer8 that made it. The copy of an older Layer8
+/// is read only as far as it has what the newer one reads.
+async fn adopt_copied_backups(name: &str, size: u64) -> laravel::Result<()> {
     if !db::default_connection()?.schema().has_table("self_backups").await? {
         return Ok(());
     }
@@ -369,6 +380,7 @@ async fn end_copied_backup(name: &str, size: u64) -> laravel::Result<()> {
         .size(path.as_ref().map(|_| size))
         .path(path)
         .await?;
+    SelfBackup::query().update().is_inherited(true).await?;
 
     Ok(())
 }
@@ -434,9 +446,10 @@ async fn count_users() -> laravel::Result<u64> {
 
 fn file_name(backup: &SelfBackup, engine: Engine) -> String {
     format!(
-        "layer8-{}-{}.{}",
+        "layer8-{}-{}-{}.{}",
         backup.started_at.format(MOMENT),
         backup.key_fingerprint,
+        str::random(6).to_lowercase(),
         engine.extension()
     )
 }

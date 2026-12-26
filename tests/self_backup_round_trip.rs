@@ -248,6 +248,11 @@ async fn layer8_comes_back_from_its_own_backup(app: Application) -> laravel::Res
     let backup = SelfBackup::latest().await?.expect("the backup is in its own copy");
     assert_eq!(backup.status, BackupStatus::Succeeded);
     assert_eq!(backup.path.as_deref(), Some(format!("layer8/{name}").as_str()));
+    assert!(backup.finished_at.is_none(), "when it ended isn't in the copy");
+    assert!(
+        SelfBackup::query().get().await?.iter().all(|backup| backup.is_inherited),
+        "what was made before the restore belongs to the Layer8 that made it"
+    );
 
     let renamed = folder.path().join(format!("renamed.{}", Database::current().expect("the database is known").engine.extension()));
     fs::copy(folder.path().join("layer8").join(name), &renamed)?;

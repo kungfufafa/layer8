@@ -29,6 +29,10 @@ pub struct SelfBackup {
     /// Of the `APP_KEY` that the secrets in it are encrypted with, which isn't in it.
     pub key_fingerprint: String,
     pub failure: Option<String>,
+    /// Made before a restore, by the Layer8 whose backup that was, which may still keep the file. So this
+    /// one never deletes it.
+    #[default]
+    pub is_inherited: bool,
     pub started_at: Timestamp,
     pub finished_at: Option<Timestamp>,
 }

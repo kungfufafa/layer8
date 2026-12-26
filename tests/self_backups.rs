@@ -92,6 +92,23 @@ async fn backup(storage: &BackupDestination, failure: Option<&str>, started_at: 
     .await
 }
 
+/// A backup that is kept at the storage, made by this Layer8 or by the one whose backup was restored here.
+async fn kept(storage: &BackupDestination, started_at: &str, is_inherited: bool) -> laravel::Result<SelfBackup> {
+    let moment = at(started_at).format("%Y%m%dT%H%M%SZ");
+
+    create!(SelfBackup {
+        backup_destination_id: storage.id,
+        status: BackupStatus::Succeeded,
+        path: format!("layer8/layer8-{moment}-0123456789ab-k3x9q2.sql.gz"),
+        size: 2048,
+        key_fingerprint: "0123456789ab",
+        is_inherited,
+        started_at: at(started_at),
+        finished_at: at(started_at),
+    })
+    .await
+}
+
 fn schedule(storage: u64, hour: i8) -> Value {
     json!({ "backup_destination_id": storage, "frequency": "daily", "hour": hour, "timezone": "Asia/Jakarta",
         "keep_days": 7 })
@@ -320,8 +337,8 @@ async fn a_schedule_starts_the_first_backup_with_the_fingerprint_of_the_key(app:
     assert_eq!(backup.key_fingerprint, credentials::current_fingerprint()?);
     assert_eq!(backup.status, BackupStatus::Succeeded);
     let path = backup.path.as_deref().unwrap_or_default();
-    let ending = format!("-{}.{}", backup.key_fingerprint, engine().extension());
-    assert!(path.starts_with("layer8/layer8-") && path.ends_with(&ending), "{path}");
+    let (start, end) = (format!("-{}-", backup.key_fingerprint), format!(".{}", engine().extension()));
+    assert!(path.starts_with("layer8/layer8-") && path.contains(&start) && path.ends_with(&end), "{path}");
     assert_eq!(backup.size, Some(120));
 
     app.delete("/self-backup-plan")
@@ -525,9 +542,9 @@ async fn a_backup_of_layer8_that_is_late_is_overdue(app: Application) -> laravel
 async fn a_storage_lists_the_backups_of_layer8_with_their_keys(app: Application) -> laravel::Result<()> {
     storage("Lokal").await?;
     let current = credentials::current_fingerprint()?;
-    let newest = format!("layer8-20261221T190000Z-{current}.sql.gz");
+    let newest = format!("layer8-20261221T190000Z-{current}-k3x9q2.sql.gz");
     let listing = json!([
-        { "Name": "layer8-20261220T190000Z-0123456789ab.sql.gz", "Size": 2048 },
+        { "Name": "layer8-20261220T190000Z-0123456789ab-7fz0aa.sql.gz", "Size": 2048 },
         { "Name": newest, "Size": 4096 },
         { "Name": "notes.txt", "Size": 12 },
     ]);
@@ -552,32 +569,37 @@ async fn a_storage_lists_the_backups_of_layer8_with_their_keys(app: Application)
 }
 
 #[laravel::test]
-async fn old_backups_of_layer8_are_deleted_once_there_is_a_new_one(app: Application) -> laravel::Result<()> {
+async fn only_what_this_layer8_made_is_deleted_and_never_the_newest_three(app: Application) -> laravel::Result<()> {
     let storage = storage("Lokal").await?;
     plan(&storage).await?;
-    let old = backup(&storage, None, "2026-12-10T19:00:00Z").await?;
-    let recent = backup(&storage, None, "2026-12-24T19:00:00Z").await?;
+    let restored = kept(&storage, "2026-12-01T19:00:00Z", true).await?;
+    let mut own = Vec::new();
+    for day in 2..=5 {
+        own.push(kept(&storage, &format!("2026-12-0{day}T19:00:00Z"), false).await?);
+    }
+    let failed = backup(&storage, Some("The disk is full."), "2026-12-06T19:00:00Z").await?;
     app.travel_to(at("2026-12-26T03:00:00Z"));
-    let newest = format!(
-        "layer8-20261226T030000Z-{}.{}",
-        credentials::current_fingerprint()?,
-        engine().extension()
-    );
-    let programs = programs_keeping(&json!([
-        { "Name": "layer8-20261210T190000Z-0123456789ab.sql.gz", "Size": 2048 },
-        { "Name": "layer8-20261224T190000Z-0123456789ab.sql.gz", "Size": 2048 },
-        { "Name": newest, "Size": 120 },
-    ]));
+    let programs = working_programs();
 
     app.command("db:backup").await.assert_successful();
 
+    let deletion = |backup: &SelfBackup| format!("rclone deletefile Lokal:{}", backup.path.as_deref().unwrap_or_default());
     programs
-        .assert_ran("rclone deletefile Lokal:layer8/layer8-20261210T190000Z-0123456789ab.sql.gz")
-        .assert_not_ran("rclone deletefile Lokal:layer8/layer8-20261224T190000Z-0123456789ab.sql.gz")
-        .assert_not_ran(&format!("rclone deletefile Lokal:layer8/{newest}"));
-    assert!(SelfBackup::find(old.id).await?.is_none());
-    assert!(SelfBackup::find(recent.id).await?.is_some());
-    assert_eq!(SelfBackup::query().count().await?, 2);
+        .assert_ran(&deletion(&own[0]))
+        .assert_ran(&deletion(&own[1]))
+        .assert_not_ran(&deletion(&own[2]))
+        .assert_not_ran(&deletion(&own[3]))
+        .assert_not_ran(&deletion(&restored));
+    let left: Vec<u64> = SelfBackup::query()
+        .order_by(SelfBackup::started_at)
+        .get()
+        .await?
+        .iter()
+        .map(|backup| backup.id)
+        .collect();
+    assert_eq!(left[..3], [restored.id, own[2].id, own[3].id]);
+    assert_eq!(left.len(), 4);
+    assert!(!left.contains(&failed.id));
 
     Ok(())
 }

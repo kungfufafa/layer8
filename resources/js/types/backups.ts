@@ -78,7 +78,10 @@ export interface SelfBackup {
     /** Of the APP_KEY that the logins and keys in it need, which isn't in it. */
     key_fingerprint: string;
     failure: string | null;
+    /** Made before a restore, by the Layer8 whose backup that was. It isn't deleted from the storage. */
+    is_inherited: boolean;
     started_at: string;
+    /** Unknown for the one that made the copy that was restored. */
     finished_at: string | null;
 }
 

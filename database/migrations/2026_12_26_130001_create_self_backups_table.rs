@@ -13,6 +13,7 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
             table.big_integer("size").nullable();
             table.text("key_fingerprint");
             table.text("failure").nullable();
+            table.boolean("is_inherited").default(false);
             table.timestamp_tz("started_at");
             table.timestamp_tz("finished_at").nullable();
         })

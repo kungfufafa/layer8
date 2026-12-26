@@ -162,7 +162,7 @@ jobs:
                   grep -q 'berisi 1 pengguna' restored
                   if grep -q 'APP_KEY tidak bisa membuka' restored; then exit 1; fi
                   test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8000/setup)" = 404
-                  test "$(sql "select count(*) from self_backups where status = 'succeeded'")" = 2
+                  test "$(sql "select count(*) from self_backups where status = 'succeeded' and is_inherited")" = 2
 
             - name: Change APP_KEY, as docs/pemulihan.md says
               run: |

@@ -183,7 +183,7 @@ interface RunProps {
 }
 
 function Run({ backup, isRunning, currentKey }: RunProps) {
-    const { status, size, failure, started_at, finished_at, key_fingerprint } = backup;
+    const { status, size, failure, is_inherited, started_at, finished_at, key_fingerprint } = backup;
 
     return (
         <li className="flex flex-col gap-0.5 px-3 py-2 text-xs">
@@ -197,9 +197,16 @@ function Run({ backup, isRunning, currentKey }: RunProps) {
                 )}
                 <span className="font-mono text-muted-foreground">kunci {key_fingerprint}</span>
                 <span className="ml-auto flex gap-1.5">
+                    {is_inherited && (
+                        <Badge title="Dibuat sebelum database ini dipulihkan. File-nya tidak dihapus otomatis.">
+                            Sebelum pemulihan
+                        </Badge>
+                    )}
                     {key_fingerprint !== currentKey && <Badge variant="orange">Kunci lama</Badge>}
                     {isRunning && <Badge variant="sky">Sedang berjalan</Badge>}
-                    {(status === 'failed' || (status === 'running' && !isRunning)) && <Badge variant="red">Gagal</Badge>}
+                    {(status === 'failed' || (status === 'running' && !isRunning)) && (
+                        <Badge variant="red">Gagal</Badge>
+                    )}
                 </span>
             </div>
             {failure && <p className="whitespace-pre-line wrap-anywhere text-destructive">{failure}</p>}
