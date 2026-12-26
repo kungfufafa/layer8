@@ -8,12 +8,13 @@ import type { EntityKey } from '@/types/inventory';
 interface Props {
     items?: EntityKey[];
     relations?: number[];
+    label?: string;
     iconLabel?: string;
     onChecked?: () => void;
 }
 
 /** Records that someone made sure that items, or links between them, are still recorded right. */
-export function MarkChecked({ items = [], relations = [], iconLabel, onChecked }: Props) {
+export function MarkChecked({ items = [], relations = [], label = 'Sudah dicek', iconLabel, onChecked }: Props) {
     const check = () =>
         router.post(
             '/verifications',
@@ -31,7 +32,7 @@ export function MarkChecked({ items = [], relations = [], iconLabel, onChecked }
         </Button>
     ) : (
         <Button variant="outline" size="sm" onClick={check}>
-            <IconChecks /> Sudah dicek
+            <IconChecks /> {label}
         </Button>
     );
 }

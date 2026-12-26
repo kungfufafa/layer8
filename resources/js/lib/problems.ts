@@ -340,7 +340,7 @@ const describers: Record<string, Describe> = {
     }),
     links_stale: (label, { count, max_days }) => ({
         title: `${label}: ${count} hubungan belum dicek lebih dari ${max_days} hari`,
-        hint: 'Buka item-nya, pastikan hubungannya masih benar, lalu tekan Sudah dicek.',
+        hint: 'Di tab Terkait, pastikan hubungannya masih benar, lalu tekan Semua hubungan sudah dicek.',
     }),
     project_missing: (label) => ({ title: `${label}: belum masuk project`, hint: 'Pilih project-nya.' }),
 };
@@ -394,6 +394,7 @@ const seeStatus = ({ entity }: Problem) => ({ label: 'Lihat status', href: `/mon
 const seeMail = ({ entity }: Problem) => ({ label: 'Lihat rute email', href: `/mail-checks?domain=${entity.id}` });
 const tidyDns = ({ entity }: Problem) => ({ label: 'Rapikan DNS', href: `/zone-checks?domain=${entity.id}` });
 const seePath = ({ entity }: Problem) => ({ label: 'Lihat jalur', href: hrefOf(entity) });
+const seeLinks = ({ entity }: Problem) => ({ label: 'Buka', href: `${hrefOf(entity)}&tab=related` });
 const seeBackups = () => ({ label: 'Buka Backup', href: '/backups' });
 const add = (type: EntityType, query: string) => ({
     label: `Tambah ${entities[type].label}`,
@@ -411,6 +412,7 @@ const nextSteps: Record<string, (problem: Problem) => NextStep> = {
     dns_conflict: tidyDns,
     dns_leftover: tidyDns,
     dns_missing: ({ entity }) => add('dns_record', `subdomain_id=${entity.id}`),
+    links_stale: seeLinks,
     mail_detour: seeMail,
     mail_server_slow: seeMail,
     mail_split: tidyDns,

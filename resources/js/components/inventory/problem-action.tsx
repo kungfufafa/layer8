@@ -33,7 +33,8 @@ export function ProblemAction({ problem, className }: { problem: Problem; classN
         );
     }
 
-    const { label, href } = canEdit ? nextStepOf(problem) : { label: 'Buka', href: hrefOf(entity) };
+    const { label, href } =
+        canEdit || code === 'links_stale' ? nextStepOf(problem) : { label: 'Buka', href: hrefOf(entity) };
     const path = pathOf(url);
     const { item } = whereIs(url);
     const isOpen = item?.id === entity.id && item.entity_type === entity.entity_type;

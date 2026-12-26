@@ -1,4 +1,4 @@
-import { Link } from '@inertiajs/react';
+import { Link, usePage } from '@inertiajs/react';
 import {
     IconAlertTriangle,
     IconChecks,
@@ -76,6 +76,8 @@ interface Props {
 
 export function ItemPanel({ type, item, problems, onEdit, onDelete, onClose }: Props) {
     const { canEdit } = useRole();
+    const { url } = usePage();
+    const tab = new URLSearchParams(url.split('?')[1]).get('tab');
     const { icon: Icon, label, fields, links, children = {} } = entities[type];
     const lifecycle = lifecycles[item.values.lifecycle];
     const related = groupRelated(type, item);
@@ -110,7 +112,7 @@ export function ItemPanel({ type, item, problems, onEdit, onDelete, onClose }: P
                 </>
             }
         >
-            <Tabs defaultValue={trace ? 'path' : 'details'} className="min-h-0 flex-1 gap-0">
+            <Tabs key={tab} defaultValue={tab ?? (trace ? 'path' : 'details')} className="min-h-0 flex-1 gap-0">
                 <TabsList variant="line" className="shrink-0 px-2">
                     {trace && (
                         <TabsTrigger value="path">
@@ -159,22 +161,23 @@ export function ItemPanel({ type, item, problems, onEdit, onDelete, onClose }: P
                             );
                         })}
                     </dl>
-                    {item.confirmed ? (
-                        <p className="flex items-center gap-1 text-xs text-muted-foreground">
-                            <IconCircleCheck className="size-4 shrink-0 text-tag-green-foreground" />
-                            Cocok dengan {item.confirmed.source}, dicek {formatDateTime(item.confirmed.at)}
-                        </p>
-                    ) : (
-                        <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                    <div className="flex flex-col gap-1.5 text-xs text-muted-foreground">
+                        {item.confirmed && (
+                            <p className="flex items-center gap-1">
+                                <IconCircleCheck className="size-4 shrink-0 text-tag-green-foreground" />
+                                Cocok dengan {item.confirmed.source}, dibaca {formatDateTime(item.confirmed.at)}
+                            </p>
+                        )}
+                        <div className="flex flex-wrap items-center gap-2">
                             <IconChecks className="size-4 shrink-0" />
-                            <span className="flex-1">
+                            <span className="min-w-0 flex-1">
                                 {item.checked
                                     ? `Dicek oleh ${item.checked.by || 'Sistem'}, ${formatDateTime(item.checked.at)}`
                                     : 'Belum pernah dicek'}
                             </span>
                             {canEdit && <MarkChecked items={[{ entity_type: type, id: item.id }]} />}
                         </div>
-                    )}
+                    </div>
                     <ItemFacts item={item} isDomain={type === 'domain'} />
                     {tags.length > 0 && (
                         <section className="flex flex-col gap-1.5">
@@ -204,28 +207,39 @@ export function ItemPanel({ type, item, problems, onEdit, onDelete, onClose }: P
                         </section>
                     ))}
                     {item.relations.length > 0 && (
-                        <section className="flex flex-col gap-1.5">
-                            <h3 className="text-xs text-muted-foreground">Hubungan yang dicatat</h3>
+                        <section className="flex min-w-0 flex-col gap-1.5">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                                <h3 className="text-xs text-muted-foreground">Hubungan yang dicatat</h3>
+                                {canEdit && (
+                                    <MarkChecked
+                                        relations={item.relations.map(({ id }) => id)}
+                                        label="Semua hubungan sudah dicek"
+                                    />
+                                )}
+                            </div>
                             <ul className="flex flex-col gap-1">
                                 {item.relations.map((relation) => (
-                                    <li key={relation.id} className="flex min-h-7 items-center gap-2">
+                                    <li
+                                        key={relation.id}
+                                        className="flex min-h-7 min-w-0 flex-wrap items-center gap-x-2"
+                                    >
                                         <span className="w-28 shrink-0 truncate text-xs text-muted-foreground">
                                             {links.find(({ rel }) => rel === relation.rel_type)?.label ??
                                                 connections[relation.rel_type]?.[0] ??
                                                 relation.rel_type}
                                         </span>
-                                        <EntityChip entity={relation.to} className="min-w-0" />
-                                        <span className="ml-auto shrink-0 text-xs text-foreground-light">
+                                        <EntityChip entity={relation.to} className="max-w-full min-w-0" />
+                                        <span className="ml-auto flex shrink-0 items-center gap-1 text-xs text-foreground-light">
                                             {relation.last_verified
                                                 ? `dicek ${formatDate(relation.last_verified)}`
                                                 : 'belum dicek'}
+                                            {canEdit && (
+                                                <MarkChecked
+                                                    relations={[relation.id]}
+                                                    iconLabel="Hubungan ini sudah dicek"
+                                                />
+                                            )}
                                         </span>
-                                        {canEdit && (
-                                            <MarkChecked
-                                                relations={[relation.id]}
-                                                iconLabel="Hubungan ini sudah dicek"
-                                            />
-                                        )}
                                     </li>
                                 ))}
                             </ul>
