@@ -363,7 +363,7 @@ export const entities: Record<EntityType, EntityConfig> = {
                 label: 'Teruskan ke workload',
                 type: 'entity',
                 entity: 'workload',
-                hint: 'Pilih workload atau hop, salah satu saja.',
+                hint: 'Wajib pilih workload atau hop, salah satu saja.',
             },
             { name: 'target_hop_id', label: 'Teruskan ke hop', type: 'entity', entity: 'hop' },
             { name: 'target_port', label: 'Port tujuan', type: 'number', placeholder: '8080' },

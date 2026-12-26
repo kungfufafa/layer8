@@ -17,7 +17,12 @@ pub struct HopRuleInput {
     match_host: Option<String>,
     #[validate(max_length(255), starts_with("/"), label = "path")]
     match_path: Option<String>,
-    #[validate(exists(Hop::id), prohibits(target_workload_id), label = "target hop")]
+    #[validate(
+        required_without(target_workload_id),
+        exists(Hop::id),
+        prohibits(target_workload_id),
+        label = "target hop"
+    )]
     target_hop_id: Option<u64>,
     #[validate(exists(Workload::id), label = "target workload")]
     target_workload_id: Option<u64>,
