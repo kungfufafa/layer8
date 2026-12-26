@@ -222,6 +222,7 @@ impl Database {
                     kind: "database".to_owned(),
                 })
                 .collect(),
+            open_port: None,
         }
     }
 }

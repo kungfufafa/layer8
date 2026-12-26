@@ -432,6 +432,7 @@ fn dokploy() -> HttpFake {
             "databaseName": database,
             "databaseUser": "app",
             "databasePassword": SECRET,
+            "externalPort": if id == "a" { json!(15432) } else { json!(null) },
             "env": SECRET,
         })
     };
@@ -540,6 +541,7 @@ async fn apps_in_dokploy_are_found_on_every_server(app: Application) -> laravel:
     assert_eq!(apps_on("edge").await?, ["blog.example.com"]);
     let names: Vec<_> = stores().await?.into_iter().map(|(name, _)| name).collect();
     assert_eq!(names, ["db-a (dokploy.example.com)", "db-b (dokploy.example.com)"]);
+    assert_eq!(open_databases().await?, ["db-a (dokploy.example.com)"]);
 
     let path = path_of("admin.example.com").await?;
     assert_eq!(path.status, PathStatus::Complete);
@@ -935,4 +937,55 @@ async fn a_kubernetes_cluster_runs_on_the_servers_that_are_known(app: Applicatio
     );
 
     assert_no_secrets(&app, &user).await
+}
+
+/// The databases that anyone can reach, as far as those are a problem.
+async fn open_databases() -> laravel::Result<Vec<String>> {
+    let graph = Graph::load().await?;
+    let problems = graph.problems(&graph.paths()).into_iter();
+
+    Ok(problems
+        .filter(|problem| problem.code == ProblemCode::DatabaseExposed)
+        .map(|problem| problem.label)
+        .collect())
+}
+
+#[laravel::test]
+async fn a_database_that_coolify_makes_public_is_reported(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let database = |is_public: bool| {
+        let mut database = coolify_database();
+        database["is_public"] = json!(is_public);
+        database["public_port"] = json!(5433);
+        json!([database])
+    };
+
+    {
+        let _http = coolify(client::fake(), json!(coolify_apps()), database(false), &ON_FIRST);
+        link(&app, &user, "coolify", "https://coolify.example.com").await;
+        assert!(open_databases().await?.is_empty());
+    }
+
+    let _http = coolify(client::fake(), json!(coolify_apps()), database(true), &ON_FIRST);
+    sync(&app, &user).await;
+    assert_eq!(open_databases().await?, ["shop-db (coolify.example.com)"]);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_database_that_a_container_publishes_is_reported(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let database = |name: &str, address: &str| {
+        let port = json!([{ "IP": address, "PrivatePort": 5432, "PublicPort": 15432, "Type": "tcp" }]);
+
+        container(name, "postgres:17", json!({}), port)
+    };
+    let containers = json!([database("open", "0.0.0.0"), database("inside", "127.0.0.1")]);
+    let _http = portainer(client::fake(), 1, containers);
+    link(&app, &user, "portainer", "https://portainer.example.com:9443").await;
+
+    assert_eq!(open_databases().await?, ["open (portainer.example.com)"]);
+
+    Ok(())
 }

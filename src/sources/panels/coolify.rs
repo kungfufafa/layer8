@@ -224,6 +224,7 @@ impl ServiceDatabase {
             name: Some(format!("{}/{}", service.name, self.name)),
             container: Some(format!("{}-{}", self.name, service.uuid)),
             resources: Vec::new(),
+            open_port: None,
         })
     }
 }
@@ -261,6 +262,7 @@ impl Database {
                     kind: "database".to_owned(),
                 })
                 .collect(),
+            open_port: None,
         })
     }
 }

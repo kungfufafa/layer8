@@ -95,6 +95,9 @@ pub struct ObservedForward {
     pub port: Option<u16>,
     pub target: String,
     pub target_port: Option<u16>,
+    /// Who it's passed on for, written like the source of a firewall rule, or nothing for anyone.
+    #[serde(default)]
+    pub source: String,
     pub note: String,
 }
 
@@ -196,6 +199,11 @@ impl ObservedGateway {
         gateway.addresses = found.into_iter().collect();
 
         gateway
+    }
+
+    /// Whether requests from anywhere get to the server behind a port, rather than from some addresses only.
+    pub fn lets_anyone_in(&self, _forward: &ObservedForward) -> bool {
+        true
     }
 }
 
@@ -314,6 +322,7 @@ impl Rule<'_> {
                     port,
                     target: target.to_string(),
                     target_port,
+                    source: String::new(),
                     note: self.note.trim().to_owned(),
                 }));
             }

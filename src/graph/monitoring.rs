@@ -4,7 +4,7 @@ use crate::graph::{Graph, Path, StepKind};
 use crate::models::{
     BackupPlan, ComputeNode, DataStore, EntityKey, EntityType, Lifecycle, Monitor, ServerConnection, Subdomain,
 };
-use crate::sources::Probe;
+use crate::sources::{ObservedHost, Probe};
 
 /// A monitor, with what it takes to check it.
 #[derive(Clone, Debug)]
@@ -158,13 +158,7 @@ impl Graph {
     /// The addresses that a provider, hypervisor, or panel gave for a server, also the ones in a private
     /// network.
     fn reported_addresses(&self, server: &ComputeNode) -> impl Iterator<Item = &String> {
-        let of_panel = self
-            .accounts
-            .iter()
-            .filter(|account| server.attributes["account_id"] == account.id)
-            .flat_map(|account| &account.observation.hosts)
-            .filter(|host| server.attributes["panel_ref"] == host.reference)
-            .filter_map(|host| host.address.as_ref());
+        let of_panel = self.panel_hosts_of(server).filter_map(|host| host.address.as_ref());
 
         self.accounts
             .iter()
@@ -173,6 +167,15 @@ impl Graph {
             .filter(|observed| observed.reference.is_some() && observed.reference == server.provider_ref)
             .flat_map(|observed| &observed.specs.addresses)
             .chain(of_panel)
+    }
+
+    /// What the panel that added a server says about it.
+    pub(super) fn panel_hosts_of(&self, server: &ComputeNode) -> impl Iterator<Item = &ObservedHost> {
+        self.accounts
+            .iter()
+            .filter(|account| server.attributes["account_id"] == account.id)
+            .flat_map(|account| &account.observation.hosts)
+            .filter(|host| server.attributes["panel_ref"] == host.reference)
     }
 
     fn plan_of(&self, data_store_id: u64) -> Option<&BackupPlan> {

@@ -66,6 +66,7 @@ pub enum ProblemCode {
     SubscriptionAutoRenew,
     ProdSubscriptionExpiring,
     DiffersFromProvider,
+    DatabaseExposed,
     PathLoop,
     PathIncomplete,
     PortMismatch,
@@ -101,7 +102,9 @@ pub enum ProblemCode {
     TierInversion,
     SpofInstance,
     SpofHost,
+    SpofHop,
     BackupPolicyMissing,
+    BackupSameServer,
     RestoreUntested,
     RestoreStale,
     BackupFailed,
@@ -146,6 +149,7 @@ impl Graph {
         findings.check_addresses();
         findings.check_references();
         findings.check_sharing();
+        findings.check_exposure();
         findings.check_resilience();
         findings.check_data();
         findings.check_backups();
@@ -213,12 +217,20 @@ impl Findings<'_> {
     }
 
     /// Reports information that is missing, unless the field was marked as not applicable.
-    fn missing(&mut self, severity: Severity, code: ProblemCode, entity: impl Into<EntityKey>, field: &str) {
+    fn missing(
+        &mut self,
+        severity: Severity,
+        code: ProblemCode,
+        entity: impl Into<EntityKey>,
+        field: &str,
+    ) -> Finding<'_> {
         let entity = entity.into();
 
-        if self.graph.field_states(entity).get(field) != Some(&FieldState::NotApplicable) {
-            self.add(severity, code, entity).with("field", field);
+        if self.graph.field_states(entity).get(field) == Some(&FieldState::NotApplicable) {
+            return Finding(None);
         }
+
+        self.add(severity, code, entity).with("field", field)
     }
 
     fn check_providers(&mut self) {
@@ -312,7 +324,14 @@ impl Findings<'_> {
             let is_read = hop.category == HopCategory::Forwarding && !hop.attributes["account_id"].is_null();
 
             if !used.contains(&hop.into()) {
-                if !is_private && !is_read && (is_public || hop.category == HopCategory::Proxy) {
+                // No hostname leads to a database, which is a problem of its own when it's open...
+                let listeners = self.graph.active_listeners_of(hop.into());
+                let is_for_data = !listeners.is_empty()
+                    && listeners
+                        .iter()
+                        .all(|listener| self.graph.database_behind(listener).is_some());
+
+                if !is_private && !is_read && !is_for_data && (is_public || hop.category == HopCategory::Proxy) {
                     self.add(Severity::Info, ProblemCode::HopUnused, hop);
                 }
             } else if let Some(tunnel) = tunnel {
@@ -700,6 +719,28 @@ impl Findings<'_> {
             .filter(|server| server.category != ComputeCategory::ManagedPlatform)
         {
             self.add(Severity::Warning, ProblemCode::SharedHost, server);
+        }
+    }
+
+    fn check_exposure(&mut self) {
+        for listener in &self.graph.listeners {
+            let database = self
+                .graph
+                .database_behind(listener)
+                .filter(|_| listener.lifecycle == Lifecycle::Active && self.graph.is_open_to_anyone(listener));
+
+            if let Some(database) = database {
+                self.missing(Severity::Error, ProblemCode::DatabaseExposed, listener, "public_access")
+                    .with("database", database);
+            }
+        }
+
+        for store in &self.graph.data_stores {
+            if let Some((server, port)) = self.graph.open_port_of(store) {
+                self.missing(Severity::Warning, ProblemCode::DatabaseExposed, store, "public_access")
+                    .with("server", server.name.as_str())
+                    .with("port", port);
+            }
         }
     }
 

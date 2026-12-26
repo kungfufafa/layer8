@@ -421,6 +421,7 @@ impl Workload {
             name: None,
             container: Some(self.metadata.full_name()),
             resources: Vec::new(),
+            open_port: None,
         })
     }
 }

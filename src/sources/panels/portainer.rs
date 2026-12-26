@@ -114,6 +114,7 @@ impl Environment {
                     name: None,
                     container: Some(container.name()?),
                     resources: Vec::new(),
+                    open_port: None,
                 })
             })
             .collect();

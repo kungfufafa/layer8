@@ -347,6 +347,9 @@ pub struct ObservedStore {
     pub name: Option<String>,
     pub container: Option<String>,
     pub resources: Vec<ObservedResource>,
+    /// The port of the server that lets anyone in to it, as far as that's known.
+    #[serde(default)]
+    pub open_port: Option<u16>,
 }
 
 impl ObservedStore {
@@ -941,6 +944,7 @@ fn parse_stores(section: &str) -> Vec<ObservedStore> {
                     kind: "database".to_owned(),
                 })
                 .collect(),
+            open_port: None,
         })
         .collect();
 
@@ -960,6 +964,7 @@ fn parse_stores(section: &str) -> Vec<ObservedStore> {
                         name: "cache".to_owned(),
                         kind: "cache".to_owned(),
                     }],
+                    open_port: None,
                 });
             }
         }

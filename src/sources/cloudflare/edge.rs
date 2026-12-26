@@ -487,6 +487,7 @@ fn stores_of(data: Vec<UsedData>) -> Vec<ObservedStore> {
                         kind: resource.to_owned(),
                     })
                     .collect(),
+                open_port: None,
             }
         })
         .collect()

@@ -1776,7 +1776,7 @@ fn without_task(container: &str) -> &str {
     }
 }
 
-fn is_same_store(store: &DataStore, observed: &ObservedStore) -> bool {
+pub(super) fn is_same_store(store: &DataStore, observed: &ObservedStore) -> bool {
     let recorded = store.attributes["container"].as_str().map(without_task);
 
     store.kind == observed.kind && recorded == observed.container.as_deref().map(without_task)

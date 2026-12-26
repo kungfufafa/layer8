@@ -975,3 +975,102 @@ async fn the_names_that_cpanel_gives_its_own_programs_are_left_out(app: Applicat
 
     Ok(())
 }
+
+#[laravel::test]
+async fn a_database_that_a_server_opens_is_reported(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let output = Arc::new(Mutex::new(String::new()));
+    let _ssh = ssh_with(output.clone());
+    let contained = |ports: &str| {
+        format!(
+            "===docker===\ncontainer\tpg-main\tpostgres:17\t172.18.0.2,\t{ports}\n===databases===\ncontainer\tpg-main\nstore\tpostgres\t17.2\ndatabase\t1000\tshop\n"
+        )
+    };
+    let native = |address: &str| {
+        format!(
+            "===listeners===\nLISTEN 0 151 {address}:3306 0.0.0.0:* users:((\"mysqld\",pid=9,fd=3))\n===databases===\nstore\tmysql\t8.0.40\ndatabase\t1000\tshop\n"
+        )
+    };
+    let server = |address: &str| BASE_SPECS.replace("203.0.113.10", address);
+
+    for (name, specs, discovery, open_port) in [
+        (
+            "published",
+            server("203.0.113.10"),
+            contained("0.0.0.0:15432->5432/tcp,:::15432->5432/tcp"),
+            Some(15432),
+        ),
+        (
+            "only for the server",
+            server("203.0.113.10"),
+            contained("127.0.0.1:5432->5432/tcp"),
+            None,
+        ),
+        (
+            "another port",
+            server("203.0.113.10"),
+            contained("0.0.0.0:8080->8080/tcp,5432/tcp"),
+            None,
+        ),
+        (
+            "in a private network",
+            server("10.0.0.10"),
+            contained("0.0.0.0:5432->5432/tcp"),
+            None,
+        ),
+        (
+            "published behind a filter",
+            server("203.0.113.10"),
+            contained("0.0.0.0:5432->5432/tcp") + "===firewall===\ncontainers\tfiltered\n",
+            None,
+        ),
+        (
+            "native",
+            server("203.0.113.10"),
+            native("0.0.0.0") + "===firewall===\nserver\topen\n",
+            Some(3306),
+        ),
+        (
+            "native for the server",
+            server("203.0.113.10"),
+            native("127.0.0.1") + "===firewall===\nserver\topen\n",
+            None,
+        ),
+        (
+            "native behind a filter",
+            server("203.0.113.10"),
+            native("*") + "===firewall===\n",
+            None,
+        ),
+        (
+            "native and let in",
+            server("203.0.113.10"),
+            native("*") + "===firewall===\nallowed\t22/tcp\nallowed\t3306/tcp\n",
+            Some(3306),
+        ),
+    ] {
+        *output.lock().expect("output lock") = format!("{specs}---layer8-discovery---\n{discovery}");
+        if name == "published" {
+            app.post("/server-connections")
+                .json(connect_payload())
+                .acting_as(&user)
+                .await
+                .assert_valid(&[]);
+        } else {
+            app.post("/syncs").acting_as(&user).await.assert_redirect();
+        }
+
+        let graph = Graph::load().await?;
+        let problems = graph.problems(&graph.paths());
+        let found = problems
+            .iter()
+            .find(|problem| problem.code == ProblemCode::DatabaseExposed);
+        assert_eq!(
+            found.and_then(|problem| problem.values["port"].as_u64()),
+            open_port,
+            "{name}"
+        );
+    }
+
+    Ok(())
+}

@@ -1324,3 +1324,179 @@ async fn the_firewall_of_a_pfsense_is_recorded_on_the_router(_app: Application) 
 
     Ok(())
 }
+
+/// The open ports that lead to a database, as far as those are a problem.
+async fn open_databases() -> laravel::Result<Vec<String>> {
+    let graph = Graph::load().await?;
+    let problems = graph.problems(&graph.paths()).into_iter();
+
+    Ok(problems
+        .filter(|problem| problem.code == ProblemCode::DatabaseExposed)
+        .map(|problem| problem.label)
+        .collect())
+}
+
+#[laravel::test]
+async fn a_database_is_only_open_when_a_router_lets_anyone_in(_app: Application) -> laravel::Result<()> {
+    link(Source::Mikrotik, "layer8:rahasia").await?;
+    let office = json!({ "src-address": "198.51.100.0/24" });
+    let block = |fields: serde_json::Value| merged(json!({ "action": "drop", "in-interface-list": "WAN" }), fields);
+    let accept = |fields: serde_json::Value| merged(json!({ "action": "accept" }), fields);
+
+    for (name, from, filter, is_open) in [
+        ("without a filter", json!({}), vec![], true),
+        ("passed on from an office", office.clone(), vec![], false),
+        (
+            "passed on from a list",
+            json!({ "src-address-list": "kantor" }),
+            vec![],
+            false,
+        ),
+        (
+            "passed on for all but a list",
+            json!({ "src-address-list": "!blokir" }),
+            vec![],
+            true,
+        ),
+        ("everything else blocked", json!({}), vec![block(json!({}))], false),
+        (
+            "the filter that a router comes with",
+            json!({}),
+            vec![block(json!({ "connection-nat-state": "!dstnat" }))],
+            true,
+        ),
+        (
+            "let in from an office",
+            json!({}),
+            vec![
+                accept(merged(office.clone(), json!({ "protocol": "tcp", "dst-port": "5432" }))),
+                block(json!({})),
+            ],
+            false,
+        ),
+        (
+            "let in before the rest is blocked",
+            json!({}),
+            vec![
+                accept(json!({ "protocol": "tcp", "dst-port": "5000-6000", "dst-address": "192.168.1.0/24" })),
+                block(json!({})),
+            ],
+            true,
+        ),
+        (
+            "someone else blocked",
+            json!({}),
+            vec![block(json!({ "src-address": "203.0.113.200" }))],
+            true,
+        ),
+        (
+            "another port blocked",
+            json!({}),
+            vec![block(json!({ "protocol": "tcp", "dst-port": "3306" }))],
+            true,
+        ),
+        (
+            "another server blocked",
+            json!({}),
+            vec![block(json!({ "dst-address": "192.168.1.30" }))],
+            true,
+        ),
+    ] {
+        let forward = json!({
+            ".id": "*1", "action": "dst-nat", "chain": "dstnat", "dst-port": "15432", "in-interface-list": "WAN",
+            "protocol": "tcp", "to-addresses": "192.168.1.20", "to-ports": "5432",
+        });
+        let filter: Vec<_> = filter
+            .into_iter()
+            .enumerate()
+            .map(|(index, rule)| merged(rule, json!({ ".id": format!("*{index}"), "chain": "forward" })))
+            .collect();
+        let _http = mikrotik(json!([merged(forward, from)]))
+            .with("192.168.1.1/rest/ip/firewall/filter", json!(filter))
+            .with("192.168.1.1/rest/ipv6/firewall/filter", json!([]));
+        sync().await?;
+
+        let expected: &[&str] = if is_open { &["Router kantor :15432"] } else { &[] };
+        assert_eq!(open_databases().await?, expected, "{name}");
+    }
+
+    Ok(())
+}
+
+fn merged(mut rule: serde_json::Value, fields: serde_json::Value) -> serde_json::Value {
+    for (key, value) in fields.as_object().expect("fields") {
+        rule[key.as_str()] = value.clone();
+    }
+
+    rule
+}
+
+#[laravel::test]
+async fn a_port_that_opens_for_some_and_then_for_everyone_is_open(_app: Application) -> laravel::Result<()> {
+    link(Source::Mikrotik, "layer8:rahasia").await?;
+    let forward = |from: serde_json::Value| {
+        let forward = json!({
+            ".id": "*1", "action": "dst-nat", "chain": "dstnat", "dst-port": "5432", "in-interface-list": "WAN",
+            "protocol": "tcp", "to-addresses": "192.168.1.20",
+        });
+        merged(forward, from)
+    };
+    let _http = mikrotik(json!([
+        forward(json!({ "src-address": "198.51.100.0/24" })),
+        forward(json!({})),
+    ]));
+    sync().await?;
+
+    assert_eq!(open_databases().await?, ["Router kantor :5432"]);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_opnsense_can_pass_a_database_on_for_some(_app: Application) -> laravel::Result<()> {
+    link(Source::Opnsense, "kunci:rahasia").await?;
+    let rule = |port: &str, source: &str, is_other: &str| {
+        json!({
+            "disabled": "0", "nordr": "0", "interface": "wan", "protocol": "tcp", "source.network": source,
+            "source.not": is_other, "destination.network": "wanip", "destination.port": port, "destination.not": "0",
+            "target": "192.168.1.20", "local-port": port, "descr": "",
+        })
+    };
+    let rows = [
+        rule("5432", "any", "0"),
+        rule("3306", "kantor_net", "0"),
+        rule("6379", "kantor_net", "1"),
+    ];
+    let answers = client::fake().with(
+        "192.168.1.1/api/firewall/d_nat/search_rule?*",
+        json!({ "total": 3, "rowCount": 3, "current": 1, "rows": rows }),
+    );
+    let _http = opnsense_besides(answers);
+    sync().await?;
+
+    assert_eq!(open_databases().await?, ["Router kantor :5432", "Router kantor :6379"]);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_pfsense_can_pass_a_database_on_for_some(_app: Application) -> laravel::Result<()> {
+    link(Source::Pfsense, "kunci").await?;
+    let rule = |port: &str, source: &str| {
+        json!({
+            "interface": "Internet", "ipprotocol": "inet", "protocol": "tcp", "source": source,
+            "destination": "Internet:ip", "destination_port": port, "target": "192.168.1.20", "local_port": port,
+            "disabled": false, "nordr": false, "descr": "",
+        })
+    };
+    let answers = client::fake().with(
+        "192.168.1.1/api/v2/firewall/nat/port_forwards",
+        json!({ "data": [rule("5432", "any"), rule("3306", "server_dmz"), rule("6379", "!server_dmz")] }),
+    );
+    let _http = pfsense_besides(answers, "203.0.113.10");
+    sync().await?;
+
+    assert_eq!(open_databases().await?, ["Router kantor :5432", "Router kantor :6379"]);
+
+    Ok(())
+}
