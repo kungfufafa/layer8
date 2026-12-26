@@ -588,6 +588,38 @@ fn free_text_is_always_kept_encrypted_and_what_anyone_can_look_up_never_is() {
     }
 }
 
+#[test]
+fn a_place_is_shown_only_when_it_is_nothing_but_a_place() {
+    let is_hidden = |field: &str, after: &str| FieldChange::new(field.to_owned(), Value::Null, json!(after)).hidden;
+
+    for (field, value) in [
+        (
+            "attributes.db_address",
+            "postgres://app:Hunter2x9@db.example.com:5432/app",
+        ),
+        ("match_host", "admin:Hunter2x9@shop.example.com"),
+        ("match_host", "login admin / Hunter2x9"),
+        ("attributes.public_ip", "203.0.113.10 root / Hunter2x9"),
+        ("hostname", concat!("aB3dE5fG7hJ9", "kL1mN3pQ5rS7tU9")),
+        ("attributes.region", "ap-southeast-1"),
+    ] {
+        assert!(is_hidden(field, value), "{field}: {value}");
+    }
+
+    for (field, value) in [
+        ("match_host", "*.example.org"),
+        ("attributes.listen_address", "0.0.0.0:8080"),
+        ("attributes.address", "2001:db8::10"),
+        ("address", "10.1.0.0/24"),
+        (
+            "hostname",
+            "k8s-default-shop-1a2b3c4d5e.elb.ap-southeast-1.amazonaws.com",
+        ),
+    ] {
+        assert!(!is_hidden(field, value), "{field}: {value}");
+    }
+}
+
 #[laravel::test]
 async fn odd_filters_do_not_break_the_history(app: Application) -> laravel::Result<()> {
     let user = User::factory().create().await?;
