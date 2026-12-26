@@ -149,19 +149,41 @@ fn writing(dump: &'static str) -> impl Fn(&Invocation) -> FakeResult + Send + Sy
                     .or_else(|| given.strip_prefix("--result-file="))
             })
             .expect("the program is told where to write");
+        assert_closed_to_others(Path::new(file).parent().expect("the file is in a folder"));
         fs::write(file, dump).expect("the program writes its dump");
 
         process::result()
     }
 }
 
+/// Other users of the server can't open a folder that holds a copy of the database.
+#[cfg(unix)]
+fn assert_closed_to_others(folder: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mode = fs::metadata(folder).expect("the folder is there").permissions().mode();
+    assert_eq!(mode & 0o077, 0, "{} has the mode {mode:o}", folder.display());
+}
+
+#[cfg(not(unix))]
+fn assert_closed_to_others(_: &Path) {}
+
+/// Lets the dump programs of every engine work. MySQL's is asked for its version first.
+fn dump_programs() -> ProcessFake {
+    let fake = process::fake().with(
+        "mysqldump --version",
+        "mysqldump  Ver 8.4.0 for Linux on x86_64 (MySQL Community Server - GPL)",
+    );
+
+    DUMPS
+        .iter()
+        .fold(fake, |fake, (pattern, dump)| fake.with(pattern, writing(dump)))
+}
+
 /// Lets everything work, with a storage that holds these files.
 fn programs_keeping(files: &Value) -> ProcessFake {
-    let fake = DUMPS.iter().fold(process::fake(), |fake, (pattern, dump)| {
-        fake.with(pattern, writing(dump))
-    });
-
-    fake.with("rclone lsjson --stat *", r#"{ "Size": 120 }"#)
+    dump_programs()
+        .with("rclone lsjson --stat *", r#"{ "Size": 120 }"#)
         .with("rclone lsjson --files-only *", files.to_string())
         .with("rclone *", "")
         .prevent_stray_processes()
@@ -588,11 +610,7 @@ async fn layer8_is_backed_up_alike_at_every_storage(app: Application) -> laravel
         })
         .await?;
         let renewed = format!("[{name}]\ntype = drive\ntoken = renewed\n");
-        let programs = DUMPS
-            .iter()
-            .fold(process::fake(), |fake, (pattern, dump)| {
-                fake.with(pattern, writing(dump))
-            })
+        let programs = dump_programs()
             .with("rclone copyto *", move |process: &Invocation| {
                 let config = process.env("RCLONE_CONFIG").expect("there are settings");
                 fs::write(config, &renewed).expect("rclone writes its settings");
@@ -994,14 +1012,9 @@ async fn a_dump_keeps_what_its_program_wrote(_app: Application) -> laravel::Resu
         "mariadb://layer8@db/layer8",
     ];
 
-    for (address, (pattern, dump)) in addresses.into_iter().zip(DUMPS) {
-        let _programs = process::fake()
-            .with(
-                "mysqldump --version",
-                "mysqldump  Ver 8.4.0 for Linux on x86_64 (MySQL Community Server - GPL)",
-            )
-            .with(pattern, writing(dump))
-            .prevent_stray_processes();
+    let _programs = dump_programs().prevent_stray_processes();
+
+    for (address, (_, dump)) in addresses.into_iter().zip(DUMPS) {
         let database = Database::at(address).expect("the address is known");
 
         database.dump(&file).await.map_err(laravel::Error::msg)?;

@@ -340,6 +340,13 @@ async fn layer8_comes_back_from_its_own_backup(app: Application) -> laravel::Res
 
     let copies: Vec<PathBuf> = previous_copies().difference(&earlier_copies).cloned().collect();
     assert!(!copies.is_empty(), "the database is copied before it's replaced");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        let folder = laravel::config().app.storage_path("app/restore");
+        assert_eq!(fs::metadata(folder)?.permissions().mode() & 0o077, 0);
+    }
     for copy in copies {
         fs::remove_file(copy)?;
     }

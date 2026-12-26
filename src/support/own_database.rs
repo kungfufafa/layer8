@@ -282,7 +282,7 @@ impl Database {
     /// Writes a packed copy of the database, which is consistent even while Layer8 runs. The programs write the
     /// copy into a file themselves, because on Windows what they print gets \r\n at the end of every line.
     pub async fn dump(&self, target: &Path) -> Result<(), String> {
-        let folder = TempDir::new().map_err(|error| error.to_string())?;
+        let folder = private_folder().map_err(|error| error.to_string())?;
         let copy = folder.path().join("layer8.dump");
         let file = copy.display().to_string();
 
@@ -528,6 +528,27 @@ impl Edges {
 
         if is_complete { Ok(engine) } else { Err(damaged()) }
     }
+}
+
+/// A temporary folder for a copy of the database.
+pub fn private_folder() -> io::Result<TempDir> {
+    let folder = TempDir::new()?;
+    close_to_others(folder.path())?;
+
+    Ok(folder)
+}
+
+/// Keeps other users of the server out of a folder with copies of the database, which the usual umask lets in.
+#[cfg(unix)]
+pub fn close_to_others(folder: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    fs::set_permissions(folder, fs::Permissions::from_mode(0o700))
+}
+
+#[cfg(not(unix))]
+pub fn close_to_others(_: &Path) -> io::Result<()> {
+    Ok(())
 }
 
 /// Writes a dump packed with gzip, and remembers its edges.

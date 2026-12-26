@@ -7,12 +7,11 @@ use laravel::prelude::*;
 use laravel::time::Dates;
 use laravel::{cache, db, lang, str};
 use regex::Regex;
-use tempfile::TempDir;
 
 use crate::jobs::BackUpLayer8;
 use crate::models::{BackupDestination, BackupStatus, Heartbeat, Process, SelfBackup, SelfBackupPlan, User};
 use crate::support::credentials::{self, Unopened};
-use crate::support::own_database::{Database, Dump, Engine};
+use crate::support::own_database::{Database, Dump, Engine, close_to_others, private_folder};
 use crate::support::rclone::Storage;
 
 /// The folder of Layer8's own backups at a storage.
@@ -219,7 +218,7 @@ pub async fn restore_self_from(
         Ok(storage) => storage,
         Err(failure) => return Ok(Err(failure)),
     };
-    let folder = TempDir::new()?;
+    let folder = private_folder()?;
     let file = folder.path().join(name);
 
     if let Err(failure) = storage.download(&format!("{SELF_BACKUP_FOLDER}/{name}"), &file).await {
@@ -314,7 +313,7 @@ pub fn storage_of(destination: &BackupDestination) -> Result<Storage, String> {
 
 async fn copy(backup: &SelfBackup, storage: &Storage) -> Result<(String, u64), String> {
     let database = Database::current().await?;
-    let folder = TempDir::new().map_err(|error| error.to_string())?;
+    let folder = private_folder().map_err(|error| error.to_string())?;
     let name = file_name(backup, database.engine);
     let file = folder.path().join(&name);
     database.dump(&file).await?;
@@ -410,6 +409,7 @@ async fn keep_previous(database: &Database) -> laravel::Result<Result<Option<Pat
     let config = &laravel::config().app;
     let folder = config.storage_path("app/restore");
     fs::create_dir_all(&folder)?;
+    close_to_others(&folder)?;
     let moment = laravel::now().format(MOMENT);
     let file = folder.join(format!(
         "layer8-before-restore-{moment}.{}",
