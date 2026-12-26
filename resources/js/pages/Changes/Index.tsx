@@ -273,6 +273,7 @@ function ChangePanel({
     onClose: () => void;
 }) {
     const { find } = useDirectory();
+    const { canEdit } = useRole();
     const action = changeActions[change.action];
     const entity = entityOf(change);
     const lines = linesOf(change, kinds, find);
@@ -319,7 +320,7 @@ function ChangePanel({
                                         {field.hidden ? (
                                             <td colSpan={2} className="py-1.5 text-muted-foreground">
                                                 <span className="flex items-center gap-1">
-                                                    <IconEyeOff className="size-4 shrink-0" /> Disembunyikan
+                                                    <IconEyeOff className="size-4 shrink-0" /> Isinya tidak ditampilkan
                                                 </span>
                                             </td>
                                         ) : (
@@ -338,8 +339,9 @@ function ChangePanel({
                         </table>
                         {isHiding && (
                             <p className="text-xs text-muted-foreground">
-                                Isinya terlihat seperti password atau kunci, jadi tidak disimpan dan tidak ikut
-                                dikembalikan.
+                                {canEdit
+                                    ? 'Isi yang mirip password atau kunci tidak ditampilkan. Isinya disimpan terkunci dan tetap bisa dikembalikan.'
+                                    : 'Isi catatan dan yang mirip password hanya terlihat oleh yang boleh mengubah data.'}
                             </p>
                         )}
                     </section>

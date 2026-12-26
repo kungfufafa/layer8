@@ -378,6 +378,7 @@
     "This backup is already running.": "Backup ini sedang berjalan.",
     "This bucket doesn't exist.": "Bucket ini tidak ada.",
     "This can't be rolled back anymore.": "Ini sudah tidak bisa dikembalikan.",
+    "The hidden values of this change can't be opened with this app's key, so it can't be rolled back.": "Isian yang disembunyikan tidak bisa dibuka dengan kunci aplikasi ini, jadi perubahan ini tidak bisa dikembalikan.",
     "This chat has become too long for the model. Start a new one.": "Obrolan ini sudah terlalu panjang untuk modelnya. Mulai obrolan baru.",
     "This code isn't right.": "Kode ini salah.",
     "This difference can't be applied at the provider anymore.": "Perbedaan ini sudah tidak bisa diterapkan. Cek ulang dulu.",

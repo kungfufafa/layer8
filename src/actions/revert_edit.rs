@@ -19,9 +19,9 @@ const UNIQUE: [(EntityType, &[&str]); 5] = [
     (EntityType::Deployment, &["app_id", "environment_id", "location"]),
 ];
 
-/// Takes an edit back by putting back what its fields were before. It's refused when one of them
-/// changed again since, points at something that is gone, or is what another entity has now. A
-/// hidden field stays as it is.
+/// Takes an edit back by putting back what its fields were before, the hidden ones from where they're
+/// kept encrypted. It's refused when one of them changed again since, points at something that is
+/// gone, or is what another entity has now.
 pub async fn revert_edit(edit: Change) -> laravel::Result<Change> {
     db::transaction(async |_| {
         // Two rollbacks at once wait here for each other, so the second one sees what the first did.
@@ -38,7 +38,12 @@ pub async fn revert_edit(edit: Change) -> laravel::Result<Change> {
             .lock_for_update()
             .value::<u64>("id")
             .await?;
-        let fields: Vec<FieldChange> = edit.fields().iter().filter(|field| !field.hidden).cloned().collect();
+        let Some(hidden) = edit.hidden_fields() else {
+            invalid!(restoration => lang::get!("The hidden values of this change can't be opened with this app's key, so it can't be rolled back."));
+        };
+        let mut fields: Vec<FieldChange> = edit.fields().iter().filter(|field| !field.hidden).cloned().collect();
+        fields.extend(hidden);
+        fields.sort_by(|a, b| a.field.cmp(&b.field));
         let graph = Graph::load().await?;
 
         if graph.row(entity).is_none() {

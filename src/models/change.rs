@@ -1,10 +1,10 @@
 use std::collections::{BTreeMap, HashMap};
 
-use laravel::context;
 use laravel::db::{self, Json, col};
 use laravel::model::{create, model};
 use laravel::prelude::*;
 use laravel::time::Timestamp;
+use laravel::{context, crypt, lang};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -32,6 +32,9 @@ pub struct Change {
     pub snapshot: Option<Value>,
     /// What each field was before and became. Only rows from before the upgrade have none.
     pub diff: Option<Json<Vec<FieldChange>>>,
+    /// The values of the fields that `diff` hides, encrypted with the app key as a list of fields.
+    #[serde(skip)]
+    pub secret_diff: Option<String>,
     /// The account or server that the change took its values from, or published them to.
     pub source: Option<String>,
     pub restored_at: Option<Timestamp>,
@@ -75,13 +78,16 @@ pub struct Subject {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FieldChange {
     pub field: String,
-    /// What looked like a secret isn't kept, so it can't be put back either.
+    /// What may hold a secret is kept encrypted apart from the rest, so its values are left out here.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hidden: bool,
     #[serde(default)]
     pub before: Value,
     #[serde(default)]
     pub after: Value,
+    /// The values of a hidden field, until the change is stored.
+    #[serde(skip)]
+    hidden_values: Option<(Value, Value)>,
 }
 
 /// Who made sure last that an entity is still recorded right, and when.
@@ -107,13 +113,40 @@ impl Change {
         self.diff.as_ref().map_or(&[], |diff| diff.0.as_slice())
     }
 
+    /// The change as whoever may edit reads it, with what people wrote unless it looks like a credential.
+    /// Without the key that opens the hidden values, they stay hidden.
+    pub fn opened_for_editors(mut self) -> Self {
+        let Some(hidden) = self.hidden_fields() else {
+            return self;
+        };
+
+        if let Some(Json(diff)) = &mut self.diff {
+            for field in hidden.into_iter().filter(FieldChange::is_readable_by_editors) {
+                if let Some(shown) = diff.iter_mut().find(|shown| shown.hidden && shown.field == field.field) {
+                    *shown = field;
+                }
+            }
+        }
+
+        self
+    }
+
+    /// The hidden fields with their values, or `None` when the app key doesn't open them.
+    pub fn hidden_fields(&self) -> Option<Vec<FieldChange>> {
+        match &self.secret_diff {
+            Some(sealed) => crypt::decrypt(sealed).ok(),
+            None => Some(Vec::new()),
+        }
+    }
+
     /// Whether a deletion can be restored, or an edit be taken back.
     pub fn is_restorable(&self) -> bool {
         let is_edit = matches!(
             self.action,
             ChangeAction::Update | ChangeAction::AssignProject | ChangeAction::Revert
         );
-        let is_undoable = self.snapshot.is_some() || (is_edit && self.fields().iter().any(|field| !field.hidden));
+        let has_values = self.secret_diff.is_some() || self.fields().iter().any(|field| !field.hidden);
+        let is_undoable = self.snapshot.is_some() || (is_edit && has_values);
 
         is_undoable && self.restored_at.is_none()
     }
@@ -161,6 +194,7 @@ impl Change {
             changed_by: author(),
             changed_at: laravel::now().timestamp(),
             diff: Some(Json(diff)),
+            secret_diff,
             source,
         })
         .await
@@ -209,6 +243,13 @@ impl Change {
         action: ChangeAction,
         summary: impl Into<String>,
     ) -> laravel::Result<Self> {
+        let hidden: Vec<FieldChange> = diff.iter().filter_map(FieldChange::with_hidden_values).collect();
+        let secret_diff = if hidden.is_empty() {
+            None
+        } else {
+            Some(crypt::encrypt(&hidden)?)
+        };
+
         create!(Self {
             entity_type: relation.from_type,
             entity_id: relation.from_id,
@@ -300,6 +341,7 @@ impl FieldChange {
                 hidden: true,
                 before: Value::Null,
                 after: Value::Null,
+                hidden_values: Some((before, after)),
             };
         }
 
@@ -308,8 +350,35 @@ impl FieldChange {
             hidden: false,
             before,
             after,
+            hidden_values: None,
         }
     }
+
+    /// Whoever may edit reads what people wrote, unless it looks like a credential.
+    pub fn is_readable_by_editors(&self) -> bool {
+        is_free_text(&self.field)
+            && !secrets::is_secret_name(&self.field)
+            && !secrets::may_hold(&self.before)
+            && !secrets::may_hold(&self.after)
+    }
+
+    /// The field as it's kept encrypted, with its values, when it's hidden.
+    fn with_hidden_values(&self) -> Option<Self> {
+        let (before, after) = self.hidden_values.clone()?;
+
+        Some(Self {
+            field: self.field.clone(),
+            hidden: false,
+            before,
+            after,
+            hidden_values: None,
+        })
+    }
+}
+
+/// Free text that people write, which may hold anything.
+fn is_free_text(field: &str) -> bool {
+    field == "notes" || field.ends_with(".notes") || field.starts_with("attributes.")
 }
 
 impl From<&BackupDestination> for Subject {

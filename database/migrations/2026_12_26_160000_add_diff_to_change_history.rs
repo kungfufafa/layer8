@@ -9,6 +9,10 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
         table.jsonb("diff").nullable();
     })
     .await?;
+    add_column(tx, "secret_diff", |table| {
+        table.text("secret_diff").nullable();
+    })
+    .await?;
     add_column(tx, "subject_type", |table| {
         table.string("subject_type").length(50).nullable();
     })

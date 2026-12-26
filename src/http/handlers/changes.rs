@@ -9,7 +9,7 @@ use serde::Serialize;
 use serde_json::json;
 
 use crate::graph::Graph;
-use crate::models::{Change, ChangeAction, EntityType, SubjectType};
+use crate::models::{Change, ChangeAction, EntityType, Role, SubjectType, User};
 
 const PER_PAGE: u64 = 50;
 /// No change is older or newer than these days, and not every database compares with days far beyond them.
@@ -43,8 +43,16 @@ enum Kind {
     Outside(SubjectType),
 }
 
-pub async fn index(Query(filters): Query<ChangeFilters>) -> laravel::Result<Page> {
-    let changes = history(&filters)?.paginate(PER_PAGE).await?.with_query_string();
+pub async fn index(
+    Authenticated(user): Authenticated<User>,
+    Query(filters): Query<ChangeFilters>,
+) -> laravel::Result<Page> {
+    let may_edit = user.role != Role::Viewer;
+    let changes = history(&filters)?
+        .paginate(PER_PAGE)
+        .await?
+        .map(|change| if may_edit { change.opened_for_editors() } else { change })
+        .with_query_string();
     let restorable: Vec<_> = changes
         .items()
         .iter()
