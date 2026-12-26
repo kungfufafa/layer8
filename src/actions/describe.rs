@@ -7,7 +7,7 @@ use laravel::validation::invalid;
 use serde_json::{Value, json};
 
 use crate::actions::relate;
-use crate::models::{EntityKey, EntityType, FieldMeta, FieldState, Lifecycle, Relation, RelationType};
+use crate::models::{EntityKey, EntityType, FieldMeta, FieldState, Ip, Lifecycle, Relation, RelationType};
 
 /// What can be recorded about every kind of entity.
 #[laravel::input]
@@ -48,9 +48,14 @@ pub struct LinkTarget {
 
 impl Details {
     pub fn target(&self, rel_type: RelationType) -> Option<EntityKey> {
+        self.targets(rel_type)?.first().copied()
+    }
+
+    /// What the links of one type lead to, or `None` when those links aren't given.
+    pub fn targets(&self, rel_type: RelationType) -> Option<Vec<EntityKey>> {
         let links = self.links.iter().find(|links| links.rel_type == rel_type)?;
 
-        links.targets.first().map(LinkTarget::key)
+        Some(links.targets.iter().map(LinkTarget::key).collect())
     }
 }
 
@@ -141,6 +146,11 @@ async fn link(entity: EntityKey, links: &Links) -> laravel::Result<()> {
             fields: Value::from(fields)
         })
         .await?;
+    }
+
+    // An address that lost its project is unique among those without a client again...
+    if links.rel_type == RelationType::BelongsToProject && entity.entity_type == EntityType::Ip {
+        Box::pin(Ip::rescope(entity.id, None, "relation")).await?;
     }
 
     Ok(())

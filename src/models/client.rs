@@ -1,9 +1,9 @@
-use laravel::model::{BelongsTo, Faker, HasMany, IntoCreate, create, factory, model};
+use laravel::model::{BelongsTo, Changes, Draft, Faker, HasMany, Hooks, IntoCreate, create, factory, model};
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::models::Lifecycle;
 use crate::models::entity::slug_from;
+use crate::models::{EntityType, Ip, Lifecycle, Relation, RelationType};
 
 #[model(hooks)]
 #[derive(Deserialize)]
@@ -49,7 +49,35 @@ pub struct Project {
     pub client: BelongsTo<Client>,
 }
 
-slug_from!(Project: name);
+impl Hooks for Project {
+    async fn creating(draft: &mut Draft<Self>) -> laravel::Result<()> {
+        if draft.get(Project::slug).is_none() {
+            let name = draft.get(Project::name).cloned().unwrap_or_default();
+            draft.set(Project::slug, EntityType::Project.unique_slug(&name).await?);
+        }
+
+        Ok(())
+    }
+
+    /// The addresses of a project move along to its new client, where each of them has to be unique too.
+    async fn updating(&mut self, changes: &Changes<Self>) -> laravel::Result<()> {
+        if !changes.has(Project::client_id) {
+            return Ok(());
+        }
+
+        let addresses: Vec<u64> = Relation::query()
+            .filter(Relation::rel_type.eq(RelationType::BelongsToProject) & Relation::from_type.eq(EntityType::Ip))
+            .filter(Relation::to_type.eq(EntityType::Project) & Relation::to_id.eq(self.id))
+            .pluck(Relation::from_id)
+            .await?;
+
+        for id in addresses {
+            Ip::rescope(id, Some(self), "client_id").await?;
+        }
+
+        Ok(())
+    }
+}
 
 #[factory(Client)]
 pub struct ClientFactory;

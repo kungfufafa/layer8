@@ -6,7 +6,7 @@ use laravel::model::create;
 use laravel::validation::invalid;
 
 use crate::graph::way_up;
-use crate::models::{ComputeNode, EntityKey, EntityType, Lifecycle, Relation, RelationType};
+use crate::models::{ComputeNode, EntityKey, EntityType, Ip, Lifecycle, Relation, RelationType};
 
 pub async fn relate(
     from: impl Into<EntityKey>,
@@ -43,11 +43,17 @@ pub async fn relate(
                 .await?;
         }
 
-        Relation::first_or_create(
+        let created = Relation::first_or_create(
             relation.clone() & Relation::to_type.eq(to.entity_type) & Relation::to_id.eq(to.id),
             create!(Relation { .. }),
         )
-        .await
+        .await?;
+
+        if rel_type == RelationType::BelongsToProject && from.entity_type == EntityType::Ip {
+            Box::pin(Ip::rescope(from.id, None, "relation")).await?;
+        }
+
+        Ok(created)
     })
     .await
 }

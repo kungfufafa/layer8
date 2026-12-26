@@ -45,7 +45,7 @@ async fn upgrade_twice(app: &Application, migration: &str) -> laravel::Result<()
     Ok(())
 }
 
-async fn network(client: &str) -> laravel::Result<Network> {
+async fn network(client: &str) -> laravel::Result<(Network, Project)> {
     let client = create!(Client { name: client }).await?;
     let project = create!(Project::factory() { client: &client }).await?;
     let network = create!(Network {
@@ -55,28 +55,36 @@ async fn network(client: &str) -> laravel::Result<Network> {
     .await?;
     relate(&network, RelationType::BelongsToProject, &project).await?;
 
-    Ok(network)
+    Ok((network, project))
 }
 
-async fn scope_of(id: u64) -> laravel::Result<Option<u64>> {
-    db::table("ips").filter(col("id").eq(id)).value("network_scope").await
+async fn scope_of(id: u64) -> laravel::Result<Option<(u64, Option<u64>)>> {
+    db::table("ips")
+        .select(["network_scope", "client_scope"])
+        .filter(col("id").eq(id))
+        .first()
+        .await
 }
 
 #[laravel::test(app = app_for_addresses)]
 async fn addresses_from_before_keep_their_ids_and_links(app: Application) -> laravel::Result<()> {
     app.command("migrate:fresh --force").await.assert_successful();
-    let (first, second) = (network("A").await?, network("B").await?);
+    let ((first, own), (second, theirs)) = (network("A").await?, network("B").await?);
     let connection = db::default_connection()?;
     connection
         .schema()
-        .alter("ips", |table| table.drop_unique(["address", "network_scope"]))
-        .await?;
-    connection
-        .schema()
         .alter("ips", |table| {
-            table.drop_column("network_scope");
+            table.drop_unique(["address", "network_scope", "client_scope"])
         })
         .await?;
+    for column in ["network_scope", "client_scope"] {
+        connection
+            .schema()
+            .alter("ips", |table| {
+                table.drop_column(column);
+            })
+            .await?;
+    }
     connection
         .schema()
         .alter("ips", |table| {
@@ -88,11 +96,15 @@ async fn addresses_from_before_keep_their_ids_and_links(app: Application) -> lar
         (101, "10.0.0.5", Some(first.id)),
         (102, "203.0.113.5", Some(first.id)),
         (103, "10.0.0.9", None),
+        (104, "10.0.0.10", None),
     ] {
         db::table("ips")
             .insert(values! { id: id, slug: address, address: address, network_id: network_id })
             .await?;
     }
+    db::table("relations")
+        .insert(values! { rel_type: "belongs_to_project", from_type: "ip", from_id: 103, to_type: "project", to_id: own.id })
+        .await?;
     let hop = create!(Hop {
         name: "proxy",
         category: HopCategory::Proxy
@@ -104,9 +116,10 @@ async fn addresses_from_before_keep_their_ids_and_links(app: Application) -> lar
 
     upgrade_twice(&app, "2026_12_26_150000_scope_addresses_by_network").await?;
 
-    assert_eq!(scope_of(101).await?, Some(first.id));
-    assert_eq!(scope_of(102).await?, Some(0));
-    assert_eq!(scope_of(103).await?, Some(0));
+    assert_eq!(scope_of(101).await?, Some((first.id, Some(0))));
+    assert_eq!(scope_of(102).await?, Some((0, Some(0))));
+    assert_eq!(scope_of(103).await?, Some((0, Some(own.client_id))));
+    assert_eq!(scope_of(104).await?, Some((0, None)));
     app.assert_database_has("hop_listeners", json!({ "id": 201, "ip_id": 101 }))
         .await;
 
@@ -124,6 +137,9 @@ async fn addresses_from_before_keep_their_ids_and_links(app: Application) -> lar
         .await
         .is_err()
     );
+    let elsewhere = create!(Ip { address: "10.0.0.9" }).await?;
+    relate(&elsewhere, RelationType::BelongsToProject, &theirs).await?;
+    assert_eq!(scope_of(elsewhere.id).await?, Some((0, Some(theirs.client_id))));
     assert_eq!(Graph::load().await?.label(EntityType::Ip.key(101)), "10.0.0.5 (LAN A)");
 
     Ok(())

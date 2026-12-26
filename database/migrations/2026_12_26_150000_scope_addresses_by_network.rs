@@ -1,10 +1,14 @@
+use std::collections::HashMap;
+
 use laravel::db::{self, Transaction, col, values};
 
-use crate::models::network_scope;
+use crate::models::address_scope;
 
-/// A private address is only unique in its network, so that two clients can both use 10.0.0.5. Every other
-/// address stays unique everywhere. A NULL is never equal to another one in a unique index, so the
-/// network that an address is unique in is a column of its own, with 0 for everywhere...
+/// A private address is only unique in its network, or without one at the client of its project, so that two
+/// clients can both use 10.0.0.5. Every other address stays unique everywhere. A NULL is never equal to
+/// another one in a unique index, so the network is a column of its own with 0 for none, and so is the client.
+/// The client is NULL for a private address of nobody, which a new address is until its project is linked, so
+/// Layer8 keeps those unique itself.
 pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     if !tx.schema().has_column("ips", "network_scope").await? {
         tx.schema()
@@ -14,16 +18,38 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
             .await?;
     }
 
+    if !tx.schema().has_column("ips", "client_scope").await? {
+        tx.schema()
+            .alter("ips", |table| {
+                table.big_integer("client_scope").nullable();
+            })
+            .await?;
+    }
+
+    let projects: HashMap<u64, u64> = db::table("projects").select(["id", "client_id"]).get().await?.into_iter().collect();
+    let mut clients: HashMap<u64, u64> = HashMap::new();
+    let links: Vec<(u64, u64)> = db::table("relations")
+        .select(["from_id", "to_id"])
+        .filter(col("rel_type").eq("belongs_to_project") & col("from_type").eq("ip") & col("to_type").eq("project"))
+        .get()
+        .await?;
+    for (ip, project) in links {
+        if let Some(&client) = projects.get(&project) {
+            clients.entry(ip).and_modify(|first| *first = client.min(*first)).or_insert(client);
+        }
+    }
+
     let addresses: Vec<(u64, String, Option<u64>)> = db::table("ips")
         .select(["id", "address", "network_id"])
-        .filter(col("network_id").is_not_null())
         .get()
         .await?;
 
     for (id, address, network_id) in addresses {
+        let (network, client) = address_scope(&address, network_id, clients.get(&id).copied());
+
         db::table("ips")
             .filter(col("id").eq(id))
-            .update(values! { network_scope: network_scope(&address, network_id) })
+            .update(values! { network_scope: network, client_scope: client })
             .await?;
     }
 
@@ -31,10 +57,14 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
         tx.schema().alter("ips", |table| table.drop_unique(["address"])).await?;
     }
 
-    if !tx.schema().has_unique("ips", "ips_address_network_scope_unique").await? {
+    if !tx
+        .schema()
+        .has_unique("ips", "ips_address_network_scope_client_scope_unique")
+        .await?
+    {
         tx.schema()
             .alter("ips", |table| {
-                table.unique(["address", "network_scope"]);
+                table.unique(["address", "network_scope", "client_scope"]);
             })
             .await?;
     }

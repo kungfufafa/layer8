@@ -128,6 +128,85 @@ async fn two_clients_can_use_the_same_private_address(app: Application) -> larav
     Ok(())
 }
 
+fn ip_in(address: &str, project: &Project) -> serde_json::Value {
+    let links =
+        json!([{ "rel_type": "belongs_to_project", "targets": [{ "entity_type": "project", "id": project.id }] }]);
+
+    json!({ "address": address, "network_id": null, "details": { "lifecycle": "active", "links": links } })
+}
+
+#[laravel::test]
+async fn each_client_can_use_a_private_address_once_without_a_network(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let (first, second) = (place("A").await?, place("B").await?);
+    let elsewhere = create!(Project::factory() {
+        client_id: first.project.client_id
+    })
+    .await?;
+
+    for input in [
+        ip_in("10.0.0.9", &first.project),
+        ip_in("10.0.0.9", &second.project),
+        ip("10.0.0.9", None),
+    ] {
+        app.post("/ips").acting_as(&user).json(input).await.assert_valid(&[]);
+    }
+    let taken = "10.0.0.9 sudah dipakai tanpa network di A. Pilih network A untuk salah satunya.";
+    app.post("/ips")
+        .acting_as(&user)
+        .json(ip_in("10.0.0.9", &elsewhere))
+        .await
+        .assert_invalid_messages(&[("address", taken)]);
+    app.post("/ips")
+        .acting_as(&user)
+        .json(ip("10.0.0.9", None))
+        .await
+        .assert_invalid_messages(&[("address", "tanpa network dan tanpa klien")]);
+
+    let found = Ip::query()
+        .filter(Ip::address.eq("10.0.0.9"))
+        .order_by(Ip::id)
+        .get()
+        .await?;
+    let [at_first, at_second, _] = &found[..] else {
+        panic!("{} addresses instead of 3", found.len());
+    };
+    app.put(format!("/ips/{}", at_second.id))
+        .acting_as(&user)
+        .json(ip_in("10.0.0.9", &elsewhere))
+        .await
+        .assert_invalid_messages(&[("address", taken)]);
+    app.post("/project-assignments")
+        .acting_as(&user)
+        .json(json!({ "project_id": elsewhere.id, "entities": [{ "entity_type": "ip", "id": at_second.id }] }))
+        .await
+        .assert_invalid_messages(&[("relation", taken)]);
+    app.put(format!("/projects/{}", second.project.id))
+        .acting_as(&user)
+        .json(json!({ "client_id": first.project.client_id, "name": second.project.name, "details": { "lifecycle": "active" } }))
+        .await
+        .assert_invalid_messages(&[("client_id", taken)]);
+    assert!(
+        relate(at_second, RelationType::BelongsToProject, &elsewhere)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        Graph::load().await?.clients_of(at_second),
+        [second.project.client_id].into()
+    );
+
+    let deletion = delete_entity(at_first, true).await?;
+    app.post("/ips")
+        .acting_as(&user)
+        .json(ip_in("10.0.0.9", &elsewhere))
+        .await
+        .assert_valid(&[]);
+    assert!(restore_entity(deletion).await.is_err());
+
+    Ok(())
+}
+
 #[laravel::test]
 async fn each_client_reaches_its_own_server_at_the_same_address(app: Application) -> laravel::Result<()> {
     let user = User::factory().create().await?;
@@ -397,6 +476,34 @@ async fn an_address_is_back_in_its_network_when_that_is_restored(_app: Applicati
         (ip.network_id, ip.network_scope),
         (Some(first.network.id), first.network.id)
     );
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_address_is_once_in_its_network_after_an_undo(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let first = place("A").await?;
+    let address = create!(Ip {
+        address: "10.0.0.5",
+        network: &first.network
+    })
+    .await?;
+
+    let deletion = delete_entity(&first.network, true).await?;
+    app.put(format!("/ips/{}", address.id))
+        .acting_as(&user)
+        .json(json!({ "address": "10.0.0.5", "network_id": null, "exposure": "internal", "details": { "lifecycle": "active" } }))
+        .await
+        .assert_valid(&[]);
+    restore_entity(deletion).await?;
+    app_has_scope(address.id, first.network.id).await?;
+
+    app.post("/ips")
+        .acting_as(&user)
+        .json(ip("10.0.0.5", Some(&first.network)))
+        .await
+        .assert_invalid(&["address"]);
 
     Ok(())
 }

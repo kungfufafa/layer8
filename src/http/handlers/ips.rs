@@ -1,14 +1,13 @@
 use laravel::inertia::Page;
 use laravel::model::{create, update};
 use laravel::prelude::*;
-use laravel::validation::{DatabaseRules, Rule, Rules};
 
 use crate::actions::Details;
 use crate::http::inventory::{self, DeleteOptions};
-use crate::models::{EntityType, Exposure, Ip, Network, network_scope};
+use crate::models::{EntityType, Exposure, Ip, Network, RelationType, address_scope, client_of_projects};
 
 #[laravel::input(fills = Ip)]
-#[validate(authenticated, rules = Self::rules)]
+#[validate(authenticated)]
 pub struct IpInput {
     #[transform(lowercase)]
     #[validate(bail, required, ip, label = "IP address")]
@@ -21,18 +20,19 @@ pub struct IpInput {
 }
 
 impl IpInput {
-    async fn rules(&self, request: &Request, rules: Rules) -> laravel::Result<Rules> {
-        let scope = network_scope(&self.address, self.network_id);
-        let unique = Rule::unique(Ip::address).filter(Ip::network_scope.eq(scope));
+    /// Refuses an address where another one already is, as it will be with the project that it's given.
+    async fn refuse_taken(&self, ip: Option<&Ip>) -> laravel::Result<()> {
+        let projects = self.details.targets(RelationType::BelongsToProject);
+        let client = match (projects, ip) {
+            (Some(projects), _) => {
+                client_of_projects(projects.iter().map(|project| project.id).collect(), None).await?
+            }
+            (None, Some(ip)) => Ip::client_of(ip.id, None).await?,
+            (None, None) => None,
+        };
+        let scope = address_scope(&self.address, self.network_id, client);
 
-        Ok(rules.field(
-            "address",
-            [if request.route_is(update) {
-                unique.ignore_route::<Ip>("ip")
-            } else {
-                unique
-            }],
-        ))
+        Ip::refuse_taken(ip.map(|ip| ip.id), &self.address, scope, "address").await
     }
 }
 
@@ -41,10 +41,14 @@ pub async fn index() -> laravel::Result<Page> {
 }
 
 pub async fn store(Valid(input): Valid<IpInput>) -> laravel::Result<Redirect> {
+    input.refuse_taken(None).await?;
+
     inventory::created(&input.details, async { create!(Ip { ..&input }).await }).await
 }
 
 pub async fn update(mut ip: Ip, Valid(input): Valid<IpInput>) -> laravel::Result<Redirect> {
+    input.refuse_taken(Some(&ip)).await?;
+
     inventory::updated((&ip).into(), &input.details, async { update!(ip { ..&input }).await }).await
 }
 

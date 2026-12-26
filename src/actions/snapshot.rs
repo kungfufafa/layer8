@@ -1,6 +1,6 @@
 use laravel::db::{self, Values, col};
 use laravel::lang;
-use laravel::model::Model;
+use laravel::model::{Model, update};
 use laravel::validation::invalid;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -80,12 +80,18 @@ impl Snapshot {
     }
 
     pub async fn restore(self) -> laravel::Result<()> {
+        let mut addresses = Vec::new();
+
         for (entity_type, mut row) in self.entities {
             find_parents(entity_type, &mut row).await?;
 
+            // Its client follows from its project, which comes back below...
             if entity_type == EntityType::Ip {
                 let address = row["address"].as_str().unwrap_or_default();
-                row["network_scope"] = network_scope(address, row["network_id"].as_u64()).into();
+                let (network, client) = address_scope(address, row["network_id"].as_u64(), None);
+                row["network_scope"] = network.into();
+                row["client_scope"] = client.into();
+                addresses.extend(row["id"].as_u64());
             }
 
             if !insert_entity(entity_type, row).await? {
@@ -99,6 +105,9 @@ impl Snapshot {
 
                 if relation.rel_type == RelationType::RunsOn {
                     refuse_loop(relation.from_key(), relation.to_key()).await?;
+                }
+                if relation.rel_type == RelationType::BelongsToProject && relation.from_type == EntityType::Ip {
+                    addresses.push(relation.from_id);
                 }
 
                 insert::<Relation>(row).await?;
@@ -121,6 +130,10 @@ impl Snapshot {
             detached.attach().await?;
         }
 
+        for id in addresses {
+            Ip::rescope(id, None, "restoration").await?;
+        }
+
         Ok(())
     }
 }
@@ -135,6 +148,20 @@ impl Detached {
         else {
             return Ok(());
         };
+
+        // Through the model, which makes an address unique in its network again...
+        if child.entity_type == EntityType::Ip {
+            let detached = Ip::query().filter(Ip::id.eq(self.child.1) & Ip::network_id.is_null());
+
+            if let Some(mut ip) = detached.first().await? {
+                update!(ip {
+                    network_id: self.parent.1
+                })
+                .await?;
+            }
+
+            return Ok(());
+        }
 
         db::table(child.entity_type.table())
             .filter(col("id").eq(self.child.1))

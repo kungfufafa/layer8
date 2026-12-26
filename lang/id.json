@@ -2,6 +2,10 @@
     "(and :count more errors)": {
         "other": "(dan :count kesalahan lain)"
     },
+    ":address is already recorded. A public address is recorded once, so use that one.": ":address sudah tercatat. Alamat publik hanya dicatat sekali, jadi pakai yang sudah ada.",
+    ":address is already used in :network. Choose another network, or change the address there.": ":address sudah dipakai di :network. Pilih network lain, atau ubah alamat yang ada di sana.",
+    ":address is already used without a network at :client. Choose a network of :client for one of them.": ":address sudah dipakai tanpa network di :client. Pilih network :client untuk salah satunya.",
+    ":address is already used without a network or a client. Choose a network or a project for one of them.": ":address sudah dipakai tanpa network dan tanpa klien. Pilih network atau project untuk salah satunya.",
     ":count accounts and servers can't be read": ":count akun dan server tidak bisa dibaca",
     ":count accounts refuse their tokens": ":count akun menolak tokennya",
     ":count addresses": ":count alamat",
