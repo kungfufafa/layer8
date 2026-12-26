@@ -84,7 +84,7 @@ async fn a_hop_rule_needs_somewhere_to_send_requests(app: Application) -> larave
 }
 
 #[laravel::test]
-async fn a_rule_that_a_sync_read_without_a_target_is_saved_as_it_is(app: Application) -> laravel::Result<()> {
+async fn a_rule_that_a_sync_made_without_a_target_is_saved_as_it_is(app: Application) -> laravel::Result<()> {
     let user = User::factory().create().await?;
     let router = create!(Hop {
         name: "router",
@@ -96,10 +96,17 @@ async fn a_rule_that_a_sync_read_without_a_target_is_saved_as_it_is(app: Applica
         port: 443u16
     })
     .await?;
-    let read = create!(HopRule {
+    let tunnel = create!(HopRule {
         listener: &listener,
         target_port: 443u16,
-        attributes: json!({ "service": "tcp://10.0.0.5:443" })
+        attributes: json!({ "discovered": true, "service": "tcp://10.0.0.5:443" })
+    })
+    .await?;
+    let route = create!(HopRule {
+        listener: &listener,
+        match_host: "foto.example.com",
+        match_path: "/api/*",
+        attributes: json!({ "discovered": true, "account_id": 1 })
     })
     .await?;
     let entered = create!(HopRule {
@@ -112,7 +119,8 @@ async fn a_rule_that_a_sync_read_without_a_target_is_saved_as_it_is(app: Applica
         json!({
             "listener_id": listener.id,
             "match_host": rule.match_host,
-            "target_port": 443,
+            "match_path": rule.match_path,
+            "target_port": rule.target_port,
             "details": { "lifecycle": "active", "notes": "Dicek 26 Des" },
         })
     };
@@ -123,13 +131,15 @@ async fn a_rule_that_a_sync_read_without_a_target_is_saved_as_it_is(app: Applica
         .await
         .assert_invalid(&["target_hop_id"]);
 
-    app.put(format!("/hop-rules/{}", read.id))
-        .acting_as(&user)
-        .json(noted(&read))
-        .await
-        .assert_valid(&[]);
-    app.assert_database_has("hop_rules", json!({ "id": read.id, "notes": "Dicek 26 Des" }))
-        .await;
+    for rule in [&tunnel, &route] {
+        app.put(format!("/hop-rules/{}", rule.id))
+            .acting_as(&user)
+            .json(noted(rule))
+            .await
+            .assert_valid(&[]);
+        app.assert_database_has("hop_rules", json!({ "id": rule.id, "notes": "Dicek 26 Des" }))
+            .await;
+    }
 
     Ok(())
 }

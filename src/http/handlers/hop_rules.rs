@@ -29,14 +29,14 @@ pub struct HopRuleInput {
 }
 
 impl HopRuleInput {
-    /// A rule needs somewhere to send the requests, except one that a sync read without that, which can be
+    /// A rule needs somewhere to send the requests, except one that a sync made without that, which can be
     /// saved as it is.
     async fn rules(&self, request: &Request, rules: Rules) -> laravel::Result<Rules> {
         if request.route_is(update) {
             let rule: HopRule = request.bound().await?;
             let has_target = rule.target_hop_id.is_some() || rule.target_workload_id.is_some();
 
-            if !has_target && rule.service().is_some() {
+            if !has_target && rule.is_discovered() {
                 return Ok(rules);
             }
         }

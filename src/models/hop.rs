@@ -130,6 +130,10 @@ impl HopRule {
     pub fn service(&self) -> Option<&str> {
         self.attributes["service"].as_str()
     }
+
+    pub fn is_discovered(&self) -> bool {
+        self.attributes["discovered"] == true
+    }
 }
 
 #[model(hooks)]
