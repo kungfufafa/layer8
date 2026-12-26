@@ -1,0 +1,116 @@
+# Memulihkan Layer8
+
+Layer8 bisa mem-backup database-nya sendiri ke salah satu penyimpanan di halaman Backup, terjadwal atau kapan saja. Halaman ini menjelaskan apa yang perlu disimpan di tempat lain, cara mem-backup, cara memulihkan di server baru, dan cara mengganti `APP_KEY`.
+
+Perintah di bawah ditulis `layer8 <perintah>`. Sesuaikan dengan cara Layer8 dipasang:
+
+| Dipasang dengan | Jalankan sebagai |
+| --- | --- |
+| Docker | `docker compose exec web layer8 <perintah>` |
+| systemd | `cd /opt/layer8 && sudo -u layer8 ./layer8 <perintah>` |
+| Kode sumber | `cargo run -- <perintah>` |
+
+## Yang perlu disimpan di tempat lain
+
+Backup database tidak berisi `APP_KEY`. Tanpa kunci itu, akun dan inventaris tetap kembali, tetapi token, kunci SSH, pengaturan rclone, dan login dua langkah di dalamnya tidak bisa dibuka lagi. Simpan tiga hal ini di luar server Layer8, misalnya di password manager:
+
+- **`APP_KEY`** dari `.env`.
+- **Login ke penyimpanannya**, misalnya akun Google Drive atau kunci R2. Pengaturan penyimpanan di Layer8 ikut terkunci di dalam backup, jadi di server baru Anda mengambil backup-nya sendiri.
+- **Sidik kunci**, 12 huruf dan angka yang tampil di bagian Layer8 halaman Backup. Setiap nama backup memuat sidik kunci yang membukanya, jadi kalau kuncinya pernah diganti, Anda tahu kunci mana untuk backup mana. Sidik kunci tidak bisa dipakai untuk menebak kuncinya.
+
+## Mem-backup
+
+Di halaman Backup, bagian Layer8, pilih **Atur jadwal**: penyimpanan, seberapa sering, jam berapa, zona waktunya, dan berapa hari backup disimpan. Backup pertama langsung jalan, dan **Backup sekarang** di menu bagian itu mem-backup kapan saja. Riwayatnya menunjukkan status, ukuran, lama, dan alasannya kalau gagal. Backup yang gagal atau terlambat muncul di halaman Masalah dan dikabarkan lewat Telegram, sama seperti backup database di server. Hanya admin yang bisa melihat dan mengubahnya.
+
+Dari baris perintah:
+
+```shell
+layer8 db:backup
+```
+
+Kalau belum ada jadwal, atau untuk penyimpanan lain, sebutkan namanya, misalnya `layer8 db:backup --storage=R2`.
+
+Backup disimpan di folder `layer8` di penyimpanan itu, misalnya `layer8/layer8-20261226T190000Z-1a2b3c4d5e6f.sql.gz`: waktunya dalam UTC, lalu sidik kuncinya. Isinya hasil `pg_dump`, `mysqldump`, atau `mariadb-dump` yang dipadatkan dengan gzip, atau salinan berkas SQLite untuk `.sqlite.gz`, jadi bisa juga dipulihkan tanpa Layer8. Setelah backup baru berhasil, backup yang lebih tua dari jumlah hari di jadwal dihapus, tetapi yang terbaru tidak pernah.
+
+Untuk melihat yang tersimpan, yang terbaru di atas:
+
+```shell
+layer8 db:backups --storage=R2
+```
+
+Layer8 memakai program database-nya sendiri: `pg_dump` dan `psql` untuk PostgreSQL, `mysqldump` dan `mysql` untuk MySQL, serta `mariadb-dump` dan `mariadb` untuk MariaDB. SQLite tidak butuh apa-apa. Image Docker sudah berisi semuanya. Dengan systemd, pasang program yang versinya sama dengan server database atau lebih baru.
+
+## Memulihkan di server baru
+
+1. Pasang Layer8 seperti di [README](../README.md#memasang-di-server), dengan jenis database yang sama, tetapi isi `APP_KEY` dengan kunci yang lama. Jangan nyalakan web, queue, dan scheduler dulu.
+
+2. Ambil backup terbaru dari folder `layer8` di penyimpanannya, misalnya dengan mengunduhnya dari Google Drive atau dengan `rclone copy`. Pilih yang sidik kuncinya cocok dengan `APP_KEY` Anda.
+
+3. Pulihkan. Dengan Docker, nyalakan database-nya saja, pulihkan, lalu nyalakan sisanya. Berkasnya harus bisa dibaca semua pengguna, karena Layer8 di dalam container tidak berjalan sebagai Anda:
+
+   ```shell
+   chmod a+r layer8-20261226T190000Z-1a2b3c4d5e6f.sql.gz
+   docker compose create
+   docker compose up -d --wait db
+   docker compose run --rm --no-deps -v "$PWD:/restore:ro" web layer8 db:restore /restore/layer8-20261226T190000Z-1a2b3c4d5e6f.sql.gz
+   docker compose up -d
+   ```
+
+   Dengan systemd, pasang ketiga unit dengan `sudo systemctl enable`, tanpa `--now`, lalu:
+
+   ```shell
+   sudo install -o layer8 -g layer8 -m 600 layer8-20261226T190000Z-1a2b3c4d5e6f.sql.gz /opt/layer8/storage/app/
+   cd /opt/layer8
+   sudo -u layer8 ./layer8 db:restore storage/app/layer8-20261226T190000Z-1a2b3c4d5e6f.sql.gz
+   sudo systemctl start layer8-web layer8-queue layer8-scheduler
+   ```
+
+4. Layer8 menyebut berapa akun yang kembali. Saat web menyala, tabelnya disesuaikan kalau Layer8 lebih baru dari backup-nya, dan data master tidak diisi lagi.
+
+Sebelum mengganti apa pun, `db:restore` memeriksa berkasnya: harus utuh, berisi database Layer8, dan dari jenis database yang sama. Berkas yang rusak atau terpotong ditolak tanpa menyentuh database. Kalau gagal di tengah jalan, SQLite dan PostgreSQL tetap seperti semula, sedangkan MySQL dan MariaDB dikembalikan dari salinan yang dibuat tepat sebelumnya.
+
+### Kalau database-nya sudah berisi akun
+
+`db:restore` menolak mengganti database yang sudah punya akun, misalnya karena halaman penyiapan sudah diisi. Tambahkan `--force` kalau memang ingin menggantinya. Database yang lama disalin dulu ke `storage/app/restore/layer8-before-restore-<waktu>.sql.gz`, yang bisa dipulihkan dengan `db:restore` juga.
+
+### Memulihkan langsung dari penyimpanan
+
+Kalau Layer8 masih jalan dan penyimpanannya masih terdaftar, misalnya untuk kembali ke kemarin, tidak perlu mengunduh apa-apa. Hentikan web, queue, dan scheduler, lalu:
+
+```shell
+layer8 db:backups --storage=R2
+layer8 db:restore layer8-20261226T190000Z-1a2b3c4d5e6f.sql.gz --storage=R2 --force
+```
+
+Dengan Docker, ganti `docker compose exec web` dengan `docker compose run --rm --no-deps web` selama web berhenti. Nyalakan lagi ketiganya sesudahnya.
+
+### Kalau ada kunci yang tidak terbuka
+
+Kalau `APP_KEY` berbeda dari kunci saat backup dibuat, `db:restore` menyebut berapa login dan kunci yang tidak terbuka, dan sidik kunci yang dibutuhkan. Isi `APP_PREVIOUS_KEYS` di `.env` dengan kunci lama itu, nyalakan ulang, lalu jalankan `layer8 credentials:reencrypt` seperti di bawah. Kalau kunci lamanya hilang, isi ulang token dan kuncinya di Layer8, dan matikan login dua langkah dengan `layer8 user:reset-two-factor`.
+
+## Mengganti `APP_KEY`
+
+Ganti `APP_KEY` kalau kunci itu mungkin bocor. Layer8 tetap membuka nilai lama dengan kunci di `APP_PREVIOUS_KEYS`, jadi tidak ada yang hilang selama penggantian.
+
+1. Salin `APP_KEY` yang sekarang ke `APP_PREVIOUS_KEYS` di `.env`. Kalau sudah ada isinya, pisahkan dengan koma.
+
+2. Buat kunci baru. Dengan Docker, ganti baris `APP_KEY` di `.env` dengan `APP_KEY=base64:` diikuti hasil `openssl rand -base64 32`. Dengan systemd:
+
+   ```shell
+   cd /opt/layer8 && sudo ./layer8 key:generate --force
+   sudo chown root:layer8 /opt/layer8/.env && sudo chmod 640 /opt/layer8/.env
+   ```
+
+   Dari kode sumber, cukup `cargo run -- key:generate --force`.
+
+3. Nyalakan ulang web, queue, dan scheduler, dengan `docker compose up -d` atau `sudo systemctl restart layer8-web layer8-queue layer8-scheduler`.
+
+4. Enkripsi ulang semua yang tersimpan dengan kunci baru:
+
+   ```shell
+   layer8 credentials:reencrypt
+   ```
+
+   Semuanya diubah dalam satu transaksi, dan aman dijalankan lagi. Perintah ini menyebut berapa nilai yang diubah, dan nilai mana yang tidak terbuka oleh kunci mana pun.
+
+5. Kalau tidak ada yang tersisa, hapus kunci lama dari `APP_PREVIOUS_KEYS`, lalu nyalakan ulang lagi. Simpan kunci lama di password manager selama backup yang dibuat dengannya masih ada, sesuai jumlah hari di jadwal backup. Backup sesudahnya memakai sidik kunci yang baru.
