@@ -216,7 +216,10 @@ impl Database {
                 database = self.login.database.clone()
             ),
             (Engine::Sqlite, _) | (_, Some(_)) => {
-                lang::get!("Layer8's database can't be opened: :reason", reason = failure.to_string())
+                lang::get!(
+                    "Layer8's database can't be opened: :reason",
+                    reason = failure.to_string()
+                )
             }
             (_, None) => lang::get!(
                 "The database server at :address doesn't answer (:reason). Start it, or correct DATABASE_URL, then try again.",
@@ -388,7 +391,8 @@ impl Login {
     fn address(&self) -> String {
         let host = self.host.as_deref().unwrap_or("localhost");
 
-        self.port.map_or_else(|| host.to_owned(), |port| format!("{host}:{port}"))
+        self.port
+            .map_or_else(|| host.to_owned(), |port| format!("{host}:{port}"))
     }
 
     fn postgres_env(&self) -> Vec<(String, String)> {
