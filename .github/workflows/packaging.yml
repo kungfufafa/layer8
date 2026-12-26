@@ -151,6 +151,8 @@ jobs:
                   grep -q "$name" listed
                   docker compose cp "web:/app/storage/app/remote/layer8/$name" .
                   docker compose down -v
+                  # A new server has no image yet, so the steps below build it...
+                  docker image rm layer8:local
 
                   chmod a+r "$name"
                   docker compose create
