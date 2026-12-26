@@ -12,6 +12,7 @@ import {
     DialogTitle,
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
+import { useRole } from '@/hooks/use-role';
 import { subjectOf } from '@/lib/monitors';
 import type { WatchedMonitor } from '@/types/monitors';
 
@@ -23,6 +24,7 @@ interface Props {
 
 export function MonitorForm({ monitor, onClose }: Props) {
     const entity = monitor?.entity;
+    const { seesEveryClient } = useRole();
     const { data, setData, post, put, processing, errors } = useForm({
         name: entity ? '' : (monitor?.name ?? ''),
         address: monitor?.address ?? '',
@@ -47,7 +49,9 @@ export function MonitorForm({ monitor, onClose }: Props) {
                     <DialogDescription>
                         {monitor
                             ? 'Kalau alamatnya diganti, riwayatnya mulai dari awal.'
-                            : 'Untuk yang tidak ada di inventaris. Subdomain sudah dipantau otomatis.'}
+                            : seesEveryClient
+                              ? 'Untuk yang tidak ada di inventaris. Subdomain sudah dipantau otomatis.'
+                              : 'Alamat lain di salah satu subdomain Anda, misalnya halaman health-nya.'}
                     </DialogDescription>
                 </DialogHeader>
                 <form noValidate onSubmit={save} className="flex flex-col gap-4">

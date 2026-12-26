@@ -341,6 +341,7 @@ function UserForm({ onClose, ...choices }: { onClose: () => void } & Choices) {
                     </FormField>
                     {data.role !== 'admin' && (
                         <AccessFields
+                            role={data.role}
                             access={data.access}
                             errors={accessErrors}
                             onChange={(access) => setData('access', { ...data.access, ...access })}
@@ -394,6 +395,7 @@ function AccessForm({ user, onClose, ...choices }: { user: User; onClose: () => 
                 </DialogHeader>
                 <form noValidate onSubmit={save} className="flex min-w-0 flex-col gap-4">
                     <AccessFields
+                        role={user.role}
                         access={data}
                         errors={errors}
                         onChange={(access) => setData((data) => ({ ...data, ...access }))}
@@ -417,12 +419,14 @@ const toggled = (ids: number[], id: number, isOn: boolean) =>
     isOn ? [...ids.filter((other) => other !== id), id] : ids.filter((other) => other !== id);
 
 function AccessFields({
+    role,
     access,
     errors,
     clients,
     storages,
     onChange,
 }: {
+    role: Role;
     access: Access;
     errors: Partial<Record<string, string>>;
     onChange: (access: Partial<Access>) => void;
@@ -500,7 +504,7 @@ function AccessFields({
                                 className="w-40"
                                 value={abilityOf(storage.id)}
                                 blank="Tidak boleh"
-                                choices={abilities}
+                                choices={role === 'viewer' ? { view: abilities.view } : abilities}
                                 onChange={(ability) => grant(storage.id, ability)}
                             />
                         </div>

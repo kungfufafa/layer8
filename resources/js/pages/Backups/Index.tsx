@@ -70,7 +70,8 @@ interface PlansProps {
 function Plans({ plans, destinations, hasServers, onOpen }: PlansProps) {
     const [isAdding, setIsAdding] = useConnecting('backup');
     const canAdd = hasServers && destinations.some(({ checked_at }) => checked_at);
-    const { isAdmin, seesEveryClient } = useRole();
+    const { isAdmin, canOpen } = useRole();
+    const canConnect = canOpen(connectLinks.server.href);
 
     return (
         <Card>
@@ -88,7 +89,7 @@ function Plans({ plans, destinations, hasServers, onOpen }: PlansProps) {
                     </ul>
                 ) : (
                     <p className="px-4 py-2.5 text-muted-foreground">
-                        {!hasServers && seesEveryClient ? (
+                        {!hasServers && canConnect ? (
                             <>
                                 Hubungkan dulu servernya lewat SSH di{' '}
                                 <Link href={connectLinks.server.href} className="text-primary hover:underline">
@@ -96,7 +97,7 @@ function Plans({ plans, destinations, hasServers, onOpen }: PlansProps) {
                                 </Link>
                                 .
                             </>
-                        ) : canAdd || !seesEveryClient ? (
+                        ) : canAdd || !canConnect ? (
                             'Belum ada database yang di-backup'
                         ) : (
                             'Tambahkan dulu penyimpanannya di bawah.'

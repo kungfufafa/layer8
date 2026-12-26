@@ -8,7 +8,7 @@ import type { Interruption } from '@/types/interruptions';
 
 /** What keeps Layer8 from staying up to date, above everything that can be old because of it. */
 export function Interruptions({ interruptions }: { interruptions: Interruption[] }) {
-    const { seesEveryClient } = useRole();
+    const { canOpen } = useRole();
 
     return (
         <ul aria-label="Data yang mungkin sudah lama" className="divide-y">
@@ -25,7 +25,7 @@ export function Interruptions({ interruptions }: { interruptions: Interruption[]
                             <p className="wrap-anywhere">{title}</p>
                             <p className="text-xs text-muted-foreground">{hint}</p>
                         </div>
-                        {interruption.kind !== 'process' && seesEveryClient && (
+                        {interruption.kind !== 'process' && canOpen('/syncs') && (
                             <Button
                                 variant="outline"
                                 size="sm"

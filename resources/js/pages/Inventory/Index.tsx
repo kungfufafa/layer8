@@ -100,7 +100,7 @@ function Inventory({ type, items, problems }: Props) {
     const { find } = useDirectory();
     const { scope, includes } = useScope();
     const { guard, setHasChanges, isAsking, discard, keepEditing } = useUnsavedChanges();
-    const { canEdit, isAdmin } = useRole();
+    const { canEdit, isAdmin, canOpen } = useRole();
     const [text, setText] = useState('');
     const [visible, setVisible] = useState(lifecycleKeys);
     const [onlyProblems, setOnlyProblems] = useState(false);
@@ -313,6 +313,7 @@ function Inventory({ type, items, problems }: Props) {
                             .map(Number),
                     );
                 }}
+                canSelect={(item) => item.changeable}
                 isRowActive={(item) => openItemId === item.id}
                 onRowClick={(item) => guard(() => show(`?item=${item.id}`))}
                 toolbar={(table) => (
@@ -393,7 +394,7 @@ function Inventory({ type, items, problems }: Props) {
                             <>
                                 <p className="max-w-sm">{description}</p>
                                 {addButtons()}
-                                {source && (
+                                {source && canOpen(connectLinks[source].href) && (
                                     <p>
                                         Atau{' '}
                                         <Link href={connectLinks[source].href} className="text-primary hover:underline">

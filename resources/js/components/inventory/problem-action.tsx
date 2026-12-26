@@ -17,10 +17,10 @@ const lists = ['/', '/problems'];
  */
 export function ProblemAction({ problem, className }: { problem: Problem; className?: string }) {
     const { url } = usePage();
-    const { canEdit } = useRole();
+    const { canEdit, canOpen } = useRole();
     const { code, entity, values } = problem;
 
-    if (canEdit && code === 'differs_from_provider') {
+    if (canEdit && canOpen('/applied-differences') && code === 'differs_from_provider') {
         return (
             <Button
                 variant="outline"
@@ -33,7 +33,8 @@ export function ProblemAction({ problem, className }: { problem: Problem; classN
         );
     }
 
-    const { label, href } = canEdit ? nextStepOf(problem) : { label: 'Buka', href: hrefOf(entity) };
+    const next = canEdit && !problem.has_hidden_cause ? nextStepOf(problem) : undefined;
+    const { label, href } = next && canOpen(next.href) ? next : { label: 'Buka', href: hrefOf(entity) };
     const path = pathOf(url);
     const { item } = whereIs(url);
     const isOpen = item?.id === entity.id && item.entity_type === entity.entity_type;

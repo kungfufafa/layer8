@@ -72,7 +72,8 @@ interface Props {
 }
 
 export function ItemPanel({ type, item, problems, onEdit, onDelete, onClose }: Props) {
-    const { canEdit } = useRole();
+    const { canEdit: mayEdit } = useRole();
+    const canEdit = mayEdit && item.changeable;
     const { icon: Icon, label, fields, links, children = {} } = entities[type];
     const lifecycle = lifecycles[item.values.lifecycle];
     const related = groupRelated(type, item);
@@ -215,6 +216,11 @@ export function ItemPanel({ type, item, problems, onEdit, onDelete, onClose }: P
                     <Button variant="outline" size="sm" className="mr-auto" onClick={onDelete}>
                         <IconTrash /> Hapus
                     </Button>
+                )}
+                {mayEdit && !item.changeable && (
+                    <p className="mr-auto self-center text-xs text-muted-foreground">
+                        Dipakai klien lain juga. Minta admin untuk mengubahnya.
+                    </p>
                 )}
                 {care?.dns_url && <ExternalLink href={care.dns_url}>Atur DNS</ExternalLink>}
                 {care?.renewal_url && <ExternalLink href={care.renewal_url}>Perpanjang</ExternalLink>}

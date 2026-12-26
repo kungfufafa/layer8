@@ -7,6 +7,7 @@ import { usePage } from '@inertiajs/react';
 export function useRole() {
     const { user } = usePage().props;
     const role = user?.role ?? 'viewer';
+    const closed = user?.closed ?? [];
 
     return {
         role,
@@ -16,5 +17,11 @@ export function useRole() {
         isAdmin: role === 'admin',
         /** Whole-installation pages, such as syncs and settings, are closed to someone who sees only some clients. */
         seesEveryClient: user?.sees_every_client ?? false,
+        /** Whether a link leads somewhere the person may go, so that none ends at a refusal. */
+        canOpen: (href: string) => {
+            const path = href.split(/[?#]/)[0];
+
+            return !closed.some((page) => path === page || path.startsWith(`${page}/`));
+        },
     };
 }

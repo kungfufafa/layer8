@@ -16,7 +16,7 @@ import {
 } from '@tabler/icons-react';
 import type { ReactNode } from 'react';
 
-import { EntityChip, EntityChips } from '@/components/inventory/entity-chip';
+import { EntityChip, EntityChips, HiddenChip } from '@/components/inventory/entity-chip';
 import { MonitorStatus } from '@/components/monitors/monitor-status';
 import { Badge } from '@/components/ui/badge';
 import { entities, type Field, type LinkField } from '@/lib/entities';
@@ -127,11 +127,13 @@ interface AttributeProps {
 export function AttributeValue({ item, attribute, limit }: AttributeProps) {
     const isLink = 'rel' in attribute;
     const targets = isLink ? linkedTo(item, attribute) : [];
+    const hidden = isLink ? (item.hidden_links?.[attribute.rel] ?? 0) : 0;
 
-    if (targets.length > 0) {
+    if (targets.length > 0 || hidden > 0) {
         return (
             <span className="flex min-w-0 flex-wrap items-center gap-1">
                 <EntityChips entities={targets} limit={limit} />
+                {hidden > 0 && <HiddenChip count={hidden} />}
                 {isLink && attribute.rel === 'belongs_to_project' && item.projects.inherited && !limit && (
                     <span className="text-xs text-foreground-light">dari induknya</span>
                 )}

@@ -77,6 +77,10 @@ export interface Item {
         unknown
     >;
     links: Partial<Record<RelationType, LinkTarget[]>>;
+    /** How many links go to items of another client, which aren't shown. */
+    hidden_links: Partial<Record<RelationType, number>>;
+    /** Whether the person may change or delete it, which they may not when another client uses it too. */
+    changeable: boolean;
     not_applicable: string[];
     related: Connection[];
     projects: { ids: number[]; inherited: boolean };
@@ -227,6 +231,8 @@ export interface Problem {
     label: string;
     host: string | null;
     values: Record<string, Value>;
+    /** Only true because of something of another client, which isn't named. */
+    has_hidden_cause?: boolean;
 }
 
 export interface Kind {
