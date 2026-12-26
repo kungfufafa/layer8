@@ -100,6 +100,7 @@ async fn a_monitor_that_reads_the_certificate_has_the_last_word(app: Application
     let expiry = (laravel::now() + (10 * 24).hours()).timestamp();
     create!(Monitor {
         subdomain_id: subdomain.id,
+        checked_at: laravel::now().timestamp(),
         certificate_expires_at: expiry
     })
     .await?;
@@ -137,6 +138,34 @@ async fn a_monitor_that_reads_the_certificate_has_the_last_word(app: Application
         .has_count("certificates", 1)
         .equals("certificates.0.id", certificate.id)
         .equals("certificates.0.expiry.days_left", 3);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_entered_date_counts_again_once_the_monitor_stopped_reading(_app: Application) -> laravel::Result<()> {
+    let (subdomain, mut certificate) = certificate_of("shop.example.com").await?;
+    update!(certificate {
+        expires_at: in_days(3)?
+    })
+    .await?;
+    let mut monitor = create!(Monitor {
+        subdomain_id: subdomain.id,
+        checked_at: (laravel::now() - 1.hours()).timestamp(),
+        certificate_expires_at: (laravel::now() + (90 * 24).hours()).timestamp()
+    })
+    .await?;
+
+    assert_eq!(due().await?, [(Severity::Error, 3)]);
+    let graph = Graph::load().await?;
+    let expiry = graph.certificate_expiry(&certificate, &graph.paths());
+    assert_eq!((expiry.days_left, expiry.watched_by), (Some(3), None));
+
+    update!(monitor {
+        checked_at: laravel::now().timestamp()
+    })
+    .await?;
+    assert!(due().await?.is_empty());
 
     Ok(())
 }

@@ -36,9 +36,10 @@ impl Graph {
     }
 
     /// The monitor that reads a certificate itself: of a host that it's for, which visitors reach at its
-    /// listener first. A provider in front of that shows them its own certificate instead...
+    /// listener first, and still checked. A provider in front of that shows them its own certificate instead...
     fn watch_of(&self, certificate: &Certificate, paths: &[Path]) -> Option<(EntityKey, &Monitor)> {
         let hostnames = split_list(&certificate.hostnames);
+        let now = laravel::now().timestamp();
 
         paths
             .iter()
@@ -47,9 +48,9 @@ impl Graph {
             .filter(|path| !self.is_proxied(path.subdomain_id))
             .find_map(|path| {
                 let subdomain = EntityType::Subdomain.key(path.subdomain_id);
-                let monitor = self
-                    .monitor_of(subdomain)
-                    .filter(|monitor| !monitor.is_paused && monitor.certificate_expires_at.is_some())?;
+                let monitor = self.monitor_of(subdomain).filter(|monitor| {
+                    !monitor.is_paused && monitor.certificate_expires_at.is_some() && monitor.was_checked_recently(now)
+                })?;
 
                 Some((subdomain, monitor))
             })
