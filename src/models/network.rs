@@ -164,7 +164,7 @@ impl Ip {
             return writes.await;
         };
 
-        db::transaction(async |_| {
+        Box::pin(db::transaction(async |_| {
             db::table("ips")
                 .filter(reach.clone())
                 .update(values! { client_scope: None::<u64> })
@@ -175,11 +175,11 @@ impl Ip {
             if !placing.is_empty()
                 && let Some((address, place)) = Box::pin(Ip::settle_first(col("id").is_in(&placing), &placing)).await?
             {
-                invalid!(field.to_owned() => Ip::taken(&address, place).await?);
+                invalid!(field.to_owned() => Box::pin(Ip::taken(&address, place)).await?);
             }
 
             Ok(done)
-        })
+        }))
         .await
     }
 

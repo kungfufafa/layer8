@@ -23,11 +23,11 @@ pub async fn relate(
 ) -> laravel::Result<Relation> {
     let (from, to) = (from.into(), to.into());
 
-    Ip::moving(
+    Box::pin(Ip::moving(
         moved_address(from, rel_type),
         "relation",
         link(from, rel_type, to, None),
-    )
+    ))
     .await
 }
 
@@ -40,11 +40,11 @@ pub async fn relate_from(
 ) -> laravel::Result<Relation> {
     let (from, to) = (from.into(), to.into());
 
-    Ip::moving(
+    Box::pin(Ip::moving(
         moved_address(from, rel_type),
         "relation",
         link(from, rel_type, to, Some(maker)),
-    )
+    ))
     .await
 }
 

@@ -110,7 +110,7 @@ where
 {
     let change = db::transaction(async |_| {
         let entity = EntityKey::from(&entity.await?);
-        Ip::moving(Ip::itself(entity), "address", describe(entity, details)).await?;
+        Box::pin(Ip::moving(Ip::itself(entity), "address", describe(entity, details))).await?;
 
         let name = Graph::load().await?.label(entity);
         Change::record(

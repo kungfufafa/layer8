@@ -89,7 +89,12 @@ impl Snapshot {
     pub async fn restore(self) -> laravel::Result<()> {
         let addresses = self.addresses();
 
-        Ip::moving(Some(col("id").is_in(&addresses)), "restoration", self.bring_back()).await
+        Box::pin(Ip::moving(
+            Some(col("id").is_in(&addresses)),
+            "restoration",
+            self.bring_back(),
+        ))
+        .await
     }
 
     /// The addresses that coming back can move: those it brings back, and those it links to a project or puts in

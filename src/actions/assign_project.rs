@@ -16,7 +16,7 @@ pub async fn assign_project(project: &Project, entities: &[EntityKey]) -> larave
             .map(|entity| entity.id)
             .collect();
 
-        Ip::moving(Some(col("id").is_in(&addresses)), "relation", async {
+        Box::pin(Ip::moving(Some(col("id").is_in(&addresses)), "relation", async {
             for &entity in entities {
                 Relation::query()
                     .filter(Relation::rel_type.eq(RelationType::BelongsToProject))
@@ -27,7 +27,7 @@ pub async fn assign_project(project: &Project, entities: &[EntityKey]) -> larave
             }
 
             Ok(())
-        })
+        }))
         .await?;
 
         let after = Graph::load().await?;
