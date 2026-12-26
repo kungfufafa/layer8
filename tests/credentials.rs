@@ -114,7 +114,7 @@ async fn a_login_renewed_meanwhile_stays_renewed(app: Application) -> laravel::R
         )],
         Engine::Postgres => vec![
             format!(
-                "CREATE OR REPLACE FUNCTION renew() RETURNS trigger LANGUAGE plpgsql AS $ BEGIN {renew}; RETURN NULL; END $"
+                "CREATE OR REPLACE FUNCTION renew() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN {renew}; RETURN NULL; END $$"
             ),
             format!(
                 "CREATE TRIGGER renew AFTER UPDATE OF token ON linked_accounts FOR EACH ROW WHEN (NEW.id = {}) EXECUTE FUNCTION renew()",
