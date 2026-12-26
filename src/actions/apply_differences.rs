@@ -11,6 +11,7 @@ use laravel::time::civil::Date;
 use laravel::{db, lang};
 use serde_json::{Value, json};
 
+use crate::actions::relate::wait_for_other_hosts;
 use crate::actions::{delete_entity, parent_domain, relate, set_domain_expiry};
 use crate::graph::{Difference, DifferenceKind, DifferenceOrigin, Fix, Graph, RuleTarget};
 use crate::models::{
@@ -704,6 +705,8 @@ async fn change_server(mut server: ComputeNode, fix: &Fix, account: Option<&Link
 }
 
 async fn set_host(entity: EntityKey, host: EntityKey) -> laravel::Result<()> {
+    Box::pin(wait_for_other_hosts(entity, RelationType::RunsOn)).await?;
+
     let hosts = Relation::rel_type.eq(RelationType::RunsOn)
         & Relation::from_type.eq(entity.entity_type)
         & Relation::from_id.eq(entity.id);

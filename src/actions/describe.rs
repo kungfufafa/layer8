@@ -7,6 +7,7 @@ use laravel::validation::invalid;
 use serde_json::{Value, json};
 
 use crate::actions::relate;
+use crate::actions::relate::wait_for_other_hosts;
 use crate::models::{EntityKey, EntityType, FieldMeta, FieldState, Ip, Lifecycle, Relation, RelationType};
 
 /// What can be recorded about every kind of entity.
@@ -114,6 +115,8 @@ fn reject_partial_split(links: &Links) -> laravel::Result<()> {
 }
 
 async fn link(entity: EntityKey, links: &Links) -> laravel::Result<()> {
+    wait_for_other_hosts(entity, links.rel_type).await?;
+
     let relations = Relation::query()
         .filter(Relation::rel_type.eq(links.rel_type))
         .filter(Relation::from_type.eq(entity.entity_type) & Relation::from_id.eq(entity.id))

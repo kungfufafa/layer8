@@ -64,7 +64,7 @@ pub async fn refuse_loop(from: EntityKey, to: EntityKey) -> laravel::Result<()> 
         return Ok(());
     }
 
-    wait_for_other_hosts().await?;
+    wait_for_other_hosts(from, RelationType::RunsOn).await?;
 
     let Some(way) = way_up(&hosts().await?, to.id, from.id) else {
         return Ok(());
@@ -86,9 +86,14 @@ pub async fn refuse_loop(from: EntityKey, to: EntityKey) -> laravel::Result<()> 
     ));
 }
 
-/// Makes everyone who adds a host wait for the others until their transactions end, so that two people
-/// can't close a loop together where each of them only sees their own half...
-async fn wait_for_other_hosts() -> laravel::Result<()> {
+/// Makes everyone who changes the host of a server wait for the others until their transactions end, so that
+/// two people can't close a loop together where each of them only sees their own half. It comes before the
+/// first write, since whoever has it reads the relations meanwhile...
+pub async fn wait_for_other_hosts(server: EntityKey, rel_type: RelationType) -> laravel::Result<()> {
+    if rel_type != RelationType::RunsOn || server.entity_type != EntityType::ComputeNode {
+        return Ok(());
+    }
+
     db::table("graph_settings")
         .filter(col("key").eq("runs_on_lock"))
         .lock_for_update()
