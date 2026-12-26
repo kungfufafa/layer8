@@ -3,12 +3,13 @@ use std::collections::HashMap;
 use app::actions::{delete_entity, relate, restore_entity};
 use app::graph::{Graph, ProblemCode, StepNote};
 use app::models::{
-    App, Change, Client, ComputeCategory, ComputeNode, Deployment, DnsRecord, Environment, Hop, HopCategory,
-    HopListener, HopRule, Ip, Lifecycle, Network, Project, RelationType, StackTemplate, Subdomain, User, Workload,
+    App, Change, ChangeAction, Client, ComputeCategory, ComputeNode, Deployment, DnsRecord, Environment, Hop,
+    HopCategory, HopListener, HopRule, Ip, Lifecycle, Network, Project, RelationType, StackTemplate, Subdomain, User,
+    Workload,
 };
 use app::sources::is_public;
 use app::topology::build_topology;
-use laravel::db::{self, col};
+use laravel::db::{self, col, values};
 use laravel::model::{create, update};
 use laravel::process;
 use laravel::testing::prelude::*;
@@ -462,6 +463,36 @@ async fn deleting_a_network_puts_its_addresses_at_their_client(app: Application)
         )]);
     assert!(Network::find(first.network.id).await?.is_none());
     assert_in_place().await?;
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_change_settles_only_the_addresses_it_can_move(_app: Application) -> laravel::Result<()> {
+    let first = place("A").await?;
+    let untouched = create!(Ip { address: "10.0.0.9" }).await?;
+    // As a write around the rules would leave it, so that it shows whether anything settled it...
+    db::table("ips")
+        .filter(col("id").eq(untouched.id))
+        .update(values! { client_scope: first.project.client_id })
+        .await?;
+
+    for last in 1..=3 {
+        let added = create!(Ip {
+            address: format!("10.0.1.{last}")
+        })
+        .await?;
+        relate(&added, RelationType::BelongsToProject, &first.project).await?;
+        Change::record(&added, ChangeAction::Create, "added").await?;
+    }
+    Change::record(&first.project, ChangeAction::Update, "renamed").await?;
+    assert_eq!(
+        Ip::find_or_fail(untouched.id).await?.client_scope,
+        Some(first.project.client_id)
+    );
+
+    Change::record(&untouched, ChangeAction::Update, "changed").await?;
+    assert_eq!(Ip::find_or_fail(untouched.id).await?.client_scope, Some(0));
 
     Ok(())
 }

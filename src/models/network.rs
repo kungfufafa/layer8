@@ -1,6 +1,6 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 
-use laravel::db::{self, col, values};
+use laravel::db::{self, Condition, col, values};
 use laravel::lang;
 use laravel::model::{BelongsTo, Changes, Draft, HasMany, Hooks, model};
 use laravel::prelude::*;
@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::models::entity::slug_from;
-use crate::models::{Client, EntityType, HopListener, Lifecycle, Project, Relation, RelationType};
+use crate::models::{Client, EntityKey, EntityType, HopListener, Lifecycle, Project, Relation, RelationType};
 use crate::sources::is_public;
 
 #[model(hooks)]
@@ -120,41 +120,76 @@ impl Ip {
         client_of_projects(projects, moved).await
     }
 
-    /// Puts every address whose network, projects, or their clients changed where it now belongs, or leaves it
-    /// open while another one is there. Those in `placing` go first, and the first of them that another one
-    /// keeps out is returned with where it belongs. It runs deep inside syncs, so it reads only the columns it
-    /// needs...
-    pub async fn settle(placing: &[u64]) -> laravel::Result<Option<(String, (u64, u64))>> {
-        let links: Vec<(u64, u64)> = db::table("relations")
-            .select(["from_id", "to_id"])
-            .filter(col("rel_type").eq(RelationType::BelongsToProject) & col("from_type").eq(EntityType::Ip))
-            .filter(col("to_type").eq(EntityType::Project))
-            .get()
-            .await?;
-        let clients: HashMap<u64, u64> = db::table("projects")
-            .select(["id", "client_id"])
-            .get::<(u64, u64)>()
-            .await?
-            .into_iter()
-            .collect();
-        let client_of = |id: u64| {
-            links
-                .iter()
-                .filter(|(ip, _)| *ip == id)
-                .filter_map(|(_, project)| clients.get(project))
-                .min()
-                .copied()
-        };
-        let ips: Vec<Placed> = db::table("ips")
-            .select(["id", "address", "network_id", "network_scope", "client_scope"])
-            .order_by("id")
+    /// The addresses that a change of `entity` can move: the address itself, or those of a project, whose
+    /// client may have changed. A deletion settles what it frees itself, since its links are gone by the time
+    /// it's recorded.
+    pub fn moved_by(entity: EntityKey) -> Option<Condition> {
+        match entity.entity_type {
+            EntityType::Ip => Some(col("id").eq(entity.id)),
+            EntityType::Project => Some(
+                col("id").is_in(
+                    db::table("relations")
+                        .select(["from_id"])
+                        .filter(
+                            col("rel_type").eq(RelationType::BelongsToProject) & col("from_type").eq(EntityType::Ip),
+                        )
+                        .filter(col("to_type").eq(EntityType::Project) & col("to_id").eq(entity.id)),
+                ),
+            ),
+            _ => None,
+        }
+    }
+
+    /// Puts the addresses that `reach` finds where they now belong, or leaves each open while another one is
+    /// there. Those that share an address with one of them come along, and so do the open ones, since a place
+    /// that one leaves may be where another belongs. Nothing else is read, so that a sync, which records a
+    /// change of each address it adds, doesn't read the whole inventory for each of them.
+    pub async fn settle(reach: Condition) -> laravel::Result<()> {
+        Ip::settle_first(reach, &[]).await.map(drop)
+    }
+
+    /// Settles the addresses that `reach` finds ahead of any other, and returns the first of them that another
+    /// one keeps out, with where it belongs.
+    pub async fn place(reach: Condition) -> laravel::Result<Option<(String, (u64, u64))>> {
+        let placing: Vec<u64> = db::table("ips").filter(reach).pluck("id").await?;
+
+        Ip::settle_first(col("id").is_in(&placing), &placing).await
+    }
+
+    async fn settle_first(reach: Condition, placing: &[u64]) -> laravel::Result<Option<(String, (u64, u64))>> {
+        let near = db::table("ips")
+            .select(["address"])
+            .filter(reach | col("client_scope").is_null());
+        let is_project_of_ip = col("relations.from_id").eq(col("ips.id"))
+            & col("relations.from_type").eq(EntityType::Ip)
+            & col("relations.rel_type").eq(RelationType::BelongsToProject)
+            & col("relations.to_type").eq(EntityType::Project);
+        let rows: Vec<Placed> = db::table("ips")
+            .select([
+                "ips.id",
+                "ips.address",
+                "ips.network_id",
+                "ips.network_scope",
+                "ips.client_scope",
+                "projects.client_id as owner",
+            ])
+            .left_join("relations", is_project_of_ip)
+            .left_join("projects", col("projects.id").eq(col("relations.to_id")))
+            .filter(col("ips.address").is_in(near))
             .get()
             .await?;
 
+        let mut ips: BTreeMap<u64, Placed> = BTreeMap::new();
+        for row in rows {
+            let owner = row.owner;
+            let ip = ips.entry(row.id).or_insert(row);
+            ip.owner = ip.owner.into_iter().chain(owner).min();
+        }
+
         let mut taken = HashSet::new();
         let mut moving = Vec::new();
-        for ip in ips {
-            let place = address_scope(&ip.address, ip.network_id, client_of(ip.id));
+        for ip in ips.into_values() {
+            let place = address_scope(&ip.address, ip.network_id, ip.owner);
 
             if (ip.network_scope, ip.client_scope) == (place.0, Some(place.1)) {
                 taken.insert((ip.address.clone(), place));
@@ -163,12 +198,20 @@ impl Ip {
             }
         }
 
-        // Out of their places first, so that two of them can trade places...
-        let leaving: Vec<u64> = moving
-            .iter()
-            .filter(|(ip, _)| ip.client_scope.is_some())
-            .map(|(ip, _)| ip.id)
-            .collect();
+        // Out of the places that another one moves into first, so that two of them can trade places...
+        let leaving: Vec<u64> = {
+            let wanted: HashSet<(&str, (u64, u64))> =
+                moving.iter().map(|(ip, place)| (ip.address.as_str(), *place)).collect();
+
+            moving
+                .iter()
+                .filter(|(ip, _)| {
+                    ip.client_scope
+                        .is_some_and(|client| wanted.contains(&(ip.address.as_str(), (ip.network_scope, client))))
+                })
+                .map(|(ip, _)| ip.id)
+                .collect()
+        };
         if !leaving.is_empty() {
             db::table("ips")
                 .filter(col("id").is_in(&leaving))
@@ -183,7 +226,7 @@ impl Ip {
 
             if client.is_none() && placing.contains(&ip.id) {
                 kept_out.get_or_insert((ip.address, place));
-            } else if client.is_some() || ip.network_scope != place.0 {
+            } else if (ip.network_scope, ip.client_scope) != (place.0, client) {
                 db::table("ips")
                     .filter(col("id").eq(ip.id))
                     .update(values! { network_scope: place.0, client_scope: client })
@@ -264,6 +307,8 @@ struct Placed {
     network_id: Option<u64>,
     network_scope: u64,
     client_scope: Option<u64>,
+    /// The client of one of its projects, the first one once every project is read.
+    owner: Option<u64>,
 }
 
 /// The client of the first of these projects, with `moved` as it will be.

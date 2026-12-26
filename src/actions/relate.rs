@@ -92,7 +92,7 @@ async fn link(
 
         if rel_type == RelationType::BelongsToProject
             && from.entity_type == EntityType::Ip
-            && let Some((address, place)) = Box::pin(Ip::settle(&[from.id])).await?
+            && let Some((address, place)) = Box::pin(Ip::place(col("id").eq(from.id))).await?
         {
             invalid!(relation => Box::pin(Ip::taken(&address, place)).await?);
         }

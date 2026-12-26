@@ -69,5 +69,14 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
             .await?;
     }
 
+    // Each change of an address looks for the open ones, which may take the place it leaves...
+    if !tx.schema().has_index("ips", "ips_client_scope_index").await? {
+        tx.schema()
+            .alter("ips", |table| {
+                table.index(["client_scope"]);
+            })
+            .await?;
+    }
+
     Ok(())
 }

@@ -132,7 +132,7 @@ impl Snapshot {
             }
         }
 
-        if Ip::settle(&addresses).await?.is_some() {
+        if Ip::place(col("id").is_in(&addresses)).await?.is_some() {
             invalid!(restoration => lang::get!("Something else already uses this name, so it can't be restored."));
         }
 
