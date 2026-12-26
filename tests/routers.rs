@@ -88,7 +88,7 @@ async fn path_of(hostname: &str) -> laravel::Result<Path> {
 }
 
 fn labels(path: &Path) -> Vec<&str> {
-    path.steps.iter().map(|step| step.label.as_str()).collect()
+    path.steps.iter().map(|step| step.label.text.as_str()).collect()
 }
 
 /// A server that can be entered at an address in the private network, but that wasn't read yet.
@@ -462,7 +462,7 @@ async fn the_lists_of_an_opnsense_are_filled_in(_app: Application) -> laravel::R
 
     let path = path_of("staging.example.com").await?;
     assert_eq!(
-        path.steps.last().map(|step| step.label.as_str()),
+        path.steps.last().map(|step| step.label.text.as_str()),
         Some("192.168.1.30:3000")
     );
     assert!(path.has(StepNote::ForwardTargetUnknown));

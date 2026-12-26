@@ -141,15 +141,15 @@ impl Graph {
     fn place_at_the_end_of(&self, path: &Path) -> Option<String> {
         let server = path.servers.first().and_then(|id| self.find::<ComputeNode>(*id));
         let subdomain = EntityType::Subdomain.key(path.subdomain_id);
-        let server = server.or_else(|| self.server_near(path.address.as_deref()?, subdomain));
+        let server = server.or_else(|| self.server_near(path.address()?, subdomain));
 
         server
             .map(|server| server.name.clone())
-            .or_else(|| path.address.clone())
+            .or_else(|| path.address().map(str::to_owned))
             .or_else(|| {
                 let mut steps = path.steps.iter().rev();
 
-                Some(steps.find(|step| step.kind == StepKind::Dns)?.label.clone())
+                Some(steps.find(|step| step.kind == StepKind::Dns)?.label.text.clone())
             })
     }
 

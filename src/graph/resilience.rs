@@ -356,9 +356,9 @@ impl Graph {
         };
 
         self.only_server_at(&host, port).or_else(|| {
-            let address = self.path(self.subdomain_named(&host)?).address?;
+            let path = self.path(self.subdomain_named(&host)?);
 
-            self.only_server_at(&address, port)
+            self.only_server_at(path.address()?, port)
         })
     }
 

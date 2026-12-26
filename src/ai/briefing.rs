@@ -207,13 +207,13 @@ pub fn describe_path(path: &Path) -> Value {
         .steps
         .iter()
         .map(|step| {
-            let detail = step.detail.as_deref().map(|detail| format!(" ({detail})"));
+            let detail = step.detail.as_ref().map(|detail| format!(" ({})", detail.text));
             let note = step.note.map(|note| format!(" [{}]", json!(note)));
 
             format!(
                 "{} {}{}{}",
                 json!(step.kind),
-                step.label,
+                step.label.text,
                 detail.unwrap_or_default(),
                 note.unwrap_or_default()
             )

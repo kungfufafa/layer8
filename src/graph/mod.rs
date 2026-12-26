@@ -53,7 +53,7 @@ pub use history::History;
 pub use interruptions::{Interruption, Part};
 pub use mail::MailRoute;
 pub use monitoring::Target;
-pub use paths::{Path, PathStatus, Step, StepKind, StepNote, StepStatus};
+pub use paths::{Path, PathStatus, Source, Step, StepKind, StepNote, StepStatus, Words};
 pub use problems::{
     AdminProblem, Problem, ProblemCode, SelfBackupState, Severity, admin_problems, storage_problems, way_up,
 };

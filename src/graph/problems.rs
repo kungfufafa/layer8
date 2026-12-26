@@ -333,7 +333,7 @@ impl Findings<'_> {
                 self.add(severity, ProblemCode::PathIncomplete, subdomain)
                     .on(&path.host)
                     .with("note", note)
-                    .with("at", step.label.clone());
+                    .with("at", step.label.text.clone());
             }
         }
 
@@ -539,7 +539,7 @@ impl Findings<'_> {
         }
 
         for path in paths {
-            let Some(address) = &path.address else { continue };
+            let Some(address) = path.address() else { continue };
             let is_production = path.workload_id.is_some_and(|id| self.graph.is_production(id));
 
             if !is_production || !path.listeners.is_empty() {
@@ -561,7 +561,7 @@ impl Findings<'_> {
                     EntityType::Subdomain.key(path.subdomain_id),
                 )
                 .on(&path.host)
-                .with("target", address.as_str())
+                .with("target", address)
                 .with("server", server.name.as_str());
             }
         }

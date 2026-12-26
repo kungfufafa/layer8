@@ -10,7 +10,8 @@ use laravel::validation::invalid;
 use serde_json::{Map, Value, json};
 
 use crate::graph::{
-    Comparison, EffectiveProjects, Graph, History, Listing, Path, Problem, ProblemCode, Step, StepStatus, key_of,
+    Comparison, EffectiveProjects, Graph, History, Listing, Path, Problem, ProblemCode, Source, Step, StepStatus,
+    Words, key_of,
 };
 use crate::models::{
     Change, ChangeAction, Clearance, Domain, EntityKey, EntityType, Lifecycle, Limits, Network, Person, Project,
@@ -571,24 +572,15 @@ impl Graph {
         )
     }
 
-    /// A path as the part tells it: a stretch through items that it doesn't hold is one step that
-    /// names none of them.
+    /// A path as the part tells it: a stretch of steps that say what it doesn't see is one step that
+    /// names none of it.
     fn told_path(&self, mut path: Path) -> Path {
         let sees = |key: &EntityKey| self.row(*key).is_some();
         let mut steps: Vec<Step> = Vec::new();
         let mut is_in_hidden_stretch = false;
 
         for step in path.steps {
-            if step.entity.is_none_or(|key| sees(&key)) {
-                // Where a path stops right after the stretch is named after the last item of it...
-                let step = match step.entity.is_none() && is_in_hidden_stretch {
-                    true => Step {
-                        label: lang::get!("Another client's item"),
-                        detail: None,
-                        ..step
-                    },
-                    false => self.told_step(step),
-                };
+            if let Some(step) = self.told_step(&step) {
                 is_in_hidden_stretch = false;
                 steps.push(step);
                 continue;
@@ -599,18 +591,17 @@ impl Graph {
                 None => steps.push(Step {
                     kind: step.kind,
                     status: step.status,
-                    label: lang::get!("Another client's item"),
+                    label: Words::fixed(lang::get!("Another client's item")),
                     detail: None,
                     entity: None,
                     note: None,
-                    label_of: None,
-                    detail_of: None,
                 }),
             }
             is_in_hidden_stretch = true;
         }
 
         path.steps = steps;
+        path.address = path.address.and_then(|address| self.told_words(&address));
         path.workload_id = path.workload_id.filter(|id| sees(&EntityType::Workload.key(*id)));
         path.listeners.retain(|id| sees(&EntityType::HopListener.key(*id)));
         path.servers.retain(|id| sees(&EntityType::ComputeNode.key(*id)));
@@ -619,18 +610,27 @@ impl Graph {
         path
     }
 
-    /// A step that names items by their labels, in the words of the part: the label as it calls the
-    /// item, and the detail only when it sees what that names.
-    fn told_step(&self, step: Step) -> Step {
-        let detail = match step.detail_of {
-            Some(key) => self.row(key).map(|_| self.label(key)),
-            None => step.detail,
-        };
+    /// A step as the part tells it, when it sees the step's item and where its label comes from. The
+    /// detail is left out when the part doesn't see where it comes from.
+    fn told_step(&self, step: &Step) -> Option<Step> {
+        if step.entity.is_some_and(|key| self.row(key).is_none()) {
+            return None;
+        }
 
-        Step {
-            label: step.label_of.map_or(step.label, |key| self.label(key)),
-            detail,
-            ..step
+        Some(Step {
+            label: self.told_words(&step.label)?,
+            detail: step.detail.as_ref().and_then(|detail| self.told_words(detail)),
+            ..step.clone()
+        })
+    }
+
+    /// Words as the part may tell them, decided only by where they come from: an item's label in the
+    /// part's own words, and what items hold only when it sees every one of them.
+    fn told_words(&self, words: &Words) -> Option<Words> {
+        match &words.from {
+            Source::Label(key) => self.row(*key).map(|_| Words::label(self, *key)),
+            Source::Items(keys) => keys.iter().all(|key| self.row(*key).is_some()).then(|| words.clone()),
+            Source::Nobody => Some(words.clone()),
         }
     }
 

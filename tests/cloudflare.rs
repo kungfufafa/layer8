@@ -241,7 +241,7 @@ async fn path_of(hostname: &str) -> laravel::Result<Path> {
 }
 
 fn labels(path: &Path) -> Vec<&str> {
-    path.steps.iter().map(|step| step.label.as_str()).collect()
+    path.steps.iter().map(|step| step.label.text.as_str()).collect()
 }
 
 fn describe(differences: &[Difference]) -> Vec<(DifferenceKind, &str, Option<&str>)> {
@@ -358,7 +358,10 @@ async fn hostnames_are_followed_through_cloudflare_to_what_answers(app: Applicat
         ]
     );
     assert_eq!(till.status, PathStatus::Complete);
-    assert_eq!(till.steps[2].detail.as_deref(), Some("http://localhost:3000"));
+    assert_eq!(
+        till.steps[2].detail.as_ref().map(|detail| detail.text.as_str()),
+        Some("http://localhost:3000")
+    );
 
     let shell = path_of("ssh.example.com").await?;
     assert_eq!(labels(&shell)[1..], ["Proxy Cloudflare", "kantor", "vm-kantor"]);

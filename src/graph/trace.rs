@@ -78,8 +78,7 @@ impl Graph {
             .iter()
             .flat_map(|&id| self.subscriptions_covering(EntityType::ComputeNode.key(id)));
         let internet = path
-            .address
-            .as_deref()
+            .address()
             .and_then(|address| self.ip_at(address, EntityType::Subdomain.key(path.subdomain_id)))
             .and_then(|ip| self.internet_subscription(ip));
 

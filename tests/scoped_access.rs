@@ -2186,6 +2186,186 @@ async fn a_path_through_another_clients_items_tells_its_true_status(_app: Applic
     Ok(())
 }
 
+/// Hosts of theirs that are aliases of the other client's names, behind the edge of their own DNS
+/// provider and not: the other client's origin address, tunnel, a name outside the inventory, and a
+/// chain over two of its names.
+async fn aliases_into_their_zone(alfa: &Alfa) -> laravel::Result<Vec<String>> {
+    let portal = Project::query()
+        .filter(Project::name.eq("Portal"))
+        .first_or_fail()
+        .await?;
+    let domain = Domain::query()
+        .filter(Domain::name.eq("alfa.example"))
+        .first_or_fail()
+        .await?;
+    let provider = create!(Provider {
+        name: "Alfa DNS",
+        category: "dns"
+    })
+    .await?;
+    relate(&domain, RelationType::DnsHostedAt, &provider).await?;
+    let edge = create!(Hop {
+        name: "alfa-edge",
+        category: HopCategory::Proxy,
+        kind: "cdn",
+        attributes: json!({ "provider_id": provider.id }),
+    })
+    .await?;
+    relate(&edge, RelationType::BelongsToProject, &alfa.project).await?;
+    let zone = create!(Domain {
+        name: "sembunyi-zone.example"
+    })
+    .await?;
+    relate(&zone, RelationType::BelongsToProject, &portal).await?;
+
+    let mut theirs = Vec::new();
+    let names = [
+        ("satu", "origin", Some(("A", "203.0.113.201"))),
+        ("dua", "tunnel", Some(("CNAME", "sembunyi-tunnel-id.cfargotunnel.com"))),
+        ("tiga", "luar", Some(("CNAME", "sembunyi-vendor.example.net"))),
+        (
+            "empat",
+            "rantai",
+            Some(("CNAME", "sembunyi-ujung.sembunyi-zone.example")),
+        ),
+        ("", "sembunyi-ujung", None),
+    ];
+    for (ours, name, record) in names {
+        let hidden = create!(Subdomain {
+            hostname: format!("{name}.sembunyi-zone.example"),
+            domain: &zone
+        })
+        .await?;
+        if let Some((record_type, target)) = record {
+            create!(DnsRecord {
+                subdomain: &hidden,
+                record_type,
+                target
+            })
+            .await?;
+        }
+        for (prefix, proxied) in [("", true), ("langsung-", false)]
+            .into_iter()
+            .filter(|_| !ours.is_empty())
+        {
+            let own = create!(Subdomain {
+                hostname: format!("{prefix}{ours}.alfa.example"),
+                domain: &domain
+            })
+            .await?;
+            create!(DnsRecord {
+                subdomain: &own,
+                record_type: "CNAME",
+                target: hidden.hostname.clone(),
+                proxied: Some(proxied),
+            })
+            .await?;
+            theirs.push(own.hostname);
+        }
+    }
+
+    Ok(theirs)
+}
+
+/// The steps of a host's path as someone reads them on the page of subdomains.
+async fn steps_read(app: &Application, user: &User, host: &str) -> Vec<String> {
+    fn steps(value: &Value) -> Option<&Value> {
+        match value {
+            Value::Object(fields) => fields
+                .get("steps")
+                .filter(|steps| steps.is_array())
+                .or_else(|| fields.values().find_map(steps)),
+            Value::Array(items) => items.iter().find_map(steps),
+            _ => None,
+        }
+    }
+    let page = props_of(&app.get("/subdomains").acting_as(user).await);
+    let item = page["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|item| item.to_string().contains(&format!("\"host\":\"{host}\"")));
+
+    item.and_then(steps)
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|step| {
+            let detail = step["detail"].as_str().map(|detail| format!(" ({detail})"));
+            let note = step["note"].as_str().map(|note| format!(" [{note}]"));
+            format!(
+                "{} {}{}{}",
+                step["kind"].as_str().unwrap_or_default(),
+                step["label"].as_str().unwrap_or_default(),
+                detail.unwrap_or_default(),
+                note.unwrap_or_default()
+            )
+        })
+        .collect()
+}
+
+#[laravel::test]
+async fn a_path_past_their_own_edge_tells_nothing_that_the_other_clients_records_hold(
+    app: Application,
+) -> laravel::Result<()> {
+    let _http = laravel::http::client::fake().prevent_stray_requests();
+    let alfa = two_clients().await?;
+    let hosts = aliases_into_their_zone(&alfa).await?;
+    let admin = User::factory().create().await?;
+    let unlimited = person(Role::Editor).await?;
+    let viewer = limited_to(&alfa.client, Role::Viewer).await?;
+    let editor = limited_to(&alfa.client, Role::Editor).await?;
+    let held = [
+        "203.0.113.201",
+        "sembunyi-tunnel-id",
+        "sembunyi-vendor",
+        "sembunyi-ujung",
+    ];
+    let own: Vec<String> = Graph::load()
+        .await?
+        .subdomains
+        .iter()
+        .filter(|subdomain| subdomain.hostname.ends_with(".alfa.example"))
+        .map(|subdomain| EntityKey::from(subdomain).to_string())
+        .collect();
+
+    for user in [&viewer, &editor] {
+        let page = page_text(&app.get("/subdomains").acting_as(user).await);
+        let answer = tool_answer(&app, user, "look_at_items", json!({ "keys": own })).await?;
+        for word in held {
+            assert!(
+                !page.contains(word),
+                "the page of subdomains tells {word} to {:?}",
+                user.role
+            );
+            assert!(!answer.contains(word), "look_at_items tells {word} to {:?}", user.role);
+        }
+    }
+    assert_eq!(
+        steps_read(&app, &viewer, "satu.alfa.example").await,
+        [
+            "dns origin.sembunyi-zone.example (CNAME)",
+            "dns Item klien lain",
+            "hop alfa-edge",
+            "ip Item klien lain",
+        ]
+    );
+    assert!(
+        steps_read(&app, &viewer, "www.alfa.example")
+            .await
+            .contains(&"ip 198.51.100.77 (Alfa LAN)".to_owned())
+    );
+    for host in hosts.iter().map(String::as_str).chain(["www.alfa.example"]) {
+        assert_eq!(
+            steps_read(&app, &admin, host).await,
+            steps_read(&app, &unlimited, host).await,
+            "{host}"
+        );
+    }
+
+    Ok(())
+}
+
 #[laravel::test]
 async fn how_a_storage_and_its_backups_are_is_told_only_to_whoever_has_it(app: Application) -> laravel::Result<()> {
     let alfa = two_clients().await?;
