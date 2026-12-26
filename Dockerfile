@@ -74,8 +74,11 @@ COPY lang lang
 RUN mkdir -p storage/app storage/logs && chown -R layer8:layer8 storage
 
 USER layer8
-ENV APP_ENV=production \
+ENV APP_NAME=Layer8 \
+    APP_ENV=production \
     APP_DEBUG=false \
+    SESSION_DRIVER=database \
+    CACHE_STORE=database \
     SERVER_HOST=0.0.0.0 \
     SERVER_PORT=8000 \
     LOG_CHANNEL=stderr

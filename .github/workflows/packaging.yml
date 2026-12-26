@@ -61,7 +61,10 @@ jobs:
             - name: Open the setup page
               run: |
                   test "$(curl -s -o /dev/null -w '%{redirect_url}' http://localhost:8000/)" = http://localhost:8000/setup
-                  curl -fsS http://localhost:8000/setup | grep -Eq 'component(&quot;|")?:(&quot;|")Setup'
+                  curl -fsS http://localhost:8000/setup > setup.html
+                  grep -Eq 'component(&quot;|")?:(&quot;|")Setup' setup.html
+                  grep -q '<title[^>]*>Layer8</title>' setup.html
+                  docker compose exec -T web sh -c 'test "$SESSION_DRIVER $CACHE_STORE" = "database database"'
 
             - name: Hear every process
               run: |
@@ -81,7 +84,7 @@ jobs:
                       test "$(docker compose exec -T "$service" id -u)" != 0
                   done
                   docker compose exec -T queue sh -c \
-                      'rclone version && ssh -V && pg_dump --version && mysqldump --version && mariadb-dump --version'
+                      'rclone version && ssh -V && pg_dump --version && mysql --version && mysqldump --version && mariadb-dump --version'
 
             - name: Keep data through down and up
               run: |
@@ -92,6 +95,9 @@ jobs:
                       --data-urlencode password="$password" --data-urlencode password_confirmation="$password" \
                       http://localhost:8000/setup | grep -Eq '^30[23]$'
                   docker compose exec -T web sh -c 'echo kept > storage/app/ci-marker'
+                  sql() { docker compose exec -T db psql -U layer8 -d layer8 -tAc "$1"; }
+                  test "$(sql 'select count(*) > 0 from sessions')" = t
+                  sql "delete from environments where name = 'Development'"
 
                   docker compose down
                   docker compose up -d
@@ -99,6 +105,7 @@ jobs:
 
                   test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8000/setup)" = 404
                   test "$(docker compose exec -T web cat storage/app/ci-marker)" = kept
+                  test "$(sql "select count(*) from environments where name = 'Development'")" = 0
 
             - name: Come back after a disaster, as the README says
               run: |
@@ -106,6 +113,7 @@ jobs:
                   docker run --rm -v layer8_storage:/data -v "$PWD":/out debian:trixie-slim tar czf /out/storage.tgz -C /data .
                   docker compose down -v
 
+                  docker compose create
                   docker compose up -d --wait db
                   docker compose exec -T db pg_restore -U layer8 -d layer8 --clean --if-exists --no-owner < layer8.dump
                   docker run --rm -v layer8_storage:/data -v "$PWD":/in debian:trixie-slim tar xzf /in/storage.tgz -C /data
@@ -131,4 +139,7 @@ jobs:
                   sudo useradd --system layer8
                   sudo install -D /bin/true /opt/layer8/layer8
                   sudo cp deploy/systemd/*.service /etc/systemd/system/
-                  systemd-analyze verify /etc/systemd/system/layer8-*.service
+                  set -o pipefail
+                  systemd-analyze verify /etc/systemd/system/layer8-*.service 2>&1 | tee verified
+                  # A misspelled setting is only a warning...
+                  ! grep 'layer8-' verified
