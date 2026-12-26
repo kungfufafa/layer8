@@ -1,17 +1,19 @@
 use std::collections::BTreeSet;
 
-use app::actions::{mark_checked, record_edit, relate};
+use app::actions::{AccessInput, add_monitors, change_role, mark_checked, record_edit, relate, set_access};
 use app::ai::agents::Assistant;
 use app::graph::Graph;
 use app::models::{
-    App, Backup, BackupDestination, BackupPlan, BackupStatus, Certificate, Change, ChangeAction, Clearance, Client,
-    ComputeCategory, ComputeNode, DataResource, DataStore, Deployment, DestinationKind, DnsRecord, Domain, Engine,
-    EntityKey, EntityType, Environment, ExternalService, Frequency, GraphSetting, Hop, HopCategory, HopListener,
-    HopRule, Ip, Limits, LinkedAccount, MailCheck, Monitor, MonitorStatus, Network, Outage, Person, Policy,
-    PolicyAttachment, Project, Provider, Relation, RelationType, Role, ServerConnection, StorageAbility,
-    StoragePermission, Subdomain, Team, User, Workload, ZoneCheck,
+    AiConnection, AiProvider, App, Backup, BackupDestination, BackupPlan, BackupStatus, Certificate, Change,
+    ChangeAction, Clearance, Client, ComputeCategory, ComputeNode, Conversation, ConversationMessage, DataResource,
+    DataStore, Deployment, DestinationKind, DnsRecord, Domain, Engine, EntityKey, EntityType, Environment,
+    ExternalService, Frequency, GraphSetting, Hop, HopCategory, HopListener, HopRule, Ip, Limits, LinkedAccount,
+    MailCheck, Monitor, MonitorStatus, Network, Outage, Person, Policy, PolicyAttachment, Project, Provider, Relation,
+    RelationType, Role, ServerConnection, StorageAbility, StoragePermission, Subdomain, Team, User, Workload,
+    ZoneCheck,
 };
 use app::seeders;
+use laravel::ai::Agent as _;
 use laravel::db::{self, col, values};
 use laravel::http::Method;
 use laravel::model::{create, update};
@@ -180,6 +182,7 @@ async fn two_clients() -> laravel::Result<Alfa> {
     )
     .await?;
     rows_of_b_behind_every_page(&runs_on_it).await?;
+    made_by_the_jobs(&domain).await?;
 
     Ok(Alfa {
         client,
@@ -262,6 +265,24 @@ async fn rows_of_b_behind_every_page(server: &ComputeNode) -> laravel::Result<()
         port: 22,
         username: "rahasia-b",
         host_key: "",
+    })
+    .await?;
+
+    Ok(())
+}
+
+/// What the jobs make by themselves within a minute: a monitor for everything that can be checked, and
+/// the reading of a domain's DNS and mail.
+async fn made_by_the_jobs(domain: &Domain) -> laravel::Result<()> {
+    add_monitors().await?;
+    create!(MailCheck {
+        domain_id: domain.id,
+        checked_at: laravel::now().timestamp(),
+    })
+    .await?;
+    create!(ZoneCheck {
+        domain_id: domain.id,
+        checked_at: laravel::now().timestamp(),
     })
     .await?;
 
@@ -1054,6 +1075,10 @@ fn access_of(client: &Client, role: Role) -> Clearance {
 
 /// The props of an Inertia page.
 fn props_of(response: &laravel::testing::TestResponse) -> Value {
+    page_of(response)["props"].clone()
+}
+
+fn page_of(response: &laravel::testing::TestResponse) -> Value {
     let text = page_text(response);
     let start = text
         .find(r#"data-page="app""#)
@@ -1061,7 +1086,6 @@ fn props_of(response: &laravel::testing::TestResponse) -> Value {
     let page = start.and_then(|start| text[start..].find("</script>").map(|end| &text[start..start + end]));
 
     page.and_then(|page| serde_json::from_str::<Value>(page).ok())
-        .map(|page| page["props"].clone())
         .unwrap_or_default()
 }
 
@@ -1475,7 +1499,8 @@ async fn their_checks_and_monitors_reach_only_their_items(app: Application) -> l
         .filter(Subdomain::hostname.eq("www.alfa.example"))
         .first_or_fail()
         .await?;
-    assert_eq!(monitor.entity(), Some(EntityKey::from(&www)));
+    assert_eq!(monitor.entity(), None);
+    assert_eq!(Graph::load().await?.watched_by(&monitor), Some(EntityKey::from(&www)));
     app.post("/monitors")
         .acting_as(&editor)
         .json(json!({ "name": "Lain", "address": "https://www.example.com" }))
@@ -2187,14 +2212,14 @@ async fn a_monitor_of_theirs_only_ever_watches_their_own_subdomains(app: Applica
 
     app.put(&url)
         .acting_as(&editor)
-        .json(json!({ "address": "https://www.example.com/admin" }))
+        .json(json!({ "name": "Alfa sehat", "address": "https://www.example.com/admin" }))
         .await
         .assert_invalid(&["address"]);
     assert_eq!(Monitor::find_or_fail(monitor.id).await?.address, monitor.address);
 
     app.put(&url)
         .acting_as(&editor)
-        .json(json!({ "address": "https://www.alfa.example/status" }))
+        .json(json!({ "name": "Alfa sehat", "address": "https://www.alfa.example/status" }))
         .await
         .assert_valid(&[]);
     assert_ne!(Monitor::find_or_fail(monitor.id).await?.address, monitor.address);
@@ -2276,6 +2301,551 @@ async fn an_admin_made_an_editor_sees_no_client_until_one_is_chosen(app: Applica
     let viewer = User::find_or_fail(limited.id).await?;
     let limits = Clearance::of(&viewer).await?.limits.map(|limits| limits.clients);
     assert_eq!(limits, Some(BTreeSet::from([alfa.client.id])));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_project_moved_from_another_client_names_nothing_of_it(app: Application) -> laravel::Result<()> {
+    let alfa = two_clients().await?;
+    let admin = User::factory().create().await?;
+    let toko = Project::query()
+        .filter(Project::name.eq("Toko"))
+        .first_or_fail()
+        .await?;
+
+    app.put(format!("/projects/{}", toko.id))
+        .acting_as(&admin)
+        .json(json!({ "client_id": alfa.client.id, "name": "Toko", "details": { "lifecycle": "active" } }))
+        .await
+        .assert_redirect();
+
+    for role in [Role::Viewer, Role::Editor] {
+        let user = limited_to(&alfa.client, role).await?;
+        let changes = props_of(&app.get("/changes").acting_as(&user).await)["changes"]["data"].to_string();
+
+        assert!(changes.contains("Toko"), "{changes}");
+        assert!(
+            !changes.contains("Klien Contoh"),
+            "{role:?} reads the old client: {changes}"
+        );
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_change_of_their_item_names_nothing_of_its_hidden_parent(app: Application) -> laravel::Result<()> {
+    let alfa = two_clients().await?;
+    let editor = limited_to(&alfa.client, Role::Editor).await?;
+    let viewer = limited_to(&alfa.client, Role::Viewer).await?;
+    let resource = hidden_parents_child(&alfa).await?;
+
+    app.put(format!("/data-resources/{}", resource.id))
+        .acting_as(&editor)
+        .json(resource_saved(&alfa, &resource, "penting"))
+        .await
+        .assert_redirect();
+    app.post("/verifications")
+        .acting_as(&editor)
+        .json(json!({ "items": [EntityKey::from(&resource)] }))
+        .await
+        .assert_valid(&[]);
+
+    for user in [&viewer, &editor] {
+        let changes = props_of(&app.get("/changes").acting_as(user).await)["changes"]["data"].to_string();
+
+        assert!(changes.contains("alfa_app"), "{changes}");
+        assert!(
+            !changes.contains("postgres-main"),
+            "{:?} reads the hidden store: {changes}",
+            user.role
+        );
+    }
+
+    Ok(())
+}
+
+/// A database of theirs on a server of another client, whose name the whole inventory puts before it.
+async fn hidden_parents_child(alfa: &Alfa) -> laravel::Result<DataResource> {
+    let store = DataStore::query()
+        .filter(DataStore::name.eq("postgres-main"))
+        .first_or_fail()
+        .await?;
+    let resource = create!(DataResource {
+        store: &store,
+        name: "alfa_app",
+        kind: "database"
+    })
+    .await?;
+    relate(&resource, RelationType::BelongsToProject, &alfa.project).await?;
+
+    Ok(resource)
+}
+
+fn resource_saved(alfa: &Alfa, resource: &DataResource, tags: &str) -> Value {
+    json!({
+        "store_id": resource.store_id,
+        "name": "alfa_app",
+        "kind": "database",
+        "details": {
+            "lifecycle": "active",
+            "tags": tags,
+            "links": [{ "rel_type": "belongs_to_project", "targets": [{ "entity_type": "project", "id": alfa.project.id }] }],
+        },
+    })
+}
+
+#[laravel::test]
+async fn no_change_names_what_they_dont_see_in_the_history_a_toast_or_the_assistant(
+    app: Application,
+) -> laravel::Result<()> {
+    let _http = laravel::http::client::fake();
+    let alfa = two_clients().await?;
+    let editor = limited_to(&alfa.client, Role::Editor).await?;
+    let viewer = limited_to(&alfa.client, Role::Viewer).await?;
+    let resource = hidden_parents_child(&alfa).await?;
+    let hidden_link = relate(&alfa.workload, RelationType::RunsOn, &server_named("vm-app-1").await?).await?;
+    let given = storage("Brankas alfa").await?;
+    for user in [&editor, &viewer] {
+        create!(StoragePermission {
+            user_id: user.id,
+            backup_destination_id: given.id,
+            ability: StorageAbility::View,
+        })
+        .await?;
+    }
+    let words = ["postgres-main", "vm-app-1", "rahasia-b"];
+    let stored = "postgres-main / vm-app-1 / rahasia-b";
+
+    for &action in <ChangeAction as laravel::Enum>::VARIANTS {
+        Change::record_from("postgres-main", &resource, action, stored, Vec::new()).await?;
+        Change::record_link(&hidden_link, stored.to_owned(), action, stored).await?;
+        Change::record_about(&given, action, stored).await?;
+    }
+
+    for user in [&viewer, &editor] {
+        let rows = every_change(&app, user).await;
+        for &action in <ChangeAction as laravel::Enum>::VARIANTS {
+            let told = rows.iter().filter(|row| row["action"] == json!(action)).count();
+            assert!(told >= 3, "{action:?} is told {told} times to {:?}", user.role);
+        }
+        assert!(
+            rows.iter()
+                .all(|row| row["summary"].as_str().is_some_and(|text| !text.is_empty()))
+        );
+        let text = Value::Array(rows).to_string();
+        let found: Vec<_> = words.iter().filter(|word| text.contains(*word)).collect();
+        assert!(found.is_empty(), "{:?} reads {found:?} in the history", user.role);
+    }
+
+    let answer = tool_answer(&app, &editor, "list_changes", json!({})).await?;
+    assert!(answer.contains("alfa_app"), "{answer}");
+    let found: Vec<_> = words.iter().filter(|word| answer.contains(*word)).collect();
+    assert!(found.is_empty(), "the assistant reads {found:?}: {answer}");
+
+    let url = format!("/data-resources/{}", resource.id);
+    let saved = app
+        .put(&url)
+        .acting_as(&editor)
+        .json(resource_saved(&alfa, &resource, "penting"))
+        .await;
+    let save = Change::query().latest(Change::id).first_or_fail().await?;
+    let checked = app
+        .post("/verifications")
+        .acting_as(&editor)
+        .json(json!({ "items": [EntityKey::from(&resource)] }))
+        .await;
+    let rolled_back = app
+        .post(format!("/changes/{}/restoration", save.id))
+        .acting_as(&editor)
+        .await;
+    let moved = app
+        .post("/project-assignments")
+        .acting_as(&editor)
+        .json(json!({ "project_id": alfa.project.id, "entities": [EntityKey::from(&resource)] }))
+        .await;
+    let deleted = app.delete(&url).acting_as(&editor).await;
+    let deletion = Change::query().latest(Change::id).first_or_fail().await?;
+    let undone = app
+        .post(format!("/changes/{}/restoration", deletion.id))
+        .acting_as(&editor)
+        .await;
+
+    for (what, response) in [
+        ("save", saved),
+        ("check", checked),
+        ("rollback", rolled_back),
+        ("move", moved),
+        ("deletion", deleted),
+        ("undo", undone),
+    ] {
+        let toast = toast_after(&app, &editor, &response).await;
+        assert!(!toast.is_empty(), "the {what} tells nothing");
+        let found: Vec<_> = words.iter().filter(|word| toast.contains(*word)).collect();
+        assert!(found.is_empty(), "the {what} tells {found:?}: {toast}");
+    }
+
+    Ok(())
+}
+
+/// Every row of the history that someone sees, page by page.
+async fn every_change(app: &Application, user: &User) -> Vec<Value> {
+    let mut rows = Vec::new();
+
+    for page in 1.. {
+        let props = props_of(&app.get(format!("/changes?page={page}")).acting_as(user).await);
+        let data = props["changes"]["data"].as_array().cloned().unwrap_or_default();
+        if data.is_empty() {
+            break;
+        }
+        rows.extend(data);
+    }
+
+    rows
+}
+
+/// What the toast after a request says, as the next page gets it.
+async fn toast_after(app: &Application, user: &User, response: &laravel::testing::TestResponse) -> String {
+    let next = page_of(&app.get("/changes").acting_as(user).with_cookies_from(response).await);
+
+    [&next["flash"], &next["props"]["flash"]]
+        .into_iter()
+        .find_map(|flash| flash["toast"]["message"].as_str())
+        .unwrap_or_default()
+        .to_owned()
+}
+
+async fn ai_connection() -> laravel::Result<AiConnection> {
+    create!(AiConnection {
+        name: "AI kantor",
+        provider: AiProvider::Anthropic,
+        model: "claude-opus-5-6",
+        api_key: laravel::crypt::encrypt_string("right-key")?,
+    })
+    .await
+}
+
+fn say(
+    app: &Application,
+    user: &User,
+    connection: &AiConnection,
+    id: &str,
+    text: &str,
+) -> laravel::testing::TestRequest {
+    app.post(format!("/conversations/{id}/messages"))
+        .json(json!({
+            "text": text,
+            "ai_connection_id": connection.id,
+            "page": "Server",
+            "item": null,
+            "timezone": "Asia/Jakarta",
+        }))
+        .acting_as(user)
+}
+
+async fn start_chat(app: &Application, user: &User, text: &str) -> String {
+    let started = app
+        .post("/conversations")
+        .json(json!({ "text": text }))
+        .acting_as(user)
+        .await;
+
+    started.assert_ok().json()["id"].as_str().unwrap_or_default().to_owned()
+}
+
+/// What a tool of the AI answered to this person, in a chat of theirs.
+async fn tool_answer(app: &Application, user: &User, tool: &str, arguments: Value) -> laravel::Result<String> {
+    let connection = ai_connection().await?;
+    let _fake = Assistant::fake().script([
+        laravel::ai::Reply::call(tool, arguments),
+        laravel::ai::Reply::text("Baik."),
+    ]);
+    let id = start_chat(app, user, "apa yang berubah?").await;
+    say(app, user, &connection, &id, "apa yang berubah?").await.assert_ok();
+
+    let answers = ConversationMessage::query()
+        .filter(ConversationMessage::conversation_id.eq(&id))
+        .filter(ConversationMessage::role.eq("tool"))
+        .get()
+        .await?;
+
+    Ok(answers.into_iter().map(|answer| answer.payload).collect())
+}
+
+#[laravel::test]
+async fn a_stale_item_names_no_account_that_read_only_another_client(app: Application) -> laravel::Result<()> {
+    app.travel_to(
+        "2027-01-01T08:00:00Z"
+            .parse::<laravel::time::Timestamp>()
+            .expect("a moment"),
+    );
+    GraphSetting::update_or_create(
+        GraphSetting::key.eq("verification_started_on"),
+        create!(GraphSetting {
+            value: "2027-01-01",
+            ..
+        }),
+    )
+    .await?;
+    let alfa = two_clients().await?;
+    let viewer = limited_to(&alfa.client, Role::Viewer).await?;
+    for (name, server) in [("Hetzner Klien Contoh", "vm-app-1"), ("Hetzner Alfa", "alfa-vm")] {
+        let observation: app::sources::Observation = serde_json::from_value(json!({
+            "servers": [{ "name": server, "address": "203.0.113.50", "reference": server }],
+        }))?;
+        create!(LinkedAccount::factory() {
+            name,
+            observation,
+            synced_at: laravel::now().timestamp(),
+        })
+        .await?;
+    }
+    app.travel_to(
+        "2027-06-01T08:00:00Z"
+            .parse::<laravel::time::Timestamp>()
+            .expect("a moment"),
+    );
+
+    let problems = props_of(&app.get("/problems").acting_as(&viewer).await)["problems"].clone();
+    let home = props_of(&app.get("/").acting_as(&viewer).await)["problems"].to_string();
+    let source_of = |label: &str| {
+        problems
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|problem| problem["code"] == "data_stale" && problem["label"] == label)
+            .map(|problem| problem["values"]["source"].clone())
+    };
+
+    assert!(!problems.to_string().contains("Hetzner Klien Contoh"), "{problems}");
+    assert!(!home.contains("Hetzner Klien Contoh"), "{home}");
+    assert_eq!(source_of("alfa-vm"), Some(json!("Hetzner Alfa")));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_admin_made_an_editor_again_gets_no_storage_back(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let editor = person(Role::Editor).await?;
+    let given = storage("Brankas").await?;
+    create!(StoragePermission {
+        user_id: editor.id,
+        backup_destination_id: given.id,
+        ability: StorageAbility::Manage,
+    })
+    .await?;
+
+    for role in ["admin", "editor"] {
+        app.put(format!("/users/{}", editor.id))
+            .acting_as(&admin)
+            .json(json!({ "role": role }))
+            .await
+            .assert_valid(&[]);
+    }
+    let demoted = User::find_or_fail(editor.id).await?;
+
+    assert!(Clearance::of(&demoted).await?.storages.is_empty());
+    assert!(!page_text(&app.get("/backups").acting_as(&demoted).await).contains("Brankas"));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_chat_from_before_their_access_got_narrower_stays_closed(app: Application) -> laravel::Result<()> {
+    let alfa = two_clients().await?;
+    let admin = User::factory().create().await?;
+    let editor = person(Role::Editor).await?;
+    let connection = ai_connection().await?;
+    let fake = Assistant::fake()
+        .script([
+            laravel::ai::Reply::call("find_items", json!({ "item_type": "compute_node" })),
+            laravel::ai::Reply::text("Ada beberapa server."),
+        ])
+        .reply("Masih sama.")
+        .reply("Baik.")
+        .prevent_stray_prompts();
+    let id = start_chat(&app, &editor, "server apa saja?").await;
+    say(&app, &editor, &connection, &id, "server apa saja?")
+        .await
+        .assert_ok();
+    say(&app, &editor, &connection, &id, "ulangi daftar tadi")
+        .await
+        .assert_ok();
+    // What a tool told goes along with every later message of the chat...
+    fake.assert_prompted(|prompt| {
+        prompt.text == "ulangi daftar tadi" && format!("{:?}", prompt.messages).contains("vm-app-1")
+    });
+
+    app.put(format!("/users/{}/access", editor.id))
+        .acting_as(&admin)
+        .json(json!({ "sees_all_clients": false, "client_ids": [alfa.client.id] }))
+        .await
+        .assert_redirect();
+    let editor = User::find_or_fail(editor.id).await?;
+
+    let chats = app.get("/conversations").acting_as(&editor).await.assert_ok().json();
+    assert_eq!(chats["conversations"], json!([]));
+    app.get(format!("/conversations/{id}"))
+        .acting_as(&editor)
+        .await
+        .assert_not_found();
+    say(&app, &editor, &connection, &id, "ulangi lagi")
+        .await
+        .assert_not_found();
+    fake.assert_prompted_times(2);
+    assert!(Conversation::find(id.clone()).await?.is_some(), "nothing is deleted");
+
+    let fresh = start_chat(&app, &editor, "halo").await;
+    say(&app, &editor, &connection, &fresh, "halo").await.assert_ok();
+    fake.assert_prompted(|prompt| prompt.text == "halo" && !format!("{:?}", prompt.messages).contains("vm-app-1"));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn only_what_takes_access_away_closes_the_chats_before_it(app: Application) -> laravel::Result<()> {
+    let alfa = two_clients().await?;
+    let admin = User::factory().create().await?;
+    let other = Client::query()
+        .filter(Client::name.eq("Klien Contoh"))
+        .first_or_fail()
+        .await?;
+    let limited = limited_to(&alfa.client, Role::Editor).await?;
+    let narrowed = async |user: &User| -> laravel::Result<bool> {
+        Ok(User::find_or_fail(user.id).await?.access_narrowed_at.is_some())
+    };
+
+    app.put(format!("/users/{}/access", limited.id))
+        .acting_as(&admin)
+        .json(json!({ "sees_all_clients": false, "client_ids": [alfa.client.id, other.id] }))
+        .await
+        .assert_redirect();
+    assert!(!narrowed(&limited).await?, "a client more takes nothing away");
+
+    app.put(format!("/users/{}/access", limited.id))
+        .acting_as(&admin)
+        .json(json!({ "sees_all_clients": false, "client_ids": [alfa.client.id] }))
+        .await
+        .assert_redirect();
+    assert!(narrowed(&limited).await?);
+
+    let lowered = person(Role::Editor).await?;
+    app.put(format!("/users/{}", lowered.id))
+        .acting_as(&admin)
+        .json(json!({ "role": "viewer" }))
+        .await
+        .assert_valid(&[]);
+    assert!(narrowed(&lowered).await?);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn their_checks_sit_beside_the_monitor_that_the_job_gives_a_subdomain(app: Application) -> laravel::Result<()> {
+    let _http = laravel::http::client::fake();
+    let alfa = two_clients().await?;
+    let editor = limited_to(&alfa.client, Role::Editor).await?;
+    let admin = person(Role::Admin).await?;
+    let other = Client::query()
+        .filter(Client::name.eq("Klien Contoh"))
+        .first_or_fail()
+        .await?;
+    let stranger = limited_to(&other, Role::Editor).await?;
+    let www = Subdomain::query()
+        .filter(Subdomain::hostname.eq("www.alfa.example"))
+        .first_or_fail()
+        .await?;
+    let own_monitor = Monitor::query()
+        .filter(Monitor::subdomain_id.eq(www.id))
+        .first_or_fail()
+        .await?;
+
+    for (name, path) in [("Alfa sehat", "health"), ("Alfa status", "status")] {
+        app.post("/monitors")
+            .acting_as(&editor)
+            .json(json!({ "name": name, "address": format!("https://www.alfa.example/{path}") }))
+            .await
+            .assert_redirect();
+    }
+    let check = async |name: &str| Monitor::query().filter(Monitor::name.eq(name)).first().await;
+    let healthy = check("Alfa sehat").await?.expect("their first check");
+    let status = check("Alfa status").await?.expect("their second check");
+    assert_eq!(healthy.entity(), None);
+    assert_eq!(
+        Monitor::query()
+            .filter(Monitor::subdomain_id.eq(www.id))
+            .get()
+            .await?
+            .len(),
+        1
+    );
+
+    let theirs = props_of(&app.get("/monitors").acting_as(&editor).await);
+    let listed = |props: &Value, name: &str| {
+        props["monitors"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|monitor| monitor["name"] == name)
+            .cloned()
+    };
+    assert_eq!(
+        listed(&theirs, "Alfa sehat").map(|monitor| monitor["changeable"].clone()),
+        Some(json!(true))
+    );
+    let strangers = props_of(&app.get("/monitors").acting_as(&stranger).await);
+    assert!(listed(&strangers, "Alfa sehat").is_none() && listed(&strangers, "Alfa status").is_none());
+    app.delete(format!("/monitors/{}", healthy.id))
+        .acting_as(&stranger)
+        .await
+        .assert_not_found();
+
+    for (user, monitor, name) in [(&editor, &healthy, "Alfa baru"), (&admin, &status, "Status alfa")] {
+        let url = format!("/monitors/{}", monitor.id);
+        app.put(&url)
+            .acting_as(user)
+            .json(json!({ "name": name, "address": monitor.address }))
+            .await
+            .assert_valid(&[]);
+        assert_eq!(Monitor::find_or_fail(monitor.id).await?.name.as_deref(), Some(name));
+
+        app.delete(&url).acting_as(user).await.assert_redirect();
+        assert!(Monitor::find(monitor.id).await?.is_none());
+    }
+    assert!(
+        Monitor::find(own_monitor.id).await?.is_some(),
+        "the job's monitor stays"
+    );
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_access_saved_with_an_old_role_in_hand_follows_the_role_that_was_saved(
+    _app: Application,
+) -> laravel::Result<()> {
+    let alfa = two_clients().await?;
+    person(Role::Admin).await?;
+    let read_as_admin = person(Role::Admin).await?;
+    // Another admin made them an editor after this one opened the form...
+    change_role(&read_as_admin, Role::Editor).await?;
+
+    let access = AccessInput {
+        sees_all_clients: Some(false),
+        client_ids: vec![alfa.client.id],
+        project_ids: Vec::new(),
+        storages: Vec::new(),
+    };
+    set_access(&read_as_admin, &access, "sees_all_clients").await?;
+    let saved = Clearance::of(&User::find_or_fail(read_as_admin.id).await?).await?;
+
+    assert_eq!(saved.role, Role::Editor);
+    assert_eq!(
+        saved.limits.map(|limits| limits.clients),
+        Some(BTreeSet::from([alfa.client.id]))
+    );
 
     Ok(())
 }
