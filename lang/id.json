@@ -394,6 +394,7 @@
     "This backup is already running.": "Backup ini sedang berjalan.",
     "This backup is incomplete or damaged.": "Backup ini tidak lengkap atau rusak.",
     "This backup is of :backup, but Layer8 uses :current.": "Backup ini dari :backup, padahal Layer8 memakai :current.",
+    "This backup is of a newer Layer8. Update Layer8 first, then restore it.": "Backup ini dari Layer8 yang lebih baru. Perbarui Layer8 dulu, lalu pulihkan lagi.",
     "This bucket doesn't exist.": "Bucket ini tidak ada.",
     "This chat has become too long for the model. Start a new one.": "Obrolan ini sudah terlalu panjang untuk modelnya. Mulai obrolan baru.",
     "This code isn't right.": "Kode ini salah.",

@@ -126,6 +126,13 @@ impl EncryptedColumn {
     }
 
     async fn rows(&self) -> laravel::Result<Vec<(u64, String, String)>> {
+        // A database of an older Layer8, such as one that was just restored, lacks the newer columns...
+        let connection = db::default_connection()?;
+
+        if !connection.schema().has_columns(self.table, [self.column, self.label]).await? {
+            return Ok(Vec::new());
+        }
+
         db::table(self.table)
             .select(["id", self.column, self.label])
             .filter(col(self.column).is_not_null())

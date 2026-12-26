@@ -11,11 +11,14 @@ use app::support::own_database::{Database, Engine};
 use laravel::model::create;
 use laravel::process::{self, FakeResult, Invocation, ProcessFake};
 use laravel::testing::prelude::*;
+use laravel::db::AssertSqlSafe;
 use laravel::{crypt, db};
 use serde_json::Value;
 use tempfile::TempDir;
 
 const CONFIG: &str = "[lokal]\ntype = local\n";
+
+const LAYER8_MIGRATION: &str = "2026_12_26_130001_create_self_backups_table";
 
 /// What the programs of PostgreSQL read their login from.
 const POSTGRES_ENV: [&str; 9] = [
@@ -32,22 +35,30 @@ const POSTGRES_ENV: [&str; 9] = [
 
 /// A database next to the one of the other tests, because what this one writes is committed.
 fn own_database() -> Application {
+    database_named("layer8_round_trip")
+}
+
+fn older_database() -> Application {
+    database_named("layer8_round_trip_older")
+}
+
+fn database_named(name: &str) -> Application {
     app::testing::without_rollback()
-        .with_env("DATABASE_URL", round_trip_url())
+        .with_env("DATABASE_URL", round_trip_url(name))
         .create()
 }
 
-fn round_trip_url() -> String {
+fn round_trip_url(name: &str) -> String {
     let url = std::env::var("DATABASE_URL").unwrap_or_default();
 
     match url.split_once("://") {
         Some((scheme, rest)) if !scheme.starts_with("sqlite") => {
             let server = rest.split_once('/').map_or(rest, |(server, _)| server);
 
-            format!("{scheme}://{server}/layer8_round_trip")
+            format!("{scheme}://{server}/{name}")
         }
         _ => {
-            let file = std::env::temp_dir().join(format!("layer8-round-trip-{}.sqlite", std::process::id()));
+            let file = std::env::temp_dir().join(format!("{name}-{}.sqlite", std::process::id()));
             let _ = fs::remove_file(&file);
 
             format!("sqlite://{}?mode=rwc", file.display().to_string().replace('\\', "/"))
@@ -134,25 +145,33 @@ fn rclone(folder: &Path, process: &Invocation) -> FakeResult {
     }
 }
 
-/// A backup that looks complete, but fails halfway through restoring it.
+/// A backup of Layer8 that looks complete, but fails halfway through restoring it.
 fn broken_backup(engine: Engine) -> Vec<u8> {
-    let (start, end) = match engine {
+    let (start, migrations, end) = match engine {
         Engine::Sqlite => return [b"SQLite format 3\0".as_slice(), &[0; 4080]].concat(),
         Engine::Postgres => (
             "--\n-- PostgreSQL database dump\n--\n",
+            format!(
+                "CREATE TABLE migrations (id integer, migration varchar(255), batch integer);\n\
+                 COPY public.migrations (id, migration, batch) FROM stdin;\n1\t{LAYER8_MIGRATION}\t1\n\\.\n"
+            ),
             "--\n-- PostgreSQL database dump complete\n--\n",
         ),
-        Engine::Mysql => (
-            "-- MySQL dump 10.13  Distrib 8.4.0, for Linux (x86_64)\n",
-            "-- Dump completed on 2026-12-26 10:00:00\n",
-        ),
-        Engine::Mariadb => (
-            "-- MariaDB dump 10.19-11.8.2-MariaDB, for Linux (x86_64)\n",
+        Engine::Mysql | Engine::Mariadb => (
+            if engine == Engine::Mysql {
+                "-- MySQL dump 10.13  Distrib 8.4.0, for Linux (x86_64)\n-- Server version\t8.4.0\n"
+            } else {
+                "-- MariaDB dump 10.19-11.8.2-MariaDB, for Linux (x86_64)\n-- Server version\t11.8.2-MariaDB\n"
+            },
+            format!(
+                "CREATE TABLE migrations (id integer, migration varchar(255), batch integer);\n\
+                 INSERT INTO `migrations` VALUES (1,'{LAYER8_MIGRATION}',1);\n"
+            ),
             "-- Dump completed on 2026-12-26 10:00:00\n",
         ),
     };
 
-    format!("{start}CREATE TABLE halfway (id integer);\nSELECT * FROM nowhere;\n{end}").into_bytes()
+    format!("{start}{migrations}CREATE TABLE halfway (id integer);\nSELECT * FROM nowhere;\n{end}").into_bytes()
 }
 
 /// The copies that restores keep of the database as it was before.
@@ -230,6 +249,14 @@ async fn layer8_comes_back_from_its_own_backup(app: Application) -> laravel::Res
     assert_eq!(backup.status, BackupStatus::Succeeded);
     assert_eq!(backup.path.as_deref(), Some(format!("layer8/{name}").as_str()));
 
+    let renamed = folder.path().join(format!("renamed.{}", Database::current().expect("the database is known").engine.extension()));
+    fs::copy(folder.path().join("layer8").join(name), &renamed)?;
+    app.command_args(["db:restore", &renamed.display().to_string(), "--force"])
+        .await
+        .assert_successful();
+    let backup = SelfBackup::latest().await?.expect("the backup is in its own copy");
+    assert_eq!((backup.status, backup.failure), (BackupStatus::Succeeded, None));
+
     let restored = rows().await?;
     let broken = folder.path().join("broken.sql");
     fs::write(
@@ -245,6 +272,60 @@ async fn layer8_comes_back_from_its_own_backup(app: Application) -> laravel::Res
     let copies: Vec<PathBuf> = previous_copies().difference(&earlier_copies).cloned().collect();
     assert!(!copies.is_empty(), "the database is copied before it's replaced");
     for copy in copies {
+        fs::remove_file(copy)?;
+    }
+
+    Ok(())
+}
+
+/// Restores what an older Layer8 backed up, which lacks the tables and columns of the newer one, as when a
+/// server comes back with a newer Layer8 than the one that made its backup.
+#[laravel::test(app = older_database)]
+async fn a_backup_of_an_older_layer8_is_restored(app: Application) -> laravel::Result<()> {
+    let folder = TempDir::new()?;
+    let _programs = programs(folder.path());
+    let database = Database::current().expect("the database is known");
+    let earlier_copies = previous_copies();
+
+    for older in ["before backing up Layer8", "before logging in in two steps"] {
+        app.command("migrate:fresh --force").await.assert_successful();
+        User::factory().create().await?;
+
+        if older == "before backing up Layer8" {
+            db::query!("DROP TABLE self_backups").statement().await?;
+            db::query!("DROP TABLE self_backup_plans").statement().await?;
+            db::query!("DELETE FROM migrations WHERE migration LIKE '2026_12_26_13000%'")
+                .statement()
+                .await?;
+        } else {
+            for column in [
+                "two_factor_secret",
+                "two_factor_confirmed_at",
+                "two_factor_recovery_codes",
+                "two_factor_used_step",
+            ] {
+                db::default_connection()?
+                    .query(AssertSqlSafe(format!("ALTER TABLE users DROP COLUMN {column}")))
+                    .statement()
+                    .await?;
+            }
+            db::query!("DELETE FROM migrations WHERE migration = '2026_12_25_150000_add_two_factor_to_users'")
+                .statement()
+                .await?;
+        }
+
+        let file = folder.path().join(format!("older.{}", database.engine.extension()));
+        database.dump(&file).await.map_err(laravel::Error::msg)?;
+        app.command("migrate:fresh --force").await.assert_successful();
+
+        app.command_args(["db:restore", &file.display().to_string()])
+            .await
+            .assert_successful()
+            .assert_output_contains("Nyalakan lagi");
+        assert_eq!(User::query().count().await?, 1, "{older}");
+    }
+
+    for copy in previous_copies().difference(&earlier_copies) {
         fs::remove_file(copy)?;
     }
 

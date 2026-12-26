@@ -242,6 +242,10 @@ pub async fn restore_self(file: &Path, force: bool) -> laravel::Result<Result<Re
         Err(failure) => return Ok(Err(failure)),
     };
 
+    if let Err(refusal) = dump.check_origin().await {
+        return Ok(Err(refusal));
+    }
+
     let users = count_users().await?;
 
     if users > 0 && !force {
@@ -266,8 +270,7 @@ pub async fn restore_self(file: &Path, force: bool) -> laravel::Result<Result<Re
     }
 
     let name = file.file_name().unwrap_or_default().to_string_lossy();
-    let size = fs::metadata(file)?.len();
-    finish_copied_backup(&name, size, database.engine).await?;
+    end_copied_backup(&name, fs::metadata(file)?.len()).await?;
 
     Ok(Ok(Restored {
         previous,
@@ -351,26 +354,21 @@ async fn delete_expired(storage: &Storage, latest: &SelfBackup, keep_days: i64) 
     Ok(())
 }
 
-/// The backup that made a copy was still running in it, and is over once the copy is restored. Any other
-/// that was running can't finish anymore.
-async fn finish_copied_backup(name: &str, size: u64, engine: Engine) -> laravel::Result<()> {
-    let running = SelfBackup::query()
-        .filter(SelfBackup::status.eq(BackupStatus::Running))
-        .get()
-        .await?;
-
-    for mut backup in running {
-        if file_name(&backup, engine) == name {
-            update!(backup {
-                status: BackupStatus::Succeeded,
-                path: format!("{SELF_BACKUP_FOLDER}/{name}"),
-                size,
-            })
-            .await?;
-        } else {
-            finish(&mut backup, Err(interrupted())).await?;
-        }
+/// The backup that made a copy was still running in it, and is over, because the copy is here. When it ended
+/// isn't in the copy. The copy of an older Layer8 is read only as far as it has what the newer one reads.
+async fn end_copied_backup(name: &str, size: u64) -> laravel::Result<()> {
+    if !db::default_connection()?.schema().has_table("self_backups").await? {
+        return Ok(());
     }
+
+    let path = FILE_NAME.is_match(name).then(|| format!("{SELF_BACKUP_FOLDER}/{name}"));
+    SelfBackup::query()
+        .filter(SelfBackup::status.eq(BackupStatus::Running))
+        .update()
+        .status(BackupStatus::Succeeded)
+        .size(path.as_ref().map(|_| size))
+        .path(path)
+        .await?;
 
     Ok(())
 }

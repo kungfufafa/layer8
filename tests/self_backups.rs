@@ -13,6 +13,8 @@ use flate2::write::GzEncoder;
 use laravel::crypt::{self, Cipher, Encrypter};
 use laravel::http::client::{self, HttpFake};
 use laravel::model::{create, update};
+use laravel::config::database::ConnectionConfig;
+use laravel::db::{self, AssertSqlSafe};
 use laravel::process::{self, ProcessFake};
 use laravel::testing::prelude::*;
 use laravel::time::Timestamp;
@@ -22,6 +24,12 @@ use tempfile::TempDir;
 const TELEGRAM: &str = "api.telegram.org/*";
 
 const OTHER_KEY: &str = "base64:AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM=";
+
+/// Migrations of Layer8: one that every application of Laravel for Rust has, and one of Layer8's own.
+const LAYER8: [&str; 2] = [
+    "0001_01_01_000000_create_users_table",
+    "2026_12_26_130001_create_self_backups_table",
+];
 
 /// What the dump programs print, which is complete although nothing is in it.
 const DUMPS: [(&str, &str); 3] = [
@@ -106,30 +114,78 @@ fn programs_keeping(files: &Value) -> ProcessFake {
         .prevent_stray_processes()
 }
 
-/// A backup of the engine of the database, which is complete but has nothing in it.
-fn complete_backup(engine: Engine) -> Vec<u8> {
-    let dump = |pattern: &str| {
-        DUMPS
-            .iter()
-            .find(|(known, _)| *known == pattern)
-            .map(|(_, dump)| dump.as_bytes().to_vec())
-            .unwrap_or_default()
-    };
+/// A complete backup of a database that these migrations made, or of another application without any.
+async fn backup_of(engine: Engine, migrations: &[&str]) -> laravel::Result<Vec<u8>> {
+    let numbered = migrations.iter().zip(1..);
 
-    match engine {
-        Engine::Sqlite => {
-            let mut file = vec![0; 4096];
-            file[..16].copy_from_slice(b"SQLite format 3\0");
-            file[16..18].copy_from_slice(&4096u16.to_be_bytes());
-            for at in [24, 28, 92] {
-                file[at..at + 4].copy_from_slice(&1u32.to_be_bytes());
-            }
-            file
+    Ok(match engine {
+        Engine::Sqlite => sqlite_backup(migrations).await?,
+        Engine::Postgres => {
+            let rows: String = numbered.map(|(name, id)| format!("{id}\t{name}\t1\n")).collect();
+            let table = if migrations.is_empty() {
+                "CREATE TABLE public.oc_users (uid text);\n".to_owned()
+            } else {
+                format!(
+                    "CREATE TABLE public.migrations (id integer, migration character varying(255), batch integer);\n\
+                     COPY public.migrations (id, migration, batch) FROM stdin;\n{rows}\\.\n"
+                )
+            };
+
+            format!("--\n-- PostgreSQL database dump\n--\n\n{table}\n--\n-- PostgreSQL database dump complete\n--\n")
+                .into_bytes()
         }
-        Engine::Postgres => dump("pg_dump *"),
-        Engine::Mysql => dump("mysqldump *"),
-        Engine::Mariadb => dump("mariadb-dump *"),
+        Engine::Mysql | Engine::Mariadb => {
+            let values: Vec<String> = numbered.map(|(name, id)| format!("({id},'{name}',1)")).collect();
+            let (program, server) = if engine == Engine::Mysql {
+                ("MySQL dump 10.13  Distrib 8.4.0", "8.4.0")
+            } else {
+                ("MariaDB dump 10.19-11.8.2-MariaDB", "11.8.2-MariaDB")
+            };
+            let table = if migrations.is_empty() {
+                "CREATE TABLE `wp_users` (`ID` bigint);\n".to_owned()
+            } else {
+                format!(
+                    "CREATE TABLE `migrations` (`id` int, `migration` varchar(255), `batch` int);\n\
+                     INSERT INTO `migrations` VALUES {};\n",
+                    values.join(",")
+                )
+            };
+
+            format!(
+                "-- {program}, for Linux (x86_64)\n--\n-- Server version\t{server}\n\n{table}-- Dump completed on 2026-12-26\n"
+            )
+            .into_bytes()
+        }
+    })
+}
+
+async fn sqlite_backup(migrations: &[&str]) -> laravel::Result<Vec<u8>> {
+    let folder = TempDir::new()?;
+    let address = |name: &str| {
+        let path = folder.path().join(name).display().to_string().replace('\\', "/");
+        format!("sqlite://{path}?mode=rwc")
+    };
+    let connection = db::manager().connect(ConnectionConfig::new(address("made.sqlite")))?;
+    let table = if migrations.is_empty() {
+        "CREATE TABLE wp_users (id INTEGER)"
+    } else {
+        "CREATE TABLE migrations (id INTEGER PRIMARY KEY, migration TEXT NOT NULL, batch INTEGER NOT NULL)"
+    };
+    connection.query(table).statement().await?;
+    for name in migrations {
+        connection
+            .query(AssertSqlSafe(format!("INSERT INTO migrations (migration, batch) VALUES ('{name}', 1)")))
+            .statement()
+            .await?;
     }
+    let copy = folder.path().join("backup.sqlite");
+    connection
+        .query(AssertSqlSafe(format!("VACUUM INTO '{}'", copy.display().to_string().replace('\\', "/"))))
+        .statement()
+        .await?;
+    connection.close().await;
+
+    Ok(fs::read(copy)?)
 }
 
 fn packed(bytes: &[u8]) -> Vec<u8> {
@@ -556,7 +612,7 @@ async fn a_restore_checks_the_backup_before_it_touches_anything(app: Application
     let user = User::factory().create().await?;
     let folder = TempDir::new()?;
     let engine = engine();
-    let complete = complete_backup(engine);
+    let complete = backup_of(engine, &LAYER8).await?;
     let other = if engine == Engine::Sqlite {
         Engine::Postgres
     } else {
@@ -580,7 +636,7 @@ async fn a_restore_checks_the_backup_before_it_touches_anything(app: Application
         ),
         (
             "other.sql.gz",
-            packed(&complete_backup(other)),
+            packed(&backup_of(other, &LAYER8).await?),
             "padahal Layer8 memakai",
         ),
         ("users.sql.gz", packed(&complete), "--force"),
@@ -605,6 +661,41 @@ async fn a_restore_checks_the_backup_before_it_touches_anything(app: Application
         .await
         .assert_exit_code(1)
         .assert_error_output_contains("bukan backup database Layer8");
+    assert!(User::find(user.id).await?.is_some());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_restore_takes_only_a_backup_of_this_layer8_or_an_older_one(app: Application) -> laravel::Result<()> {
+    let _programs = process::fake().prevent_stray_processes();
+    let user = User::factory().create().await?;
+    let folder = TempDir::new()?;
+    let engine = engine();
+    let refusals = [
+        ("another", backup_of(engine, &[]).await?, "bukan backup database Layer8"),
+        ("starter", backup_of(engine, &LAYER8[..1]).await?, "bukan backup database Layer8"),
+        (
+            "laravel",
+            backup_of(engine, &["2014_10_12_000000_create_users_table"]).await?,
+            "bukan backup database Layer8",
+        ),
+        (
+            "newer",
+            backup_of(engine, &[LAYER8[1], "2099_01_01_000000_create_robots_table"]).await?,
+            "Perbarui Layer8 dulu",
+        ),
+    ];
+
+    for (name, bytes, refusal) in refusals {
+        let file = folder.path().join(format!("{name}.{}", engine.extension()));
+        fs::write(&file, packed(&bytes))?;
+
+        app.command_args(["db:restore", &file.display().to_string(), "--force"])
+            .await
+            .assert_exit_code(1)
+            .assert_error_output_contains(refusal);
+    }
     assert!(User::find(user.id).await?.is_some());
 
     Ok(())

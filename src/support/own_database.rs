@@ -3,15 +3,18 @@
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 use flate2::Compression;
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
 use laravel::config::database::{ConnectionConfig, Host, Source};
+use laravel::db::Connection;
 use laravel::process::{OutputKind, Process};
 use laravel::stream::StreamExt;
 use laravel::{db, lang};
 use percent_encoding::percent_decode_str;
+use regex::Regex;
 use tempfile::{NamedTempFile, TempDir};
 use url::Url;
 
@@ -21,6 +24,20 @@ use crate::support::ssh::private_file;
 const EDGE: usize = 4096;
 
 const SQLITE_HEADER: &[u8] = b"SQLite format 3\0";
+
+/// Layer8's migrations, as the table `migrations` of its database names them.
+const MIGRATIONS: &[&str] = include!(concat!(env!("OUT_DIR"), "/migrations.rs"));
+
+/// Every application of Laravel for Rust starts with these, so they don't tell Layer8 apart.
+const STARTER_MIGRATIONS: &str = "0001_01_01_";
+
+/// Where `pg_dump` starts the rows of the table `migrations`, or where `mysqldump` inserts them.
+static MIGRATIONS_TABLE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"^(?:COPY|INSERT INTO) (?:[\w"]+\.)?[`"]?migrations[`"]? "#).expect("the pattern is valid")
+});
+
+static INSERTED_MIGRATION: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"'(\d{4}_\d{2}_\d{2}_\d{6}_\w+)'").expect("the pattern is valid"));
 
 /// Drops every table first, because a backup from before an upgrade doesn't have the newer ones.
 const POSTGRES_PRELUDE: &str = r"DO $$
@@ -380,6 +397,30 @@ impl Dump {
 
         Ok(Self { engine, file })
     }
+
+    /// Whether it's a database of this Layer8 or of an older one, as the migrations that made it tell.
+    pub async fn check_origin(&self) -> Result<(), String> {
+        let names = match self.engine {
+            Engine::Sqlite => sqlite_migrations(self.file.path()).await?,
+            _ => dumped_migrations(self.file.path()).map_err(|error| error.to_string())?,
+        };
+        let is_known = |name: &String| MIGRATIONS.contains(&name.as_str());
+
+        if !names
+            .iter()
+            .any(|name| is_known(name) && !name.starts_with(STARTER_MIGRATIONS))
+        {
+            return Err(not_a_backup());
+        }
+
+        if !names.iter().all(is_known) {
+            return Err(lang::get!(
+                "This backup is of a newer Layer8. Update Layer8 first, then restore it."
+            ));
+        }
+
+        Ok(())
+    }
 }
 
 impl Edges {
@@ -492,7 +533,6 @@ async fn replace_sqlite(restored: &Path) -> Result<(), String> {
         return Err(lang::get!("A database in memory can't be restored."));
     }
 
-    check_sqlite(restored).await?;
     let path = PathBuf::from(path);
     let next = sibling(&path, "restoring");
     fs::copy(restored, &next).map_err(|error| error.to_string())?;
@@ -515,25 +555,59 @@ async fn replace_sqlite(restored: &Path) -> Result<(), String> {
     replaced.map_err(|error| error.to_string())
 }
 
-/// Whether SQLite itself finds the file sound and Layer8's.
-async fn check_sqlite(path: &Path) -> Result<(), String> {
+/// The migrations in a SQLite file that SQLite itself finds sound.
+async fn sqlite_migrations(path: &Path) -> Result<Vec<String>, String> {
     let address = format!("sqlite://{}?mode=ro", path.display().to_string().replace('\\', "/"));
     let connection = db::manager()
         .connect(ConnectionConfig::new(address))
         .map_err(|error| error.to_string())?;
-    let integrity = connection.query("PRAGMA integrity_check").scalar::<String>().await;
+    let names = read_sqlite_migrations(&connection).await;
+    connection.close().await;
+
+    names.ok().flatten().ok_or_else(damaged)
+}
+
+async fn read_sqlite_migrations(connection: &Connection) -> laravel::Result<Option<Vec<String>>> {
+    let integrity = connection.query("PRAGMA integrity_check").scalar::<String>().await?;
+
+    if integrity.as_deref() != Some("ok") {
+        return Ok(None);
+    }
+
     let tables = connection
         .query("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'migrations'")
         .scalar::<i64>()
-        .await;
-    connection.close().await;
+        .await?;
 
-    match (integrity, tables) {
-        (Ok(Some(integrity)), _) if integrity != "ok" => Err(damaged()),
-        (Ok(_), Ok(Some(1))) => Ok(()),
-        (Err(_), _) => Err(damaged()),
-        _ => Err(not_a_backup()),
+    if tables != Some(1) {
+        return Ok(Some(Vec::new()));
     }
+
+    let rows = connection.query("SELECT migration FROM migrations").select().await?;
+
+    rows.iter().map(|row| row.try_get("migration")).collect::<laravel::Result<_>>().map(Some)
+}
+
+/// The migrations in the rows that a dump writes into the table `migrations`.
+fn dumped_migrations(path: &Path) -> io::Result<Vec<String>> {
+    let mut names = Vec::new();
+    let mut is_copying = false;
+
+    for line in BufReader::new(File::open(path)?).split(b'\n') {
+        let line = line?;
+        let text = || String::from_utf8_lossy(&line);
+
+        if is_copying {
+            is_copying = line != b"\\.";
+            names.extend(text().split('\t').nth(1).map(str::to_owned));
+        } else if line.starts_with(b"COPY ") {
+            is_copying = MIGRATIONS_TABLE.is_match(&text());
+        } else if line.starts_with(b"INSERT INTO ") && MIGRATIONS_TABLE.is_match(&text()) {
+            names.extend(INSERTED_MIGRATION.captures_iter(&text()).map(|found| found[1].to_owned()));
+        }
+    }
+
+    Ok(names)
 }
 
 /// How long a SQLite file says that it is, when it says so reliably.
