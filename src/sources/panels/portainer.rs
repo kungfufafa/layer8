@@ -2,10 +2,11 @@ use std::collections::{BTreeMap, HashSet};
 
 use laravel::task;
 use serde::Deserialize;
+use serde_json::Value;
 use url::Url;
 
 use super::{App, CONCURRENCY, ObservedHost, Site, address_at, discovery, image_name, store_kind};
-use crate::sources::discovery::ObservedStore;
+use crate::sources::discovery::{ObservedStore, is_open_address};
 use crate::sources::own_server::{OwnServer, address_of, host_of};
 use crate::sources::traefik::routes_of;
 use crate::sources::{Access, Observation, ObserveError};
@@ -51,6 +52,11 @@ struct Container {
 struct Port {
     private_port: u16,
     public_port: Option<u16>,
+    /// The address of the server that the port is published at.
+    #[serde(rename = "IP", default)]
+    ip: Value,
+    #[serde(rename = "Type", default)]
+    protocol: Value,
 }
 
 pub async fn observe(access: &Access) -> Result<Observation, ObserveError> {
@@ -109,13 +115,16 @@ impl Environment {
         let stores = containers
             .iter()
             .filter_map(|container| {
-                Some(ObservedStore {
+                let mut store = ObservedStore {
                     kind: store_kind(&container.image)?.to_owned(),
                     name: None,
                     container: Some(container.name()?),
                     resources: Vec::new(),
                     open_port: None,
-                })
+                };
+                store.open_port = store.usual_port().and_then(|port| container.open_port(port));
+
+                Some(store)
             })
             .collect();
         let apps: Vec<App> = containers.iter().filter_map(Container::app).collect();
@@ -146,6 +155,17 @@ impl Container {
         service
             .or_else(|| Some(self.names.first()?.trim_start_matches('/')))
             .map(str::to_owned)
+    }
+
+    /// The port of the server that anyone gets in at to a port inside the container.
+    fn open_port(&self, inside: u16) -> Option<u16> {
+        let mut ports = self.ports.iter().flatten();
+
+        ports.find_map(|port| {
+            let is_open = port.ip.as_str().is_some_and(is_open_address) && port.protocol.as_str() != Some("udp");
+
+            port.public_port.filter(|_| is_open && port.private_port == inside)
+        })
     }
 
     /// What several containers have in common when they do the same work.

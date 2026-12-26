@@ -4,7 +4,7 @@ use laravel::task;
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::{App, CONCURRENCY, ObservedHost, Site, address_at, discovery, store_kind};
+use super::{App, CONCURRENCY, ObservedHost, Site, address_at, discovery, port_in, store_kind};
 use crate::sources::discovery::{ObservedResource, ObservedStore};
 use crate::sources::own_server::{OwnServer, address_of, host_of};
 use crate::sources::{Access, Observation, ObserveError, is_public};
@@ -74,6 +74,17 @@ struct ServicePart {
 struct ServiceDatabase {
     name: String,
     image: Option<String>,
+    #[serde(flatten)]
+    access: PublicAccess,
+}
+
+/// Whether Coolify lets anyone in to a database at a port of its server.
+#[derive(Deserialize)]
+struct PublicAccess {
+    #[serde(default)]
+    is_public: Value,
+    #[serde(default)]
+    public_port: Value,
 }
 
 #[derive(Deserialize)]
@@ -87,6 +98,8 @@ struct Database {
     mariadb_database: Option<String>,
     mongo_initdb_database: Option<String>,
     clickhouse_db: Option<String>,
+    #[serde(flatten)]
+    access: PublicAccess,
 }
 
 pub async fn observe(access: &Access) -> Result<Observation, ObserveError> {
@@ -224,7 +237,7 @@ impl ServiceDatabase {
             name: Some(format!("{}/{}", service.name, self.name)),
             container: Some(format!("{}-{}", self.name, service.uuid)),
             resources: Vec::new(),
-            open_port: None,
+            open_port: self.access.open_port(),
         })
     }
 }
@@ -262,7 +275,15 @@ impl Database {
                     kind: "database".to_owned(),
                 })
                 .collect(),
-            open_port: None,
+            open_port: self.access.open_port(),
         })
+    }
+}
+
+impl PublicAccess {
+    fn open_port(&self) -> Option<u16> {
+        let is_public = self.is_public == true || self.is_public == 1;
+
+        port_in(&self.public_port).filter(|_| is_public)
     }
 }

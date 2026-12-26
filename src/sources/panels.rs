@@ -9,6 +9,7 @@ use std::collections::HashSet;
 use std::net::IpAddr;
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use url::Url;
 
 use crate::sources::discovery::{ObservedProxy, ObservedRule, ObservedStore, ObservedWorkload, ServerDiscovery};
@@ -244,6 +245,17 @@ fn store_kind(image: &str) -> Option<&'static str> {
         .iter()
         .find(|(word, _)| name.contains(word))
         .map(|(_, kind)| *kind)
+}
+
+/// A port that a panel gives as a number or as text.
+fn port_in(value: &Value) -> Option<u16> {
+    let port = match value {
+        Value::Number(number) => u16::try_from(number.as_u64()?).ok(),
+        Value::String(text) => text.trim().parse().ok(),
+        _ => None,
+    };
+
+    port.filter(|port| *port != 0)
 }
 
 /// The last part of an image, without its version.

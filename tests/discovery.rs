@@ -1007,6 +1007,12 @@ async fn a_database_that_a_server_opens_is_reported(app: Application) -> laravel
             None,
         ),
         (
+            "at a public address",
+            server("203.0.113.10"),
+            contained("203.0.113.10:5432->5432/tcp"),
+            Some(5432),
+        ),
+        (
             "another port",
             server("203.0.113.10"),
             contained("0.0.0.0:8080->8080/tcp,5432/tcp"),
@@ -1047,6 +1053,18 @@ async fn a_database_that_a_server_opens_is_reported(app: Application) -> laravel
             server("203.0.113.10"),
             native("*") + "===firewall===\nallowed\t22/tcp\nallowed\t3306/tcp\n",
             Some(3306),
+        ),
+        (
+            "native in a range that is let in",
+            server("203.0.113.10"),
+            native("*") + "===firewall===\nallowed\t80,3300:3310\n",
+            Some(3306),
+        ),
+        (
+            "native and let in for UDP",
+            server("203.0.113.10"),
+            native("*") + "===firewall===\nallowed\t3306/udp\n",
+            None,
         ),
     ] {
         *output.lock().expect("output lock") = format!("{specs}---layer8-discovery---\n{discovery}");

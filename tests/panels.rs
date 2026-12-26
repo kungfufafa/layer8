@@ -953,20 +953,52 @@ async fn open_databases() -> laravel::Result<Vec<String>> {
 #[laravel::test]
 async fn a_database_that_coolify_makes_public_is_reported(app: Application) -> laravel::Result<()> {
     let user = User::factory().create().await?;
-    let database = |is_public: bool| {
+    let database = |is_public: bool, port: Value| {
         let mut database = coolify_database();
         database["is_public"] = json!(is_public);
-        database["public_port"] = json!(5433);
+        database["public_port"] = port;
         json!([database])
     };
 
     {
-        let _http = coolify(client::fake(), json!(coolify_apps()), database(false), &ON_FIRST);
+        let _http = coolify(
+            client::fake(),
+            json!(coolify_apps()),
+            database(false, json!(5433)),
+            &ON_FIRST,
+        );
         link(&app, &user, "coolify", "https://coolify.example.com").await;
         assert!(open_databases().await?.is_empty());
     }
 
-    let _http = coolify(client::fake(), json!(coolify_apps()), database(true), &ON_FIRST);
+    {
+        let _http = coolify(
+            client::fake(),
+            json!(coolify_apps()),
+            database(true, json!(5433)),
+            &ON_FIRST,
+        );
+        sync(&app, &user).await;
+        assert_eq!(open_databases().await?, ["shop-db (coolify.example.com)"]);
+    }
+
+    {
+        let _http = coolify(
+            client::fake(),
+            json!(coolify_apps()),
+            database(true, json!({})),
+            &ON_FIRST,
+        );
+        sync(&app, &user).await;
+        assert!(open_databases().await?.is_empty());
+    }
+
+    let _http = coolify(
+        client::fake(),
+        json!(coolify_apps()),
+        database(true, json!("5433")),
+        &ON_FIRST,
+    );
     sync(&app, &user).await;
     assert_eq!(open_databases().await?, ["shop-db (coolify.example.com)"]);
 
@@ -981,11 +1013,14 @@ async fn a_database_that_a_container_publishes_is_reported(app: Application) -> 
 
         container(name, "postgres:17", json!({}), port)
     };
-    let containers = json!([database("open", "0.0.0.0"), database("inside", "127.0.0.1")]);
+    let documents = container("docs", "mongo:7", json!({}), json!([]));
+    let containers = json!([database("open", "0.0.0.0"), database("inside", "127.0.0.1"), documents]);
     let _http = portainer(client::fake(), 1, containers);
     link(&app, &user, "portainer", "https://portainer.example.com:9443").await;
 
     assert_eq!(open_databases().await?, ["open (portainer.example.com)"]);
+    let kinds: Vec<_> = stores().await?.into_iter().map(|(_, kind)| kind).collect();
+    assert!(kinds.contains(&"mongodb".to_owned()), "{kinds:?}");
 
     Ok(())
 }
