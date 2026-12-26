@@ -54,22 +54,23 @@ pub enum RelationType {
     BelongsToProject,
 }
 
-/// The links that syncs make, by the kind of item that they start at.
-const MADE_BY_SYNCS: [(EntityType, RelationType); 7] = [
-    (EntityType::Workload, RelationType::RunsOn),
-    (EntityType::Hop, RelationType::RunsOn),
-    (EntityType::DataStore, RelationType::RunsOn),
-    (EntityType::ComputeNode, RelationType::RunsOn),
-    (EntityType::Deployment, RelationType::BindsTo),
-    (EntityType::Deployment, RelationType::DependsOn),
-    (EntityType::Subscription, RelationType::Covers),
+/// The links that syncs make, by the kind of item that they start at, as the tables store them. A
+/// migration reads them, so they stay as they are when later versions add or rename kinds.
+const MADE_BY_SYNCS: [(&str, &str); 7] = [
+    ("workload", "runs_on"),
+    ("hop", "runs_on"),
+    ("data_store", "runs_on"),
+    ("compute_node", "runs_on"),
+    ("deployment", "binds_to"),
+    ("deployment", "depends_on"),
+    ("subscription", "covers"),
 ];
 
 #[derive(db::FromRow)]
 struct UnnamedLink {
     id: u64,
-    rel_type: RelationType,
-    from_type: EntityType,
+    rel_type: String,
+    from_type: String,
     from_id: u64,
 }
 
@@ -98,10 +99,10 @@ impl Relation {
             .filter(col("source").eq(""))
             .get()
             .await?;
-        let mut starts: BTreeMap<EntityType, Vec<&UnnamedLink>> = BTreeMap::new();
+        let mut starts: BTreeMap<&str, Vec<&UnnamedLink>> = BTreeMap::new();
         for link in &links {
-            if MADE_BY_SYNCS.contains(&(link.from_type, link.rel_type)) {
-                starts.entry(link.from_type).or_default().push(link);
+            if MADE_BY_SYNCS.contains(&(link.from_type.as_str(), link.rel_type.as_str())) {
+                starts.entry(&link.from_type).or_default().push(link);
             }
         }
 
@@ -110,7 +111,7 @@ impl Relation {
                 let ids: Vec<u64> = links.iter().map(|link| link.from_id).collect();
                 let rows: Vec<OldRow> = db::table("change_history")
                     .select(["entity_id", "summary"])
-                    .filter(col("entity_type").eq(entity_type.name()) & col("entity_id").is_in(ids))
+                    .filter(col("entity_type").eq(entity_type) & col("entity_id").is_in(ids))
                     .filter(col("source").is_null())
                     .order_by("id")
                     .get()

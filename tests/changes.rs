@@ -6,7 +6,7 @@ use app::graph::RENEWAL_FIELDS;
 use app::models::{
     BackupDestination, Change, ChangeAction, ComputeCategory, ComputeNode, Deployment, DestinationKind, Domain,
     EntityKey, EntityType, Environment, FieldChange, Hop, HopCategory, HopListener, HopRule, Policy, Provider,
-    RelationType, Role, StackTemplate, Subdomain, User,
+    Relation, RelationType, Role, StackTemplate, Subdomain, Subscription, User,
 };
 use app::support::secrets;
 use laravel::db::{self, AssertSqlSafe, Driver};
@@ -75,6 +75,53 @@ async fn a_deletion_is_not_restored_over_a_newer_item(app: Application) -> larav
         .assert_invalid(&["restoration"]);
 
     app.assert_database_count("domains", 1).await;
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_deletion_recorded_by_the_earlier_version_is_still_restored(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let registrar = create!(Provider::factory() { name: "Niagahoster" }).await?;
+    app.post("/domains")
+        .acting_as(&user)
+        .json(json!({
+            "name": "lama.example",
+            "renewal": { "expires_on": "2028-05-01", "auto_renew": true },
+            "details": { "lifecycle": "active", "links": [
+                { "rel_type": "registered_at", "targets": [{ "entity_type": "provider", "id": registrar.id }] },
+            ] },
+        }))
+        .await
+        .assert_valid(&[]);
+    let domain = Domain::query().first_or_fail().await?;
+    let mut deletion = delete_entity(&domain, true).await?;
+
+    // The earlier version wrote down neither when an item or a link was made nor who made a link.
+    let mut snapshot = deletion.snapshot.take().expect("what was deleted");
+    for item in snapshot["entities"].as_array_mut().expect("the items") {
+        item[1].as_object_mut().expect("an item").remove("created_at");
+    }
+    for link in snapshot["relations"].as_array_mut().expect("the links") {
+        let link = link.as_object_mut().expect("a link");
+        for kept in ["created_at", "account_id", "connection_id"] {
+            link.remove(kept);
+        }
+    }
+    update!(deletion { snapshot: snapshot }).await?;
+
+    restore(&app, &user, &deletion)
+        .await
+        .assert_redirect()
+        .assert_valid(&[]);
+
+    assert_eq!(Domain::find_or_fail(domain.id).await?.created_at, None);
+    assert_eq!(Subscription::query().count().await?, 1);
+    let link = Relation::query()
+        .filter(Relation::rel_type.eq(RelationType::RegisteredAt))
+        .first_or_fail()
+        .await?;
+    assert_eq!((link.to_id, link.created_at), (registrar.id, None));
 
     Ok(())
 }

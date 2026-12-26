@@ -1,11 +1,11 @@
 use std::collections::HashMap;
 
-use app::actions::{mark_checked, refresh_inventory, relate};
+use app::actions::{delete_entity, mark_checked, refresh_inventory, relate};
 use app::graph::{Graph, Problem, ProblemCode, Severity};
 use app::models::{
     App, Change, ChangeAction, ComputeCategory, ComputeNode, DataStore, Deployment, DnsRecord, Domain, EntityKey,
     EntityType, GraphSetting, LinkedAccount, Monitor, MonitorStatus, Provider, Relation, RelationType, Role,
-    ServerConnection, StackTemplate, Subdomain, SubjectType, User, Workload,
+    ServerConnection, StackTemplate, Subdomain, SubjectType, Subscription, User, Workload,
 };
 use app::sources::Observation;
 use laravel::db;
@@ -773,6 +773,115 @@ async fn what_is_made_counts_from_the_day_it_was_made(app: Application) -> larav
     Ok(())
 }
 
+#[laravel::test]
+async fn an_undone_deletion_keeps_when_what_it_brings_back_was_made_and_by_whom(
+    app: Application,
+) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    app.travel_to(at("2027-01-01T08:00:00Z"));
+    started_on("2027-01-01").await?;
+    app.travel_to(at("2027-05-01T08:00:00Z"));
+    let _http = panel(client::fake());
+    let _ssh = server_over_ssh();
+    link_panel(&app, &user).await;
+    connect_server(&app, &user).await;
+    let registrar = create!(Provider::factory() { name: "Niagahoster" }).await?;
+    app.post("/domains")
+        .acting_as(&user)
+        .json(json!({
+            "name": "tokomaju.example",
+            "renewal": { "expires_on": "2028-05-01", "auto_renew": true },
+            "details": { "lifecycle": "active", "links": [
+                { "rel_type": "registered_at", "targets": [{ "entity_type": "provider", "id": registrar.id }] },
+            ] },
+        }))
+        .await
+        .assert_valid(&[]);
+    let before = made().await?;
+    assert!(before.iter().all(|(_, made_at, ..)| made_at.is_some()));
+    assert!(before.iter().any(|(_, _, account_id, _)| account_id.is_some()));
+    assert!(before.iter().any(|(.., connection_id)| connection_id.is_some()));
+
+    // The domain goes with its renewal, the panel's server with the links to it, and what the server
+    // connection found with its link.
+    app.travel_to(at("2027-05-02T08:00:00Z"));
+    let domain = Domain::query()
+        .filter(Domain::name.eq("tokomaju.example"))
+        .first_or_fail()
+        .await?;
+    let links = Graph::load().await?.relations;
+    let by_panel = links
+        .iter()
+        .find(|link| link.account_id.is_some() && link.to_type == EntityType::ComputeNode)
+        .expect("a link that the panel made to its server");
+    let by_connection = links
+        .iter()
+        .find(|link| link.connection_id.is_some())
+        .expect("a link that the server connection made");
+    for item in [EntityKey::from(&domain), by_panel.to_key(), by_connection.from_key()] {
+        let deletion = delete_entity(item, true).await?;
+        app.post(format!("/changes/{}/restoration", deletion.id))
+            .acting_as(&user)
+            .await
+            .assert_redirect()
+            .assert_valid(&[]);
+    }
+
+    assert_eq!(made().await?, before);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn items_deleted_and_brought_back_together_stay_as_old_as_they_were(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    app.travel_to(at("2027-01-01T08:00:00Z"));
+    started_on("2027-01-01").await?;
+    app.travel_to(at("2027-05-01T08:00:00Z"));
+    for name in ["tokomaju.example", "kasirku.example"] {
+        app.post("/domains")
+            .acting_as(&user)
+            .json(json!({
+                "name": name,
+                "renewal": { "expires_on": "2028-05-01", "auto_renew": true },
+                "details": { "lifecycle": "active" },
+            }))
+            .await
+            .assert_valid(&[]);
+    }
+    let before = made().await?;
+
+    // Renewals have no history of their own, and a deletion of several leaves none on each of them.
+    app.travel_to(at("2027-05-02T08:00:00Z"));
+    let renewals: Vec<u64> = Subscription::query()
+        .get()
+        .await?
+        .iter()
+        .map(|renewal| renewal.id)
+        .collect();
+    app.post("/deletions")
+        .json(json!({ "force": true, "entity_type": "subscription", "ids": renewals }))
+        .acting_as(&user)
+        .await
+        .assert_redirect()
+        .assert_valid(&[]);
+    let deletion = Change::query()
+        .filter(Change::action.eq(ChangeAction::Delete))
+        .latest(Change::id)
+        .first_or_fail()
+        .await?;
+    app.post(format!("/changes/{}/restoration", deletion.id))
+        .acting_as(&user)
+        .await
+        .assert_redirect()
+        .assert_valid(&[]);
+
+    assert_eq!(made().await?, before);
+    assert_eq!(stale_lines().await?, []);
+
+    Ok(())
+}
+
 /// A link as the earlier version wrote it, whoever made it, and without the time it was made.
 async fn old_link(rel_type: RelationType, from: EntityKey, to: EntityKey) -> laravel::Result<Relation> {
     let link = create!(Relation {
@@ -897,6 +1006,25 @@ async fn stale_lines() -> laravel::Result<Vec<(ProblemCode, String)>> {
         .filter(|problem| matches!(problem.code, ProblemCode::DataStale | ProblemCode::LinksStale))
         .map(|problem| (problem.code, graph.label(problem.entity)))
         .collect())
+}
+
+/// When each item and each link was made, and the account or the server connection that made a link.
+async fn made() -> laravel::Result<Vec<(String, Option<Timestamp>, Option<u64>, Option<u64>)>> {
+    let graph = Graph::load().await?;
+    let items = graph
+        .keys()
+        .map(|item| (graph.label(item), graph.made_at(item), None, None));
+    let links = graph.relations.iter().map(|link| {
+        let name = format!(
+            "{} {} {}",
+            graph.label(link.from_key()),
+            link.rel_type.name(),
+            graph.label(link.to_key())
+        );
+        (name, link.created_at, link.account_id, link.connection_id)
+    });
+
+    Ok(items.chain(links).collect())
 }
 
 /// A website that a monitor watches, and a domain that an account reads, both as of now.
