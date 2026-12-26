@@ -1,4 +1,4 @@
-use laravel::cache::{self, Lock};
+use laravel::cache::{self, Lock, LockTimeout};
 use laravel::model::{create, update};
 use laravel::prelude::*;
 use laravel::validation::invalid;
@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use crate::actions::backup_plans::describe_plan;
 use crate::models::{Access, BackupDestination, BackupPlan, DestinationKind, SelfBackupPlan};
-use crate::support::rclone::{Storage, Usage, Visit};
+use crate::support::rclone::{self, Storage, Usage, Visit};
 
 /// A place for backups, with settings for `rclone` in its own format.
 #[derive(Serialize, Deserialize)]
@@ -38,6 +38,14 @@ pub async fn save_destination(
     current: Option<BackupDestination>,
     new: NewDestination,
 ) -> laravel::Result<BackupDestination> {
+    match current {
+        Some(current) => after_checks(check_lock(&current)?, || save(Some(current), new)).await,
+        None => save(None, new).await,
+    }
+}
+
+async fn save(current: Option<BackupDestination>, new: NewDestination) -> laravel::Result<BackupDestination> {
+    let new = keeping_host(current.as_ref(), new);
     let (config, usage) = if new.kind.needs_login() {
         (new.config, None)
     } else {
@@ -90,9 +98,54 @@ pub async fn save_destination(
     Ok(destination)
 }
 
+/// New settings for the same server keep how it identified itself when it was first connected, so that saving
+/// them never lets another server in. Only an admin who knows that it was reinstalled accepts its new key.
+fn keeping_host(current: Option<&BackupDestination>, mut new: NewDestination) -> NewDestination {
+    let Some(current) = current else {
+        return new;
+    };
+    let is_same_server = [current.kind, new.kind] == [DestinationKind::Sftp; 2]
+        && current.settings["host"] == new.settings["host"]
+        && current.settings["port"] == new.settings["port"];
+
+    // Settings that can't be read anymore, such as after APP_KEY changed, are saved as for a new server...
+    if is_same_server && let Some(known) = current.decrypted().ok().as_deref().and_then(rclone::known_host) {
+        new.config = rclone::with_settings(&new.config, &[("host_keys", &known)]);
+    }
+
+    new
+}
+
+/// Lets a server that was reinstalled or replaced identify itself anew: forgets how it did before, tries it at
+/// once, and remembers how it does now. Nothing changes unless that works.
+pub async fn accept_host_key(destination: &mut BackupDestination) -> laravel::Result<()> {
+    after_checks(check_lock(destination)?, || accept(destination)).await
+}
+
+async fn accept(destination: &mut BackupDestination) -> laravel::Result<()> {
+    destination.refresh().await?;
+    let forgotten = rclone::without_settings(&destination.decrypted()?, &["host_keys"]);
+    let (config, usage) = match checked(&forgotten, &destination.folder).await? {
+        Ok(checked) => checked,
+        Err(failure) => invalid!(destination => failure),
+    };
+
+    update!(destination {
+        config: crypt::encrypt_string(&config)?
+    })
+    .await?;
+    destination.remember_check(Ok(usage), &config).await?;
+
+    Ok(())
+}
+
 /// Finishes logging in with the settings that the login completed. Until they work, the place keeps the
 /// settings, the login, and the access that it had.
 pub async fn authorize_destination(destination: &mut BackupDestination, new: NewDestination) -> laravel::Result<()> {
+    after_checks(check_lock(destination)?, || authorize(destination, new)).await
+}
+
+async fn authorize(destination: &mut BackupDestination, new: NewDestination) -> laravel::Result<()> {
     let (config, usage) = match checked(&new.config, &new.folder).await? {
         Ok(checked) => checked,
         Err(failure) => return update!(destination { failure }).await,
@@ -125,6 +178,21 @@ pub async fn relabel_destination(
 /// Held by the one check of a place that runs, so that two checks don't trip over each other's file.
 pub fn check_lock(destination: &BackupDestination) -> laravel::Result<Lock> {
     cache::lock(&format!("check-storage:{}", destination.id), 2.minutes())
+}
+
+/// Does `work` once no check of the place runs, waiting a minute at most, so that the two don't trip over each
+/// other's file, and a check doesn't write down what it found about settings that are gone.
+pub async fn after_checks<T, F, Fut>(running: Lock, work: F) -> laravel::Result<T>
+where
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = laravel::Result<T>>,
+{
+    match running.block(1.minutes()).get(work).await {
+        Err(error) if error.is::<LockTimeout>() => {
+            invalid!(destination => lang::get!("It's still being checked. Look again in a minute."))
+        }
+        done => done,
+    }
 }
 
 /// Tries a place again, and writes down how that went, unless another check of it is running.

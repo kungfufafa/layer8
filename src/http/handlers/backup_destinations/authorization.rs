@@ -171,7 +171,7 @@ async fn logged_in(mut settings: NewDestination, token: &Token) -> laravel::Resu
     .to_string();
 
     if settings.kind != DestinationKind::Onedrive {
-        settings.config = with_settings(&settings.config, &[("scope", drive_scope(access)), ("token", &login)]);
+        settings.config = rclone::with_settings(&settings.config, &[("scope", drive_scope(access)), ("token", &login)]);
 
         return Ok(Ok(settings));
     }
@@ -182,7 +182,7 @@ async fn logged_in(mut settings: NewDestination, token: &Token) -> laravel::Resu
         )));
     };
 
-    settings.config = with_settings(
+    settings.config = rclone::with_settings(
         &settings.config,
         &[
             ("access_scopes", onedrive_scopes(access)),
@@ -210,13 +210,4 @@ async fn drive_of(token: &str) -> Option<Drive> {
             None
         }
     }
-}
-
-/// Replaces settings of the only place in them, or adds them.
-fn with_settings(config: &str, settings: &[(&str, &str)]) -> String {
-    let is_replaced = |line: &&str| settings.iter().any(|(key, _)| line.starts_with(&format!("{key} = ")));
-    let kept: Vec<&str> = config.lines().filter(|line| !is_replaced(line)).collect();
-    let added: Vec<String> = settings.iter().map(|(key, value)| format!("{key} = {value}")).collect();
-
-    format!("{}\n{}\n", kept.join("\n").trim_end(), added.join("\n"))
 }

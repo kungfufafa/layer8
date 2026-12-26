@@ -44,6 +44,12 @@ const CHECK_OPTIONS: [(&str, &str); 4] = [
     ("RCLONE_LOW_LEVEL_RETRIES", "1"),
 ];
 
+/// Deletes the file of a check for good, rather than leaving one in the trash of a Drive or a OneDrive every hour.
+const SKIP_TRASH: [(&str, &str); 2] = [
+    ("RCLONE_DRIVE_USE_TRASH", "false"),
+    ("RCLONE_ONEDRIVE_HARD_DELETE", "true"),
+];
+
 /// Passes what a command prints to `rclone`, and writes down how the command ended.
 const RECEIVE: &str = r#"
 rclone=$1 target=$2 notes=$3; shift 3
@@ -160,7 +166,7 @@ impl Storage {
 
         run(write).await?;
         let read = run(self.step(["cat", &target], deadline)).await?;
-        run(self.step(["deletefile", &target], deadline)).await?;
+        run(self.step(["deletefile", &target], deadline).envs(SKIP_TRASH)).await?;
 
         if read.output() == CHECK_FILE {
             Ok(())
@@ -466,6 +472,29 @@ pub fn is_unsafe(config: &str) -> bool {
     })
 }
 
+/// Replaces settings of the only place in them, or adds them.
+pub fn with_settings(config: &str, settings: &[(&str, &str)]) -> String {
+    let keys: Vec<&str> = settings.iter().map(|(key, _)| *key).collect();
+    let added: Vec<String> = settings.iter().map(|(key, value)| format!("{key} = {value}")).collect();
+
+    format!("{}\n{}\n", without_settings(config, &keys).trim_end(), added.join("\n"))
+}
+
+/// The settings of the only place in them without these.
+pub fn without_settings(config: &str, keys: &[&str]) -> String {
+    let is_removed = |line: &&str| keys.iter().any(|key| line.starts_with(&format!("{key} = ")));
+    let kept: Vec<&str> = config.lines().filter(|line| !is_removed(line)).collect();
+
+    format!("{}\n", kept.join("\n"))
+}
+
+/// How the server of these settings identified itself when it was first connected.
+pub fn known_host(config: &str) -> Option<String> {
+    sections(config)
+        .into_values()
+        .find_map(|mut settings| settings.remove("host_keys"))
+}
+
 pub fn sections(config: &str) -> Sections {
     let mut sections = Sections::new();
     let mut current = None;
@@ -547,13 +576,16 @@ fn explain(errors: &str) -> String {
     let detail: String = detail.trim().chars().take(300).collect();
     let mentions = |reasons: &[&str]| reasons.iter().any(|reason| line.contains(reason));
 
-    let explanation = if mentions(&[
+    // What `rclone` advises about a key that changed is for its own command line, and Layer8 has a step for it...
+    if mentions(&[
         "host key mismatch",
         "Host key verification failed",
         "no common algorithm for host key",
     ]) {
-        lang::get!("The server identified itself differently than before.")
-    } else if mentions(&[
+        return lang::get!("The server identified itself differently than before.");
+    }
+
+    let explanation = if mentions(&[
         "unable to authenticate",
         "Permission denied",
         "530 ",

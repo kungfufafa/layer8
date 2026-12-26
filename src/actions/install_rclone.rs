@@ -5,9 +5,10 @@ use std::io::{self, Read, Write};
 use std::path::Path;
 
 use flate2::read::DeflateDecoder;
+use laravel::cache::{self, Lock};
 use laravel::http::client;
+use laravel::lang;
 use laravel::prelude::*;
-use laravel::{cache, lang};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tempfile::Builder;
@@ -68,19 +69,23 @@ const INSTALLATION: &str = "rclone-installation";
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum Installation {
+    /// It waits for a queue worker to take it.
+    Queued,
     Running,
-    Failed { failure: String },
+    Failed {
+        failure: String,
+    },
 }
 
 /// Installs `rclone` on the queue, because the download can take longer than a request may. Nothing more is
 /// started while one runs.
 pub async fn start_rclone_installation() -> laravel::Result<()> {
-    if rclone_installation().await? == Some(Installation::Running) {
+    if let Some(Installation::Queued | Installation::Running) = rclone_installation().await? {
         return Ok(());
     }
 
     // A worker that never takes the job leaves the page waiting no longer than this...
-    cache::put(INSTALLATION, Installation::Running, 15.minutes()).await?;
+    cache::put(INSTALLATION, Installation::Queued, 15.minutes()).await?;
     InstallRclone.dispatch().await?;
 
     Ok(())
@@ -92,6 +97,8 @@ pub async fn rclone_installation() -> laravel::Result<Option<Installation>> {
 
 /// Installs, and leaves why that failed for the page to tell.
 pub async fn finish_rclone_installation() -> laravel::Result<()> {
+    cache::put(INSTALLATION, Installation::Running, 15.minutes()).await?;
+
     match install_rclone().await? {
         Ok(_) => {
             cache::forget(INSTALLATION).await?;
@@ -102,16 +109,30 @@ pub async fn finish_rclone_installation() -> laravel::Result<()> {
     Ok(())
 }
 
-pub async fn fail_rclone_installation(failure: String) -> laravel::Result<()> {
+async fn fail_rclone_installation(failure: String) -> laravel::Result<()> {
     cache::put(INSTALLATION, Installation::Failed { failure }, 1.hours()).await
+}
+
+/// Ends an installation whose worker stopped in the middle of it, such as when it was killed, so that it can be
+/// tried again at once, as the page then says.
+pub async fn stop_rclone_installation() -> laravel::Result<()> {
+    installation_lock()?.force_release().await?;
+
+    fail_rclone_installation(lang::get!(
+        "The installation stopped. The log of the queue worker tells why, and it can be tried again."
+    ))
+    .await
+}
+
+/// Held while `rclone` is installed, from the page or from the command line.
+pub fn installation_lock() -> laravel::Result<Lock> {
+    cache::lock("install-rclone", 10.minutes())
 }
 
 /// Installs the pinned version of `rclone` unless it's there already, and returns what it says about itself.
 /// A crash leaves the copy that was there before.
 pub async fn install_rclone() -> laravel::Result<Result<String, String>> {
-    let installing = cache::lock("install-rclone", 10.minutes())?
-        .get(async || Ok(install().await))
-        .await?;
+    let installing = installation_lock()?.get(async || Ok(install().await)).await?;
 
     Ok(installing.unwrap_or_else(|| Err(lang::get!("rclone is being installed already."))))
 }
@@ -187,6 +208,11 @@ pub fn place_rclone(target: &Path, binary: &[u8]) -> Result<(), String> {
         let folder = folder.display().to_string();
 
         match error.kind() {
+            // Windows doesn't let a program be replaced while it runs...
+            io::ErrorKind::PermissionDenied if cfg!(windows) && target.exists() => lang::get!(
+                "rclone at :folder couldn't be replaced. It may be running right now, such as for a backup, or the user that runs Layer8 may not write there. Try again once nothing runs it, or install rclone yourself and set RCLONE_PATH to it.",
+                folder = folder
+            ),
             io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => lang::get!(
                 "Layer8 may not write to :folder. Make sure the user that runs Layer8 may write there, or install rclone yourself and set RCLONE_PATH to it.",
                 folder = folder

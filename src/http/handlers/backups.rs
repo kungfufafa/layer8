@@ -69,6 +69,11 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
         .order_by(BackupDestination::name)
         .get()
         .await?;
+    let new_host_keys: Vec<u64> = destinations
+        .iter()
+        .filter(|destination| destination.has_new_host_key())
+        .map(|destination| destination.id)
+        .collect();
     // Only admins install rclone, and why that failed can name folders of the server...
     let installation = match user.role {
         Role::Admin => rclone_installation().await?,
@@ -80,6 +85,7 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
         props! {
             plans,
             destinations,
+            new_host_keys,
             "has_servers" => !graph.connections.is_empty(),
             "google_callback" => laravel::url::to(authorization::GOOGLE_CALLBACK),
             "microsoft_callback" => laravel::url::to(authorization::MICROSOFT_CALLBACK),

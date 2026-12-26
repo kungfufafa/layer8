@@ -1,9 +1,8 @@
-use laravel::lang;
 use laravel::queue::{Queueable, job};
 
 use crate::actions::{
-    back_up, back_up_self, check_destination, evaluate, fail_backup, fail_evaluation, fail_rclone_installation,
-    fail_self_backup, fail_test, finish_rclone_installation, test_backup,
+    back_up, back_up_self, check_destination, evaluate, fail_backup, fail_evaluation, fail_self_backup, fail_test,
+    finish_rclone_installation, stop_rclone_installation, test_backup,
 };
 use crate::models::{BACKUP_TIMEOUT_HOURS, Backup, BackupDestination, Evaluation, SelfBackup};
 
@@ -88,10 +87,7 @@ impl InstallRclone {
     }
 
     async fn failed(self, _: &laravel::Error) -> laravel::Result<()> {
-        fail_rclone_installation(lang::get!(
-            "The installation stopped. The log of the queue worker tells why, and it can be tried again."
-        ))
-        .await
+        stop_rclone_installation().await
     }
 }
 

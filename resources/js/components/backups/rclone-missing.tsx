@@ -11,7 +11,11 @@ import type { RcloneInstallation } from '@/types/backups';
 export function RcloneMissing({ installation }: { installation: RcloneInstallation | null }) {
     const { isAdmin } = useRole();
     const { post, processing } = useForm({});
-    const isRunning = installation?.state === 'running';
+    const isQueued = installation?.state === 'queued';
+    const isRunning = isQueued || installation?.state === 'running';
+    const progress = isQueued
+        ? 'Menunggu queue. Pastikan queue:work jalan; halaman ini diperbarui sendiri.'
+        : 'Sedang diunduh dan dipasang. Halaman ini diperbarui sendiri setelah selesai.';
     const failure = installation?.state === 'failed' ? installation.failure : null;
     const { start, stop } = usePoll(2000, { only: ['rclone', 'rclone_installation'] }, { autoStart: false });
 
@@ -31,7 +35,7 @@ export function RcloneMissing({ installation }: { installation: RcloneInstallati
                     <p>rclone belum terpasang di server Layer8</p>
                     <p className="text-xs text-muted-foreground">
                         {isRunning
-                            ? 'Sedang diunduh dan dipasang. Halaman ini diperbarui sendiri setelah selesai.'
+                            ? progress
                             : isAdmin
                               ? 'Tanpa rclone, backup tidak bisa disimpan dan penyimpanan tidak bisa dicek. Layer8 bisa memasangnya sendiri.'
                               : 'Tanpa rclone, backup tidak bisa disimpan. Minta admin memasangnya.'}

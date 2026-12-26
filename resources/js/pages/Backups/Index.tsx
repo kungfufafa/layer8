@@ -21,6 +21,8 @@ import type { Destination, Plan, RcloneInstallation, SelfBackups } from '@/types
 interface Props {
     plans: Plan[];
     destinations: Destination[];
+    /** The servers that showed another key than when they were first connected. */
+    new_host_keys: number[];
     has_servers: boolean;
     google_callback: string;
     microsoft_callback: string;
@@ -35,6 +37,7 @@ interface Props {
 export default function Index({
     plans,
     destinations,
+    new_host_keys,
     has_servers,
     google_callback,
     microsoft_callback,
@@ -46,7 +49,11 @@ export default function Index({
     const open = plans.find(({ id }) => id === openId);
     const closePanel = () => setOpenId(null);
     const isRunning = plans.some(isBusy) || self_backup?.is_running;
-    const { start, stop } = usePoll(3000, { only: ['plans', 'destinations', 'self_backup'] }, { autoStart: false });
+    const { start, stop } = usePoll(
+        3000,
+        { only: ['plans', 'destinations', 'new_host_keys', 'self_backup'] },
+        { autoStart: false },
+    );
 
     useEffect(() => {
         if (isRunning) {
@@ -82,6 +89,7 @@ export default function Index({
                     {rclone === null && <RcloneMissing installation={rclone_installation} />}
                     <Destinations
                         destinations={destinations}
+                        newHostKeys={new_host_keys}
                         plans={plans}
                         callbacks={{ google: google_callback, microsoft: microsoft_callback }}
                     />
@@ -149,11 +157,12 @@ function Plans({ plans, destinations, hasServers, onOpen }: PlansProps) {
 
 interface DestinationsProps {
     destinations: Destination[];
+    newHostKeys: number[];
     plans: Plan[];
     callbacks: Callbacks;
 }
 
-function Destinations({ destinations, plans, callbacks }: DestinationsProps) {
+function Destinations({ destinations, newHostKeys, plans, callbacks }: DestinationsProps) {
     const [isAsked] = useConnecting('storage');
     const [adding, setAdding] = useState<StorageChoice | null>(isAsked ? 'drive' : null);
     const { isAdmin } = useRole();
@@ -169,6 +178,7 @@ function Destinations({ destinations, plans, callbacks }: DestinationsProps) {
                                     key={destination.id}
                                     destination={destination}
                                     destinations={destinations}
+                                    hasNewHostKey={newHostKeys.includes(destination.id)}
                                     plans={plans}
                                     callbacks={callbacks}
                                 />

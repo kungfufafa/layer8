@@ -476,9 +476,13 @@ async fn old_backups_are_deleted_once_there_is_a_new_one(app: Application) -> la
     }
 
     app.travel(2.hours());
-    let _processes = servers_and_files(&files);
+    let processes = servers_and_files(&files);
     start_due_backups().await?;
     assert!(Backup::find(first.id).await?.is_none());
+    // Only the file of a check skips the trash of a Drive or a OneDrive, never a backup...
+    assert!(!processes.ran().iter().any(|process| {
+        process.env("RCLONE_DRIVE_USE_TRASH").is_some() || process.env("RCLONE_ONEDRIVE_HARD_DELETE").is_some()
+    }));
     assert_eq!(Backup::query().count().await?, 2);
     let files = files.lock().unwrap();
     assert_eq!(files.len(), 2);

@@ -47,8 +47,8 @@ pub use describe::{Details, LinkTarget, Links, describe};
 pub use edit_zone::{ZoneWish, edit_zone, undo_zone_edit};
 pub use evaluate_inventory::{evaluate, fail_evaluation, start_evaluation, start_weekly_evaluations};
 pub use install_rclone::{
-    Installation, fail_rclone_installation, finish_rclone_installation, install_rclone, place_rclone,
-    rclone_installation, start_rclone_installation,
+    Installation, finish_rclone_installation, install_rclone, installation_lock, place_rclone, rclone_installation,
+    start_rclone_installation, stop_rclone_installation,
 };
 pub use keep_watch::keep_watch;
 pub use link_account::{change_access, link_account};
@@ -60,8 +60,8 @@ pub use renew_domain::{Renewal, renew_domain, set_domain_expiry};
 pub use reset_password::{RESET_LINK_MINUTES, ResetLink, find_reset_link, make_reset_link, reset_password};
 pub use restore_entity::restore_entity;
 pub use save_destination::{
-    Checked, NewDestination, authorize_destination, check_destination, check_lock, delete_destination,
-    relabel_destination, save_destination,
+    Checked, NewDestination, accept_host_key, after_checks, authorize_destination, check_destination, check_lock,
+    delete_destination, relabel_destination, save_destination,
 };
 pub use self_backup::{
     Restored, SELF_BACKUP_FOLDER, SelfBackupFile, back_up_self, begin_self_backup, fail_self_backup, restore_self,
