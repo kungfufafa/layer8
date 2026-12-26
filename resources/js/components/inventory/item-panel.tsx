@@ -4,6 +4,7 @@ import {
     IconChecks,
     IconCircleCheck,
     IconExternalLink,
+    IconHistory,
     IconInfoCircle,
     IconPencil,
     IconPlus,
@@ -168,7 +169,7 @@ export function ItemPanel({ type, item, problems, onEdit, onDelete, onClose }: P
                             <IconChecks className="size-4 shrink-0" />
                             <span className="flex-1">
                                 {item.checked
-                                    ? `Dicek ${item.checked.by || 'Sistem'}, ${formatDateTime(item.checked.at)}`
+                                    ? `Dicek oleh ${item.checked.by || 'Sistem'}, ${formatDateTime(item.checked.at)}`
                                     : 'Belum pernah dicek'}
                             </span>
                             {canEdit && <MarkChecked items={[{ entity_type: type, id: item.id }]} />}
@@ -252,10 +253,19 @@ export function ItemPanel({ type, item, problems, onEdit, onDelete, onClose }: P
             </Tabs>
             <div className="flex shrink-0 flex-wrap gap-2 border-t border-border-light bg-background-secondary p-2">
                 {canEdit && (
-                    <Button variant="outline" size="sm" className="mr-auto" onClick={onDelete}>
+                    <Button variant="outline" size="sm" onClick={onDelete}>
                         <IconTrash /> Hapus
                     </Button>
                 )}
+                <Button
+                    variant="outline"
+                    size="sm"
+                    className="mr-auto"
+                    nativeButton={false}
+                    render={<Link href={`/changes?item=${type}:${item.id}`} />}
+                >
+                    <IconHistory /> Riwayat
+                </Button>
                 {care?.dns_url && <ExternalLink href={care.dns_url}>Atur DNS</ExternalLink>}
                 {care?.renewal_url && <ExternalLink href={care.renewal_url}>Perpanjang</ExternalLink>}
                 {type === 'subscription' && typeof item.values.renewal_url === 'string' && (

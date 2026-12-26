@@ -4,7 +4,7 @@ use laravel::db::{self, Builder, Condition};
 use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
 use laravel::time::Timestamp;
-use laravel::time::civil::Date;
+use laravel::time::civil::{self, Date};
 use serde::Serialize;
 use serde_json::json;
 
@@ -12,6 +12,9 @@ use crate::graph::Graph;
 use crate::models::{Change, ChangeAction, EntityType, SubjectType};
 
 const PER_PAGE: u64 = 50;
+/// No change is older or newer than these days, and not every database compares with days far beyond them.
+const FIRST_DAY: Date = civil::date(2000, 1, 1);
+const LAST_DAY: Date = civil::date(2999, 12, 31);
 
 /// Which part of the history to show. The dates are days in the reader's time zone.
 #[laravel::query]
@@ -59,7 +62,7 @@ pub async fn index(Query(filters): Query<ChangeFilters>) -> laravel::Result<Page
 
     Ok(inertia::render(
         "Changes/Index",
-        props! { changes, restorable, filters, people, "directory" => graph.directory() },
+        props! { changes, restorable, filters, people, "directory" => graph.directory(), "kinds" => &graph.kinds },
     ))
 }
 
@@ -68,7 +71,8 @@ pub async fn index(Query(filters): Query<ChangeFilters>) -> laravel::Result<Page
 pub fn history(filters: &ChangeFilters) -> laravel::Result<Builder<Change>> {
     let by = match (filters.system, filters.by.as_deref()) {
         (true, _) => Some(""),
-        (false, by) => by,
+        // PostgreSQL refuses a NUL in a text, and no name has one.
+        (false, by) => by.filter(|by| !by.contains('\0')),
     };
     let (start, end) = filters.period()?;
 
@@ -86,8 +90,10 @@ impl ChangeFilters {
     /// When the first day starts and the day after the last one begins.
     fn period(&self) -> laravel::Result<(Option<Timestamp>, Option<Timestamp>)> {
         let tz = self.tz.as_deref().unwrap_or("UTC");
-        let start = |date: Date| -> laravel::Result<Timestamp> { Ok(date.at(0, 0, 0, 0).in_tz(tz)?.timestamp()) };
-        let end = |date: Date| -> laravel::Result<Timestamp> { start(date.tomorrow()?) };
+        let start = |date: Date| -> laravel::Result<Timestamp> {
+            Ok(date.clamp(FIRST_DAY, LAST_DAY).at(0, 0, 0, 0).in_tz(tz)?.timestamp())
+        };
+        let end = |date: Date| -> laravel::Result<Timestamp> { start(date.clamp(FIRST_DAY, LAST_DAY).tomorrow()?) };
 
         Ok((self.from.map(start).transpose()?, self.to.map(end).transpose()?))
     }
@@ -105,7 +111,7 @@ impl Kind {
     fn condition(self) -> Condition {
         match self {
             Self::Entity(entity_type) => Change::entity_type.eq(entity_type),
-            Self::Outside(subject_type) => Change::subject_type.eq(subject_type) & Change::entity_type.is_null(),
+            Self::Outside(subject_type) => Change::subject_type.eq(subject_type),
         }
     }
 }
@@ -117,8 +123,6 @@ fn item(key: &str) -> Option<Condition> {
 
     Some(match Kind::parse(kind)? {
         Kind::Entity(entity_type) => Change::entity_type.eq(entity_type) & Change::entity_id.eq(id),
-        Kind::Outside(subject_type) => {
-            Change::subject_type.eq(subject_type) & Change::subject_id.eq(id) & Change::entity_type.is_null()
-        }
+        Kind::Outside(subject_type) => Change::subject_type.eq(subject_type) & Change::subject_id.eq(id),
     })
 }

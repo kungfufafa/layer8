@@ -30,10 +30,11 @@ import {
 } from '@/components/ui/data-table';
 import { Input } from '@/components/ui/input';
 import { useDirectory } from '@/hooks/use-directory';
+import { useIsMobile } from '@/hooks/use-mobile';
 import { useRole } from '@/hooks/use-role';
 import { entities } from '@/lib/entities';
-import { changeActions, formatDateTime, lifecycles } from '@/lib/inventory';
-import type { Change, ChangeAction, EntityKey, EntityType, FieldChange, SubjectType } from '@/types/inventory';
+import { changeActions, formatDate, formatDateTime, lifecycles } from '@/lib/inventory';
+import type { Change, ChangeAction, EntityKey, EntityType, FieldChange, Kind, SubjectType } from '@/types/inventory';
 
 interface Filters {
     kind: string | null;
@@ -50,11 +51,14 @@ interface Props {
     restorable: number[];
     filters: Filters;
     people: string[];
+    kinds: Kind[];
 }
+
+type Find = ReturnType<typeof useDirectory>['find'];
 
 const outside: Record<SubjectType, string> = { storage: 'Penyimpanan', user: 'Orang', relation: 'Hubungan' };
 
-const kinds: Record<string, string> = {
+const kindChoices: Record<string, string> = {
     ...Object.fromEntries(Object.entries(entities).map(([type, { label }]) => [type, label])),
     storage: outside.storage,
     user: outside.user,
@@ -64,12 +68,18 @@ const actions = Object.fromEntries(Object.entries(changeActions).map(([action, {
 
 const system = ':system';
 
+const empty = 'Kosong';
+
+/** The edits whose fields are worth a sentence when none of them can be shown. */
+const edits: ChangeAction[] = ['update', 'assign_project', 'apply_template', 'revert'];
+
 /** What every kind of item has besides the fields of its form. */
 const details: Record<string, string> = {
     lifecycle: 'Siklus hidup',
     tags: 'Tag',
     notes: 'Catatan',
     not_applicable: 'Tidak berlaku',
+    'links.belongs_to_project': 'Project',
 };
 
 const noFilters: Filters = { kind: null, item: null, action: null, by: null, system: false, from: null, to: null };
@@ -93,16 +103,17 @@ function fieldOf(type: EntityType | null, name: string) {
     return type ? entities[type].fields.find((field) => field.name === name || field.from === name) : undefined;
 }
 
-function labelOf(type: EntityType | null, name: string) {
+/** What the form calls a field, or nothing for one that no form shows. */
+function labelOf(type: EntityType | null, name: string): string | undefined {
     if (!type) {
-        return details[name] ?? name;
+        return details[name];
     }
 
     const field =
         name === 'protects' ? entities[type].fields.find((one) => one.type === 'targets') : fieldOf(type, name);
     const link = entities[type].links.find(({ rel }) => `links.${rel}` === name);
 
-    return field?.label ?? link?.label ?? details[name] ?? name;
+    return field?.label ?? link?.label ?? details[name];
 }
 
 interface Reference extends EntityKey {
@@ -116,11 +127,12 @@ function isReference(value: unknown): value is Reference {
     return typeof value === 'object' && value !== null && 'entity_type' in value && 'id' in value;
 }
 
-function textOf(type: EntityType | null, name: string, value: unknown): string {
+function textOf(type: EntityType | null, name: string, value: unknown, kinds: Kind[], find: Find): string {
     if (isReference(value)) {
         const extra = value.dns_url ?? (value.share_pct && `${value.share_pct}%`) ?? value.strength;
+        const label = value.label ?? find(value)?.label ?? `#${value.id}`;
 
-        return [value.label ?? `#${value.id}`, extra && `(${extra})`].filter(Boolean).join(' ');
+        return [label, extra && `(${extra})`].filter(Boolean).join(' ');
     }
 
     const field = fieldOf(type, name);
@@ -130,23 +142,53 @@ function textOf(type: EntityType | null, name: string, value: unknown): string {
     } else if (name === 'lifecycle') {
         return lifecycles[value as keyof typeof lifecycles]?.label ?? String(value);
     } else if (name === 'not_applicable') {
-        return labelOf(type, String(value));
+        return labelOf(type, String(value)) ?? String(value);
     } else if (field?.type === 'choice') {
         return field.choices[String(value)] ?? String(value);
+    } else if (field?.type === 'kind' || field?.type === 'kinds') {
+        const category = field.category;
+
+        return kinds.find((kind) => kind.category === category && kind.kind === value)?.label ?? String(value);
+    } else if (field?.type === 'date' && typeof value === 'string') {
+        return formatDate(value);
     }
 
     return typeof value === 'string' || typeof value === 'number' ? String(value) : JSON.stringify(value);
 }
 
-function Value({ type, field, value }: { type: EntityType | null; field: string; value: unknown }) {
-    const values = Array.isArray(value) ? value : [value];
+/** How a side of a change reads, the same way for both sides, so that equal ones can be left out. */
+function describe(type: EntityType | null, name: string, value: unknown, kinds: Kind[], find: Find): string {
+    const isList = fieldOf(type, name)?.type === 'kinds' && typeof value === 'string';
+    const values = Array.isArray(value) ? value : isList ? value.split(',') : [value];
     const shown = values.filter((one) => one !== null && one !== '');
 
-    if (shown.length === 0) {
-        return <span className="text-foreground-light">Kosong</span>;
-    }
+    return shown.length === 0 ? empty : shown.map((one) => textOf(type, name, one, kinds, find)).join(', ');
+}
 
-    return <span className="wrap-anywhere">{shown.map((one) => textOf(type, field, one)).join(', ')}</span>;
+function Value({ text }: { text: string }) {
+    return text === empty ? (
+        <span className="text-foreground-light">{empty}</span>
+    ) : (
+        <span className="wrap-anywhere">{text}</span>
+    );
+}
+
+interface Line {
+    field: FieldChange;
+    label: string;
+    before: string;
+    after: string;
+}
+
+/** The fields of a change that a form shows, and whose two sides read differently. */
+function linesOf(change: Change, kinds: Kind[], find: Find): Line[] {
+    return (change.diff ?? []).flatMap((field) => {
+        const label = labelOf(change.entity_type, field.field);
+        const before = describe(change.entity_type, field.field, field.before, kinds, find);
+        const after = describe(change.entity_type, field.field, field.after, kinds, find);
+
+        return label && (field.hidden || before !== after) ? [{ field, label, before, after }] : [];
+    });
 }
 
 function Item({ change }: { change: Change }) {
@@ -169,7 +211,7 @@ function Item({ change }: { change: Change }) {
     return <span className="text-muted-foreground">{change.entity_type && entities[change.entity_type].label}</span>;
 }
 
-function nameOf(item: string, changes: Change[], find: ReturnType<typeof useDirectory>['find']) {
+function nameOf(item: string, changes: Change[], find: Find) {
     const [type, id] = item.split(':');
 
     if (type in entities) {
@@ -191,7 +233,9 @@ function undo(change: Change) {
                 toast.error(
                     Object.entries(errors)
                         .map(([field, message]) =>
-                            field === 'restoration' ? message : `${labelOf(change.entity_type, field)}: ${message}`,
+                            field === 'restoration'
+                                ? message
+                                : `${labelOf(change.entity_type, field) ?? field}: ${message}`,
                         )
                         .join(' '),
                 ),
@@ -218,18 +262,22 @@ function Undone({ change }: { change: Change }) {
 function ChangePanel({
     change,
     canUndo,
+    kinds,
     onItem,
     onClose,
 }: {
     change: Change;
     canUndo: boolean;
+    kinds: Kind[];
     onItem: (item: string) => void;
     onClose: () => void;
 }) {
+    const { find } = useDirectory();
     const action = changeActions[change.action];
     const entity = entityOf(change);
-    const fields = change.diff ?? [];
-    const isHiding = fields.some((field) => field.hidden);
+    const lines = linesOf(change, kinds, find);
+    const isHiding = lines.some(({ field }) => field.hidden);
+    const isQuiet = lines.length === 0 && change.diff !== null && edits.includes(change.action);
 
     return (
         <SidePanel
@@ -252,7 +300,8 @@ function ChangePanel({
                         <Item change={change} />
                     </Row>
                 </dl>
-                {fields.length > 0 && (
+                {isQuiet && <p className="text-muted-foreground">Isian yang terlihat di form tidak berubah.</p>}
+                {lines.length > 0 && (
                     <section className="flex flex-col gap-1.5">
                         <h3 className="font-medium">Yang berubah</h3>
                         <table className="w-full table-fixed text-left">
@@ -264,11 +313,9 @@ function ChangePanel({
                                 </tr>
                             </thead>
                             <tbody className="divide-y divide-border-light">
-                                {fields.map((field: FieldChange) => (
+                                {lines.map(({ field, label, before, after }) => (
                                     <tr key={field.field} className="align-top">
-                                        <td className="py-1.5 pr-2 text-muted-foreground">
-                                            {labelOf(change.entity_type, field.field)}
-                                        </td>
+                                        <td className="py-1.5 pr-2 text-muted-foreground">{label}</td>
                                         {field.hidden ? (
                                             <td colSpan={2} className="py-1.5 text-muted-foreground">
                                                 <span className="flex items-center gap-1">
@@ -278,18 +325,10 @@ function ChangePanel({
                                         ) : (
                                             <>
                                                 <td className="py-1.5 pr-2">
-                                                    <Value
-                                                        type={change.entity_type}
-                                                        field={field.field}
-                                                        value={field.before}
-                                                    />
+                                                    <Value text={before} />
                                                 </td>
                                                 <td className="py-1.5">
-                                                    <Value
-                                                        type={change.entity_type}
-                                                        field={field.field}
-                                                        value={field.after}
-                                                    />
+                                                    <Value text={after} />
                                                 </td>
                                             </>
                                         )}
@@ -372,27 +411,35 @@ function DateFilter({
     onChange: (value: string | null) => void;
 }) {
     return (
-        <Input
-            type="date"
-            aria-label={label}
-            title={label}
-            className="h-7 w-36 text-xs"
-            value={value ?? ''}
-            onChange={(event) => onChange(event.target.value || null)}
-        />
+        <label className="flex items-center gap-1 text-xs text-muted-foreground">
+            {label}
+            <Input
+                type="date"
+                className="h-7 w-36 text-xs text-foreground"
+                value={value ?? ''}
+                onChange={(event) => onChange(event.target.value || null)}
+            />
+        </label>
     );
 }
 
-export default function Index({ changes, restorable, filters, people }: Props) {
+export default function Index({ changes, restorable, filters, people, kinds }: Props) {
     const { find } = useDirectory();
     const { canEdit } = useRole();
+    const isMobile = useIsMobile();
     const [openId, setOpenId] = useState<number | null>(null);
     const open = changes.data.find((change) => change.id === openId);
     const isFiltered = Object.values(filters).some(Boolean);
     const filter = (changed: Partial<Filters>) => show({ ...filters, ...changed });
 
-    const columns = useMemo<DataTableColumnDef<Change>[]>(
-        () => [
+    const columns = useMemo<DataTableColumnDef<Change>[]>(() => {
+        const summary: DataTableColumnDef<Change> = {
+            id: 'summary',
+            accessorFn: (change) => change.summary,
+            meta: { label: 'Ringkasan', icon: IconFileText, cellClassName: 'max-w-md truncate' },
+            cell: ({ row }) => <span title={row.original.summary}>{row.original.summary}</span>,
+        };
+        const rest: DataTableColumnDef<Change>[] = [
             {
                 id: 'changed_at',
                 enableHiding: false,
@@ -411,12 +458,6 @@ export default function Index({ changes, restorable, filters, people }: Props) {
                 },
             },
             {
-                id: 'summary',
-                accessorFn: (change) => change.summary,
-                meta: { label: 'Ringkasan', icon: IconFileText, cellClassName: 'max-w-md truncate' },
-                cell: ({ row }) => <span title={row.original.summary}>{row.original.summary}</span>,
-            },
-            {
                 id: 'item',
                 accessorFn: (change) => change.subject_name || change.entity_type,
                 meta: { label: 'Item', icon: IconBox, cellClassName: 'max-w-64' },
@@ -428,6 +469,19 @@ export default function Index({ changes, restorable, filters, people }: Props) {
                 meta: { label: 'Oleh', icon: IconUser },
                 cell: ({ row }) => row.original.changed_by || 'Sistem',
             },
+        ];
+
+        if (isMobile) {
+            return [summary, ...rest];
+        }
+
+        const [changedAt, action, ...others] = rest;
+
+        return [
+            changedAt,
+            action,
+            summary,
+            ...others,
             createActionsColumn((change) => {
                 if (canEdit && restorable.includes(change.id)) {
                     return <UndoButton change={change} />;
@@ -435,9 +489,9 @@ export default function Index({ changes, restorable, filters, people }: Props) {
 
                 return change.restored_at && <Undone change={change} />;
             }),
-        ],
-        [restorable, canEdit],
-    );
+        ];
+    }, [restorable, canEdit, isMobile]);
+    const isPastLastPage = changes.data.length === 0 && changes.current_page > Math.max(changes.last_page, 1);
 
     return (
         <Page
@@ -448,6 +502,7 @@ export default function Index({ changes, restorable, filters, people }: Props) {
                     <ChangePanel
                         change={open}
                         canUndo={canEdit && restorable.includes(open.id)}
+                        kinds={kinds}
                         onItem={(item) => filter({ item })}
                         onClose={() => setOpenId(null)}
                     />
@@ -482,7 +537,7 @@ export default function Index({ changes, restorable, filters, people }: Props) {
                                 aria-label="Jenis"
                                 className="w-36 text-xs"
                                 value={filters.kind ?? ''}
-                                choices={kinds}
+                                choices={kindChoices}
                                 blank="Semua jenis"
                                 onChange={(kind) => filter({ kind: kind || null, item: null })}
                             />
@@ -525,9 +580,18 @@ export default function Index({ changes, restorable, filters, people }: Props) {
                     </Toolbar>
                 )}
                 empty={
-                    <Empty>
-                        <p>{isFiltered ? 'Tidak ada yang cocok.' : 'Belum ada perubahan yang tercatat.'}</p>
-                    </Empty>
+                    isPastLastPage ? (
+                        <Empty>
+                            <p>Halaman ini sudah lewat dari halaman terakhir.</p>
+                            <Button variant="outline" size="sm" onClick={() => show(filters, changes.last_page)}>
+                                Ke halaman terakhir
+                            </Button>
+                        </Empty>
+                    ) : (
+                        <Empty>
+                            <p>{isFiltered ? 'Tidak ada yang cocok.' : 'Belum ada perubahan yang tercatat.'}</p>
+                        </Empty>
+                    )
                 }
             />
         </Page>

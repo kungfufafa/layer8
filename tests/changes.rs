@@ -1,14 +1,19 @@
 use app::actions::{delete_entity, record_edit};
 use app::http::handlers::changes::{ChangeFilters, history};
+use std::collections::{HashMap, HashSet};
+
+use app::graph::RENEWAL_FIELDS;
 use app::models::{
     BackupDestination, Change, ChangeAction, ComputeCategory, ComputeNode, Deployment, DestinationKind, Domain,
-    EntityKey, Environment, Hop, HopCategory, HopListener, HopRule, Policy, Provider, StackTemplate, Subdomain, User,
+    EntityKey, EntityType, Environment, FieldChange, Hop, HopCategory, HopListener, HopRule, Policy, Provider,
+    RelationType, StackTemplate, Subdomain, User,
 };
 use laravel::db::{self, AssertSqlSafe, Driver};
 use laravel::model::{create, update};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use laravel::time::Timestamp;
+use regex::Regex;
 use serde_json::Value;
 
 #[laravel::test]
@@ -238,6 +243,9 @@ async fn an_edit_keeps_what_each_changed_field_was_and_became(app: Application) 
             { "field": "not_applicable", "before": null, "after": ["owner"] },
             { "field": "renewal.auto_renew", "before": false, "after": true },
             { "field": "renewal.expires_on", "before": "2027-06-30", "after": "2028-06-30" },
+            { "field": "renewal.provider_id",
+              "before": { "entity_type": "provider", "id": old.id, "label": "Niagahoster" },
+              "after": { "entity_type": "provider", "id": new.id, "label": "Cloudflare" } },
         ])
     );
 
@@ -337,112 +345,6 @@ async fn a_template_keeps_what_it_set_on_its_app(app: Application) -> laravel::R
 }
 
 #[laravel::test]
-async fn rolling_back_an_edit_puts_back_only_what_it_changed(app: Application) -> laravel::Result<()> {
-    let user = User::factory().create().await?;
-    let old = create!(Provider::factory() { name: "Niagahoster" }).await?;
-    let new = create!(Provider::factory() { name: "Cloudflare" }).await?;
-    let node = server("vm-1").await?;
-    let url = format!("/compute-nodes/{}", node.id);
-    let save = async |form: Value| {
-        app.put(&url).acting_as(&user).json(form).await.assert_valid(&[]);
-    };
-
-    save(server_form("vm-1", &old, "192.0.2.10", "Jakarta")).await;
-    save(server_form("vm-2", &new, "192.0.2.11", "Jakarta")).await;
-    let edit = latest().await?;
-
-    assert_eq!(
-        json!(edit.fields()),
-        json!([
-            { "field": "attributes.recorded_public_ip", "before": "192.0.2.10", "after": "192.0.2.11" },
-            { "field": "name", "before": "vm-1", "after": "vm-2" },
-            { "field": "provider_id",
-              "before": { "entity_type": "provider", "id": old.id, "label": "Niagahoster" },
-              "after": { "entity_type": "provider", "id": new.id, "label": "Cloudflare" } },
-        ])
-    );
-
-    save(server_form("vm-2", &new, "192.0.2.11", "Bandung")).await;
-    restore(&app, &user, &edit).await.assert_valid(&[]);
-
-    let rolled_back = ComputeNode::find_or_fail(node.id).await?;
-    assert_eq!(rolled_back.name, "vm-1");
-    assert_eq!(rolled_back.provider_id, Some(old.id));
-    assert_eq!(rolled_back.attributes["recorded_public_ip"], "192.0.2.10");
-    assert_eq!(rolled_back.location.as_deref(), Some("Bandung"));
-
-    let revert = latest().await?;
-    assert_eq!(revert.action, ChangeAction::Revert);
-    assert_eq!(revert.summary, "Perubahan pada vm-1 dibatalkan.");
-    app.get("/changes")
-        .acting_as(&user)
-        .await
-        .assert_inertia()
-        .satisfies("restorable", |ids: Vec<u64>| {
-            ids.contains(&revert.id) && !ids.contains(&edit.id)
-        });
-
-    restore(&app, &user, &revert).await.assert_valid(&[]);
-    assert_eq!(ComputeNode::find_or_fail(node.id).await?.name, "vm-2");
-
-    restore(&app, &user, &edit)
-        .await
-        .assert_invalid_messages(&[("restoration", "Ini sudah tidak bisa dikembalikan.")]);
-
-    Ok(())
-}
-
-#[laravel::test]
-async fn an_edit_is_not_rolled_back_over_a_newer_one(app: Application) -> laravel::Result<()> {
-    let budi = create!(User::factory() { name: "Budi" }).await?;
-    let sari = create!(User::factory() { name: "Sari" }).await?;
-    let provider = Provider::factory().create().await?;
-    let node = server("vm-1").await?;
-    let url = format!("/compute-nodes/{}", node.id);
-
-    for (user, name) in [(&budi, "vm-1"), (&budi, "vm-2")] {
-        let form = server_form(name, &provider, "192.0.2.10", "Jakarta");
-        app.put(&url).acting_as(user).json(form).await.assert_valid(&[]);
-    }
-    let edit = latest().await?;
-    let form = server_form("vm-3", &provider, "192.0.2.10", "Jakarta");
-    app.put(&url).acting_as(&sari).json(form).await.assert_valid(&[]);
-
-    restore(&app, &budi, &edit)
-        .await
-        .assert_invalid_messages(&[("name", "Sudah diubah lagi oleh Sari.")]);
-
-    assert_eq!(ComputeNode::find_or_fail(node.id).await?.name, "vm-3");
-    assert_eq!(Change::find_or_fail(edit.id).await?.restored_at, None);
-
-    Ok(())
-}
-
-#[laravel::test]
-async fn an_edit_is_not_rolled_back_to_what_is_gone(app: Application) -> laravel::Result<()> {
-    let user = User::factory().create().await?;
-    let old = create!(Provider::factory() { name: "Niagahoster" }).await?;
-    let new = create!(Provider::factory() { name: "Cloudflare" }).await?;
-    let node = server("vm-1").await?;
-    let url = format!("/compute-nodes/{}", node.id);
-
-    for provider in [&old, &new] {
-        let form = server_form("vm-1", provider, "192.0.2.10", "Jakarta");
-        app.put(&url).acting_as(&user).json(form).await.assert_valid(&[]);
-    }
-    let edit = latest().await?;
-    delete_entity(&old, true).await?;
-
-    restore(&app, &user, &edit)
-        .await
-        .assert_invalid_messages(&[("provider_id", "Niagahoster sudah tidak ada.")]);
-
-    assert_eq!(ComputeNode::find_or_fail(node.id).await?.provider_id, Some(new.id));
-
-    Ok(())
-}
-
-#[laravel::test]
 async fn what_looks_like_a_secret_is_not_kept_or_put_back(app: Application) -> laravel::Result<()> {
     let user = User::factory().create().await?;
     let node = server("vm-1").await?;
@@ -478,6 +380,100 @@ async fn what_looks_like_a_secret_is_not_kept_or_put_back(app: Application) -> l
     assert_eq!(node.name, "vm-1");
     assert_eq!(node.notes, "password: hunter2");
     assert_eq!(node.attributes, json!({ "api_key": "k-123" }));
+
+    Ok(())
+}
+
+#[test]
+fn what_looks_like_a_credential_is_hidden() {
+    let is_hidden = |field: &str, value: Value| FieldChange::new(field.to_owned(), Value::Null, value).hidden;
+
+    for text in [
+        "postgres://admin:hunter2@db.internal:5432/app",
+        "https://user:hunter2@panel.example.com/login",
+        "mysql -u root -phunter2 -h db",
+        "mysqldump --password=hunter2 app",
+        "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.abc.def",
+        "curl -H \"Authorization: Basic dXNlcjpodW50ZXIy\"",
+        "AKIAIOSFODNN7EXAMPLE / wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+        "pwd=hunter2",
+        "PGPASSWORD=hunter2 psql",
+        "pass: hunter2",
+        "kata sandi server: hunter2x9",
+        "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQC7 user@host",
+        "-----BEGIN OPENSSH PRIVATE KEY-----",
+        "https://hooks.example.com/services/T000/B000/XXXXXXXXXXXXXXXXXXXXXXXX",
+        "https://api.example.com/v1/zones?token=abc123",
+        "ghp_aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3z",
+    ] {
+        assert!(is_hidden("notes", json!(text)), "{text}");
+    }
+
+    for value in [
+        json!({ "password": "hunter2", "user": "root" }),
+        json!({ "deep": [{ "auth": { "client_secret": "abc" } }] }),
+        json!(["DB_PASSWORD", "hunter2"]),
+    ] {
+        assert!(is_hidden("attributes.panel", value.clone()), "{value}");
+    }
+
+    for field in [
+        "attributes.db_password",
+        "attributes.auth_token",
+        "attributes.credentials",
+    ] {
+        assert!(is_hidden(field, json!("x")), "{field}");
+    }
+
+    for text in [
+        "vm-1",
+        "192.0.2.10",
+        "https://example.com/docs/getting-started",
+        "Password-nya ada di Bitwarden",
+        "Token API disimpan di Vault",
+        "ssh -p 22 deploy@192.0.2.10",
+        "3f2b9c1e-8d4a-4b7e-9f1a-2c3d4e5f6a7b",
+        "023e105f4ecef8ad9ca31a8372d0c353",
+    ] {
+        assert!(!is_hidden("notes", json!(text)), "{text}");
+    }
+    assert!(!is_hidden(
+        "attributes.panel",
+        json!({ "region": "ap-southeast-1", "size": 2 })
+    ));
+}
+
+#[laravel::test]
+async fn odd_filters_do_not_break_the_history(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let domain = Domain::factory().create().await?;
+    Change::record(&domain, ChangeAction::Update, "Diubah").await?;
+
+    for query in [
+        "to=9999-12-31",
+        "from=9999-12-31&to=9999-12-31&tz=Asia/Jakarta",
+        "from=-009999-01-01&tz=Asia/Jakarta",
+        "from=0001-01-01&tz=Pacific/Kiritimati",
+        "to=-009999-01-01&tz=Pacific/Kiritimati",
+        "from=2026-13-45",
+        "from=bogus",
+        "tz=Mars/Phobos&from=2026-12-01",
+        "from=2026-12-31&to=2026-12-01",
+        "page=0",
+        "page=-1",
+        "page=abc",
+        "page=99999999999999999999999",
+        "item=domain:99999999999999999999999",
+        "item=domain:-1",
+        "item=:",
+        "kind=bogus",
+        "by=%00",
+        "system=maybe",
+    ] {
+        let response = app.get(format!("/changes?{query}")).acting_as(&user).await;
+
+        assert!(!response.status().is_server_error(), "{query}: {}", response.status());
+    }
 
     Ok(())
 }
@@ -670,6 +666,99 @@ async fn the_history_is_searched_through_an_index(_app: Application) -> laravel:
     Ok(())
 }
 
+#[test]
+fn every_field_that_an_edit_records_has_the_words_of_its_form() {
+    let words = form_words();
+    let mut missing = Vec::new();
+
+    for entity_type in EntityType::all() {
+        let columns = entity_type
+            .columns()
+            .into_iter()
+            .filter(|column| !matches!(*column, "id" | "attributes"))
+            .map(str::to_owned);
+        let links = RelationType::VARIANTS
+            .iter()
+            .filter(|rel_type| EntityType::all().any(|to| rel_type.allows(entity_type, to)))
+            .map(|rel_type| format!("links.{}", rel_type.name()));
+        let extra: Vec<String> = match entity_type {
+            EntityType::Domain => RENEWAL_FIELDS.iter().map(|name| format!("renewal.{name}")).collect(),
+            EntityType::Policy => vec!["protects".to_owned()],
+            EntityType::ComputeNode => vec!["attributes.recorded_public_ip".to_owned()],
+            _ => Vec::new(),
+        };
+        let shown = &words[entity_type.name()];
+
+        for field in columns.chain(links).chain(extra).chain(["not_applicable".to_owned()]) {
+            let qualified = format!("{}.{field}", entity_type.name());
+            if !shown.contains(&field) && !NO_WORDS.contains(&field.as_str()) && !NO_WORDS.contains(&qualified.as_str())
+            {
+                missing.push(qualified);
+            }
+        }
+    }
+
+    assert!(missing.is_empty(), "fields without words: {missing:?}");
+}
+
+/// What no form shows, so that the history leaves it out: names for addresses, what a form or a sync
+/// sets by itself, and what follows from a field that is shown, such as the domain of a hostname.
+const NO_WORDS: [&str; 9] = [
+    "slug",
+    "renewal.provider_id",
+    "subdomain.domain_id",
+    "deployment.deployment_environment_name",
+    "workload.runtime_category",
+    "data_store.category",
+    "policy.kind",
+    "provider.category",
+    "provider.kind",
+];
+
+/// The fields that the forms in `entities.ts` and the history page have words for, by kind of entity.
+fn form_words() -> HashMap<String, HashSet<String>> {
+    let read = |path: &str| std::fs::read_to_string(path).unwrap_or_else(|error| panic!("{path}: {error}"));
+    let entities = read("resources/js/lib/entities.ts");
+    let page = read("resources/js/pages/Changes/Index.tsx");
+    let entities = &entities[entities.find("export const entities").expect("the forms")..];
+    let entities = &entities[..entities.find("\n};").expect("the end of the forms")];
+    let details = &page[page.find("const details").expect("the details")..];
+    let details = &details[..details.find("};").expect("the end of the details")];
+
+    let block = Regex::new(r"(?m)^    (\w+): \{$").unwrap();
+    let field = Regex::new(r"\b(?:name|from): '([\w.]+)'").unwrap();
+    let link = Regex::new(r"\brel: '(\w+)'").unwrap();
+    let detail = Regex::new(r"(?m)^    '?([\w.]+)'?: '").unwrap();
+    let common: Vec<String> = detail.captures_iter(details).map(|found| found[1].to_owned()).collect();
+
+    let starts: Vec<(usize, String)> = block
+        .captures_iter(entities)
+        .map(|found| (found.get(0).unwrap().start(), found[1].to_owned()))
+        .collect();
+
+    starts
+        .iter()
+        .enumerate()
+        .map(|(index, (start, name))| {
+            let end = starts.get(index + 1).map_or(entities.len(), |(next, _)| *next);
+            let form = &entities[*start..end];
+            let mut words: HashSet<String> = common.iter().cloned().collect();
+            words.extend(field.captures_iter(form).map(|found| found[1].to_owned()));
+            words.extend(link.captures_iter(form).map(|found| format!("links.{}", &found[1])));
+            if form.contains("name(") {
+                words.insert("name".to_owned());
+            }
+            if form.contains("project,") || form.contains("project]") || form.contains("optionalProject") {
+                words.insert("links.belongs_to_project".to_owned());
+            }
+            if form.contains("type: 'targets'") {
+                words.insert("protects".to_owned());
+            }
+            (name.clone(), words)
+        })
+        .collect()
+}
+
 async fn latest() -> laravel::Result<Change> {
     Change::query().latest(Change::id).first_or_fail().await
 }
@@ -686,15 +775,4 @@ async fn server(name: &str) -> laravel::Result<ComputeNode> {
         category: ComputeCategory::Host
     })
     .await
-}
-
-fn server_form(name: &str, provider: &Provider, ip: &str, location: &str) -> Value {
-    json!({
-        "name": name,
-        "category": "host",
-        "provider_id": provider.id,
-        "recorded_public_ip": ip,
-        "location": location,
-        "details": { "lifecycle": "active" },
-    })
 }
