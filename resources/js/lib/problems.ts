@@ -2,7 +2,7 @@ import { describeValue, labelOfField } from '@/lib/differences';
 import { entities } from '@/lib/entities';
 import { formatDateTime, formatSize, keyOf, stepNotes } from '@/lib/inventory';
 import { hrefOf } from '@/lib/navigation';
-import type { EntityType, Problem, StorageProblem } from '@/types/inventory';
+import type { AdminProblem, EntityType, Problem } from '@/types/inventory';
 
 interface Text {
     title: string;
@@ -351,18 +351,22 @@ export function describeProblem({ code, entity, label, host, values }: Problem):
     return describers[code]?.(name, values, entity.entity_type) ?? { title: label, hint: code };
 }
 
-export function describeStorageProblem({ code, label, values }: StorageProblem): Text {
-    if (code === 'storage_unreachable') {
-        return {
-            title: `${label}: tidak bisa dihubungi`,
-            hint: `Gagal dicek sejak ${formatDateTime(String(values.since))}: ${values.reason}`,
-        };
+/** Words for a problem apart from the inventory, in those of the problems of its items where there are some. */
+export function describeAdminProblem({ code, label, values }: AdminProblem): Text {
+    switch (code) {
+        case 'storage_unreachable':
+            return {
+                title: `${label}: tidak bisa dihubungi`,
+                hint: `Gagal dicek sejak ${formatDateTime(String(values.since))}: ${values.reason}`,
+            };
+        case 'storage_nearly_full':
+            return {
+                title: `${label}: hampir penuh`,
+                hint: `${values.used_percent}% terpakai, tinggal ${formatSize(Number(values.free))} dari ${formatSize(Number(values.total))}${values.read_at ? ` (per ${formatDateTime(String(values.read_at))})` : ''}.`,
+            };
+        default:
+            return describers[code](label, values, 'data_store');
     }
-
-    return {
-        title: `${label}: hampir penuh`,
-        hint: `${values.used_percent}% terpakai, tinggal ${formatSize(Number(values.free))} dari ${formatSize(Number(values.total))}${values.read_at ? ` (per ${formatDateTime(String(values.read_at))})` : ''}.`,
-    };
 }
 
 /** What to fill in or correct, for the problems that are about one field of an item. */

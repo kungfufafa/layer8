@@ -3,7 +3,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use app::actions::{
-    Checked, check_destination, check_lock, check_storages, installation_lock, place_rclone, stop_rclone_installation,
+    Checked, check_destination, check_lock, check_storages, installation_lock, place_rclone, queued_installation_lock,
+    stop_rclone_installation,
 };
 use app::graph::{ProblemCode, Severity, storage_problems};
 use app::jobs::{CheckStorage, InstallRclone};
@@ -297,7 +298,7 @@ async fn an_installation_that_fails_says_what_to_do(app: Application) -> laravel
 async fn an_installation_whose_worker_stopped_can_be_tried_again(app: Application) -> laravel::Result<()> {
     let admin = User::factory().create().await?;
     // The worker was killed in the middle, and the next one gives up on its job...
-    assert!(installation_lock()?.acquire().await?);
+    assert!(queued_installation_lock().await?.acquire().await?);
     stop_rclone_installation().await?;
     assert!(installation(&app, &admin).await?.contains("bisa dicoba lagi"));
 
@@ -311,6 +312,21 @@ async fn an_installation_whose_worker_stopped_can_be_tried_again(app: Applicatio
         .assert_valid(&[]);
     let failure = installation(&app, &admin).await?;
     assert!(failure.contains("tidak ada yang dipasang"), "{failure}");
+
+    Ok(())
+}
+
+/// `rclone:install` on the command line holds the same lock, which a worker that gave up doesn't take from it.
+#[laravel::test]
+async fn a_worker_that_stopped_leaves_an_installation_on_the_command_line_alone(
+    _app: Application,
+) -> laravel::Result<()> {
+    let command_line = installation_lock()?;
+    assert!(command_line.acquire().await?);
+
+    stop_rclone_installation().await?;
+
+    assert!(command_line.is_owned().await?);
 
     Ok(())
 }
@@ -505,6 +521,30 @@ async fn a_key_that_changed_before_the_update_can_be_accepted_too(app: Applicati
     Ok(())
 }
 
+/// A server that nobody saw show another key yet isn't let in with whatever key it shows now.
+#[laravel::test]
+async fn a_server_key_is_only_accepted_while_the_server_shows_another(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let connecting = working_place("{}");
+    let mut storage = added(&app, &admin, nas()).await?;
+    drop(connecting);
+    let known = format!("{}{PINNED}\n", storage.decrypted()?);
+    update!(storage {
+        config: crypt::encrypt_string(&known)?
+    })
+    .await?;
+
+    let _reinstalled = reinstalled_server();
+    app.post(format!("/backup-destinations/{}/host-key", storage.id))
+        .acting_as(&admin)
+        .await
+        .assert_invalid_messages(&[("destination", "Tidak ada kunci baru")]);
+    storage.refresh().await?;
+    assert_eq!(storage.decrypted()?, known);
+
+    Ok(())
+}
+
 #[laravel::test]
 async fn a_new_server_key_is_not_accepted_where_nothing_answers(app: Application) -> laravel::Result<()> {
     let admin = User::factory().create().await?;
@@ -513,7 +553,8 @@ async fn a_new_server_key_is_not_accepted_where_nothing_answers(app: Application
     drop(connecting);
     let known = format!("{}{PINNED}\n", storage.decrypted()?);
     update!(storage {
-        config: crypt::encrypt_string(&known)?
+        config: crypt::encrypt_string(&known)?,
+        failure: Some("Kunci servernya berbeda dari sebelumnya.".to_owned())
     })
     .await?;
 
@@ -1242,8 +1283,8 @@ async fn a_storage_is_only_unreachable_after_hours_of_failing(app: Application) 
         (ProblemCode::StorageUnreachable, Severity::Error)
     );
     assert_eq!(
-        (problem.backup_destination_id, problem.label.as_str()),
-        (storage.id, "NAS")
+        (problem.subject.as_str(), problem.label.as_str()),
+        (format!("backup_destination:{}", storage.id).as_str(), "NAS")
     );
     assert_eq!(problem.values["since"], json!(at("2026-12-26T02:00:00Z")));
 
@@ -1255,7 +1296,7 @@ async fn a_storage_is_only_unreachable_after_hours_of_failing(app: Application) 
             .await
             .assert_inertia()
             .component("Problems/Index")
-            .has_count("storage_problems", count);
+            .has_count("admin_problems", count);
     }
     drop(unreachable);
 

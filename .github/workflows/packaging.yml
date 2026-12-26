@@ -126,6 +126,65 @@ jobs:
                   test "$(docker compose exec -T web cat storage/app/ci-marker)" = kept
                   docker compose exec -T web sh -c 'touch storage/app/still-writable'
 
+            - name: Back up Layer8 itself and restore it, as docs/pemulihan.md says
+              run: |
+                  set -o pipefail
+                  sql() { docker compose exec -T db psql -U layer8 -d layer8 -tAc "$1"; }
+                  send() {
+                      curl -sS -c cookies -b cookies -o /dev/null -w '%{http_code}\n' -H 'Sec-Fetch-Site: same-origin' \
+                          -H 'Content-Type: application/json' -X "$1" --data "$3" "http://localhost:8000$2" | grep -Eq '^30[23]$'
+                  }
+                  send POST /backup-destinations \
+                      '{"name":"Lokal","kind":"other","folder":"/app/storage/app/remote","config":"[lokal]\ntype = local\n"}'
+                  storage=$(sql "select id from backup_destinations where name = 'Lokal' and checked_at is not null")
+                  send PUT /self-backup-plan \
+                      "{\"backup_destination_id\":$storage,\"frequency\":\"daily\",\"hour\":2,\"timezone\":\"Asia/Jakarta\",\"keep_days\":7}"
+                  for attempt in $(seq 60); do
+                      [ "$(sql 'select status from self_backups')" = succeeded ] && break
+                      sleep 2
+                  done
+                  sql 'select status, failure from self_backups'
+                  test "$(sql 'select status from self_backups')" = succeeded
+                  docker compose exec -T web layer8 db:backup
+                  docker compose exec -T web layer8 db:backups | tee listed
+                  name=$(sql "select substr(path, 8) from self_backups order by started_at desc limit 1")
+                  grep -q "$name" listed
+                  docker compose cp "web:/app/storage/app/remote/layer8/$name" .
+                  docker compose down -v
+                  # A new server has no image yet, so the steps below build it...
+                  docker image rm layer8:local
+
+                  chmod a+r "$name"
+                  docker compose create
+                  docker compose up -d --wait db
+                  docker compose run --rm --no-deps -v "$PWD:/restore:ro" web layer8 db:restore "/restore/$name" 2>&1 | tee restored
+                  docker compose up -d
+                  timeout 120 sh -c 'until curl -fsS http://localhost:8000/up; do sleep 2; done'
+
+                  grep -q 'berisi 1 pengguna' restored
+                  if grep -q 'APP_KEY tidak bisa membuka' restored; then exit 1; fi
+                  test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8000/setup)" = 404
+                  test "$(sql "select count(*) from self_backups where status = 'succeeded' and is_inherited")" = 2
+
+            - name: Change APP_KEY, as docs/pemulihan.md says
+              run: |
+                  set -o pipefail
+                  start() {
+                      docker compose up -d
+                      timeout 120 sh -c 'until curl -fsS http://localhost:8000/up; do sleep 2; done'
+                  }
+                  echo "APP_PREVIOUS_KEYS=$(sed -n 's/^APP_KEY=//p' .env)" >> .env
+                  sed -i "s|^APP_KEY=.*|APP_KEY=base64:$(openssl rand -base64 32)|" .env
+                  start
+                  docker compose exec -T web layer8 credentials:reencrypt 2>&1 | tee reencrypted
+                  grep -q '^1 rahasia' reencrypted
+                  docker compose exec -T web layer8 credentials:reencrypt 2>&1 | tee reencrypted
+                  grep -q '^0 rahasia' reencrypted
+
+                  sed -i '/^APP_PREVIOUS_KEYS=/d' .env
+                  start
+                  docker compose exec -T web layer8 db:backup
+
             - name: Show the logs
               if: failure()
               run: docker compose logs --no-color

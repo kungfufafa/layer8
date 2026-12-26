@@ -2951,6 +2951,7 @@ dependencies = [
  "hmac",
  "laravel-rust",
  "mimalloc",
+ "percent-encoding",
  "psl",
  "qrcode",
  "regex",

@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::actions::backup_plans::describe_plan;
-use crate::models::{Access, BackupDestination, BackupPlan, DestinationKind};
+use crate::models::{Access, BackupDestination, BackupPlan, DestinationKind, SelfBackupPlan};
 use crate::support::rclone::{self, Storage, Usage, Visit};
 
 /// A place for backups, with settings for `rclone` in its own format.
@@ -116,14 +116,19 @@ fn keeping_host(current: Option<&BackupDestination>, mut new: NewDestination) ->
     new
 }
 
-/// Lets a server that was reinstalled or replaced identify itself anew: forgets how it did before, tries it at
-/// once, and remembers how it does now. Nothing changes unless that works.
+/// Lets a server that was reinstalled or replaced identify itself anew, once a check saw it show another key:
+/// forgets how it did before, tries it at once, and remembers how it does now. Nothing changes unless that works.
 pub async fn accept_host_key(destination: &mut BackupDestination) -> laravel::Result<()> {
     after_checks(check_lock(destination)?, || accept(destination)).await
 }
 
 async fn accept(destination: &mut BackupDestination) -> laravel::Result<()> {
     destination.refresh().await?;
+
+    if !destination.has_new_host_key() {
+        invalid!(destination => lang::get!("There's no new key of this server to accept."));
+    }
+
     let forgotten = rclone::without_settings(&destination.decrypted()?, &["host_keys"]);
     let (config, usage) = match checked(&forgotten, &destination.folder).await? {
         Ok(checked) => checked,
@@ -210,6 +215,13 @@ pub async fn delete_destination(destination: BackupDestination) -> laravel::Resu
 
     if is_used {
         invalid!(destination => lang::get!("Databases are still backed up here. Move or remove those first."));
+    }
+
+    if SelfBackupPlan::current()
+        .await?
+        .is_some_and(|plan| plan.backup_destination_id == destination.id)
+    {
+        invalid!(destination => lang::get!("Layer8 itself is backed up here. Choose another storage for it first."));
     }
 
     destination.delete().await?;

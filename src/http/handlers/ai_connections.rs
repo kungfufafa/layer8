@@ -34,7 +34,7 @@ pub async fn store(Valid(input): Valid<ConnectionInput>) -> laravel::Result<Redi
         provider: access.provider,
         base_url: access.base_url.as_deref(),
         model: &access.model,
-        api_key: encrypted(&access)?,
+        api_key: access.api_key.as_deref().map(crypt::encrypt_string).transpose()?,
         runs_weekly: input.runs_weekly,
     })
     .await?;
@@ -58,7 +58,7 @@ pub async fn update(
             provider: access.provider,
             base_url: access.base_url.as_deref(),
             model: &access.model,
-            api_key: encrypted(&access)?,
+            api_key: access.api_key.as_deref().map(crypt::encrypt_string).transpose()?,
         })
         .await?;
     }
@@ -178,8 +178,4 @@ pub(super) fn access_to(
 /// Shows what's wrong at the field that it's about.
 pub(super) fn reject<T>(refusal: Refusal) -> laravel::Result<T> {
     invalid!(refusal.field().to_string() => refusal.explain());
-}
-
-fn encrypted(access: &AiAccess) -> laravel::Result<Option<String>> {
-    access.api_key.as_deref().map(crypt::encrypt_string).transpose()
 }

@@ -4,9 +4,9 @@ use laravel::model::{row, update};
 use laravel::prelude::*;
 use laravel::time::Timestamp;
 use laravel::{cache, lang};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
-use crate::graph::{Graph, Interruption, Part, ProblemCode, StorageProblem, Target, storage_problems};
+use crate::graph::{AdminProblem, Graph, Interruption, Part, ProblemCode, Target, admin_problems};
 use crate::models::{
     Alert, AlertKind, Announcement, Monitor, MonitorStatus, NotificationChannel, Outage, Process, Subscription,
     SyncFailure, format_time,
@@ -210,8 +210,7 @@ async fn warn_about_certificates(channels: &[NotificationChannel], targets: &[Ta
 /// Tells once about every problem that lasts, and again only after it was over and came back.
 async fn warn_about_problems(channels: &[NotificationChannel], graph: &Graph) -> laravel::Result<()> {
     // Every channel has its own time zone, but these times only have to show about how old something is...
-    let storages = storage_problems().await?;
-    let conditions = conditions(graph, &storages, &channels[0].timezone)?;
+    let conditions = conditions(graph, &admin_problems(graph).await?, &channels[0].timezone)?;
     let told = Announcement::query().get().await?;
     let is_told = |condition: &Condition| told.iter().any(|row| condition.is(&row.subject, &row.stage));
     // Right after a break nothing is late yet, which doesn't mean that it was solved...
@@ -358,7 +357,7 @@ impl Condition {
 
 /// What the problem list shows of the problems that people are told about, and what keeps Layer8 from
 /// staying up to date.
-fn conditions(graph: &Graph, storages: &[StorageProblem], timezone: &str) -> laravel::Result<Vec<Condition>> {
+fn conditions(graph: &Graph, apart: &[AdminProblem], timezone: &str) -> laravel::Result<Vec<Condition>> {
     let mut conditions: Vec<Condition> = Vec::new();
     let describe = |time: Timestamp| -> laravel::Result<String> { Ok(format_time(&time.in_tz(timezone)?)) };
 
@@ -395,25 +394,10 @@ fn conditions(graph: &Graph, storages: &[StorageProblem], timezone: &str) -> lar
                 // A renewed subscription starts over...
                 (ConditionKind::Expiry, format!("{subject}:{date}"), stage, detail)
             }
-            ProblemCode::BackupFailed => (
-                ConditionKind::Backup,
-                subject,
-                "backup_failed",
-                lang::get!("The latest backup failed: :reason", reason = reason),
-            ),
-            ProblemCode::BackupOverdue => {
-                let since: Option<Timestamp> = serde_json::from_value(problem.values["since"].clone())?;
-                let time = since.map(describe).transpose()?.unwrap_or_default();
-                let detail = if problem.values["is_running"] == true {
-                    lang::get!(
-                        "Its backup is running since :time and still isn't finished.",
-                        time = time
-                    )
-                } else {
-                    lang::get!("Its backup is overdue. The latest one is from :time.", time = time)
-                };
+            ProblemCode::BackupFailed | ProblemCode::BackupOverdue => {
+                let (kind, stage, detail) = describe_backup(problem.code, &problem.values, describe)?;
 
-                (ConditionKind::Overdue, subject, "backup_overdue", detail)
+                (kind, subject, stage, detail)
             }
             ProblemCode::RestoreFailed => (
                 ConditionKind::Backup,
@@ -448,33 +432,12 @@ fn conditions(graph: &Graph, storages: &[StorageProblem], timezone: &str) -> lar
         }
     }
 
-    for problem in storages {
-        let (stage, detail) = match problem.code {
-            ProblemCode::StorageUnreachable => {
-                let since: Timestamp = serde_json::from_value(problem.values["since"].clone())?;
-                let reason = problem.values["reason"].as_str().unwrap_or_default();
-                let detail = lang::get!(
-                    "It can't be reached since :time: :reason",
-                    time = describe(since)?,
-                    reason = reason
-                );
-
-                ("storage_unreachable", detail)
-            }
-            ProblemCode::StorageNearlyFull => {
-                let percent = problem.values["used_percent"].as_u64().unwrap_or_default();
-
-                (
-                    "storage_nearly_full",
-                    lang::get!(":percent% of its space is used.", percent = percent),
-                )
-            }
-            _ => continue,
-        };
+    for problem in apart {
+        let (kind, stage, detail) = describe_apart(problem, describe)?;
 
         conditions.push(Condition {
-            kind: ConditionKind::Storage,
-            subject: format!("backup_destination:{}", problem.backup_destination_id),
+            kind,
+            subject: problem.subject.clone(),
             stage,
             name: problem.label.clone(),
             detail,
@@ -497,6 +460,68 @@ fn conditions(graph: &Graph, storages: &[StorageProblem], timezone: &str) -> lar
     }
 
     Ok(conditions)
+}
+
+/// What is wrong apart from the inventory: Layer8's own backup, or a storage.
+fn describe_apart(
+    problem: &AdminProblem,
+    describe: impl Fn(Timestamp) -> laravel::Result<String>,
+) -> laravel::Result<(ConditionKind, &'static str, String)> {
+    let values = &problem.values;
+
+    match problem.code {
+        ProblemCode::StorageUnreachable => {
+            let since: Timestamp = serde_json::from_value(values["since"].clone())?;
+            let reason = values["reason"].as_str().unwrap_or_default();
+            let detail = lang::get!(
+                "It can't be reached since :time: :reason",
+                time = describe(since)?,
+                reason = reason
+            );
+
+            Ok((ConditionKind::Storage, "storage_unreachable", detail))
+        }
+        ProblemCode::StorageNearlyFull => {
+            let percent = values["used_percent"].as_u64().unwrap_or_default();
+
+            Ok((
+                ConditionKind::Storage,
+                "storage_nearly_full",
+                lang::get!(":percent% of its space is used.", percent = percent),
+            ))
+        }
+        code => describe_backup(code, values, describe),
+    }
+}
+
+/// A backup that failed or is overdue, of a client's database or of Layer8's own.
+fn describe_backup(
+    code: ProblemCode,
+    values: &Map<String, Value>,
+    describe: impl Fn(Timestamp) -> laravel::Result<String>,
+) -> laravel::Result<(ConditionKind, &'static str, String)> {
+    if code == ProblemCode::BackupFailed {
+        let reason = values.get("reason").and_then(Value::as_str).unwrap_or_default();
+
+        return Ok((
+            ConditionKind::Backup,
+            "backup_failed",
+            lang::get!("The latest backup failed: :reason", reason = reason),
+        ));
+    }
+
+    let since: Option<Timestamp> = serde_json::from_value(values["since"].clone())?;
+    let time = since.map(describe).transpose()?.unwrap_or_default();
+    let detail = if values["is_running"] == true {
+        lang::get!(
+            "Its backup is running since :time and still isn't finished.",
+            time = time
+        )
+    } else {
+        lang::get!("Its backup is overdue. The latest one is from :time.", time = time)
+    };
+
+    Ok((ConditionKind::Overdue, "backup_overdue", detail))
 }
 
 /// A failure that needs someone is told apart from one that can be over the next time.

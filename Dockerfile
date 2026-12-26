@@ -23,7 +23,8 @@ RUN mkdir src \
     && rm -rf src
 COPY database database
 COPY src src
-RUN touch src/main.rs src/lib.rs && cargo build --release --locked
+# build.rs runs again, because above it found no migrations yet.
+RUN touch build.rs src/main.rs src/lib.rs && cargo build --release --locked
 
 FROM debian:trixie-slim AS clients
 ARG MYSQL_KEY=BCA43417C3B485DD128EC6D4B7B3B788A8D3785C

@@ -232,11 +232,12 @@ export interface Problem {
     values: Record<string, Value>;
 }
 
-/** What is wrong with a place for backups, which isn't an item of the inventory. Only admins see these. */
-export interface StorageProblem {
-    code: 'storage_unreachable' | 'storage_nearly_full';
+/** What is wrong with something that isn't an item of the inventory: Layer8's own backups, or a place for backups. Only admins get these. */
+export interface AdminProblem {
+    code: 'backup_failed' | 'backup_overdue' | 'storage_unreachable' | 'storage_nearly_full';
     severity: Severity;
-    backup_destination_id: number;
+    /** What it's about, such as `layer8:self_backup` or `backup_destination:3`. */
+    subject: string;
     label: string;
     values: Record<string, Value>;
 }
