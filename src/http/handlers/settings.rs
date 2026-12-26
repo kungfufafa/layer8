@@ -22,7 +22,7 @@ pub async fn edit() -> laravel::Result<Page> {
         .order_by(GraphKind::label)
         .get()
         .await?;
-    let graph = Graph::load().await?;
+    let graph = Graph::visible().await?;
 
     Ok(inertia::render(
         "Settings/Edit",

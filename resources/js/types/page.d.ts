@@ -7,7 +7,7 @@ declare module '@inertiajs/core' {
     interface InertiaConfig {
         sharedPageProps: {
             name: string;
-            user: { name: string; email: string; role: Role } | null;
+            user: { name: string; email: string; role: Role; sees_every_client: boolean } | null;
             directory?: Listing[];
             status?: string | null;
         };

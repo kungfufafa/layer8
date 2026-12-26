@@ -164,6 +164,7 @@ impl Graph {
         findings.check_providers();
 
         let mut problems = findings.problems;
+        self.keep_true(&mut problems);
         problems.sort_by(|a, b| (a.severity, a.code, &a.label).cmp(&(b.severity, b.code, &b.label)));
 
         problems

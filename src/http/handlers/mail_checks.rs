@@ -10,7 +10,7 @@ use crate::models::{EntityKey, EntityType, Lifecycle};
 use crate::support::mail_services::MAIL_SERVICES;
 
 pub async fn index() -> laravel::Result<Page> {
-    let graph = Graph::load().await?;
+    let graph = Graph::visible().await?;
     let mut problems = graph.problems(&graph.paths());
     problems.retain(|problem| problem.entity.entity_type == EntityType::Domain);
 

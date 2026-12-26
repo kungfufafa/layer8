@@ -12,7 +12,7 @@ use crate::graph::Graph;
 use crate::http::handlers::backup_destinations::authorization;
 use crate::http::inventory::toast;
 use crate::models::{
-    Backup, BackupDestination, BackupPlan, BackupStatus, ComputeNode, DataStore, EntityKey, ServerConnection, SshKey,
+    Access, Backup, BackupDestination, BackupPlan, BackupStatus, ComputeNode, DataStore, EntityKey, SshKey,
 };
 use crate::sources::{FoundStore, find_databases};
 
@@ -27,7 +27,7 @@ pub struct BackupInput {
 }
 
 pub async fn index() -> laravel::Result<Page> {
-    let graph = Graph::load().await?;
+    let graph = Graph::visible().await?;
     let backups = Backup::query().latest(Backup::started_at).get().await?;
     let plans: Vec<Value> = graph
         .backup_plans
@@ -59,10 +59,12 @@ pub async fn index() -> laravel::Result<Page> {
             })
         })
         .collect();
-    let destinations = BackupDestination::query()
+    let access = Access::current()?;
+    let mut destinations = BackupDestination::query()
         .order_by(BackupDestination::name)
         .get()
         .await?;
+    destinations.retain(|destination| access.may_view_storage(destination.id));
 
     Ok(inertia::render(
         "Backups/Index",
@@ -91,9 +93,9 @@ pub async fn store(Valid(input): Valid<BackupInput>) -> laravel::Result<Redirect
 
 /// The databases on every connected server, with whether they're backed up already.
 async fn found() -> laravel::Result<Vec<Value>> {
-    let graph = Graph::load().await?;
+    let graph = Graph::visible().await?;
     let private_key = SshKey::current().await?.decrypted()?;
-    let connections: Vec<ServerConnection> = ServerConnection::query().get().await?;
+    let connections = graph.connections.clone();
     let found = task::map(connections, 4, async |connection| -> laravel::Result<_> {
         let found = find_databases(&connection.login(), &private_key).await;
 

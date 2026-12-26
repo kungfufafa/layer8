@@ -152,12 +152,18 @@ pub async fn list_problems(assistant: &Assistant) -> laravel::Result<Value> {
 
     let differences = graph.compare().differences;
     let open = differences.iter().filter(|difference| difference.ignored_id.is_none());
-    let evaluation = Evaluation::query()
-        .filter(Evaluation::status.eq(EvaluationStatus::Succeeded))
-        .latest(Evaluation::started_at)
-        .latest(Evaluation::id)
-        .first()
-        .await?;
+    // The findings of an evaluation are about the whole inventory at once...
+    let evaluation = match graph.sees_everything() {
+        true => {
+            Evaluation::query()
+                .filter(Evaluation::status.eq(EvaluationStatus::Succeeded))
+                .latest(Evaluation::started_at)
+                .latest(Evaluation::id)
+                .first()
+                .await?
+        }
+        false => None,
+    };
     let findings = match &evaluation {
         Some(evaluation) => {
             Finding::query()
@@ -321,12 +327,20 @@ pub async fn list_changes(
         query = query.filter(Change::entity_type.eq(key.entity_type) & Change::entity_id.eq(key.id));
     }
 
-    let changes = query
+    let graph = assistant.graph();
+    let mut changes = query
         .latest(Change::changed_at)
         .latest(Change::id)
         .limit(REMEMBERED)
         .get()
         .await?;
+    if !graph.sees_everything() {
+        changes.retain(|change| {
+            change
+                .entity_id
+                .is_some_and(|id| graph.row(change.entity_type.key(id)).is_some())
+        });
+    }
 
     Ok(changes
         .iter()

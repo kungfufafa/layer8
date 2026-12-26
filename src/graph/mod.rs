@@ -1,6 +1,7 @@
 //! The whole inventory in memory, which paths, inherited projects, costs, and problems are derived
 //! from.
 
+mod access;
 mod billing;
 mod differences;
 mod edge;
@@ -18,7 +19,8 @@ mod suggestions;
 mod trace;
 mod zones;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use laravel::db;
 use laravel::time::civil::Date;
@@ -33,6 +35,7 @@ use crate::models::{
     ServerConnection, Subdomain, Subscription, Team, Workload, ZoneCheck, for_each_entity,
 };
 
+pub use access::{Scope, ensure_within_access};
 pub use billing::{Coverage, DomainCare, ExpiryBucket, ProjectCost, SubscriptionBilling};
 pub use differences::{
     Comparison, Confirmation, Difference, DifferenceKind, DifferenceOrigin, Fix, Report, Reports, RuleTarget,
@@ -73,6 +76,7 @@ impl Edge {
 
 macro_rules! graph {
     ($($model:ident: $list:ident),* $(,)?) => {
+        #[derive(Clone)]
         pub struct Graph {
             $(pub $list: Vec<$model>,)*
             pub relations: Vec<Relation>,
@@ -101,6 +105,8 @@ macro_rules! graph {
             edges: Vec<Edge>,
             outgoing: HashMap<EntityKey, Vec<usize>>,
             incoming: HashMap<EntityKey, Vec<usize>>,
+            /// Everything, for a graph that only holds what one person sees.
+            whole: Option<Arc<Graph>>,
         }
 
         impl Graph {
@@ -154,10 +160,22 @@ macro_rules! graph {
                     edges: Vec::new(),
                     outgoing: HashMap::new(),
                     incoming: HashMap::new(),
+                    whole: None,
                 };
                 graph.connect();
 
                 Ok(graph)
+            }
+
+            /// Keeps only these entities, and forgets how everything was connected.
+            fn retain_entities(&mut self, keep: &HashSet<EntityKey>) {
+                $(self.$list.retain(|model| keep.contains(&EntityKey::from(model)));)*
+                for (entity_type, rows) in &mut self.rows {
+                    rows.retain(|row| row["id"].as_u64().is_some_and(|id| keep.contains(&entity_type.key(id))));
+                }
+                self.edges.clear();
+                self.outgoing.clear();
+                self.incoming.clear();
             }
         }
 

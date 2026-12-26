@@ -9,7 +9,7 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use crate::actions::{Details, delete_entities, describe};
-use crate::graph::{CheckedSuggestion, Graph, Path, Problem};
+use crate::graph::{CheckedSuggestion, Graph, Path, Problem, ensure_within_access};
 use crate::models::{Change, ChangeAction, EntityKey, EntityType, GraphKind, RelationType, SshKey};
 
 #[laravel::query]
@@ -26,7 +26,7 @@ struct Toast<'a> {
 }
 
 pub async fn page(entity_type: EntityType) -> laravel::Result<Page> {
-    let graph = Graph::load().await?;
+    let graph = Graph::visible().await?;
     let paths = graph.paths();
     let problems = graph.problems(&paths);
     let keys = graph.keys().filter(|key| key.entity_type == entity_type);
@@ -109,6 +109,7 @@ where
     let change = db::transaction(async |_| {
         let entity = EntityKey::from(&entity.await?);
         describe(entity, details).await?;
+        ensure_within_access(&[entity]).await?;
 
         let name = Graph::load().await?.label(entity);
         Change::record(
@@ -133,6 +134,7 @@ pub async fn updated(
         let previous = Graph::load().await?.label(entity);
         changes.await?;
         describe(entity, details).await?;
+        ensure_within_access(&[entity]).await?;
 
         let name = Graph::load().await?.label(entity);
         let summary = if name == previous {

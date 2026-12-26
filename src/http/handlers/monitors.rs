@@ -49,7 +49,7 @@ struct Period {
 }
 
 pub async fn index() -> laravel::Result<Page> {
-    let graph = Graph::load().await?;
+    let graph = Graph::visible().await?;
     let hours = periods(3600, HOURS).await?;
     let days = periods(86400, DAYS).await?;
     let outages = Outage::query().latest(Outage::started_at).get().await?;
@@ -77,10 +77,16 @@ pub async fn index() -> laravel::Result<Page> {
             },
         )
         .collect();
-    let channels = NotificationChannel::query()
-        .order_by(NotificationChannel::name)
-        .get()
-        .await?;
+    // Where alerts go is the same for every client, so someone with limits isn't shown it...
+    let channels = match graph.sees_everything() {
+        true => {
+            NotificationChannel::query()
+                .order_by(NotificationChannel::name)
+                .get()
+                .await?
+        }
+        false => Vec::new(),
+    };
 
     Ok(inertia::render(
         "Monitors/Index",

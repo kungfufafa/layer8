@@ -100,7 +100,7 @@ pub async fn show(
     ensure_own(&user, &conversation)?;
 
     let turns = turns(&conversation.messages().await?)?;
-    let graph = Graph::load().await?;
+    let graph = Graph::visible().await?;
     let turns: Vec<CheckedTurn> = turns.into_iter().map(|turn| turn.check(&graph)).collect();
     let items = changeable(&graph, turns.iter().flat_map(|turn| &turn.suggestions));
 

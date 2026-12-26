@@ -19,7 +19,7 @@ pub struct ZoneQuery {
 }
 
 pub async fn index(Query(query): Query<ZoneQuery>) -> laravel::Result<Page> {
-    let graph = Graph::load().await?;
+    let graph = Graph::visible().await?;
     let paths = graph.paths();
     let domains: Vec<Value> = graph
         .domains

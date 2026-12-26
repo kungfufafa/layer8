@@ -6,7 +6,7 @@ use laravel::{inertia, model};
 use crate::actions::keep_watch;
 use crate::ai::wait_for_thinking;
 use crate::config::services::Smtp;
-use crate::http::middleware::{HandleInertiaRequests, authorize_role, require_setup};
+use crate::http::middleware::{HandleInertiaRequests, authorize_access, authorize_role, require_setup};
 use crate::models::{Process, User};
 use crate::routes;
 use crate::support::smtp::SmtpTransport;
@@ -51,6 +51,7 @@ pub fn configure() -> ApplicationBuilder {
                 web.append(inertia::middleware(HandleInertiaRequests));
                 web.append(require_setup);
                 web.append(authorize_role);
+                web.append(authorize_access);
             });
         })
         .with_ticks(|ticks, _| {

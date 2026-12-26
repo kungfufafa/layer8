@@ -5,7 +5,7 @@ use crate::graph::Graph;
 use crate::models::RelationType;
 
 pub async fn index() -> laravel::Result<Page> {
-    let graph = Graph::load().await?;
+    let graph = Graph::visible().await?;
 
     let subscriptions: Vec<Value> = graph
         .running_subscriptions()

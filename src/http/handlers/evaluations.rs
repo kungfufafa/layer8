@@ -48,7 +48,7 @@ pub async fn index(Query(query): Query<EvaluationQuery>) -> laravel::Result<Page
         None => Vec::new(),
     };
 
-    let graph = Graph::load().await?;
+    let graph = Graph::visible().await?;
     let suggestions: Vec<Vec<CheckedSuggestion>> = findings
         .iter()
         .map(|finding| finding.suggestions.0.iter().cloned())

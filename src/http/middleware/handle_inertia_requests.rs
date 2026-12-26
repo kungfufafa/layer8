@@ -2,7 +2,7 @@ use laravel::inertia::{self, Props, props};
 use laravel::prelude::*;
 use serde_json::json;
 
-use crate::models::User;
+use crate::models::{Access, User};
 
 pub struct HandleInertiaRequests;
 
@@ -13,7 +13,12 @@ impl inertia::Middleware for HandleInertiaRequests {
             user => request
                 .user::<User>()
                 .await?
-                .map(|user| json!({ "name": user.name, "email": user.email, "role": user.role })),
+                .map(|user| json!({
+                    "name": user.name,
+                    "email": user.email,
+                    "role": user.role,
+                    "sees_every_client": Access::current().is_ok_and(|access| access.sees_every_client()),
+                })),
             status => request.session().ok().and_then(|session| session.get::<String>("status")),
         })
     }
