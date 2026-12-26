@@ -5,6 +5,7 @@ pub mod mail_services;
 pub mod own_database;
 pub mod rclone;
 pub mod secrets;
+pub mod smtp;
 pub mod spf;
 pub mod ssh;
 pub mod telegram;

@@ -1,3 +1,4 @@
+pub mod password_reset;
 pub mod two_factor;
 
 use laravel::hash::Password;

@@ -3,6 +3,7 @@ mod create_user;
 mod inspire;
 mod list_database_backups;
 mod reencrypt_credentials;
+mod reset_password;
 mod reset_two_factor;
 mod restore_database;
 
