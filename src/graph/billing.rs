@@ -23,6 +23,19 @@ pub enum ExpiryBucket {
     NotApplicable,
 }
 
+impl ExpiryBucket {
+    pub fn of(days_left: Option<i64>) -> Self {
+        match days_left {
+            None => Self::Unknown,
+            Some(..0) => Self::Expired,
+            Some(0..=7) => Self::Week,
+            Some(8..=30) => Self::Month,
+            Some(31..=90) => Self::Quarter,
+            Some(_) => Self::Later,
+        }
+    }
+}
+
 /// How a server is paid for.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Enum)]
 #[serde(rename_all = "snake_case")]
@@ -138,14 +151,7 @@ impl Graph {
         let bucket = if states.get("expires_on") == Some(&FieldState::NotApplicable) {
             ExpiryBucket::NotApplicable
         } else {
-            match days_left {
-                None => ExpiryBucket::Unknown,
-                Some(..0) => ExpiryBucket::Expired,
-                Some(0..=7) => ExpiryBucket::Week,
-                Some(8..=30) => ExpiryBucket::Month,
-                Some(31..=90) => ExpiryBucket::Quarter,
-                Some(_) => ExpiryBucket::Later,
-            }
+            ExpiryBucket::of(days_left)
         };
 
         let mut shares = self.shares(subscription);

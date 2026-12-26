@@ -21,6 +21,7 @@ use crate::sources::{MailRecords, SpfFault, TunnelStatus, proves_ownership};
 use crate::support::cidr::Cidr;
 use crate::support::mail_services::MailService;
 
+mod certificates;
 mod hosts;
 mod networks;
 
@@ -118,6 +119,7 @@ pub enum ProblemCode {
     RestoreFailed,
     NotAnswering,
     CertificateExpiring,
+    CertificateRenewalDue,
     PicInactive,
     #[serde(rename = "tier1_single_pic")]
     Tier1SinglePic,
@@ -162,6 +164,7 @@ impl Graph {
         findings.check_data();
         findings.check_backups();
         findings.check_monitors();
+        findings.check_certificates(paths);
         findings.check_people();
         findings.check_domains();
         findings.check_mail();

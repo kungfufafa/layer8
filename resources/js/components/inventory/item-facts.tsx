@@ -17,11 +17,11 @@ import {
     tunnelStatuses,
 } from '@/lib/inventory';
 import { formatResponse } from '@/lib/monitors';
-import type { Billing, DomainCare, Item, Tunnel } from '@/types/inventory';
+import type { Billing, CertificateExpiry, DomainCare, Item, Tunnel } from '@/types/inventory';
 import type { MailRoute } from '@/types/mail';
 import type { Monitor } from '@/types/monitors';
 
-export function ExpiryBadge({ billing }: { billing: Billing }) {
+export function ExpiryBadge({ billing }: { billing: Pick<Billing, 'bucket' | 'days_left'> }) {
     const { label, color } = expiryBuckets[billing.bucket];
 
     return (
@@ -42,6 +42,20 @@ function CareFacts({ care }: { care: DomainCare }) {
             <Row label="Habis pada">{care.expires_on ? formatDate(care.expires_on) : <Unknown />}</Row>
             <Row label="Perpanjang otomatis">
                 {care.auto_renew === null ? <Unknown /> : care.auto_renew ? 'Ya' : 'Tidak'}
+            </Row>
+        </Facts>
+    );
+}
+
+function ExpiryFacts({ expiry }: { expiry: CertificateExpiry }) {
+    return (
+        <Facts title="Masa berlaku">
+            <Row label="Habis pada">{expiry.expires_on ? formatDate(expiry.expires_on) : <Unknown />}</Row>
+            <Row label="Sisa waktu">
+                <ExpiryBadge billing={expiry} />
+            </Row>
+            <Row label="Tanggal dari">
+                {expiry.watched_by ? <EntityChip entity={expiry.watched_by} /> : 'Diisi sendiri'}
             </Row>
         </Facts>
     );
@@ -150,7 +164,7 @@ function TunnelFacts({ tunnel }: { tunnel: Tunnel }) {
 
 /** What is worked out for an item from everything around it. */
 export function ItemFacts({ item, isDomain }: { item: Item; isDomain: boolean }) {
-    const { care, billing, coverage, subscriptions, cost, monitor, mail, tunnel } = item.facts ?? {};
+    const { care, billing, coverage, subscriptions, cost, monitor, mail, tunnel, expiry } = item.facts ?? {};
     const { service } = item.values.attributes;
 
     return (
@@ -167,6 +181,7 @@ export function ItemFacts({ item, isDomain }: { item: Item; isDomain: boolean })
             {care && !isDomain && <CareFacts care={care} />}
             {mail && <MailFacts id={item.id} route={mail} />}
             {billing && <BillingFacts billing={billing} currency={String(item.values.currency)} />}
+            {expiry && <ExpiryFacts expiry={expiry} />}
             {coverage && <ConnectionSection item={item} />}
             {coverage && (
                 <Facts title="Pembayaran">

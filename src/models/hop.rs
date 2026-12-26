@@ -1,5 +1,6 @@
 use laravel::model::{BelongsTo, HasMany, model};
 use laravel::prelude::*;
+use laravel::time::civil::Date;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -143,6 +144,8 @@ pub struct Certificate {
     pub issuer: Option<String>,
     pub auto_renew: Option<bool>,
     pub auto_renew_method: Option<String>,
+    /// When it expires, as someone wrote it down for a certificate that no monitor reads.
+    pub expires_at: Option<Date>,
     #[default]
     pub lifecycle: Lifecycle,
     #[default]

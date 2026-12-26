@@ -389,10 +389,16 @@ export const entities: Record<EntityType, EntityConfig> = {
             { name: 'issuer', label: 'Penerbit', type: 'text', tracked: true, placeholder: "Let's Encrypt" },
             { name: 'auto_renew', label: 'Perpanjang otomatis', type: 'yes_no', tracked: true },
             { name: 'auto_renew_method', label: 'Cara perpanjang', type: 'text', placeholder: 'certbot' },
+            {
+                name: 'expires_at',
+                label: 'Habis pada',
+                type: 'date',
+                hint: 'Untuk sertifikat yang tidak dipantau monitor. Kalau dipantau, tanggal dari monitor yang dipakai.',
+            },
         ],
         links: [project],
         gaps: covers,
-        columns: ['listener_id', 'issuer', 'auto_renew'],
+        columns: ['listener_id', 'issuer', 'auto_renew', 'expires_at'],
     },
     environment: {
         label: 'Environment',

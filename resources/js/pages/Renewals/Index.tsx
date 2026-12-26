@@ -2,6 +2,7 @@ import {
     IconBuildingStore,
     IconCalendar,
     IconCalendarDue,
+    IconCertificate,
     IconClock,
     IconCoin,
     IconCreditCard,
@@ -9,6 +10,7 @@ import {
     IconFolder,
     IconLink,
     IconRefresh,
+    IconWorld,
 } from '@tabler/icons-react';
 import { useMemo, useState } from 'react';
 
@@ -29,7 +31,7 @@ import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useDirectory } from '@/hooks/use-directory';
 import { useScope } from '@/hooks/use-scope';
 import { formatDate, formatMoney } from '@/lib/inventory';
-import type { Billing, Cost, EntityKey, ExpiryBucket } from '@/types/inventory';
+import type { Billing, CertificateExpiry, Cost, EntityKey, ExpiryBucket } from '@/types/inventory';
 
 interface Renewal {
     id: number;
@@ -42,6 +44,15 @@ interface Renewal {
     currency: string;
     covers: EntityKey[];
     billing: Billing;
+}
+
+/** A certificate that no monitor reads, so that someone renews it by hand. */
+interface CertificateRenewal {
+    id: number;
+    hostnames: string;
+    issuer: string | null;
+    auto_renew: boolean | null;
+    expiry: CertificateExpiry;
 }
 
 interface ProjectCost {
@@ -65,6 +76,14 @@ const renewalGroups: DataTableGroup<Renewal>[] = groups.map(({ label, buckets })
     label,
     match: (renewal) => buckets.includes(renewal.billing.bucket),
 }));
+
+const certificateGroups: DataTableGroup<CertificateRenewal>[] = groups
+    .filter(({ buckets }) => !buckets.includes('not_applicable'))
+    .map(({ label, buckets }) => ({
+        key: label,
+        label,
+        match: (certificate) => buckets.includes(certificate.expiry.bucket),
+    }));
 
 const noProject = 'Belum masuk project';
 
@@ -189,6 +208,87 @@ function Renewals({ renewals, toolbarControls }: { renewals: Renewal[]; toolbarC
     );
 }
 
+function Certificates({
+    certificates,
+    toolbarControls,
+}: {
+    certificates: CertificateRenewal[];
+    toolbarControls: React.ReactNode;
+}) {
+    const { scope } = useScope();
+    const sorted = useMemo(
+        () => [...certificates].sort((a, b) => (a.expiry.days_left ?? 99999) - (b.expiry.days_left ?? 99999)),
+        [certificates],
+    );
+
+    const columns = useMemo<DataTableColumnDef<CertificateRenewal>[]>(
+        () => [
+            {
+                id: 'label',
+                enableHiding: false,
+                accessorFn: (certificate) => certificate.hostnames,
+                meta: { label: 'Sertifikat', icon: IconCertificate, cellClassName: 'max-w-64' },
+                cell: ({ row }) => <EntityChip entity={{ entity_type: 'certificate', id: row.original.id }} />,
+            },
+            {
+                id: 'days_left',
+                accessorFn: (certificate) => certificate.expiry.days_left ?? 99999,
+                meta: { label: 'Sisa waktu', icon: IconClock },
+                cell: ({ row }) => <ExpiryBadge billing={row.original.expiry} />,
+            },
+            {
+                id: 'expires_on',
+                accessorFn: (certificate) => certificate.expiry.expires_on ?? '9999-12-31',
+                meta: { label: 'Habis pada', icon: IconCalendar },
+                cell: ({ row }) =>
+                    row.original.expiry.expires_on ? formatDate(row.original.expiry.expires_on) : <Unknown />,
+            },
+            {
+                id: 'hostnames',
+                accessorFn: (certificate) => certificate.hostnames,
+                meta: { label: 'Untuk host', icon: IconWorld, cellClassName: 'max-w-64 truncate' },
+            },
+            {
+                id: 'issuer',
+                accessorFn: (certificate) => certificate.issuer ?? '',
+                meta: { label: 'Penerbit', icon: IconBuildingStore },
+                cell: ({ row }) => row.original.issuer ?? <Unknown />,
+            },
+            {
+                id: 'auto_renew',
+                accessorFn: (certificate) => (certificate.auto_renew === null ? -1 : certificate.auto_renew ? 1 : 0),
+                meta: { label: 'Otomatis', icon: IconRefresh },
+                cell: ({ row }) =>
+                    row.original.auto_renew === null ? <Unknown /> : row.original.auto_renew ? 'Ya' : 'Tidak',
+            },
+        ],
+        [],
+    );
+
+    return (
+        <DataTable
+            columns={columns}
+            data={sorted}
+            getRowId={(certificate) => String(certificate.id)}
+            groups={certificateGroups}
+            toolbar={(table) => (
+                <Toolbar label={scope ? scope.label : 'Semua'} count={certificates.length}>
+                    <div className="ml-auto flex items-center gap-1.5">
+                        <DataTableViewOptions table={table} />
+                        {toolbarControls}
+                    </div>
+                </Toolbar>
+            )}
+            empty={
+                <Empty>
+                    <p>Tidak ada sertifikat yang perlu diperpanjang sendiri.</p>
+                    <p>Sertifikat yang dibaca monitor tidak masuk sini, tanggalnya ikut monitor.</p>
+                </Empty>
+            }
+        />
+    );
+}
+
 function Costs({ costs, toolbarControls }: { costs: ProjectCost[]; toolbarControls: React.ReactNode }) {
     const { scope } = useScope();
     const { find } = useDirectory();
@@ -260,13 +360,25 @@ function Costs({ costs, toolbarControls }: { costs: ProjectCost[]; toolbarContro
     );
 }
 
-export default function Index({ subscriptions, costs }: { subscriptions: Renewal[]; costs: ProjectCost[] }) {
+export default function Index({
+    subscriptions,
+    certificates,
+    costs,
+}: {
+    subscriptions: Renewal[];
+    certificates: CertificateRenewal[];
+    costs: ProjectCost[];
+}) {
     const { scope, includes } = useScope();
     const [view, setView] = useState('renewals');
 
     const renewals = useMemo(
         () => subscriptions.filter(({ id }) => includes({ entity_type: 'subscription', id })),
         [subscriptions, includes],
+    );
+    const ownCertificates = useMemo(
+        () => certificates.filter(({ id }) => includes({ entity_type: 'certificate', id })),
+        [certificates, includes],
     );
     const projects = useMemo(
         () =>
@@ -280,6 +392,7 @@ export default function Index({ subscriptions, costs }: { subscriptions: Renewal
         <Tabs value={view} onValueChange={(value) => setView(String(value))}>
             <TabsList>
                 <TabsTrigger value="renewals">Langganan</TabsTrigger>
+                <TabsTrigger value="certificates">Sertifikat</TabsTrigger>
                 <TabsTrigger value="costs">Biaya per project</TabsTrigger>
             </TabsList>
         </Tabs>
@@ -287,11 +400,9 @@ export default function Index({ subscriptions, costs }: { subscriptions: Renewal
 
     return (
         <Page icon={IconCalendarDue} title="Segera habis">
-            {view === 'renewals' ? (
-                <Renewals renewals={renewals} toolbarControls={tabs} />
-            ) : (
-                <Costs costs={projects} toolbarControls={tabs} />
-            )}
+            {view === 'renewals' && <Renewals renewals={renewals} toolbarControls={tabs} />}
+            {view === 'certificates' && <Certificates certificates={ownCertificates} toolbarControls={tabs} />}
+            {view === 'costs' && <Costs costs={projects} toolbarControls={tabs} />}
         </Page>
     );
 }

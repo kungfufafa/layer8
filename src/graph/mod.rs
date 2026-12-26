@@ -3,6 +3,7 @@
 
 mod addresses;
 mod billing;
+mod certificates;
 mod differences;
 mod edge;
 mod exposure;
@@ -35,6 +36,7 @@ use crate::models::{
 };
 
 pub use billing::{Coverage, DomainCare, ExpiryBucket, ProjectCost, SubscriptionBilling};
+pub use certificates::CertificateExpiry;
 pub use differences::{
     Comparison, Confirmation, Difference, DifferenceKind, DifferenceOrigin, Fix, Report, Reports, RuleTarget,
 };

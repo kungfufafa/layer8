@@ -201,6 +201,10 @@ const describers: Record<string, Describe> = {
               },
     restore_failed: (label, { reason }) => ({ title: `${label}: backup-nya gagal dipulihkan`, hint: String(reason) }),
     not_answering: (label, { reason }) => ({ title: `${label}: mati`, hint: String(reason) }),
+    certificate_renewal_due: (label, { days }) => ({
+        title: `${label}: SSL-nya ${late(days)}`,
+        hint: 'Tidak ada monitor yang membacanya, jadi perpanjang sendiri lalu isi tanggal habis yang baru.',
+    }),
     certificate_expiring: (label, { days }) => ({
         title: `${label}: SSL-nya ${late(days)}`,
         hint: 'Biasanya diperpanjang otomatis jauh sebelum ini, jadi cek kenapa kali ini gagal.',
@@ -345,6 +349,7 @@ export function describeProblem({ code, entity, label, host, values }: Problem):
 
 /** What to fill in or correct, for the problems that are about one field of an item. */
 const fieldsToFix: Record<string, string> = {
+    certificate_renewal_due: 'expires_at',
     compute_placement_unknown: 'site',
     compute_type_unknown: 'host_type',
     dns_dangling: 'target',
