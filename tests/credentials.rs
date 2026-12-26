@@ -1,0 +1,161 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use app::models::{LinkedAccount, SshKey, User};
+use app::support::credentials::{self, encrypted_columns};
+use laravel::crypt::{Cipher, Encrypter};
+use laravel::model::create;
+use laravel::testing::prelude::*;
+use regex::Regex;
+
+const OLD_KEY: &str = "base64:AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=";
+const NEW_KEY: &str = "base64:AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=";
+const LOST_KEY: &str = "base64:AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM=";
+
+/// After APP_KEY was changed, with the old key kept to read what it encrypted.
+fn rotated() -> Application {
+    app::testing::configure()
+        .with_env("APP_KEY", NEW_KEY)
+        .with_env("APP_PREVIOUS_KEYS", OLD_KEY)
+        .create()
+}
+
+fn with(key: &str) -> Encrypter {
+    Encrypter::new(key, Cipher::Aes256Cbc).expect("the test keys are valid")
+}
+
+#[laravel::test(app = rotated)]
+async fn secrets_are_encrypted_again_with_the_new_key(app: Application) -> laravel::Result<()> {
+    let account = create!(LinkedAccount::factory() {
+        token: with(OLD_KEY).encrypt_string("cloudflare-token")?
+    })
+    .await?;
+    let user = create!(User::factory() {
+        two_factor_secret: Some(with(OLD_KEY).encrypt_string("JBSWY3DPEHPK3PXP")?)
+    })
+    .await?;
+    let key = SshKey::current().await?;
+
+    app.command("credentials:reencrypt")
+        .await
+        .assert_successful()
+        .assert_error_output_contains("2");
+
+    let only_new = with(NEW_KEY);
+    let account = LinkedAccount::find_or_fail(account.id).await?;
+    assert_eq!(only_new.decrypt_string(&account.token)?, "cloudflare-token");
+    let user = User::find_or_fail(user.id).await?;
+    assert_eq!(
+        only_new.decrypt_string(user.two_factor_secret.as_deref().unwrap_or_default())?,
+        "JBSWY3DPEHPK3PXP"
+    );
+    assert_eq!(SshKey::find_or_fail(key.id).await?.private_key, key.private_key);
+
+    app.command("credentials:reencrypt")
+        .await
+        .assert_successful()
+        .assert_error_output_contains("0");
+
+    Ok(())
+}
+
+#[laravel::test(app = rotated)]
+async fn secrets_that_no_key_opens_are_named_and_kept(app: Application) -> laravel::Result<()> {
+    let lost = with(LOST_KEY).encrypt_string("gone")?;
+    let account = create!(LinkedAccount::factory() {
+        name: "Cloudflare kantor",
+        token: lost.clone()
+    })
+    .await?;
+    let user = create!(User::factory() {
+        two_factor_secret: Some(with(OLD_KEY).encrypt_string("JBSWY3DPEHPK3PXP")?)
+    })
+    .await?;
+
+    app.command("credentials:reencrypt")
+        .await
+        .assert_exit_code(1)
+        .assert_output_contains("linked_accounts")
+        .assert_output_contains("Cloudflare kantor");
+
+    assert_eq!(LinkedAccount::find_or_fail(account.id).await?.token, lost);
+    let user = User::find_or_fail(user.id).await?;
+    let secret = with(NEW_KEY).decrypt_string(user.two_factor_secret.as_deref().unwrap_or_default());
+    assert!(secret.is_ok(), "what a key opens is encrypted again anyway");
+    assert_eq!(credentials::unreadable().await?.len(), 1);
+
+    Ok(())
+}
+
+#[laravel::test(app = rotated)]
+async fn a_fingerprint_tells_the_keys_apart(_app: Application) -> laravel::Result<()> {
+    let fingerprints = credentials::fingerprints()?;
+
+    assert_eq!(fingerprints.len(), 2);
+    assert_ne!(fingerprints[0], fingerprints[1]);
+    assert_eq!(fingerprints[0], credentials::fingerprint(with(NEW_KEY).key()));
+    assert_eq!(fingerprints[0].len(), 12);
+
+    Ok(())
+}
+
+/// A secret that `credentials:reencrypt` doesn't know of is lost once its key is forgotten.
+#[test]
+fn every_encrypted_column_is_listed() -> laravel::Result<()> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let assigned = Regex::new(r"(\w+)\s*[:=]\s*[^:;=]*?(crypt::encrypt|Encrypted<)")?;
+    let mut unlisted = Vec::new();
+
+    for path in rust_files(&root.join("src")).into_iter().chain(rust_files(&root.join("database"))) {
+        let source = fs::read_to_string(&path)?;
+        let mentions = |model: &str| Regex::new(&format!(r"\b{model}\b")).is_ok_and(|name| name.is_match(&source));
+
+        for (number, line) in source.lines().enumerate() {
+            let code = line.trim_start();
+            if code.starts_with("//") || !(code.contains("crypt::encrypt") || code.contains("Encrypted<")) {
+                continue;
+            }
+
+            let column = assigned.captures(code).map(|captures| captures[1].to_owned());
+            let is_listed = column.is_some_and(|column| {
+                encrypted_columns()
+                    .iter()
+                    .any(|listed| listed.column == column && mentions(listed.model))
+            });
+
+            if !is_listed {
+                let path = path.strip_prefix(root).unwrap_or(&path).display().to_string();
+                unlisted.push(format!("{path}:{}: {code}", number + 1));
+            }
+        }
+    }
+
+    assert!(
+        unlisted.is_empty(),
+        "Add what these encrypt to encrypted_columns() in src/support/credentials.rs, and assign it to its \
+         column on the same line: {unlisted:#?}"
+    );
+
+    Ok(())
+}
+
+fn rust_files(folder: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(folder) else {
+        return Vec::new();
+    };
+
+    entries
+        .flatten()
+        .flat_map(|entry| {
+            let path = entry.path();
+
+            if path.is_dir() {
+                rust_files(&path)
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
+                vec![path]
+            } else {
+                Vec::new()
+            }
+        })
+        .collect()
+}

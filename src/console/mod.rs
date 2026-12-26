@@ -1,5 +1,6 @@
 mod create_user;
 mod inspire;
+mod reencrypt_credentials;
 mod reset_two_factor;
 
 use laravel::prelude::*;
