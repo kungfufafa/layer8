@@ -1,6 +1,7 @@
 //! The whole inventory in memory, which paths, inherited projects, costs, and problems are derived
 //! from.
 
+mod addresses;
 mod billing;
 mod differences;
 mod edge;
@@ -304,17 +305,29 @@ impl Graph {
             via: "protects",
         }));
 
-        self.edges.extend(self.dns_records.iter().filter_map(|record| {
-            let ip = self.ips.iter().find(|ip| ip.address == record.target)?;
+        self.index(0);
 
-            Some(Edge {
-                from: record.into(),
-                to: ip.into(),
-                via: "target",
+        // Which address a record means depends on the projects of both, which the edges above tell...
+        let targets: Vec<Edge> = self
+            .dns_records
+            .iter()
+            .filter_map(|record| {
+                let ip = self.ip_at(&record.target, record)?;
+
+                Some(Edge {
+                    from: record.into(),
+                    to: ip.into(),
+                    via: "target",
+                })
             })
-        }));
+            .collect();
+        let start = self.edges.len();
+        self.edges.extend(targets);
+        self.index(start);
+    }
 
-        for (index, edge) in self.edges.iter().enumerate() {
+    fn index(&mut self, start: usize) {
+        for (index, edge) in self.edges.iter().enumerate().skip(start) {
             self.outgoing.entry(edge.from).or_default().push(index);
             self.incoming.entry(edge.to).or_default().push(index);
         }

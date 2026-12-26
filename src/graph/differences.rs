@@ -648,7 +648,9 @@ impl<'a> Comparing<'a> {
     }
 
     fn compare_address(&mut self, address: &str) {
-        if !self.graph.ips.iter().any(|ip| ip.address == address) {
+        let provider = EntityType::Provider.key(self.account.provider_id.unwrap_or_default());
+
+        if self.graph.ips_at(address, provider).next().is_none() {
             self.missing(EntityType::Ip, address, Value::Null, Fix::AddIp(address.to_owned()));
         }
     }
@@ -1079,7 +1081,7 @@ impl<'a> ComparingServer<'a> {
     fn compare(&mut self, discovery: &ServerDiscovery, listener_ips: &[String]) {
         if !discovery.proxies.is_empty() {
             for address in listener_ips {
-                if !self.graph.ips.iter().any(|ip| ip.address == *address) {
+                if self.graph.ips_at(address, self.server).next().is_none() {
                     self.missing(EntityType::Ip, None, address, Value::Null, Fix::AddIp(address.clone()));
                 }
             }
@@ -1412,12 +1414,8 @@ impl<'a> ComparingServer<'a> {
 
         let ips: Vec<&Ip> = listener_ips
             .iter()
-            .filter_map(|address| {
-                self.graph
-                    .ips
-                    .iter()
-                    .find(|ip| ip.address == *address && ip.lifecycle != Lifecycle::Decommissioned)
-            })
+            .filter_map(|address| self.graph.ip_at(address, self.server))
+            .filter(|ip| ip.lifecycle != Lifecycle::Decommissioned)
             .collect();
 
         for ip in &ips {

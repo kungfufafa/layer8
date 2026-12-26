@@ -360,7 +360,11 @@ pub(super) async fn add_ip(address: &str) -> laravel::Result<EntityKey> {
     } else {
         Exposure::Public
     };
-    let ip = create!(Ip { address, exposure }).await?;
+    let ip = Ip::first_or_create(
+        Ip::address.eq(address) & Ip::network_scope.eq(0),
+        create!(Ip { address, exposure }),
+    )
+    .await?;
 
     Ok((&ip).into())
 }

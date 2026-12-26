@@ -156,6 +156,7 @@ export type StepNote =
     | 'cname_outside_inventory'
     | 'cname_loop'
     | 'ip_not_in_inventory'
+    | 'ip_unclear'
     | 'no_listener'
     | 'no_matching_rule'
     | 'rule_without_target'

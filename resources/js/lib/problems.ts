@@ -14,6 +14,8 @@ type Describe = (label: string, values: Problem['values'], type: EntityType) => 
 const dnsReasons: Record<string, string> = {
     ip_unknown: 'IP itu belum ada di inventaris. Tambahkan IP-nya, atau perbaiki target DNS.',
     ip_decommissioned: 'IP itu sudah dihentikan. Arahkan DNS ke IP yang masih dipakai.',
+    ip_unclear:
+        'IP itu ada di beberapa network. Masukkan subdomain dan network yang dimaksud ke project klien yang sama.',
     outside_inventory:
         'Nama itu di domain sendiri, tapi belum ada di inventaris. Tambahkan subdomain-nya, atau perbaiki target DNS.',
     subdomain_decommissioned: 'Subdomain itu sudah dihentikan. Arahkan CNAME ke yang masih dipakai.',

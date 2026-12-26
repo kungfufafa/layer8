@@ -254,7 +254,7 @@ impl EntityType {
         match self {
             Self::Subdomain => &["hostname"],
             Self::DnsRecord => &["subdomain_id", "record_type", "target"],
-            Self::Ip => &["address"],
+            Self::Ip => &["address", "network_id"],
             Self::HopListener => &["hop_id", "ip_id", "port"],
             Self::HopRule => &["listener_id", "match_host", "match_path"],
             Self::Certificate => &["listener_id", "hostnames"],

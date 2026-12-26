@@ -83,6 +83,11 @@ impl Snapshot {
         for (entity_type, mut row) in self.entities {
             find_parents(entity_type, &mut row).await?;
 
+            if entity_type == EntityType::Ip {
+                let address = row["address"].as_str().unwrap_or_default();
+                row["network_scope"] = network_scope(address, row["network_id"].as_u64()).into();
+            }
+
             if !insert_entity(entity_type, row).await? {
                 invalid!(restoration => lang::get!("Something else already uses this name, so it can't be restored."));
             }

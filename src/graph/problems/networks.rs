@@ -1,7 +1,5 @@
-use std::collections::BTreeSet;
-
 use super::{Findings, ProblemCode, Severity};
-use crate::models::{EntityKey, Lifecycle, Network, Project};
+use crate::models::{Lifecycle, Network};
 use crate::sources::is_public;
 use crate::support::cidr::Cidr;
 
@@ -37,16 +35,10 @@ impl Findings<'_> {
     fn clash(&self, network: &Network, other: &Network) -> bool {
         let address = network.cidr.as_deref().and_then(|cidr| cidr.split('/').next());
 
-        address.is_some_and(is_public) || !self.clients_of(network).is_disjoint(&self.clients_of(other))
-    }
-
-    fn clients_of(&self, network: &Network) -> BTreeSet<u64> {
-        self.graph
-            .effective_projects(EntityKey::from(network))
-            .ids
-            .iter()
-            .filter_map(|&id| self.graph.find::<Project>(id))
-            .map(|project| project.client_id)
-            .collect()
+        address.is_some_and(is_public)
+            || !self
+                .graph
+                .clients_of(network)
+                .is_disjoint(&self.graph.clients_of(other))
     }
 }

@@ -78,6 +78,7 @@ pub enum StepNote {
     CnameOutsideInventory,
     CnameLoop,
     IpNotInInventory,
+    IpUnclear,
     NoListener,
     NoMatchingRule,
     RuleWithoutTarget,
@@ -462,11 +463,12 @@ impl Graph {
 
     fn server_passed_to(&self, rule: &HopRule) -> Option<&ComputeNode> {
         let listener = self.find::<HopListener>(rule.listener_id)?;
-        self.find::<Hop>(listener.hop_id)
+        let hop = self
+            .find::<Hop>(listener.hop_id)
             .filter(|hop| hop.category == HopCategory::Forwarding)?;
 
         match Destination::of(rule.service()?) {
-            Destination::Web { host, .. } | Destination::Other { host, .. } => self.server_at(&host),
+            Destination::Web { host, .. } | Destination::Other { host, .. } => self.server_near(&host, hop),
             Destination::Socket(_) | Destination::Itself => None,
         }
     }
@@ -636,8 +638,15 @@ impl Graph {
     }
 
     fn follow_address(&self, address: &str, path: &mut Path) {
-        let Some(ip) = self.ips.iter().find(|ip| ip.address == address) else {
-            return path.stuck(StepKind::Ip, StepStatus::Problem, StepNote::IpNotInInventory, address);
+        let subdomain = EntityType::Subdomain.key(path.subdomain_id);
+        let Some(ip) = self.ip_at(address, subdomain) else {
+            let note = if self.ips_at(address, subdomain).next().is_some() {
+                StepNote::IpUnclear
+            } else {
+                StepNote::IpNotInInventory
+            };
+
+            return path.stuck(StepKind::Ip, StepStatus::Problem, note, address);
         };
 
         let network = ip.network_id.map(|id| self.label(EntityType::Network.key(id)));
@@ -651,7 +660,7 @@ impl Graph {
             .and_then(|rule| listeners.iter().find(|listener| listener.id == rule.listener_id));
 
         let Some(hop_id) = knowing.or(listeners.first()).map(|listener| listener.hop_id) else {
-            if let Some(server) = self.server_at(address) {
+            if let Some(server) = self.server_near(address, ip) {
                 let server_has_hop = self.hops.iter().any(|hop| {
                     hop.lifecycle == Lifecycle::Active
                         && self.servers_of(hop).first().is_some_and(|host| host.id == server.id)
@@ -779,7 +788,9 @@ impl Graph {
     /// Ends at the server that a router passes requests on to when it isn't known what listens there.
     fn follow_forward(&self, service: &str, path: &mut Path) {
         let server = match Destination::of(service) {
-            Destination::Web { host, .. } | Destination::Other { host, .. } => self.server_at(&host),
+            Destination::Web { host, .. } | Destination::Other { host, .. } => {
+                self.server_near(&host, EntityType::Subdomain.key(path.subdomain_id))
+            }
             _ => None,
         };
 

@@ -5,7 +5,7 @@ use laravel::validation::{DatabaseRules, Rule, Rules};
 
 use crate::actions::Details;
 use crate::http::inventory::{self, DeleteOptions};
-use crate::models::{EntityType, Exposure, Ip, Network};
+use crate::models::{EntityType, Exposure, Ip, Network, network_scope};
 
 #[laravel::input(fills = Ip)]
 #[validate(authenticated, rules = Self::rules)]
@@ -22,7 +22,8 @@ pub struct IpInput {
 
 impl IpInput {
     async fn rules(&self, request: &Request, rules: Rules) -> laravel::Result<Rules> {
-        let unique = Rule::unique(Ip::address);
+        let scope = network_scope(&self.address, self.network_id);
+        let unique = Rule::unique(Ip::address).filter(Ip::network_scope.eq(scope));
 
         Ok(rules.field(
             "address",

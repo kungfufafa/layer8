@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::graph::Graph;
 use crate::models::{
-    BillingCycle, ComputeNode, Domain, EntityKey, EntityType, FieldState, Ownership, Provider, RelationType,
+    BillingCycle, ComputeNode, Domain, EntityKey, EntityType, FieldState, Ip, Ownership, Provider, RelationType,
     ServiceKind, Subscription,
 };
 
@@ -106,8 +106,7 @@ impl Graph {
     }
 
     /// The internet line of the network that an address belongs to.
-    pub fn internet_subscription(&self, address: &str) -> Option<&Subscription> {
-        let ip = self.ips.iter().find(|ip| ip.address == address)?;
+    pub fn internet_subscription(&self, ip: &Ip) -> Option<&Subscription> {
         let network = EntityType::Network.key(ip.network_id?);
 
         self.subscriptions_covering(network)

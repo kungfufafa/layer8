@@ -42,7 +42,7 @@ impl Graph {
 
         let mut arrivals: Vec<String> = Vec::new();
         for server in &records.servers {
-            let place = self.mail_place(server);
+            let place = self.mail_place(server, domain);
 
             if !arrivals.contains(&place) {
                 arrivals.push(place);
@@ -66,7 +66,7 @@ impl Graph {
     }
 
     /// Who runs a mail server, as well as that can be told from its name and address.
-    fn mail_place(&self, server: &MailServer) -> String {
+    fn mail_place(&self, server: &MailServer, domain: &Domain) -> String {
         if let Some(service) = MailService::of_host(&server.host) {
             return service.name.to_owned();
         }
@@ -74,7 +74,7 @@ impl Graph {
         server
             .addresses
             .iter()
-            .find_map(|address| self.server_at(address))
+            .find_map(|address| self.server_near(address, domain))
             .map(|server| server.name.clone())
             .or_else(|| registrable_domain(&server.host).map(str::to_owned))
             .unwrap_or_else(|| server.host.clone())

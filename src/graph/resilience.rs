@@ -385,9 +385,7 @@ impl Graph {
             !own.is_empty() && own.iter().all(|own| own != address)
         });
         let is_of_router = self
-            .ips
-            .iter()
-            .filter(|ip| ip.address == address)
+            .ips_at(address, server)
             .flat_map(|ip| self.active_listeners_of(ip.into()))
             .filter_map(|listener| self.find::<Hop>(listener.hop_id))
             .any(|hop| hop.category == HopCategory::Forwarding);

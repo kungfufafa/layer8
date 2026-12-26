@@ -15,8 +15,7 @@ use crate::graph::{Coverage, Graph, IssueKind, Path, StepNote, Target, ZoneIssue
 use crate::models::{
     App, Backup, BackupPlan, Certificate, ComputeCategory, ComputeNode, DataResource, DataStore, Deployment, DnsRecord,
     Domain, EntityKey, EntityType, Environment, EnvironmentClass, Exposure, FieldState, Hop, HopCategory, HopListener,
-    HopRule, Ip, Lifecycle, MonitorStatus, Network, Person, Project, RelationType, ServiceKind, Subdomain, TlsMode,
-    Workload,
+    HopRule, Ip, Lifecycle, MonitorStatus, Network, Person, RelationType, ServiceKind, Subdomain, TlsMode, Workload,
 };
 use crate::sources::{MailRecords, SpfFault, TunnelStatus, proves_ownership};
 use crate::support::cidr::Cidr;
@@ -543,9 +542,10 @@ impl Findings<'_> {
         }
 
         let (severity, reason) = match record.record_type.as_str() {
-            "A" | "AAAA" => match self.graph.ips.iter().find(|ip| ip.address == target) {
+            "A" | "AAAA" => match self.graph.ip_at(target, record) {
                 Some(ip) if ip.lifecycle == Lifecycle::Decommissioned => (Severity::Error, "ip_decommissioned"),
                 Some(_) => return,
+                None if self.graph.ips_at(target, record).next().is_some() => (Severity::Error, "ip_unclear"),
                 None => (Severity::Error, "ip_unknown"),
             },
             "CNAME" => match (self.graph.subdomain_named(target), EdgeTarget::of(target)) {
@@ -1404,15 +1404,6 @@ impl Graph {
             || targets.len() == rules.len()
                 && (rules.iter().all(|rule| rule.target_hop_id.is_some())
                     || app.is_some() && rules.iter().all(|rule| app_of(rule) == app))
-    }
-
-    fn clients_of(&self, deployment: &Deployment) -> BTreeSet<u64> {
-        self.effective_projects(deployment)
-            .ids
-            .into_iter()
-            .filter_map(|id| self.find::<Project>(id))
-            .map(|project| project.client_id)
-            .collect()
     }
 
     /// Whether real work stops together with a deployment, unlike where a tier-1 app is only tried out.

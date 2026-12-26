@@ -649,7 +649,7 @@ impl<'a> Comparing<'a> {
         let host = observed.hostname.as_deref();
         let is_same = rule.is_some_and(|rule| rule.service() == Some(&observed.service));
         let has_target = rule.is_some_and(|rule| rule.target_hop_id.is_some() || rule.target_workload_id.is_some());
-        let behind = self.behind(destination, host, servers);
+        let behind = self.behind(destination, host, servers, hop);
         let label = match host {
             // Every port of a router leads somewhere else, whatever the host is...
             None if hop.category == HopCategory::Forwarding => self.graph.label(listener.into()),
@@ -734,7 +734,13 @@ impl<'a> Comparing<'a> {
         }
     }
 
-    fn behind(&self, destination: &Destination, hostname: Option<&str>, servers: &[&'a ComputeNode]) -> Behind<'a> {
+    fn behind(
+        &self,
+        destination: &Destination,
+        hostname: Option<&str>,
+        servers: &[&'a ComputeNode],
+        hop: &Hop,
+    ) -> Behind<'a> {
         let (host, port) = match destination {
             Destination::Web { host, port } => (host.as_str(), *port),
             // A whole server can be opened up, of which visitors mostly see its website...
@@ -749,7 +755,7 @@ impl<'a> Comparing<'a> {
             (answering.or(servers.first()).copied(), false)
         } else if let Some(server) = servers.iter().find(|server| endpoint_at(server).is_some()) {
             (Some(*server), true)
-        } else if let Some(server) = graph.server_at(host).or_else(|| graph.server_named(host)) {
+        } else if let Some(server) = graph.server_near(host, hop).or_else(|| graph.server_named(host)) {
             (Some(server), false)
         } else {
             (servers.first().copied().filter(|_| !host.contains(['.', ':'])), true)
