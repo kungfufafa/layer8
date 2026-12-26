@@ -324,14 +324,16 @@ const describers: Record<string, Describe> = {
         title: `${label}: lokasinya belum diketahui`,
         hint: 'Isi lokasi sendiri, provider, atau region-nya.',
     }),
-    data_stale: (label, { days, is_checked, is_monitored, source }) => ({
+    data_stale: (label, { days, is_changed, is_checked, is_monitored, source }) => ({
         title: source
             ? `${label}: terakhir dibaca dari ${source} ${days} hari lalu`
             : is_monitored
               ? `${label}: terakhir terpantau ${days} hari lalu`
               : is_checked
                 ? `${label}: terakhir dicek ${days} hari lalu`
-                : `${label}: belum dicek selama ${days} hari`,
+                : is_changed
+                  ? `${label}: terakhir diubah ${days} hari lalu`
+                  : `${label}: belum dicek selama ${days} hari`,
         hint: source
             ? `Cek koneksi ${source} di Sinkronisasi, atau pastikan datanya masih benar lalu tekan Sudah dicek.`
             : 'Pastikan datanya masih benar, lalu tekan Sudah dicek.',

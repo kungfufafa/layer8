@@ -11,7 +11,7 @@ use laravel::time::civil::Date;
 use laravel::{db, lang};
 use serde_json::{Value, json};
 
-use crate::actions::{delete_entity, parent_domain, relate, set_domain_expiry};
+use crate::actions::{delete_entity, parent_domain, relate_from, set_domain_expiry};
 use crate::graph::{Difference, DifferenceKind, DifferenceOrigin, Fix, Graph, RuleTarget, diff};
 use crate::models::{
     App, BillingCycle, Change, ChangeAction, ComputeCategory, ComputeNode, DataResource, DataStore, Deployment,
@@ -236,10 +236,10 @@ async fn apply_from_account(difference: &Difference, account: &LinkedAccount) ->
             app,
             environment_id,
             program,
-        } => Some(edge::add_program(*platform_id, app, *environment_id, program).await?),
-        fix => match (add_part(fix, Some(account)).await?, difference.entity) {
+        } => Some(edge::add_program(*platform_id, app, *environment_id, program, &account.name).await?),
+        fix => match (add_part(fix, Some(account), &account.name).await?, difference.entity) {
             (Some(added), _) => Some(added),
-            (None, Some(entity)) => return Box::pin(change(entity, fix, Some(account))).await,
+            (None, Some(entity)) => return Box::pin(change(entity, fix, Some(account), &account.name)).await,
             (None, None) => None,
         },
     };
@@ -256,9 +256,9 @@ async fn apply_from_server(
     _connection: &ServerConnection,
     source: &str,
 ) -> laravel::Result<Option<EntityKey>> {
-    let added = match (add_part(&difference.fix, None).await?, difference.entity) {
+    let added = match (add_part(&difference.fix, None, source).await?, difference.entity) {
         (Some(added), _) => added,
-        (None, Some(entity)) => return Box::pin(change(entity, &difference.fix, None)).await,
+        (None, Some(entity)) => return Box::pin(change(entity, &difference.fix, None, source)).await,
         (None, None) => return Ok(None),
     };
     record_added(added, &difference.label, source).await?;
@@ -268,7 +268,7 @@ async fn apply_from_server(
 
 /// Adds what a server and a provider can both report, if that is what it takes. The provider is
 /// remembered, so that nobody else says that it's gone.
-async fn add_part(fix: &Fix, account: Option<&LinkedAccount>) -> laravel::Result<Option<EntityKey>> {
+async fn add_part(fix: &Fix, account: Option<&LinkedAccount>, source: &str) -> laravel::Result<Option<EntityKey>> {
     let discovered = match account {
         Some(account) => json!({ "discovered": true, "account_id": account.id }),
         None => json!({ "discovered": true }),
@@ -280,7 +280,7 @@ async fn add_part(fix: &Fix, account: Option<&LinkedAccount>) -> laravel::Result
             name,
             tls_mode,
             config_location,
-        } => add_proxy(*server_id, name, *tls_mode, config_location.clone(), account).await?,
+        } => add_proxy(*server_id, name, *tls_mode, config_location.clone(), account, source).await?,
         Fix::AddHopListener {
             hop_id,
             ip_id,
@@ -313,14 +313,14 @@ async fn add_part(fix: &Fix, account: Option<&LinkedAccount>) -> laravel::Result
         } => {
             let attributes = if *is_discovered { discovered } else { json!({}) };
 
-            add_workload(*server_id, workload, attributes).await?
+            add_workload(*server_id, workload, attributes, source).await?
         }
         Fix::AddDataStore {
             server_id,
             name,
             kind,
             container,
-        } => add_data_store(*server_id, name, kind, container.as_deref(), discovered).await?,
+        } => add_data_store(*server_id, name, kind, container.as_deref(), discovered, source).await?,
         Fix::AddDataResource { store_id, name, kind } => {
             let resource = create!(DataResource {
                 store_id: *store_id,
@@ -496,6 +496,7 @@ async fn add_proxy(
     tls_mode: Option<TlsMode>,
     config_location: Option<String>,
     account: Option<&LinkedAccount>,
+    source: &str,
 ) -> laravel::Result<EntityKey> {
     let server = ComputeNode::find_or_fail(server_id).await?;
     let kind = if server.category == ComputeCategory::Cluster {
@@ -512,7 +513,7 @@ async fn add_proxy(
         managed_by: account.map_or("ssh".to_owned(), |account| account.source.name().to_lowercase()),
     })
     .await?;
-    relate(&hop, RelationType::RunsOn, &server).await?;
+    relate_from(source, &hop, RelationType::RunsOn, &server).await?;
 
     Ok((&hop).into())
 }
@@ -541,7 +542,12 @@ async fn add_hop_rule(
     Ok((&rule).into())
 }
 
-async fn add_workload(server_id: u64, observed: &ObservedWorkload, attributes: Value) -> laravel::Result<EntityKey> {
+async fn add_workload(
+    server_id: u64,
+    observed: &ObservedWorkload,
+    attributes: Value,
+    source: &str,
+) -> laravel::Result<EntityKey> {
     let server = ComputeNode::find_or_fail(server_id).await?;
     let deployment = deployment_for(
         &observed.service_name,
@@ -561,7 +567,7 @@ async fn add_workload(server_id: u64, observed: &ObservedWorkload, attributes: V
         attributes,
     })
     .await?;
-    relate(&workload, RelationType::RunsOn, &server).await?;
+    relate_from(source, &workload, RelationType::RunsOn, &server).await?;
 
     Ok((&workload).into())
 }
@@ -627,13 +633,20 @@ async fn add_data_store(
     kind: &str,
     container: Option<&str>,
     mut attributes: Value,
+    source: &str,
 ) -> laravel::Result<EntityKey> {
     attributes["server_id"] = json!(server_id);
     if let Some(container) = container {
         attributes["container"] = json!(container);
     }
     let store = create!(DataStore { name, kind, attributes }).await?;
-    relate(&store, RelationType::RunsOn, EntityType::ComputeNode.key(server_id)).await?;
+    relate_from(
+        source,
+        &store,
+        RelationType::RunsOn,
+        EntityType::ComputeNode.key(server_id),
+    )
+    .await?;
 
     if store.is_kept_by_provider() {
         FieldMeta::mark(&store, "general", "backup_schedule", FieldState::NotApplicable).await?;
@@ -643,7 +656,12 @@ async fn add_data_store(
 }
 
 /// Returns the subscription that was added for a domain, if any.
-async fn change(entity: EntityKey, fix: &Fix, account: Option<&LinkedAccount>) -> laravel::Result<Option<EntityKey>> {
+async fn change(
+    entity: EntityKey,
+    fix: &Fix,
+    account: Option<&LinkedAccount>,
+    source: &str,
+) -> laravel::Result<Option<EntityKey>> {
     if matches!(fix, Fix::Delete) {
         delete_entity(entity, true).await?;
 
@@ -658,17 +676,19 @@ async fn change(entity: EntityKey, fix: &Fix, account: Option<&LinkedAccount>) -
             Ok(())
         }
         EntityType::DnsRecord => change_record(DnsRecord::find_or_fail(entity.id).await?, fix).await,
-        EntityType::ComputeNode => change_server(ComputeNode::find_or_fail(entity.id).await?, fix, account).await,
-        EntityType::Subscription => {
-            change_subscription(Subscription::find_or_fail(entity.id).await?, fix, account).await
+        EntityType::ComputeNode => {
+            change_server(ComputeNode::find_or_fail(entity.id).await?, fix, account, source).await
         }
-        EntityType::Hop => change_hop(Hop::find_or_fail(entity.id).await?, fix).await,
+        EntityType::Subscription => {
+            change_subscription(Subscription::find_or_fail(entity.id).await?, fix, account, source).await
+        }
+        EntityType::Hop => change_hop(Hop::find_or_fail(entity.id).await?, fix, source).await,
         EntityType::HopListener => change_listener(HopListener::find_or_fail(entity.id).await?, fix).await,
         EntityType::HopRule => change_rule(HopRule::find_or_fail(entity.id).await?, fix).await,
         EntityType::Policy => firewall::change_policy(entity.id, fix).await,
         EntityType::App => change_app(App::find_or_fail(entity.id).await?, fix).await,
-        EntityType::Deployment => change_deployment(Deployment::find_or_fail(entity.id).await?, fix).await,
-        EntityType::Workload => change_workload(Workload::find_or_fail(entity.id).await?, fix).await,
+        EntityType::Deployment => change_deployment(Deployment::find_or_fail(entity.id).await?, fix, source).await,
+        EntityType::Workload => change_workload(Workload::find_or_fail(entity.id).await?, fix, source).await,
         EntityType::DataStore => change_data_store(DataStore::find_or_fail(entity.id).await?, fix).await,
         EntityType::DataResource => change_data_resource(DataResource::find_or_fail(entity.id).await?, fix).await,
         _ => Ok(()),
@@ -693,13 +713,9 @@ async fn change_domain(mut domain: Domain, fix: &Fix, account: &LinkedAccount) -
 
 async fn set_domain_provider(domain: &Domain, role: RelationType, account: &LinkedAccount) -> laravel::Result<()> {
     let provider = provider_for(account).await?;
-    let mut relation = relate(domain, role, &provider).await?;
+    relate_from(&account.name, domain, role, &provider).await?;
 
-    update!(relation {
-        source: &account.name,
-        last_verified: laravel::now().date()
-    })
-    .await
+    Ok(())
 }
 
 async fn change_record(mut record: DnsRecord, fix: &Fix) -> laravel::Result<()> {
@@ -710,7 +726,12 @@ async fn change_record(mut record: DnsRecord, fix: &Fix) -> laravel::Result<()> 
     }
 }
 
-async fn change_server(mut server: ComputeNode, fix: &Fix, account: Option<&LinkedAccount>) -> laravel::Result<()> {
+async fn change_server(
+    mut server: ComputeNode,
+    fix: &Fix,
+    account: Option<&LinkedAccount>,
+    source: &str,
+) -> laravel::Result<()> {
     match fix {
         Fix::SetAddress(address) => {
             let attributes = server.attributes_at(Some(address));
@@ -724,8 +745,10 @@ async fn change_server(mut server: ComputeNode, fix: &Fix, account: Option<&Link
             Ok(())
         }
         Fix::SetReference(provider_ref) => update!(server { provider_ref }).await,
-        Fix::SetHost(host) => set_host((&server).into(), *host).await,
-        Fix::AddHost(host) => relate(&server, RelationType::RunsOn, *host).await.map(|_| ()),
+        Fix::SetHost(host) => set_host((&server).into(), *host, source).await,
+        Fix::AddHost(host) => relate_from(source, &server, RelationType::RunsOn, *host)
+            .await
+            .map(|_| ()),
         Fix::Decommission => {
             update!(server {
                 lifecycle: Lifecycle::Decommissioned
@@ -736,22 +759,22 @@ async fn change_server(mut server: ComputeNode, fix: &Fix, account: Option<&Link
     }
 }
 
-async fn set_host(entity: EntityKey, host: EntityKey) -> laravel::Result<()> {
+async fn set_host(entity: EntityKey, host: EntityKey, source: &str) -> laravel::Result<()> {
     let hosts = Relation::rel_type.eq(RelationType::RunsOn)
         & Relation::from_type.eq(entity.entity_type)
         & Relation::from_id.eq(entity.id);
     Relation::query().filter(hosts).delete().await?;
-    relate(entity, RelationType::RunsOn, host).await?;
+    relate_from(source, entity, RelationType::RunsOn, host).await?;
 
     Ok(())
 }
 
-async fn change_hop(mut hop: Hop, fix: &Fix) -> laravel::Result<()> {
+async fn change_hop(mut hop: Hop, fix: &Fix, source: &str) -> laravel::Result<()> {
     match fix {
         Fix::SetHopTlsMode(tls_mode) => update!(hop { tls_mode: *tls_mode }).await,
         Fix::SetHopConfig(config_location) => update!(hop { config_location }).await,
-        Fix::SetHost(host) => set_host((&hop).into(), *host).await,
-        Fix::AddHost(host) => relate(&hop, RelationType::RunsOn, *host).await.map(|_| ()),
+        Fix::SetHost(host) => set_host((&hop).into(), *host, source).await,
+        Fix::AddHost(host) => relate_from(source, &hop, RelationType::RunsOn, *host).await.map(|_| ()),
         Fix::SetTunnel(id) => {
             let mut attributes = hop.attributes.clone();
             attributes["tunnel_id"] = json!(id);
@@ -817,21 +840,21 @@ async fn change_app(mut app: App, fix: &Fix) -> laravel::Result<()> {
     }
 }
 
-async fn change_deployment(deployment: Deployment, fix: &Fix) -> laravel::Result<()> {
+async fn change_deployment(deployment: Deployment, fix: &Fix, source: &str) -> laravel::Result<()> {
     match fix {
         Fix::BindData(resource) => {
-            relate(&deployment, RelationType::BindsTo, *resource).await?;
+            relate_from(source, &deployment, RelationType::BindsTo, *resource).await?;
             Ok(())
         }
         Fix::DependOn(called) => {
-            relate(&deployment, RelationType::DependsOn, *called).await?;
+            relate_from(source, &deployment, RelationType::DependsOn, *called).await?;
             Ok(())
         }
         _ => Ok(()),
     }
 }
 
-async fn change_workload(mut workload: Workload, fix: &Fix) -> laravel::Result<()> {
+async fn change_workload(mut workload: Workload, fix: &Fix, source: &str) -> laravel::Result<()> {
     match fix {
         Fix::SetWorkloadRuntime(runtime_kind) => update!(workload { runtime_kind }).await,
         Fix::SetWorkloadListen { address, port, socket } => {
@@ -842,7 +865,7 @@ async fn change_workload(mut workload: Workload, fix: &Fix) -> laravel::Result<(
             })
             .await
         }
-        Fix::SetHost(host) => set_host((&workload).into(), *host).await,
+        Fix::SetHost(host) => set_host((&workload).into(), *host, source).await,
         Fix::Decommission => {
             update!(workload {
                 lifecycle: Lifecycle::Decommissioned
@@ -881,6 +904,7 @@ async fn change_subscription(
     mut subscription: Subscription,
     fix: &Fix,
     account: Option<&LinkedAccount>,
+    source: &str,
 ) -> laravel::Result<()> {
     match fix {
         Fix::SetProvider => {
@@ -918,7 +942,7 @@ async fn change_subscription(
             .await
         }
         Fix::Cover(entity) => {
-            relate(&subscription, RelationType::Covers, *entity).await?;
+            relate_from(source, &subscription, RelationType::Covers, *entity).await?;
 
             Ok(())
         }

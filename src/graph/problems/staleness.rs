@@ -5,7 +5,7 @@ use laravel::time::civil::Date;
 
 use super::{Findings, ProblemCode, Severity};
 use crate::graph::{DifferenceOrigin, Graph};
-use crate::models::{ComputeNode, EntityKey, MonitorStatus, Relation};
+use crate::models::{ComputeNode, Deployment, EntityKey, EntityType, MonitorStatus, Relation};
 
 /// The latest time that something other than a person vouched for an entity.
 struct Vouch {
@@ -15,10 +15,10 @@ struct Vouch {
 }
 
 impl Findings<'_> {
-    /// What nobody made sure of for too long: entities, and the links that people made, which are
-    /// counted at the entity that they start at. An entity's age counts from the latest check or
-    /// read of it, else from its last change, and a link's from its check, else from the last change
-    /// of where it starts. Neither counts from before checks existed.
+    /// What nobody made sure of for too long: entities, and links, which are counted at the entity
+    /// that they start at. What an account or a server read counts from its last read. What people
+    /// keep counts from when they last checked or changed it, and their links from their check, else
+    /// from the last change of where they start. Nothing counts from before checks existed.
     pub(super) fn check_staleness(&mut self) {
         let graph = self.graph;
         let Some(last_changes) = &graph.last_changes else {
@@ -28,25 +28,32 @@ impl Findings<'_> {
             return;
         }
         let confirmations = graph.confirmations();
+        let read_at = graph.read_at();
 
         for entity in graph.keys() {
             let checked = graph.checks.get(&entity).map(|check| check.at);
+            let changed = last_changes.get(&entity).copied();
             let confirmation = confirmations
                 .get(&entity)
                 .filter(|confirmation| Some(confirmation.at) > checked);
-            let latest = confirmation.map(|confirmation| confirmation.at).or(checked);
-            let since = graph.counted_from(latest.or_else(|| last_changes.get(&entity).copied()).and_then(date));
+            let latest = confirmation.map_or(checked.max(changed), |confirmation| Some(confirmation.at));
+            let since = graph.counted_from(latest.and_then(date));
             let age = -graph.days_left(since);
 
             if age <= graph.verification_max_days {
                 continue;
             }
 
+            let is_checked = confirmation.is_none() && checked.is_some() && checked >= changed;
             let finding = self
                 .add(Severity::Info, ProblemCode::DataStale, entity)
                 .with("since", since.to_string())
                 .with("days", age)
-                .with("is_checked", confirmation.is_none() && checked.is_some());
+                .with("is_checked", is_checked)
+                .with(
+                    "is_changed",
+                    confirmation.is_none() && !is_checked && changed.and_then(date) == Some(since),
+                );
             match confirmation.map(|confirmation| &confirmation.source) {
                 Some(Some(source)) => finding.with("source", source.as_str()),
                 Some(None) => finding.with("is_monitored", true),
@@ -56,11 +63,13 @@ impl Findings<'_> {
 
         let mut stale_links: BTreeMap<EntityKey, usize> = BTreeMap::new();
 
-        for relation in graph.relations.iter().filter(|relation| relation.source.is_empty()) {
+        for relation in &graph.relations {
             let start = relation.from_key();
+            let read = read_at.get(relation.source.as_str()).copied().and_then(date);
             let since = graph.counted_from(
                 relation
                     .last_verified
+                    .max(read)
                     .or_else(|| last_changes.get(&start).copied().and_then(date)),
             );
 
@@ -78,24 +87,28 @@ impl Findings<'_> {
 }
 
 impl Graph {
-    /// The entities whose age counts from their last change, which only the stale check needs: those
-    /// that nothing and nobody vouched for, and where links that nobody checked start.
+    /// The entities whose age may count from their last change, which only the stale check needs:
+    /// those that people keep, and where links start that nobody checked and no source reads.
     pub(crate) fn aged_by_changes(&self) -> Vec<EntityKey> {
         if !self.can_be_stale() {
             return Vec::new();
         }
 
         let confirmations = self.confirmations();
-        let unvouched = self
-            .keys()
-            .filter(|entity| !self.checks.contains_key(entity) && !confirmations.contains_key(entity));
+        let read_at = self.read_at();
+        let kept_by_people = self.keys().filter(|entity| {
+            let checked = self.checks.get(entity).map(|check| check.at);
+            confirmations
+                .get(entity)
+                .is_none_or(|confirmation| Some(confirmation.at) <= checked)
+        });
         let link_starts = self
             .relations
             .iter()
-            .filter(|relation| relation.source.is_empty() && relation.last_verified.is_none())
+            .filter(|relation| relation.last_verified.is_none() && !read_at.contains_key(relation.source.as_str()))
             .map(Relation::from_key);
 
-        unvouched
+        kept_by_people
             .chain(link_starts)
             .collect::<BTreeSet<_>>()
             .into_iter()
@@ -113,10 +126,8 @@ impl Graph {
         })
     }
 
-    /// When an account or a server last read each entity, whether or not it matched, or a monitor
-    /// last found it up. A source that stopped reading vouches only up to its last read.
-    fn confirmations(&self) -> HashMap<EntityKey, Vouch> {
-        let comparison = self.compare();
+    /// When each account and connected server last read, by the name that the history and links use.
+    fn read_at(&self) -> HashMap<&str, Timestamp> {
         let mut read_at: HashMap<&str, Timestamp> = HashMap::new();
 
         for account in &self.accounts {
@@ -132,6 +143,14 @@ impl Graph {
             }
         }
 
+        read_at
+    }
+
+    /// When an account or a server last read each entity, whether or not it matched, or a monitor
+    /// last found it up. A source that stopped reading vouches only up to its last read.
+    fn confirmations(&self) -> HashMap<EntityKey, Vouch> {
+        let comparison = self.compare();
+        let read_at = self.read_at();
         let mut confirmations: HashMap<EntityKey, Vouch> = HashMap::new();
         let mut confirm = |entity: EntityKey, at: Timestamp, source: Option<String>| {
             if confirmations.get(&entity).is_none_or(|latest| at > latest.at) {
@@ -180,6 +199,30 @@ impl Graph {
                     .is_some_and(|watching| watching.id == monitor.id)
             {
                 confirm(entity, at, None);
+            }
+        }
+
+        // The environment that a source puts an app or a server in is read along with it...
+        let environments: Vec<(EntityKey, Timestamp, Option<String>)> = confirmations
+            .iter()
+            .filter_map(|(entity, vouch)| {
+                let environment_id = match entity.entity_type {
+                    EntityType::Deployment => self.find::<Deployment>(entity.id).map(|app| app.environment_id),
+                    EntityType::ComputeNode => self
+                        .find::<ComputeNode>(entity.id)
+                        .and_then(|server| server.environment_id),
+                    _ => None,
+                }?;
+                Some((
+                    EntityType::Environment.key(environment_id),
+                    vouch.at,
+                    vouch.source.clone(),
+                ))
+            })
+            .collect();
+        for (environment, at, source) in environments {
+            if confirmations.get(&environment).is_none_or(|latest| at > latest.at) {
+                confirmations.insert(environment, Vouch { at, source });
             }
         }
 
