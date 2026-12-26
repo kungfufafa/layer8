@@ -24,10 +24,11 @@ Saat menyala, web lebih dulu menambahkan tabel Layer8 yang lebih baru kalau ada.
 
 ## Yang perlu disimpan di tempat lain
 
-Backup database tidak berisi `APP_KEY`. Tanpa kunci itu, akun dan inventaris tetap kembali, tetapi token, kunci SSH, pengaturan rclone, dan login dua langkah di dalamnya tidak bisa dibuka lagi. Simpan tiga hal ini di luar server Layer8, misalnya di password manager:
+Backup database tidak berisi `APP_KEY`. Tanpa kunci itu, akun dan inventaris tetap kembali, tetapi token, kunci SSH, pengaturan rclone, dan login dua langkah di dalamnya tidak bisa dibuka lagi. Simpan ini di luar server Layer8, misalnya di password manager:
 
 - **`APP_KEY`** dari `.env`.
 - **Login ke penyimpanannya**, misalnya akun Google Drive atau kunci R2. Pengaturan penyimpanan di Layer8 ikut terkunci di dalam backup, jadi di server baru Anda mengambil backup-nya sendiri.
+- **Client ID dan client secret Google**, kalau penyimpanannya Google Drive dengan mode **Hanya backup**. Di mode itu Google hanya memperlihatkan file yang dibuat lewat client ID yang sama, jadi Layer8 atau rclone di server baru hanya melihat backup lama kalau memakai client ID server yang hilang. Lewat drive.google.com, backup-nya tetap bisa diunduh.
 - **Sidik jari `APP_KEY`**, 12 huruf dan angka yang tampil di bagian Layer8 halaman Backup. Setiap nama backup memuat sidik jari kunci yang membukanya, jadi kalau kuncinya pernah diganti, Anda tahu kunci mana untuk backup mana. Sidik jari itu tidak bisa dipakai untuk menebak kuncinya.
 
 ## Mem-backup
