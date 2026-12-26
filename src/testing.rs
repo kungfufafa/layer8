@@ -10,6 +10,22 @@ pub fn configure() -> ApplicationBuilder {
     without_rollback().refresh_database()
 }
 
+/// A database of its own next to the one of the other tests, without the transaction around each of those: for
+/// one at an older schema, which a change of the schema commits on MySQL, or one that two connections share. On
+/// SQLite it's a file in `dir`.
+pub fn on_own_database(name: &str, dir: &str) -> Application {
+    let url = std::env::var("DATABASE_URL").unwrap_or_default();
+    let database = match url.rsplit_once('/') {
+        Some((server, _)) if !url.starts_with("sqlite") => format!("{server}/layer8_{name}"),
+        _ => {
+            let file = std::path::Path::new(dir).join(format!("{name}.sqlite"));
+            format!("sqlite://{}?mode=rwc", file.to_string_lossy().replace('\\', "/"))
+        }
+    };
+
+    without_rollback().with_env("DATABASE_URL", database).create()
+}
+
 /// Commits what tests write, so that other programs such as the dump program of the database see it. Tests
 /// that use it name a database of their own.
 pub fn without_rollback() -> ApplicationBuilder {

@@ -126,7 +126,8 @@ impl Graph {
 
     fn place_at_the_end_of(&self, path: &Path) -> Option<String> {
         let server = path.servers.first().and_then(|id| self.find::<ComputeNode>(*id));
-        let server = server.or_else(|| self.server_at(path.address.as_deref()?));
+        let subdomain = EntityType::Subdomain.key(path.subdomain_id);
+        let server = server.or_else(|| self.server_near(path.address.as_deref()?, subdomain));
 
         server
             .map(|server| server.name.clone())

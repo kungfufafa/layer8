@@ -8,8 +8,8 @@ use laravel::validation::invalid;
 use crate::actions::snapshot::Snapshot;
 use crate::graph::{DifferenceKind, Edge, Graph};
 use crate::models::{
-    Change, ChangeAction, EntityKey, EntityType, FieldMeta, IgnoredDifference, OnDelete, PolicyAttachment, Relation,
-    RelationType, ServiceKind, Subscription,
+    Change, ChangeAction, EntityKey, EntityType, FieldMeta, IgnoredDifference, Ip, OnDelete, PolicyAttachment,
+    Relation, RelationType, ServiceKind, Subscription,
 };
 
 /// Deletes an entity with everything that can't exist without it. Unless `force` is set, an entity
@@ -57,6 +57,12 @@ async fn remove(graph: &Graph, entities: &[EntityKey], force: bool) -> laravel::
     let mut removed = entities.to_vec();
     removed.extend(dependents.iter().map(|(dependent, _)| dependent));
     let snapshot = Snapshot::take(graph, &removed)?;
+    let freed: Vec<u64> = removed
+        .iter()
+        .flat_map(|&entity| graph.edges_to(entity))
+        .filter(|edge| edge.from.entity_type == EntityType::Ip)
+        .map(|edge| edge.from.id)
+        .collect();
 
     for &entity in removed.iter().rev() {
         unlink(entity).await?;
@@ -66,6 +72,10 @@ async fn remove(graph: &Graph, entities: &[EntityKey], force: bool) -> laravel::
             .delete()
             .await?;
     }
+
+    // What was in a deleted network or project, and an address that was where a deleted one was, may now be
+    // somewhere else. A deletion never fails for it, so these stay open where another one already is...
+    Box::pin(Ip::settle(col("id").is_in(&freed))).await?;
 
     for (dependent, parent) in dependents {
         let summary = lang::get!(

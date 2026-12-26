@@ -14,9 +14,6 @@ const CONCURRENCY: usize = 20;
 /// How long something has to fail before it's down, which takes three checks in a row.
 const CONFIRM_AFTER_SECONDS: i64 = 100;
 
-/// After a pause this long, Layer8 or its computer was off, and what failed before says nothing.
-const STALE_AFTER_MINUTES: i64 = 5;
-
 /// How long response times and outages are kept.
 const KEEP_HOURS_DAYS: i64 = 90;
 const KEEP_OUTAGES_DAYS: i64 = 365;
@@ -129,15 +126,12 @@ fn judge(monitor: &Monitor, finding: Finding, now: Timestamp) -> Verdict {
         Finding::Silent(reason) => reason,
         Finding::Unclear => return Verdict::Unclear,
     };
-    let was_checked_recently = monitor
-        .checked_at
-        .is_some_and(|checked_at| checked_at + STALE_AFTER_MINUTES.minutes() > now);
 
     Verdict::Failing {
         reason,
         since: monitor
             .failing_since
-            .filter(|_| was_checked_recently || monitor.status == MonitorStatus::Down)
+            .filter(|_| monitor.was_checked_recently(now) || monitor.status == MonitorStatus::Down)
             .unwrap_or(now),
     }
 }

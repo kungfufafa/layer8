@@ -943,10 +943,12 @@ fn every_field_that_an_edit_records_has_the_words_of_its_form() {
 
 /// What no form shows, so that the history leaves it out: names for addresses, what a form or a sync
 /// sets by itself, and what follows from a field that is shown, such as the domain of a hostname.
-const NO_WORDS: [&str; 9] = [
+const NO_WORDS: [&str; 11] = [
     "slug",
     "renewal.provider_id",
     "subdomain.domain_id",
+    "ip.network_scope",
+    "ip.client_scope",
     "deployment.deployment_environment_name",
     "workload.runtime_category",
     "data_store.category",

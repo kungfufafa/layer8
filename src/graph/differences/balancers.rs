@@ -85,7 +85,7 @@ impl<'a> Comparing<'a> {
 
         for port in &balancer.ports {
             for &address in &addresses {
-                let ip = address.and_then(|address| self.graph.ips.iter().find(|ip| ip.address == address));
+                let ip = address.and_then(|address| self.graph.ip_at(address, hop));
 
                 // The address itself is added first...
                 if address.is_some() && ip.is_none() {

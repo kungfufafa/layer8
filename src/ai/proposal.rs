@@ -201,6 +201,11 @@ impl<'a> Proposal<'a> {
                 }
             }
 
+            if let Some(field) = self.graph.unclear_place(draft) {
+                let reason = "More than one in the inventory fits this. Ask which one is meant.";
+                refused.push(json!({ "item": item.name, "field": field, "reason": reason }));
+            }
+
             let fields = item.item_type.new_fields();
             let needed = fields.iter().filter(|(field, _)| item.item_type.needs_to_know(field));
 

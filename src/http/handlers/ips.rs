@@ -1,14 +1,13 @@
 use laravel::inertia::Page;
 use laravel::model::{create, update};
 use laravel::prelude::*;
-use laravel::validation::{DatabaseRules, Rule, Rules};
 
 use crate::actions::Details;
 use crate::http::inventory::{self, DeleteOptions};
 use crate::models::{EntityType, Exposure, Ip, Network};
 
 #[laravel::input(fills = Ip)]
-#[validate(authenticated, rules = Self::rules)]
+#[validate(authenticated)]
 pub struct IpInput {
     #[transform(lowercase)]
     #[validate(bail, required, ip, label = "IP address")]
@@ -18,21 +17,6 @@ pub struct IpInput {
     exposure: Option<Exposure>,
     #[fill(skip)]
     details: Details,
-}
-
-impl IpInput {
-    async fn rules(&self, request: &Request, rules: Rules) -> laravel::Result<Rules> {
-        let unique = Rule::unique(Ip::address);
-
-        Ok(rules.field(
-            "address",
-            [if request.route_is(update) {
-                unique.ignore_route::<Ip>("ip")
-            } else {
-                unique
-            }],
-        ))
-    }
 }
 
 pub async fn index() -> laravel::Result<Page> {

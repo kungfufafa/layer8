@@ -2,10 +2,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::graph::{Graph, Path, Problem, ProblemCode, Severity, StepKind, StepNote};
 use crate::models::{
-    App, ComputeCategory, ComputeNode, DataStore, Deployment, EntityKey, EntityType, Exposure, Hop, HopCategory,
-    HopListener, HopRule, HostType, Ip, Lifecycle, Provider, RelationType, Subdomain, Workload,
+    App, ComputeCategory, ComputeNode, DataStore, Deployment, DnsRecord, EntityKey, EntityType, Exposure, Hop,
+    HopCategory, HopListener, HopRule, HostType, Ip, Lifecycle, Provider, RelationType, Subdomain, Workload,
 };
-use crate::sources::Destination;
+use crate::sources::{Destination, is_public};
 use crate::topology::draft::Draft;
 use crate::topology::icons::icon_for;
 use crate::topology::places::{Place, Places};
@@ -283,7 +283,7 @@ impl<'a> Builder<'a> {
             .ips
             .iter()
             .filter(|ip| ip.exposure == Some(Exposure::Public) && self.is_used(ip))
-            .filter(|ip| match graph.internet_subscription(&ip.address) {
+            .filter(|ip| match graph.internet_subscription(ip) {
                 Some(subscription) => subscription.provider_id == Some(provider.id),
                 None => self.hops_at(ip).any(|hop| hop.name == provider.name),
             })
@@ -308,9 +308,10 @@ impl<'a> Builder<'a> {
 
             let is_target = self
                 .graph
-                .dns_records
-                .iter()
-                .any(|record| self.shows(record) && record.target == ip.address);
+                .edges_to(ip.into())
+                .filter(|edge| edge.via == "target")
+                .filter_map(|edge| self.graph.find::<DnsRecord>(edge.from.id))
+                .any(|record| self.shows(record));
 
             if (ip.exposure == Some(Exposure::Public) && self.is_used(ip)) || is_target {
                 self.add_ip(ip, None);
@@ -355,10 +356,11 @@ impl<'a> Builder<'a> {
 
         self.draft.add(TopologyItem {
             parent_id,
-            title: ip.address.clone(),
+            title: self.graph.label(ip.into()),
             subtitle: match ip.exposure {
                 Some(Exposure::Internal) => "IP internal",
                 Some(Exposure::Partner) => "IP partner",
+                None if !is_public(&ip.address) => "IP internal",
                 _ => "IP publik",
             }
             .to_owned(),
@@ -923,7 +925,7 @@ impl<'a> Builder<'a> {
         }
 
         for ip in self.graph.ips.iter().filter(|ip| !self.is_used(ip)).collect::<Vec<_>>() {
-            if let Some(server) = self.graph.server_at(&ip.address) {
+            if let Some(server) = self.graph.server_near(&ip.address, ip) {
                 self.request(&ip_id(ip.id), &host_id(server.id), "", false);
             }
         }
@@ -1014,7 +1016,7 @@ impl<'a> Builder<'a> {
             Destination::Socket(_) | Destination::Itself => return None,
         };
 
-        Some((self.graph.server_at(&host)?, port))
+        Some((self.graph.server_near(&host, hop)?, port))
     }
 
     fn routes_to_workloads(&self) -> Vec<(&'a Workload, Vec<Route<'a>>)> {

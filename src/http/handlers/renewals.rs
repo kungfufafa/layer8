@@ -2,7 +2,7 @@ use laravel::inertia::{self, Page, props};
 use serde_json::{Value, json};
 
 use crate::graph::Graph;
-use crate::models::RelationType;
+use crate::models::{Lifecycle, RelationType};
 
 pub async fn index() -> laravel::Result<Page> {
     let graph = Graph::load().await?;
@@ -26,6 +26,23 @@ pub async fn index() -> laravel::Result<Page> {
             })
         })
         .collect();
+    let paths = graph.paths();
+    let certificates: Vec<Value> = graph
+        .certificates
+        .iter()
+        .filter(|certificate| certificate.lifecycle != Lifecycle::Decommissioned)
+        .map(|certificate| (certificate, graph.certificate_expiry(certificate, &paths)))
+        .filter(|(_, expiry)| expiry.watched_by.is_none())
+        .map(|(certificate, expiry)| {
+            json!({
+                "id": certificate.id,
+                "hostnames": certificate.hostnames,
+                "issuer": certificate.issuer,
+                "auto_renew": certificate.auto_renew,
+                "expiry": expiry,
+            })
+        })
+        .collect();
     let rest = graph.cost_without_project();
     let has_rest = !rest.monthly.is_empty() || !rest.unpriced.is_empty();
     let costs: Vec<Value> = graph
@@ -37,6 +54,6 @@ pub async fn index() -> laravel::Result<Page> {
 
     Ok(inertia::render(
         "Renewals/Index",
-        props! { subscriptions, costs, "directory" => graph.directory() },
+        props! { subscriptions, certificates, costs, "directory" => graph.directory() },
     ))
 }
