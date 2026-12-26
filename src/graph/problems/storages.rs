@@ -39,14 +39,13 @@ fn problem_of(storage: &BackupDestination) -> Option<StorageProblem> {
             Severity::Error,
             json!({ "since": since, "reason": storage.failure }),
         )
-    } else if let Some(used) = used_percent(storage) {
+    } else {
+        let used = used_percent(storage)?;
         (
             ProblemCode::StorageNearlyFull,
             Severity::Warning,
             json!({ "used_percent": used, "free": storage.free_bytes, "total": storage.total_bytes }),
         )
-    } else {
-        return None;
     };
 
     Some(StorageProblem {
