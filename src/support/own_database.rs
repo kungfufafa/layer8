@@ -130,10 +130,12 @@ impl Engine {
             return Some(Self::Postgres);
         }
 
-        // Older programs of MariaDB call their dumps MySQL's too...
-        let line = lines.find(|line| line.starts_with("-- MySQL dump") || line.starts_with("-- MariaDB dump"))?;
+        let program = lines.find(|line| line.starts_with("-- MySQL dump") || line.starts_with("-- MariaDB dump"))?;
+        // The program of the one dumps the server of the other too, and older ones of MariaDB call their dumps
+        // MySQL's...
+        let server = lines.find(|line| line.starts_with("-- Server version")).unwrap_or(program);
 
-        Some(if line.contains("MariaDB") {
+        Some(if server.contains("MariaDB") {
             Self::Mariadb
         } else {
             Self::Mysql
@@ -179,7 +181,7 @@ impl Database {
         }
     }
 
-    fn at(address: &str) -> Option<Self> {
+    pub fn at(address: &str) -> Option<Self> {
         if address.starts_with("sqlite:") {
             return Some(Self {
                 engine: Engine::Sqlite,
@@ -222,20 +224,21 @@ impl Database {
                 pack("pg_dump", dump, target).await?
             }
             Engine::Mysql | Engine::Mariadb => {
+                let program = self.engine.programs().0;
                 let options = self.login.option_file(self.engine)?;
                 let mut arguments = vec![
-                    self.engine.programs().0.to_owned(),
+                    program.to_owned(),
                     defaults(&options),
                     "--single-transaction".to_owned(),
                     "--quick".to_owned(),
                     "--no-tablespaces".to_owned(),
                 ];
-                if self.engine == Engine::Mysql {
+                if !self.is_mariadbs(program).await {
                     arguments.push("--set-gtid-purged=OFF".to_owned());
                 }
                 arguments.push(self.login.database.clone());
 
-                pack(self.engine.programs().0, Process::new(arguments), target).await?
+                pack(program, Process::new(arguments), target).await?
             }
         };
 
@@ -279,7 +282,7 @@ impl Database {
                 let options = self.login.option_file(self.engine)?;
                 let mut arguments = vec![program.to_owned(), defaults(&options), "--batch".to_owned()];
                 // MariaDB goes on past the errors of a file that it sources, and says it succeeded...
-                if self.engine == Engine::Mariadb {
+                if self.is_mariadbs(program).await {
                     arguments.push("--abort-source-on-error".to_owned());
                 }
                 arguments.extend([format!("--execute=source {path}"), self.login.database.clone()]);
@@ -287,6 +290,18 @@ impl Database {
                 run(program, Process::new(arguments)).await
             }
         }
+    }
+
+    /// Whether a program is MariaDB's, which takes other options than MySQL's. Debian installs MariaDB's
+    /// programs under the names of MySQL's.
+    async fn is_mariadbs(&self, program: &str) -> bool {
+        if self.engine == Engine::Mariadb {
+            return true;
+        }
+
+        let version = Process::new([program, "--version"]).run().await;
+
+        version.is_ok_and(|result| result.output().contains("MariaDB"))
     }
 
     async fn copy_sqlite(&self, target: &Path) -> Result<Edges, String> {

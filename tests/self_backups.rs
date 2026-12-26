@@ -7,7 +7,7 @@ use app::models::{
     BackupDestination, BackupStatus, DestinationKind, Frequency, Heartbeat, Process, SelfBackup, SelfBackupPlan, User,
 };
 use app::support::credentials;
-use app::support::own_database::{Database, Engine};
+use app::support::own_database::{Database, Dump, Engine};
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use laravel::crypt::{self, Cipher, Encrypter};
@@ -15,7 +15,7 @@ use laravel::http::client::{self, HttpFake};
 use laravel::model::{create, update};
 use laravel::config::database::ConnectionConfig;
 use laravel::db::{self, AssertSqlSafe};
-use laravel::process::{self, ProcessFake};
+use laravel::process::{self, Invocation, ProcessFake};
 use laravel::testing::prelude::*;
 use laravel::time::Timestamp;
 use serde_json::Value;
@@ -755,6 +755,48 @@ async fn a_restore_waits_until_web_queue_and_scheduler_have_stopped(app: Applica
     app.command_args(["db:restore", &file])
         .await
         .assert_error_output_missing("masih berjalan");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_programs_of_mysql_are_asked_whose_they_are(_app: Application) -> laravel::Result<()> {
+    let database = Database::at("mysql://layer8:secret@db/layer8").expect("the address is known");
+    let folder = TempDir::new()?;
+    let file = folder.path().join("layer8.sql.gz");
+    let dump = "-- MariaDB dump 10.19-11.8.2-MariaDB, for debian-linux-gnu (x86_64)\n--\n-- Host: db    Database: layer8\n\
+                -- Server version\t8.4.0\n\n-- Dump completed on 2026-12-26\n";
+    let has = |process: &Invocation, argument: &str| process.arguments().iter().any(|given| given.to_str() == Some(argument));
+    let versions = [
+        ("from 11.8.2-MariaDB, client 10.19 for debian-linux-gnu (x86_64)", true),
+        (" Ver 8.4.0 for Linux on x86_64 (MySQL Community Server - GPL)", false),
+    ];
+
+    for (version, is_mariadbs) in versions {
+        let programs = process::fake()
+            .with("mysqldump --version", format!("mysqldump {version}"))
+            .with("mysql --version", format!("mysql {version}"))
+            .with("mysqldump *", dump)
+            .with("mysql *", "")
+            .prevent_stray_processes();
+
+        database.dump(&file).await.map_err(laravel::Error::msg)?;
+        let opened = Dump::open(&file).map_err(laravel::Error::msg)?;
+        assert_eq!(opened.engine, Engine::Mysql, "it's a dump of a MySQL server");
+        database.restore(&opened).await.map_err(laravel::Error::msg)?;
+
+        programs
+            .assert_ran_where(|process| {
+                process.program() == "mysqldump"
+                    && has(process, "--single-transaction")
+                    && has(process, "--set-gtid-purged=OFF") != is_mariadbs
+            })
+            .assert_ran_where(|process| {
+                process.program() == "mysql"
+                    && has(process, "--batch")
+                    && has(process, "--abort-source-on-error") == is_mariadbs
+            });
+    }
 
     Ok(())
 }
