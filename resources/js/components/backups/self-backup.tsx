@@ -67,7 +67,7 @@ export function SelfBackupCard({ selfBackup, destinations }: Props) {
                         <p className="text-xs text-muted-foreground">
                             {plan
                                 ? [
-                                      `${describeSchedule(plan)} ke ${destination?.name}`,
+                                      `${describeSchedule(plan)}${zoneOf(plan)} ke ${destination?.name}`,
                                       lastSucceeded && `terakhir berhasil ${formatDateTime(lastSucceeded.started_at)}`,
                                   ]
                                       .filter(Boolean)
@@ -250,6 +250,12 @@ function SelfPlanForm({ plan, destinations, onClose }: SelfPlanFormProps) {
                         errors={errors}
                         onChange={(changes) => setData((current) => ({ ...current, ...changes }))}
                     />
+                    {data.frequency !== 'hourly' && (
+                        <p className="-mt-2 text-xs text-muted-foreground">
+                            Jamnya menurut zona waktu {data.timezone}
+                            {plan ? ', seperti saat jadwal ini dibuat.' : ', sama dengan browser ini.'}
+                        </p>
+                    )}
                     <DialogFooter>
                         <Button type="button" variant="outline" onClick={onClose}>
                             Batal
@@ -262,4 +268,9 @@ function SelfPlanForm({ plan, destinations, onClose }: SelfPlanFormProps) {
             </DialogContent>
         </Dialog>
     );
+}
+
+/** The time zone of the hour, which hourly backups don't have. */
+function zoneOf({ frequency, timezone }: SelfSchedule) {
+    return frequency === 'hourly' ? '' : ` (${timezone})`;
 }
