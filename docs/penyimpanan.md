@@ -15,7 +15,9 @@ Layer8 menyimpan dan membaca file lewat [rclone](https://rclone.org). Layer8 men
 Salinan ketiga dipasang dengan salah satu cara ini:
 
 - Tombol **Pasang rclone** di halaman Backup, yang muncul untuk admin kalau rclone belum ada.
-- Perintah `laravel rclone:install`, atau `./layer8 rclone:install` dengan binary Layer8 di server. Untuk container, jalankan perintah ini saat membangun image, atau pasang rclone di image-nya.
+- Perintah `laravel rclone:install`, atau `./layer8 rclone:install` dengan binary Layer8 di server.
+
+Image Docker Layer8 sudah berisi rclone di `PATH`, jadi tidak perlu dipasang lagi.
 
 Keduanya mengunduh rclone v1.76.1 dari `downloads.rclone.org` untuk Linux, macOS, atau Windows, di prosesor amd64 atau arm64. Hasil unduhan dicocokkan dulu dengan SHA-256 yang tercatat di kode Layer8. Kalau tidak sama, tidak ada yang dipasang. File baru ditulis di sebelahnya lalu dipindahkan sekaligus, jadi kalau terputus di tengah jalan, salinan lama tetap utuh. Menjalankannya lagi tidak mengunduh ulang kalau versinya sudah sama.
 
@@ -95,6 +97,6 @@ Notifikasi untuk satu masalah hanya dikirim sekali, dan baru dikirim lagi kalau 
 
 ## Pembaruan dari versi sebelumnya
 
-- Migrasi menambahkan mode izin, kesehatan, dan pemakaian ruang ke tabel `backup_destinations`, serta jenis `onedrive`. Penyimpanan yang sudah ada memakai mode **Untuk backup saja**, sesuai izin `drive.file` yang memang sudah dipakai Google Drive.
+- Migrasi menambahkan mode izin, kesehatan, dan pemakaian ruang ke tabel `backup_destinations`, serta jenis `onedrive`. Penyimpanan yang sudah ada memakai mode **Hanya backup**, sesuai izin `drive.file` yang memang sudah dipakai Google Drive.
 - Tidak ada masalah atau notifikasi baru tepat setelah pembaruan. Pemeriksaan pertama berjalan di jam berikutnya, dan masalah "tidak bisa dihubungi" baru muncul setelah gagal selama 3 jam.
-- Variabel lingkungan baru: `RCLONE_PATH`, opsional. `MICROSOFT_TENANT` dari Laravel for Rust ikut dipakai untuk OneDrive, dan defaultnya `common`.
+- Variabel lingkungan baru: `RCLONE_PATH`, opsional. `MICROSOFT_TENANT` dari Laravel for Rust ikut dipakai untuk OneDrive, dan defaultnya `common`. Docker Compose meneruskan keduanya dari `.env`.
