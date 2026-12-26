@@ -15,7 +15,7 @@ import { useConnecting } from '@/hooks/use-connecting';
 import { useRole } from '@/hooks/use-role';
 import { isBusy, type StorageChoice, storageChoices } from '@/lib/backups';
 import { connectLinks } from '@/lib/navigation';
-import type { Destination, Plan } from '@/types/backups';
+import type { Destination, Plan, RcloneInstallation } from '@/types/backups';
 
 interface Props {
     plans: Plan[];
@@ -25,6 +25,8 @@ interface Props {
     microsoft_callback: string;
     /** What the rclone that Layer8 runs says that it is, or nothing when there's none. */
     rclone?: string | null;
+    /** Only for admins. */
+    rclone_installation: RcloneInstallation | null;
 }
 
 export default function Index({
@@ -34,6 +36,7 @@ export default function Index({
     google_callback,
     microsoft_callback,
     rclone,
+    rclone_installation,
 }: Props) {
     const [openId, setOpenId] = useState<number | null>(null);
     const open = plans.find(({ id }) => id === openId);
@@ -64,7 +67,7 @@ export default function Index({
                     <Plans plans={plans} destinations={destinations} hasServers={has_servers} onOpen={setOpenId} />
                 </Section>
                 <Section title="Penyimpanan" description="Tempat menyimpan backup. Bisa lebih dari satu.">
-                    {rclone === null && <RcloneMissing />}
+                    {rclone === null && <RcloneMissing installation={rclone_installation} />}
                     <Destinations
                         destinations={destinations}
                         plans={plans}

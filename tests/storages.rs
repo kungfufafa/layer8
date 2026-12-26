@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use app::actions::{Checked, check_destination, check_lock, check_storages, place_rclone};
 use app::graph::{ProblemCode, Severity, storage_problems};
-use app::jobs::CheckStorage;
+use app::jobs::{CheckStorage, InstallRclone};
 use app::models::{Access, BackupDestination, User};
 use app::support::rclone;
 use laravel::auth::social::{self, Provider};
@@ -124,11 +124,18 @@ fn checking(processes: &ProcessFake) -> Vec<Invocation> {
         .collect()
 }
 
+/// The `rclone` that the test settings name runs, and Layer8 has no copy of its own yet.
+fn without_own_rclone() -> ProcessFake {
+    process::fake()
+        .with("rclone version", process::result().output("rclone v1.76.1\n"))
+        .with("* version", process::result().exit_code(1))
+}
+
 #[laravel::test]
 async fn rclone_is_only_installed_as_it_was_published(app: Application) -> laravel::Result<()> {
     let installed = rclone::installed_path();
     let before = std::fs::read(&installed).ok();
-    let _processes = process::fake().with("* version", process::result().exit_code(1));
+    let _processes = without_own_rclone();
     let http = client::fake()
         .with("downloads.rclone.org/*", "a program that someone changed")
         .prevent_stray_requests();
@@ -144,10 +151,12 @@ async fn rclone_is_only_installed_as_it_was_published(app: Application) -> larav
     });
     assert_eq!(std::fs::read(&installed).ok(), before);
 
+    let admin = User::factory().create().await?;
     app.post("/rclone-installation")
-        .acting_as(&User::factory().create().await?)
+        .acting_as(&admin)
         .await
-        .assert_invalid(&["rclone"]);
+        .assert_valid(&[]);
+    assert!(installation(&app, &admin).await?.contains("tidak ada yang dipasang"));
     app.post("/rclone-installation")
         .acting_as(&User::factory().editor().create().await?)
         .await
@@ -158,8 +167,70 @@ async fn rclone_is_only_installed_as_it_was_published(app: Application) -> larav
 }
 
 #[laravel::test]
-async fn an_installation_that_fails_says_what_to_do(app: Application) -> laravel::Result<()> {
+async fn rclone_is_installed_in_the_background_while_the_page_follows(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let queue = queue::fake();
+
+    for _ in 0..2 {
+        app.post("/rclone-installation")
+            .acting_as(&admin)
+            .await
+            .assert_valid(&[]);
+    }
+
+    queue.assert_pushed_times::<InstallRclone>(1);
+    app.get("/backups")
+        .acting_as(&admin)
+        .await
+        .assert_inertia()
+        .equals("rclone_installation.state", "running");
+
+    Ok(())
+}
+
+fn rclone_missing() -> Application {
+    app::testing::configure()
+        .with_env("RCLONE_PATH", "/opt/missing/rclone")
+        .create()
+}
+
+#[laravel::test(app = rclone_missing)]
+async fn an_rclone_path_that_runs_nothing_is_named(app: Application) -> laravel::Result<()> {
     let _processes = process::fake().with("* version", process::result().exit_code(1));
+    let http = client::fake().prevent_stray_requests();
+
+    app.command("rclone:install")
+        .await
+        .assert_failed()
+        .assert_error_output_contains("RCLONE_PATH");
+    let admin = User::factory().create().await?;
+    app.post("/rclone-installation")
+        .acting_as(&admin)
+        .await
+        .assert_valid(&[]);
+    let failure = installation(&app, &admin).await?;
+    assert!(failure.contains("/opt/missing/rclone"), "{failure}");
+    assert!(failure.contains("RCLONE_PATH"), "{failure}");
+    http.assert_sent_count(0);
+
+    Ok(())
+}
+
+/// Why the installation that an admin started failed, as the page shows it.
+async fn installation(app: &Application, admin: &User) -> laravel::Result<String> {
+    let page = app.get("/backups").acting_as(admin).await.assert_ok().assert_inertia();
+    assert_eq!(page.prop("rclone_installation.state"), Some(&Value::from("failed")));
+
+    Ok(page
+        .prop("rclone_installation.failure")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned())
+}
+
+#[laravel::test]
+async fn an_installation_that_fails_says_what_to_do(app: Application) -> laravel::Result<()> {
+    let _processes = without_own_rclone();
     let _http = client::fake().with("downloads.rclone.org/*", client::response().status(503));
     app.command("rclone:install")
         .await

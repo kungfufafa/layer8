@@ -1,15 +1,27 @@
-import { useForm } from '@inertiajs/react';
+import { useForm, usePoll } from '@inertiajs/react';
+import { useEffect } from 'react';
 
 import { SeverityIcon } from '@/components/inventory/problem-list';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { useRole } from '@/hooks/use-role';
+import type { RcloneInstallation } from '@/types/backups';
 
-/** Says that no storage can be reached without rclone, and lets an admin install it. */
-export function RcloneMissing() {
+/** Says that no storage can be reached without rclone, and lets an admin install it and follow that. */
+export function RcloneMissing({ installation }: { installation: RcloneInstallation | null }) {
     const { isAdmin } = useRole();
-    const { post, processing, errors } = useForm({});
-    const failure = (errors as Partial<Record<string, string>>).rclone;
+    const { post, processing } = useForm({});
+    const isRunning = installation?.state === 'running';
+    const failure = installation?.state === 'failed' ? installation.failure : null;
+    const { start, stop } = usePoll(2000, { only: ['rclone', 'rclone_installation'] }, { autoStart: false });
+
+    useEffect(() => {
+        if (isRunning) {
+            start();
+        }
+
+        return stop;
+    }, [isRunning]);
 
     return (
         <Card>
@@ -18,9 +30,11 @@ export function RcloneMissing() {
                 <div className="min-w-0 flex-1 basis-60">
                     <p>rclone belum terpasang di server Layer8</p>
                     <p className="text-xs text-muted-foreground">
-                        {isAdmin
-                            ? 'Tanpa rclone, backup tidak bisa disimpan dan penyimpanan tidak bisa dicek. Layer8 bisa memasangnya sendiri.'
-                            : 'Tanpa rclone, backup tidak bisa disimpan. Minta admin memasangnya.'}
+                        {isRunning
+                            ? 'Sedang diunduh dan dipasang. Halaman ini diperbarui sendiri setelah selesai.'
+                            : isAdmin
+                              ? 'Tanpa rclone, backup tidak bisa disimpan dan penyimpanan tidak bisa dicek. Layer8 bisa memasangnya sendiri.'
+                              : 'Tanpa rclone, backup tidak bisa disimpan. Minta admin memasangnya.'}
                     </p>
                     {failure && (
                         <p role="alert" className="text-xs wrap-anywhere text-destructive">
@@ -31,10 +45,10 @@ export function RcloneMissing() {
                 {isAdmin && (
                     <Button
                         size="sm"
-                        disabled={processing}
+                        disabled={processing || isRunning}
                         onClick={() => post('/rclone-installation', { preserveScroll: true })}
                     >
-                        {processing ? 'Memasang...' : 'Pasang rclone'}
+                        {processing || isRunning ? 'Memasang...' : 'Pasang rclone'}
                     </Button>
                 )}
             </CardContent>

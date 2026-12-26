@@ -14,12 +14,14 @@ Layer8 menyimpan dan membaca file lewat [rclone](https://rclone.org). Layer8 men
 
 Salinan ketiga dipasang dengan salah satu cara ini:
 
-- Tombol **Pasang rclone** di halaman Backup, yang muncul untuk admin kalau rclone belum ada.
+- Tombol **Pasang rclone** di halaman Backup, yang muncul untuk admin kalau rclone belum ada. Pemasangannya berjalan sebagai job di queue, jadi `queue:work` harus jalan. Halaman Backup mengikutinya sampai selesai atau gagal, lalu menampilkan sebabnya kalau gagal.
 - Perintah `laravel rclone:install`, atau `./layer8 rclone:install` dengan binary Layer8 di server.
 
 Image Docker Layer8 sudah berisi rclone di `PATH`, jadi tidak perlu dipasang lagi.
 
 Keduanya mengunduh rclone v1.76.1 dari `downloads.rclone.org` untuk Linux, macOS, atau Windows, di prosesor amd64 atau arm64. Hasil unduhan dicocokkan dulu dengan SHA-256 yang tercatat di kode Layer8. Kalau tidak sama, tidak ada yang dipasang. File baru ditulis di sebelahnya lalu dipindahkan sekaligus, jadi kalau terputus di tengah jalan, salinan lama tetap utuh. Menjalankannya lagi tidak mengunduh ulang kalau versinya sudah sama.
+
+Kalau `RCLONE_PATH` diisi tapi tidak ada rclone yang bisa dijalankan di sana, pemasangan berhenti sebelum mengunduh dan menyebut apa yang perlu diubah: arahkan `RCLONE_PATH` ke rclone yang bisa dijalankan, atau hapus supaya Layer8 memakai salinannya sendiri.
 
 ## Mode izin
 

@@ -8,10 +8,12 @@ use flate2::read::DeflateDecoder;
 use laravel::http::client;
 use laravel::prelude::*;
 use laravel::{cache, lang};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tempfile::Builder;
 
-use crate::support::rclone::{installed_path, version_of};
+use crate::jobs::InstallRclone;
+use crate::support::rclone::{configured_path, installed_path, version_of};
 
 const VERSION: &str = "v1.76.1";
 
@@ -59,6 +61,51 @@ const ARCHIVES: [(&str, &str, &str, &str); 6] = [
 /// What is left of an installation that was interrupted.
 const PARTIAL: &str = ".partial-";
 
+/// Where the page finds how the installation that an admin started is going.
+const INSTALLATION: &str = "rclone-installation";
+
+/// How the installation that an admin started is going, until it is done.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum Installation {
+    Running,
+    Failed { failure: String },
+}
+
+/// Installs `rclone` on the queue, because the download can take longer than a request may. Nothing more is
+/// started while one runs.
+pub async fn start_rclone_installation() -> laravel::Result<()> {
+    if rclone_installation().await? == Some(Installation::Running) {
+        return Ok(());
+    }
+
+    // A worker that never takes the job leaves the page waiting no longer than this...
+    cache::put(INSTALLATION, Installation::Running, 15.minutes()).await?;
+    InstallRclone.dispatch().await?;
+
+    Ok(())
+}
+
+pub async fn rclone_installation() -> laravel::Result<Option<Installation>> {
+    cache::get(INSTALLATION).await
+}
+
+/// Installs, and leaves why that failed for the page to tell.
+pub async fn finish_rclone_installation() -> laravel::Result<()> {
+    match install_rclone().await? {
+        Ok(_) => {
+            cache::forget(INSTALLATION).await?;
+        }
+        Err(failure) => fail_rclone_installation(failure).await?,
+    }
+
+    Ok(())
+}
+
+pub async fn fail_rclone_installation(failure: String) -> laravel::Result<()> {
+    cache::put(INSTALLATION, Installation::Failed { failure }, 1.hours()).await
+}
+
 /// Installs the pinned version of `rclone` unless it's there already, and returns what it says about itself.
 /// A crash leaves the copy that was there before.
 pub async fn install_rclone() -> laravel::Result<Result<String, String>> {
@@ -70,6 +117,16 @@ pub async fn install_rclone() -> laravel::Result<Result<String, String>> {
 }
 
 async fn install() -> Result<String, String> {
+    // Layer8 would go on running the one that RCLONE_PATH names, whatever is installed...
+    if let Some(path) = configured_path()
+        && version_of(&path).await.is_none()
+    {
+        return Err(lang::get!(
+            "RCLONE_PATH is :path, where no rclone runs. Point RCLONE_PATH at an rclone that runs, or remove it, and Layer8 installs its own.",
+            path = path
+        ));
+    }
+
     let target = installed_path();
     let program = target.display().to_string();
 

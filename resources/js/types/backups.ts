@@ -36,6 +36,9 @@ export interface Destination {
     usage_read_at: string | null;
 }
 
+/** How the installation of rclone that an admin started is going, until it is done. */
+export type RcloneInstallation = { state: 'running' } | { state: 'failed'; failure: string };
+
 export interface BackupFile {
     database: string;
     path: string;

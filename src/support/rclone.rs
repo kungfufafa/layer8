@@ -276,9 +276,7 @@ impl Storage {
 /// The `rclone` that Layer8 runs: the one that `RCLONE_PATH` names, the one on the `PATH`, or else the copy
 /// that Layer8 installed itself.
 pub fn program() -> String {
-    let configured = laravel::config().section::<Rclone>().path.clone();
-
-    if let Some(path) = configured.filter(|path| !path.is_empty()) {
+    if let Some(path) = configured_path() {
         return path;
     }
 
@@ -289,6 +287,15 @@ pub fn program() -> String {
     } else {
         installed.display().to_string()
     }
+}
+
+/// The `rclone` that `RCLONE_PATH` names, which comes before any other.
+pub fn configured_path() -> Option<String> {
+    laravel::config()
+        .section::<Rclone>()
+        .path
+        .clone()
+        .filter(|path| !path.is_empty())
 }
 
 /// Where Layer8 keeps the copy of `rclone` that it installs itself.
