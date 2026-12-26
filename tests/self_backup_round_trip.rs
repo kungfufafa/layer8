@@ -305,7 +305,6 @@ async fn layer8_comes_back_from_its_own_backup(app: Application) -> laravel::Res
 async fn a_backup_of_an_older_layer8_is_restored(app: Application) -> laravel::Result<()> {
     let folder = TempDir::new()?;
     let _programs = programs(folder.path());
-    let database = Database::current().await.expect("the database is known");
     let earlier_copies = previous_copies();
 
     for older in ["before backing up Layer8", "before logging in in two steps"] {
@@ -335,6 +334,7 @@ async fn a_backup_of_an_older_layer8_is_restored(app: Application) -> laravel::R
                 .await?;
         }
 
+        let database = Database::current().await.expect("the database is known");
         let file = folder.path().join(format!("older.{}", database.engine.extension()));
         database.dump(&file).await.map_err(laravel::Error::msg)?;
         app.command("migrate:fresh --force").await.assert_successful();
@@ -362,12 +362,12 @@ async fn a_restore_that_can_not_swap_the_file_leaves_nothing_behind(app: Applica
 
     const SHARE_READ_AND_WRITE: u32 = 0x1 | 0x2;
 
+    app.command("migrate:fresh --force").await.assert_successful();
     let database = Database::current().await.expect("the database is known");
     if database.engine != Engine::Sqlite {
         return Ok(());
     }
 
-    app.command("migrate:fresh --force").await.assert_successful();
     let folder = TempDir::new()?;
     let _programs = programs(folder.path());
     let earlier_copies = previous_copies();
