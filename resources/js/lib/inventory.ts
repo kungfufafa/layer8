@@ -23,6 +23,7 @@ export const lifecycleKeys = Object.keys(lifecycles) as Lifecycle[];
 export const changeActions = {
     create: { label: 'Ditambah', color: 'green' },
     update: { label: 'Diubah', color: 'sky' },
+    publish: { label: 'Diterapkan', color: 'blue' },
     delete: { label: 'Dihapus', color: 'red' },
     restore: { label: 'Dipulihkan', color: 'purple' },
     assign_project: { label: 'Project diatur', color: 'purple' },

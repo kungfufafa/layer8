@@ -1,10 +1,8 @@
 use std::iter;
 
-use laravel::lang;
-
 use crate::actions::delete_entity;
 use crate::graph::Graph;
-use crate::models::{Change, DnsRecord, EntityKey, EntityType, Subdomain};
+use crate::models::{Change, DnsRecord, EntityKey, EntityType, Origin, Subdomain};
 
 /// Removes what a provider made for its own programs from the inventory, where an earlier version of Layer8
 /// put it. Only what Layer8 added by itself goes, while nothing else knows it and no person touched it since.
@@ -32,17 +30,7 @@ pub(super) async fn forget() -> laravel::Result<()> {
         .get()
         .await?;
     let is_untouched = |entity: EntityKey| {
-        let label = graph.label(entity);
-        // Rows from before the upgrade name their account only in their summary.
-        let is_synced = |change: &&Change| {
-            change.source.is_some()
-                || graph.accounts.iter().any(|account| {
-                    let source = &account.name;
-                    change.summary == lang::get!(":name was added from :source.", name = label, source = source)
-                        || change.summary
-                            == lang::get!(":name was updated from :source.", name = label, source = source)
-                })
-        };
+        let is_synced = |change: &&Change| matches!(change.origin(), Origin::Sync(_));
         let changes: Vec<&Change> = history
             .iter()
             .filter(|change| change.entity() == Some(entity))

@@ -36,7 +36,7 @@ pub use backup::{
     DestinationKind, Engine, Frequency,
 };
 pub use catalog::{GraphKind, GraphSetting, StackTemplate};
-pub use change::{Change, ChangeAction, Check, FieldChange, Subject, SubjectType};
+pub use change::{Change, ChangeAction, Check, FieldChange, Origin, Subject, SubjectType};
 pub use client::{Client, ClientFactory, Project, ProjectFactory};
 pub use compute::{
     ComputeCategory, ComputeNode, Environment, EnvironmentClass, EnvironmentFactory, HostType, Ownership,

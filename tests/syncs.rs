@@ -6,6 +6,7 @@ use app::models::{
 };
 use laravel::crypt;
 use laravel::http::client::{self, HttpFake};
+use laravel::lang;
 use laravel::model::{create, update};
 use laravel::testing::prelude::*;
 
@@ -779,6 +780,131 @@ async fn a_value_taken_from_the_provider_follows_it_again(app: Application) -> l
     assert_eq!(DnsRecord::find_or_fail(local.id).await?.target, "192.0.2.20");
 
     Ok(())
+}
+
+#[laravel::test]
+async fn a_record_follows_its_provider_again_once_the_local_edit_is_rolled_back(
+    app: Application,
+) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    link(Source::Cloudflare, "Cloudflare").await?;
+    let _http = with_cloudflare(client::fake(), json!([record("local.example.com", "A", "192.0.2.10")]));
+    app.post("/syncs").acting_as(&user).await.assert_redirect();
+    let local = DnsRecord::query().first_or_fail().await?;
+    let subdomain = Subdomain::find_or_fail(local.subdomain_id).await?;
+    edit_record(&app, &user, &subdomain, &local, "192.0.2.50").await;
+    let edit = Change::query().latest(Change::id).first_or_fail().await?;
+    app.post("/syncs").acting_as(&user).await.assert_redirect();
+    assert_eq!(DnsRecord::find_or_fail(local.id).await?.target, "192.0.2.50");
+
+    app.post(format!("/changes/{}/restoration", edit.id))
+        .acting_as(&user)
+        .await
+        .assert_valid(&[]);
+    let _http = with_cloudflare(client::fake(), json!([record("local.example.com", "A", "192.0.2.20")]));
+    app.post("/syncs").acting_as(&user).await.assert_redirect();
+
+    assert_eq!(DnsRecord::find_or_fail(local.id).await?.target, "192.0.2.20");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn rows_from_before_the_upgrade_keep_only_what_a_person_edited(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    link(Source::Cloudflare, "Cloudflare").await?;
+    let domain = create!(Domain::factory() { name: "example.com" }).await?;
+    let read = old_record(&domain, "read.example.com").await?;
+    old_row(
+        &read,
+        "",
+        lang::get!(
+            ":name was updated from :source.",
+            name = "read.example.com A",
+            source = "Cloudflare"
+        ),
+    )
+    .await?;
+    let synced = old_record(&domain, "synced.example.com").await?;
+    old_row(
+        &synced,
+        "Sari",
+        lang::get!(
+            ":name was updated from :source.",
+            name = "synced.example.com A",
+            source = "Cloudflare"
+        ),
+    )
+    .await?;
+    let published = old_record(&domain, "published.example.com").await?;
+    old_row(
+        &published,
+        "Sari",
+        lang::get!(
+            ":name was applied at :source.",
+            name = "published.example.com A",
+            source = "Cloudflare"
+        ),
+    )
+    .await?;
+    let edited = old_record(&domain, "edited.example.com").await?;
+    old_row(
+        &edited,
+        "Sari",
+        lang::get!(":name was updated.", name = "edited.example.com A"),
+    )
+    .await?;
+
+    let _http = with_cloudflare(
+        client::fake(),
+        json!([
+            record("read.example.com", "A", "192.0.2.20"),
+            record("synced.example.com", "A", "192.0.2.20"),
+            record("published.example.com", "A", "192.0.2.20"),
+            record("edited.example.com", "A", "192.0.2.20"),
+        ]),
+    );
+    app.post("/syncs").acting_as(&user).await.assert_redirect();
+
+    for (record, target) in [
+        (read, "192.0.2.20"),
+        (synced, "192.0.2.20"),
+        (published, "192.0.2.20"),
+        (edited, "192.0.2.10"),
+    ] {
+        assert_eq!(
+            DnsRecord::find_or_fail(record.id).await?.target,
+            target,
+            "{}",
+            record.id
+        );
+    }
+
+    Ok(())
+}
+
+async fn old_record(domain: &Domain, hostname: &str) -> laravel::Result<DnsRecord> {
+    let subdomain = create!(Subdomain::factory() { hostname: hostname, domain: domain }).await?;
+
+    create!(DnsRecord {
+        subdomain: &subdomain,
+        record_type: "A",
+        target: "192.0.2.10",
+    })
+    .await
+}
+
+/// A row as the history wrote it before it kept what changed and where it came from.
+async fn old_row(record: &DnsRecord, by: &str, summary: String) -> laravel::Result<Change> {
+    create!(Change {
+        entity_type: EntityType::DnsRecord,
+        entity_id: record.id,
+        action: ChangeAction::Update,
+        summary,
+        changed_by: by,
+        changed_at: laravel::now().timestamp(),
+    })
+    .await
 }
 
 async fn local_record() -> laravel::Result<(Subdomain, DnsRecord)> {

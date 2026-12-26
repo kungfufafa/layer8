@@ -308,6 +308,7 @@ export interface LinkedAccount {
 export type ChangeAction =
     | 'create'
     | 'update'
+    | 'publish'
     | 'delete'
     | 'restore'
     | 'assign_project'

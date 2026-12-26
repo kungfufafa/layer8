@@ -45,6 +45,8 @@ pub struct Change {
 pub enum ChangeAction {
     Create,
     Update,
+    /// A person sent what they changed to the account that hosts it.
+    Publish,
     Delete,
     Restore,
     AssignProject,
@@ -65,6 +67,19 @@ pub enum SubjectType {
     User,
     /// A link that starts at the entity of the change.
     Relation,
+}
+
+/// Where a change came from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Origin {
+    /// A person changed fields here.
+    Edit,
+    /// A sync read it from this account or server.
+    Sync(String),
+    /// A person sent it to this account.
+    Publish(String),
+    /// Anything else, such as adding, deleting, or checking an item here.
+    Other,
 }
 
 /// Something outside the inventory, under the name that it has now.
@@ -139,6 +154,38 @@ impl Change {
         }
     }
 
+    /// Where this change came from. Rows from before the upgrade named their account or server only in
+    /// their summary, and told a person's edit by its words.
+    pub fn origin(&self) -> Origin {
+        if let Some(source) = &self.source {
+            return match self.action {
+                ChangeAction::Publish => Origin::Publish(source.clone()),
+                _ => Origin::Sync(source.clone()),
+            };
+        }
+
+        if let Some(origin) = Origin::told_by(&self.summary) {
+            return origin;
+        }
+
+        let is_edit = match self.diff {
+            Some(_) => matches!(
+                self.action,
+                ChangeAction::Update | ChangeAction::Revert | ChangeAction::AssignProject | ChangeAction::ApplyTemplate
+            ),
+            None => {
+                self.action == ChangeAction::Update
+                    && names_an_item(&self.summary, &lang::get!(":name was updated.", name = NAME))
+            }
+        };
+
+        if is_edit && !self.changed_by.is_empty() {
+            Origin::Edit
+        } else {
+            Origin::Other
+        }
+    }
+
     /// Whether a deletion can be restored, or an edit be taken back.
     pub fn is_restorable(&self) -> bool {
         let is_edit = matches!(
@@ -186,6 +233,13 @@ impl Change {
         diff: Vec<FieldChange>,
         source: Option<String>,
     ) -> laravel::Result<Self> {
+        let hidden: Vec<FieldChange> = diff.iter().filter_map(FieldChange::with_hidden_values).collect();
+        let secret_diff = if hidden.is_empty() {
+            None
+        } else {
+            Some(crypt::encrypt(&hidden)?)
+        };
+
         create!(Self {
             entity_type: entity.entity_type,
             entity_id: entity.id,
@@ -243,13 +297,6 @@ impl Change {
         action: ChangeAction,
         summary: impl Into<String>,
     ) -> laravel::Result<Self> {
-        let hidden: Vec<FieldChange> = diff.iter().filter_map(FieldChange::with_hidden_values).collect();
-        let secret_diff = if hidden.is_empty() {
-            None
-        } else {
-            Some(crypt::encrypt(&hidden)?)
-        };
-
         create!(Self {
             entity_type: relation.from_type,
             entity_id: relation.from_id,
@@ -332,10 +379,57 @@ impl Change {
     }
 }
 
+/// Stand for the names that a summary puts in, to read them back out.
+const NAME: &str = "\u{1}";
+const SOURCE: &str = "\u{2}";
+
+impl Origin {
+    /// The sync or the publish that a summary tells of, and the account or server that it names.
+    pub fn told_by(summary: &str) -> Option<Self> {
+        let synced = [
+            lang::get!(":name was added from :source.", name = NAME, source = SOURCE),
+            lang::get!(":name was updated from :source.", name = NAME, source = SOURCE),
+        ];
+        let published = [
+            lang::get!(":name was applied at :source.", name = NAME, source = SOURCE),
+            lang::get!(":name was removed from :source.", name = NAME, source = SOURCE),
+        ];
+        let source_in = |templates: [String; 2]| templates.iter().find_map(|template| source_in(summary, template));
+
+        source_in(synced)
+            .map(Self::Sync)
+            .or_else(|| source_in(published).map(Self::Publish))
+    }
+}
+
+fn source_in(summary: &str, template: &str) -> Option<String> {
+    let (head, rest) = template.split_once(NAME)?;
+    let (middle, tail) = rest.split_once(SOURCE)?;
+    let (name, source) = summary.strip_prefix(head)?.strip_suffix(tail)?.rsplit_once(middle)?;
+
+    (!name.is_empty() && !source.is_empty()).then(|| source.to_owned())
+}
+
+fn names_an_item(summary: &str, template: &str) -> bool {
+    template.split_once(NAME).is_some_and(|(head, tail)| {
+        summary
+            .strip_prefix(head)
+            .and_then(|rest| rest.strip_suffix(tail))
+            .is_some_and(|name| !name.is_empty())
+    })
+}
+
 impl FieldChange {
-    /// Keeps the values unless they look like a secret.
+    /// Hides what may hold a secret: free text that people write, and what looks like a credential or
+    /// is named like one. What anyone can look up, such as hostnames and DNS records, is never hidden.
     pub fn new(field: String, before: Value, after: Value) -> Self {
-        if secrets::is_secret_name(&field) || secrets::may_hold(&before) || secrets::may_hold(&after) {
+        let is_hidden = !secrets::is_public(&field)
+            && (is_free_text(&field)
+                || secrets::is_secret_name(&field)
+                || secrets::may_hold(&before)
+                || secrets::may_hold(&after));
+
+        if is_hidden {
             return Self {
                 field,
                 hidden: true,

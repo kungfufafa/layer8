@@ -115,9 +115,10 @@ const ENTITY_TYPES: [&str; 24] = [
     "person",
 ];
 
-const ACTIONS: [&str; 12] = [
+const ACTIONS: [&str; 13] = [
     "create",
     "update",
+    "publish",
     "delete",
     "restore",
     "assign_project",

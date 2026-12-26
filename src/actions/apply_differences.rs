@@ -16,7 +16,7 @@ use crate::graph::{Difference, DifferenceKind, DifferenceOrigin, Fix, Graph, Rul
 use crate::models::{
     App, BillingCycle, Change, ChangeAction, ComputeCategory, ComputeNode, DataResource, DataStore, Deployment,
     DnsRecord, Domain, EntityKey, EntityType, Environment, EnvironmentClass, Exposure, FieldMeta, FieldState,
-    GraphSetting, Hop, HopCategory, HopListener, HopRule, Ip, Lifecycle, LinkedAccount, Provider, Relation,
+    GraphSetting, Hop, HopCategory, HopListener, HopRule, Ip, Lifecycle, LinkedAccount, Origin, Provider, Relation,
     RelationType, ServerConnection, Source, Subdomain, Subscription, TlsMode, Workload,
 };
 use crate::sources::{ObservedRecord, ObservedServer, ObservedSubscription, ObservedWorkload, is_public};
@@ -91,7 +91,8 @@ fn origin_healthy(graph: &Graph, origin: DifferenceOrigin) -> bool {
 }
 
 /// Whether a person here set the value that a provider reports otherwise, which the sync then keeps.
-/// The newest change that set that field tells, so a check or a change to another field doesn't.
+/// The newest change that set that field tells, so a check or a change to another field doesn't. A
+/// rollback hands the field back to whoever set the value that it put back.
 fn is_local_dns_edit(difference: &Difference, dns_history: &HashMap<u64, Vec<Change>>) -> bool {
     if difference.entity_type != EntityType::DnsRecord || difference.kind != DifferenceKind::Changed {
         return false;
@@ -99,27 +100,31 @@ fn is_local_dns_edit(difference: &Difference, dns_history: &HashMap<u64, Vec<Cha
     let (Some(entity), Some(field)) = (difference.entity, difference.field) else {
         return false;
     };
+    let mut put_back = None;
 
-    dns_history
-        .get(&entity.id)
-        .into_iter()
-        .flatten()
-        .find_map(|change| set_by_hand(change, field))
-        .unwrap_or(false)
+    for change in dns_history.get(&entity.id).into_iter().flatten() {
+        let Some(value) = value_set(change, field) else {
+            continue;
+        };
+
+        if change.action == ChangeAction::Revert {
+            put_back = put_back.or(value);
+        } else if put_back.zip(value).is_none_or(|(wanted, value)| wanted == value) {
+            return change.origin() == Origin::Edit;
+        }
+    }
+
+    false
 }
 
-/// Whether a change set a field by hand, or `None` when it didn't set that field. A change that was
-/// published to a provider set all of them there, and an update from before diffs were kept may have.
-fn set_by_hand(change: &Change, field: &str) -> Option<bool> {
-    let is_by_hand = !change.changed_by.is_empty()
-        && change.source.is_none()
-        && matches!(change.action, ChangeAction::Update | ChangeAction::Revert);
-    let sets_it = match &change.diff {
-        Some(diff) => diff.0.iter().any(|set| set.field == field) || (change.source.is_some() && diff.0.is_empty()),
-        None => change.action == ChangeAction::Update,
-    };
-
-    sets_it.then_some(is_by_hand)
+/// What a change set a field to, or `None` when it didn't set it. Some set every field without
+/// saying to what: what a sync added, what a person published, and rows from before diffs were kept.
+fn value_set<'a>(change: &'a Change, field: &str) -> Option<Option<&'a Value>> {
+    match &change.diff {
+        Some(diff) if diff.0.is_empty() && change.source.is_some() => Some(None),
+        Some(diff) => diff.0.iter().find(|set| set.field == field).map(|set| Some(&set.after)),
+        None => Some(None),
+    }
 }
 
 /// Makes the inventory agree with the providers for the chosen differences, and returns how many
