@@ -303,8 +303,8 @@ pub fn explain_problem(code: ProblemCode) -> Option<&'static str> {
              are several of them, which only helps on different machines."
         }
         BackupSameServer => {
-            "The backup is kept on the machine that the database is on too, so both are lost together. Correct \
-             backup_target when that isn't so."
+            "The backup is kept on the machine that the database is on too, so both are lost together. When a copy \
+             is kept elsewhere too, name that place in backup_target."
         }
         PathIncomplete => {
             "The way of this host ends too early. no_listener: nothing is recorded at the address. When a company \

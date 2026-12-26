@@ -143,7 +143,7 @@ async fn the_home_page_sums_up_the_inventory(app: Application) -> laravel::Resul
         .await
         .assert_ok()
         .assert_inertia()
-        .has_count("problems", 10)
+        .has_count("problems", 11)
         .has_count("renewals", 1)
         .equals("renewals.0.label", "Domain example.net")
         .equals("renewals.0.days_left", 21)
