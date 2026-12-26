@@ -40,7 +40,7 @@ impl SubdomainInput {
     }
 
     async fn domain_id(&self) -> laravel::Result<Option<u64>> {
-        let projects = self.details.targets(RelationType::BelongsToProject);
+        let projects = self.details.targets(RelationType::BelongsToProject).unwrap_or_default();
 
         Ok(parent_domain(&self.hostname, &projects).await?.map(|domain| domain.id))
     }

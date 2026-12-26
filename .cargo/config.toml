@@ -1,1 +1,6 @@
 include = [{ path = "config.local.toml", optional = true }]
+
+# A debug build keeps far more on the stack than a release build does, and a sync that calls deep into the
+# inventory needs more than the 2 MiB that Rust gives the thread of a test.
+[env]
+RUST_MIN_STACK = "8388608"

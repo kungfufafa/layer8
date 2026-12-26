@@ -8,6 +8,9 @@ use crate::models::{EntityKey, EntityType};
 
 const CERTIFICATE_WARN_DAYS: i64 = 14;
 
+/// After a pause this long, Layer8 or its computer was off, and what was read before may be out of date.
+const STALE_AFTER_MINUTES: i64 = 5;
+
 /// Something that is checked every minute: a part of the inventory, or an address that someone added.
 #[model]
 pub struct Monitor {
@@ -89,6 +92,11 @@ impl Monitor {
             || matches!(status, 401 | 403 | 429)
             || self.usual_status == Some(status)
             || (self.status == MonitorStatus::Pending && status < 500)
+    }
+
+    pub fn was_checked_recently(&self, now: Timestamp) -> bool {
+        self.checked_at
+            .is_some_and(|checked_at| checked_at + STALE_AFTER_MINUTES.minutes() > now)
     }
 
     /// When its certificate expires, if that's soon. Certificates are renewed long before this, so one

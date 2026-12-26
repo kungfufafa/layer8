@@ -28,6 +28,16 @@ impl Cidr {
             _ => false,
         }
     }
+
+    /// Whether the two ranges share any address. Ranges are either apart or one lies inside the other.
+    pub fn overlaps(self, other: Self) -> bool {
+        self.contains(other.network) || other.contains(self.network)
+    }
+
+    /// Whether the two ranges are the same, however each of them was written down.
+    pub fn is_same_range(self, other: Self) -> bool {
+        self.prefix == other.prefix && self.overlaps(other)
+    }
 }
 
 impl FromStr for Cidr {

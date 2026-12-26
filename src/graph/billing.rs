@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::graph::Graph;
 use crate::models::{
-    BillingCycle, ComputeNode, Domain, EntityKey, EntityType, FieldState, Ownership, Provider, RelationType,
+    BillingCycle, ComputeNode, Domain, EntityKey, EntityType, FieldState, Ip, Ownership, Provider, RelationType,
     ServiceKind, Subscription,
 };
 
@@ -21,6 +21,19 @@ pub enum ExpiryBucket {
     Later,
     Unknown,
     NotApplicable,
+}
+
+impl ExpiryBucket {
+    pub fn of(days_left: Option<i64>) -> Self {
+        match days_left {
+            None => Self::Unknown,
+            Some(..0) => Self::Expired,
+            Some(0..=7) => Self::Week,
+            Some(8..=30) => Self::Month,
+            Some(31..=90) => Self::Quarter,
+            Some(_) => Self::Later,
+        }
+    }
 }
 
 /// How a server is paid for.
@@ -106,8 +119,7 @@ impl Graph {
     }
 
     /// The internet line of the network that an address belongs to.
-    pub fn internet_subscription(&self, address: &str) -> Option<&Subscription> {
-        let ip = self.ips.iter().find(|ip| ip.address == address)?;
+    pub fn internet_subscription(&self, ip: &Ip) -> Option<&Subscription> {
         let network = EntityType::Network.key(ip.network_id?);
 
         self.subscriptions_covering(network)
@@ -139,14 +151,7 @@ impl Graph {
         let bucket = if states.get("expires_on") == Some(&FieldState::NotApplicable) {
             ExpiryBucket::NotApplicable
         } else {
-            match days_left {
-                None => ExpiryBucket::Unknown,
-                Some(..0) => ExpiryBucket::Expired,
-                Some(0..=7) => ExpiryBucket::Week,
-                Some(8..=30) => ExpiryBucket::Month,
-                Some(31..=90) => ExpiryBucket::Quarter,
-                Some(_) => ExpiryBucket::Later,
-            }
+            ExpiryBucket::of(days_left)
         };
 
         let mut shares = self.shares(subscription);

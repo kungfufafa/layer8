@@ -10,7 +10,7 @@ use serde_json::{Map, Value, json};
 
 use crate::actions::{Details, delete_entities, describe, record_edit};
 use crate::graph::{CheckedSuggestion, Graph, Path, Problem, ensure_within_access};
-use crate::models::{Change, ChangeAction, Clearance, EntityKey, EntityType, GraphKind, RelationType, SshKey};
+use crate::models::{Change, ChangeAction, Clearance, EntityKey, EntityType, GraphKind, Ip, RelationType, SshKey};
 
 #[laravel::query]
 pub struct DeleteOptions {
@@ -112,7 +112,7 @@ where
 {
     let change = db::transaction(async |_| {
         let entity = EntityKey::from(&entity.await?);
-        describe(entity, details).await?;
+        Box::pin(Ip::moving(Ip::itself(entity), "address", describe(entity, details))).await?;
         let graph = Graph::load().await?;
         ensure_within_access(&graph, &[entity])?;
 
@@ -134,10 +134,10 @@ pub async fn updated(
     details: &Details,
     changes: impl Future<Output = laravel::Result<()>>,
 ) -> laravel::Result<Redirect> {
-    let changes = async {
+    let changes = Ip::moving(Ip::itself(entity), "address", async {
         changes.await?;
         describe(entity, details).await
-    };
+    });
     let change = Box::pin(record_edit(
         entity,
         ChangeAction::Update,

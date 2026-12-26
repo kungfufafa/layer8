@@ -12,6 +12,7 @@ use app::topology::{
     Focus, Selection, TopologyEdge, TopologyItem, TopologyKind, TopologyLayer, TopologyModel, View, build_topology,
     collapse_model, to_mermaid, view,
 };
+use laravel::db;
 use laravel::model::{create, update};
 use laravel::testing::prelude::*;
 
@@ -1155,9 +1156,18 @@ async fn servers_that_host_each_other_stay_on_the_map(_app: Application) -> lara
         servers.push(server);
     }
 
-    for (guest, host) in [(0, 1), (1, 2), (2, 0)] {
-        relate(&servers[guest], RelationType::RunsOn, &servers[host]).await?;
-    }
+    relate(&servers[0], RelationType::RunsOn, &servers[1]).await?;
+    relate(&servers[1], RelationType::RunsOn, &servers[2]).await?;
+    // Only an older version let the loop be closed...
+    db::table("relations")
+        .insert(db::values! {
+            rel_type: "runs_on",
+            from_type: "compute_node",
+            from_id: servers[2].id,
+            to_type: "compute_node",
+            to_id: servers[0].id,
+        })
+        .await?;
 
     let model = map().await?;
     let parents: Vec<_> = model

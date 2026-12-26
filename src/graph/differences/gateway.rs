@@ -87,7 +87,7 @@ impl<'a> Comparing<'a> {
         let ip = forward
             .address
             .as_ref()
-            .and_then(|address| self.graph.ips.iter().find(|ip| ip.address == *address));
+            .and_then(|address| self.graph.ip_at(address, hop));
         let listener = self.find_listener(forward, ip, hop, matched);
 
         // The address itself is added first...

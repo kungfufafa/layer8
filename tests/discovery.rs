@@ -1,10 +1,10 @@
 use std::sync::{Arc, Mutex};
 
-use app::actions::relate;
+use app::actions::{apply_differences, relate};
 use app::graph::{DifferenceKind, Graph, PathStatus, ProblemCode};
 use app::models::{
-    App, ComputeNode, DataResource, DataStore, Deployment, DnsRecord, Domain, EntityKey, Hop, HopRule, Ip,
-    RelationType, ServiceKind, Subdomain, Subscription, User, Workload,
+    App, Client, ComputeCategory, ComputeNode, DataResource, DataStore, Deployment, DnsRecord, Domain, EntityKey,
+    EntityType, Hop, HopRule, Ip, Project, RelationType, ServiceKind, Subdomain, Subscription, User, Workload,
 };
 use app::sources::{PortCheck, parse_discovery};
 use laravel::model::create;
@@ -972,6 +972,54 @@ async fn the_names_that_cpanel_gives_its_own_programs_are_left_out(app: Applicat
         .first_or_fail()
         .await?;
     assert_eq!(workload.listen_port, None);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_server_at_the_address_of_another_client_settles_after_a_sync(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let project_of = async |name: &str| -> laravel::Result<Project> {
+        let client = create!(Client { name }).await?;
+        create!(Project::factory() { client: &client }).await
+    };
+    let taken = create!(Ip { address: "10.0.0.5" }).await?;
+    relate(&taken, RelationType::BelongsToProject, &project_of("B").await?).await?;
+    let server = create!(ComputeNode {
+        name: "app-vps",
+        category: ComputeCategory::Host,
+        attributes: json!({ "recorded_public_ip": "10.0.0.5" })
+    })
+    .await?;
+    relate(&server, RelationType::BelongsToProject, &project_of("A").await?).await?;
+    let specs = BASE_SPECS.replace("203.0.113.10", "10.0.0.5");
+    let _ssh = ssh_with(Arc::new(Mutex::new(format!("{specs}{FULL_DISCOVERY}"))));
+
+    app.post("/server-connections")
+        .json(json!({ "host": "10.0.0.5", "port": 22, "username": "root" }))
+        .acting_as(&user)
+        .await
+        .assert_valid(&[]);
+    let keys: Vec<_> = Graph::load()
+        .await?
+        .compare()
+        .differences
+        .into_iter()
+        .map(|difference| difference.key)
+        .collect();
+    apply_differences(&keys).await?;
+    app.post("/syncs").acting_as(&user).await.assert_redirect();
+
+    let left: Vec<_> = Graph::load()
+        .await?
+        .compare()
+        .differences
+        .into_iter()
+        .filter(|difference| difference.entity_type == EntityType::Ip)
+        .map(|difference| difference.label)
+        .collect();
+    assert_eq!(left, Vec::<String>::new());
+    assert_eq!(Ip::query().filter(Ip::address.eq("10.0.0.5")).count().await?, 1);
 
     Ok(())
 }
