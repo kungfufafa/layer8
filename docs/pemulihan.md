@@ -168,4 +168,6 @@ Ganti `APP_KEY` kalau kunci itu mungkin bocor. Layer8 tetap membuka nilai lama d
 
    Semuanya diubah dalam satu transaksi, dan aman dijalankan lagi. Perintah ini menyebut berapa nilai yang diubah, dan nilai mana yang tidak terbuka oleh kunci mana pun. Riwayat perubahan dihitung terpisah dari login dan kunci.
 
-5. Kalau tidak ada yang tersisa, hapus kunci lama dari `APP_PREVIOUS_KEYS`, lalu nyalakan ulang lagi. Simpan kunci lama di password manager selama backup yang dibuat dengannya masih ada, sesuai jumlah hari di jadwal backup. Backup sesudahnya memakai sidik jari kunci yang baru.
+5. Kalau perintah itu tidak menyebut nilai yang tidak terbuka, hapus kunci lama dari `APP_PREVIOUS_KEYS`, lalu nyalakan ulang lagi. Simpan kunci lama di password manager selama backup yang dibuat dengannya masih ada, sesuai jumlah hari di jadwal backup. Backup sesudahnya memakai sidik jari kunci yang baru.
+
+   Kalau masih ada yang disebut, nilai itu dienkripsi dengan kunci yang tidak ada di `.env`. Kalau kunci itu masih Anda simpan, tambahkan ke `APP_PREVIOUS_KEYS`, lalu ulangi langkah 3 dan 4. Kalau kuncinya benar-benar hilang, isi ulang login dan kunci yang disebut seperti di [Kalau ada kunci yang tidak terbuka](#kalau-ada-kunci-yang-tidak-terbuka). Perubahan di riwayat tidak bisa diisi ulang, jadi perintah ini terus menyebut jumlahnya. Isi lain dari perubahan itu tetap terbaca, hanya nilai tersembunyinya yang hilang. Setelah itu hapus kunci lama seperti di atas, karena yang tersisa juga tidak terbuka olehnya.
