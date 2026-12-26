@@ -357,6 +357,34 @@ async fn an_address_changes_its_network_or_projects_in_one_save(app: Application
 }
 
 #[laravel::test]
+async fn an_address_of_two_clients_is_saved_whatever_the_order_of_its_projects(
+    app: Application,
+) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let (first, second) = (place("A").await?, place("B").await?);
+
+    // Each one belongs at A, the first client of the two, where nothing is yet...
+    for (address, projects) in [
+        ("10.0.0.8", [&first.project, &second.project]),
+        ("10.0.0.9", [&second.project, &first.project]),
+    ] {
+        app.post("/ips")
+            .acting_as(&user)
+            .json(ip_in(address, &second.project))
+            .await
+            .assert_valid(&[]);
+        app.post("/ips")
+            .acting_as(&user)
+            .json(ip_at(address, None, &projects))
+            .await
+            .assert_valid(&[]);
+        assert_eq!(the(address).await?.client_scope, Some(first.project.client_id));
+    }
+
+    assert_in_place().await
+}
+
+#[laravel::test]
 async fn deleting_a_project_or_its_client_frees_their_addresses(app: Application) -> laravel::Result<()> {
     let user = User::factory().create().await?;
     let (first, second) = (place("A").await?, place("B").await?);

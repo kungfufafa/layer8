@@ -87,15 +87,43 @@ impl Snapshot {
     }
 
     pub async fn restore(self) -> laravel::Result<()> {
-        let mut addresses = Vec::new();
+        let addresses = self.addresses();
 
+        Ip::moving(Some(col("id").is_in(&addresses)), "restoration", self.bring_back()).await
+    }
+
+    /// The addresses that coming back can move: those it brings back, and those it links to a project or puts in
+    /// a network again.
+    fn addresses(&self) -> Vec<u64> {
+        let brought_back = self
+            .entities
+            .iter()
+            .filter(|(entity_type, _)| *entity_type == EntityType::Ip)
+            .filter_map(|(_, row)| row["id"].as_u64());
+        let linked = self
+            .relations
+            .iter()
+            .filter_map(|row| serde_json::from_value::<Relation>(row.clone()).ok())
+            .filter(|relation| {
+                relation.rel_type == RelationType::BelongsToProject && relation.from_type == EntityType::Ip
+            })
+            .map(|relation| relation.from_id);
+        let attached = self
+            .detached
+            .iter()
+            .filter(|detached| detached.child.0 == EntityType::Ip)
+            .map(|detached| detached.child.1);
+
+        brought_back.chain(linked).chain(attached).collect()
+    }
+
+    async fn bring_back(self) -> laravel::Result<()> {
         for (entity_type, mut row) in self.entities {
             find_parents(entity_type, &mut row).await?;
 
             // A snapshot leaves out where an address is, so it's open until what it belongs to is back. An
             // address alike elsewhere may have its slug by now, which says nothing about where it is...
             if entity_type == EntityType::Ip {
-                addresses.extend(row["id"].as_u64());
                 let slug = row["slug"].as_str().unwrap_or_default();
 
                 if db::table("ips").filter(col("slug").eq(slug)).exists().await? {
@@ -116,9 +144,6 @@ impl Snapshot {
                 if relation.rel_type == RelationType::RunsOn {
                     refuse_loop(relation.from_key(), relation.to_key()).await?;
                 }
-                if relation.rel_type == RelationType::BelongsToProject && relation.from_type == EntityType::Ip {
-                    addresses.push(relation.from_id);
-                }
 
                 insert::<Relation>(row).await?;
             }
@@ -138,14 +163,6 @@ impl Snapshot {
 
         for detached in &self.detached {
             detached.attach().await?;
-
-            if detached.child.0 == EntityType::Ip {
-                addresses.push(detached.child.1);
-            }
-        }
-
-        if let Some((address, place)) = Ip::place(col("id").is_in(&addresses)).await? {
-            invalid!(restoration => Ip::taken(&address, place).await?);
         }
 
         Ok(())

@@ -78,7 +78,7 @@ pub struct Ip {
 
 /// An address takes its place as it's written. A public one and one in a network are refused where another one
 /// already is, since where they belong is known now. A private one without a network stays open there, since
-/// its projects are linked after it's written, so [`Ip::settle`] has the last word.
+/// its projects are linked after it's written, so the action that links them has the last word, with [`Ip::moving`].
 impl Hooks for Ip {
     async fn creating(draft: &mut Draft<Self>) -> laravel::Result<()> {
         let address = draft.get(Ip::address).cloned().unwrap_or_default();
@@ -144,6 +144,43 @@ impl Ip {
     /// change of each address it adds, doesn't read the whole inventory for each of them.
     pub async fn settle(reach: Condition) -> laravel::Result<()> {
         Ip::settle_first(reach, &[]).await.map(drop)
+    }
+
+    /// The address itself, when `entity` is one, which a save of it or a link of it to a project can move.
+    pub fn itself(entity: EntityKey) -> Option<Condition> {
+        (entity.entity_type == EntityType::Ip).then(|| col("id").eq(entity.id))
+    }
+
+    /// Does the writes of an action that can move the addresses `reach` finds, and only then puts them where they
+    /// belong, so that it doesn't matter which write comes first. They're open meanwhile, so that no write meets
+    /// another address in the unique index, and the first one that another address keeps out refuses the action
+    /// as `field`.
+    pub async fn moving<T>(
+        reach: Option<Condition>,
+        field: &str,
+        writes: impl Future<Output = laravel::Result<T>>,
+    ) -> laravel::Result<T> {
+        let Some(reach) = reach else {
+            return writes.await;
+        };
+
+        db::transaction(async |_| {
+            db::table("ips")
+                .filter(reach.clone())
+                .update(values! { client_scope: None::<u64> })
+                .await?;
+            let done = writes.await?;
+            let placing: Vec<u64> = db::table("ips").filter(reach).pluck("id").await?;
+
+            if !placing.is_empty()
+                && let Some((address, place)) = Box::pin(Ip::settle_first(col("id").is_in(&placing), &placing)).await?
+            {
+                invalid!(field.to_owned() => Ip::taken(&address, place).await?);
+            }
+
+            Ok(done)
+        })
+        .await
     }
 
     /// Settles the addresses that `reach` finds ahead of any other, and returns the first of them that another

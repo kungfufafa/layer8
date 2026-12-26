@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use laravel::db::{self, col};
+use laravel::db::{self, Condition, col};
 use laravel::lang;
 use laravel::model::create;
 use laravel::validation::invalid;
@@ -21,7 +21,14 @@ pub async fn relate(
     rel_type: RelationType,
     to: impl Into<EntityKey>,
 ) -> laravel::Result<Relation> {
-    link(from.into(), rel_type, to.into(), None).await
+    let (from, to) = (from.into(), to.into());
+
+    Ip::moving(
+        moved_address(from, rel_type),
+        "relation",
+        link(from, rel_type, to, None),
+    )
+    .await
 }
 
 /// Links two items as an account or a server reports them, which vouches for the link while it reads.
@@ -31,7 +38,29 @@ pub async fn relate_from(
     rel_type: RelationType,
     to: impl Into<EntityKey>,
 ) -> laravel::Result<Relation> {
-    link(from.into(), rel_type, to.into(), Some(maker)).await
+    let (from, to) = (from.into(), to.into());
+
+    Ip::moving(
+        moved_address(from, rel_type),
+        "relation",
+        link(from, rel_type, to, Some(maker)),
+    )
+    .await
+}
+
+/// Links two items as one of the writes of an action, which puts the addresses that it moves where they belong
+/// once all of them are done, with [`Ip::moving`].
+pub(crate) async fn relate_unsettled(
+    from: EntityKey,
+    rel_type: RelationType,
+    to: EntityKey,
+) -> laravel::Result<Relation> {
+    link(from, rel_type, to, None).await
+}
+
+/// The address that a link to a project moves.
+fn moved_address(from: EntityKey, rel_type: RelationType) -> Option<Condition> {
+    Ip::itself(from).filter(|_| rel_type == RelationType::BelongsToProject)
 }
 
 async fn link(
@@ -89,13 +118,6 @@ async fn link(
             }),
         )
         .await?;
-
-        if rel_type == RelationType::BelongsToProject
-            && from.entity_type == EntityType::Ip
-            && let Some((address, place)) = Box::pin(Ip::place(col("id").eq(from.id))).await?
-        {
-            invalid!(relation => Box::pin(Ip::taken(&address, place)).await?);
-        }
 
         Ok(created)
     })

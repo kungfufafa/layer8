@@ -6,8 +6,7 @@ use laravel::numeric::Decimal;
 use laravel::validation::invalid;
 use serde_json::{Value, json};
 
-use crate::actions::relate;
-use crate::actions::relate::wait_for_other_hosts;
+use crate::actions::relate::{relate_unsettled, wait_for_other_hosts};
 use crate::models::{EntityKey, EntityType, FieldMeta, FieldState, Lifecycle, Relation, RelationType};
 
 /// What can be recorded about every kind of entity.
@@ -131,7 +130,7 @@ pub(crate) async fn link(entity: EntityKey, links: &Links) -> laravel::Result<()
     }
 
     for target in &links.targets {
-        let mut relation = relate(entity, links.rel_type, target.key()).await?;
+        let mut relation = relate_unsettled(entity, links.rel_type, target.key()).await?;
         let mut fields = relation.fields.as_object().cloned().unwrap_or_default();
 
         for (name, value) in [
