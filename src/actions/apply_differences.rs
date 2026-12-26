@@ -44,10 +44,10 @@ pub async fn apply_safe_differences() -> laravel::Result<usize> {
             .order_by(Change::id.desc())
             .get()
             .await?;
-        let mut latest_dns: HashMap<u64, Change> = HashMap::new();
+        let mut dns_history: HashMap<u64, Vec<Change>> = HashMap::new();
         for change in changes {
             if let Some(id) = change.entity_id {
-                latest_dns.entry(id).or_insert(change);
+                dns_history.entry(id).or_default().push(change);
             }
         }
 
@@ -57,7 +57,7 @@ pub async fn apply_safe_differences() -> laravel::Result<usize> {
             .into_iter()
             .filter(|difference| difference.ignored_id.is_none() && difference.kind != DifferenceKind::Gone)
             .filter(|difference| origin_healthy(&graph, difference.origin))
-            .filter(|difference| !is_local_dns_edit(difference, &latest_dns))
+            .filter(|difference| !is_local_dns_edit(difference, &dns_history))
             .map(|difference| difference.key)
             .collect();
 
@@ -90,18 +90,36 @@ fn origin_healthy(graph: &Graph, origin: DifferenceOrigin) -> bool {
     }
 }
 
-fn is_local_dns_edit(difference: &Difference, latest_dns: &HashMap<u64, Change>) -> bool {
+/// Whether a person here set the value that a provider reports otherwise, which the sync then keeps.
+/// The newest change that set that field tells, so a check or a change to another field doesn't.
+fn is_local_dns_edit(difference: &Difference, dns_history: &HashMap<u64, Vec<Change>>) -> bool {
     if difference.entity_type != EntityType::DnsRecord || difference.kind != DifferenceKind::Changed {
         return false;
     }
+    let (Some(entity), Some(field)) = (difference.entity, difference.field) else {
+        return false;
+    };
 
-    difference.entity.is_some_and(|entity| {
-        latest_dns.get(&entity.id).is_some_and(|change| {
-            !change.changed_by.is_empty()
-                && change.action == ChangeAction::Update
-                && change.summary == lang::get!(":name was updated.", name = difference.label)
-        })
-    })
+    dns_history
+        .get(&entity.id)
+        .into_iter()
+        .flatten()
+        .find_map(|change| set_by_hand(change, field))
+        .unwrap_or(false)
+}
+
+/// Whether a change set a field by hand, or `None` when it didn't set that field. A change that was
+/// published to a provider set all of them there, and an update from before diffs were kept may have.
+fn set_by_hand(change: &Change, field: &str) -> Option<bool> {
+    let is_by_hand = !change.changed_by.is_empty()
+        && change.source.is_none()
+        && matches!(change.action, ChangeAction::Update | ChangeAction::Revert);
+    let sets_it = match &change.diff {
+        Some(diff) => diff.0.iter().any(|set| set.field == field) || (change.source.is_some() && diff.0.is_empty()),
+        None => change.action == ChangeAction::Update,
+    };
+
+    sets_it.then_some(is_by_hand)
 }
 
 /// Makes the inventory agree with the providers for the chosen differences, and returns how many
@@ -157,7 +175,7 @@ pub async fn apply_differences(keys: &[String]) -> laravel::Result<usize> {
                         name = difference.label,
                         source = difference.source
                     );
-                    summaries.push((entity, summary));
+                    summaries.push((entity, difference.source.clone(), summary));
                 }
             }
 
@@ -167,8 +185,15 @@ pub async fn apply_differences(keys: &[String]) -> laravel::Result<usize> {
         }
 
         let after = Graph::load().await?;
-        for (entity, summary) in summaries {
-            Change::record_diff(entity, ChangeAction::Update, summary, diff(&before, &after, entity)).await?;
+        for (entity, source, summary) in summaries {
+            Change::record_from(
+                &source,
+                entity,
+                ChangeAction::Update,
+                summary,
+                diff(&before, &after, entity),
+            )
+            .await?;
         }
 
         Ok(applied)
@@ -310,7 +335,7 @@ async fn add_part(fix: &Fix, account: Option<&LinkedAccount>) -> laravel::Result
 
 async fn record_added(entity: EntityKey, name: &str, source: &str) -> laravel::Result<()> {
     let summary = lang::get!(":name was added from :source.", name = name, source = source);
-    Change::record(entity, ChangeAction::Create, summary).await?;
+    Change::record_from(source, entity, ChangeAction::Create, summary, Vec::new()).await?;
 
     Ok(())
 }

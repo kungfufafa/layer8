@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use laravel::context;
 use laravel::db::{self, Json, col};
@@ -30,7 +30,10 @@ pub struct Change {
     pub changed_at: Timestamp,
     #[serde(skip_serializing)]
     pub snapshot: Option<Value>,
+    /// What each field was before and became. Only rows from before the upgrade have none.
     pub diff: Option<Json<Vec<FieldChange>>>,
+    /// The account or server that the change took its values from, or published them to.
+    pub source: Option<String>,
     pub restored_at: Option<Timestamp>,
 }
 
@@ -129,16 +132,36 @@ impl Change {
         summary: impl Into<String>,
         diff: Vec<FieldChange>,
     ) -> laravel::Result<Self> {
-        let EntityKey { entity_type, id } = entity.into();
+        Self::add(entity.into(), action, summary.into(), diff, None).await
+    }
 
+    /// Records what an account or a server reported, or what was published to it.
+    pub async fn record_from(
+        source: &str,
+        entity: impl Into<EntityKey>,
+        action: ChangeAction,
+        summary: impl Into<String>,
+        diff: Vec<FieldChange>,
+    ) -> laravel::Result<Self> {
+        Self::add(entity.into(), action, summary.into(), diff, Some(source.to_owned())).await
+    }
+
+    async fn add(
+        entity: EntityKey,
+        action: ChangeAction,
+        summary: String,
+        diff: Vec<FieldChange>,
+        source: Option<String>,
+    ) -> laravel::Result<Self> {
         create!(Self {
-            entity_type,
-            entity_id: id,
+            entity_type: entity.entity_type,
+            entity_id: entity.id,
             action,
-            summary: summary.into(),
+            summary,
             changed_by: author(),
             changed_at: laravel::now().timestamp(),
-            diff: (!diff.is_empty()).then_some(Json(diff)),
+            diff: Some(Json(diff)),
+            source,
         })
         .await
     }
@@ -216,6 +239,34 @@ impl Change {
             .collect())
     }
 
+    /// When each of these entities was changed for the last time.
+    pub async fn latest_of(entities: &[EntityKey]) -> laravel::Result<HashMap<EntityKey, Timestamp>> {
+        let mut ids: BTreeMap<EntityType, Vec<u64>> = BTreeMap::new();
+        for entity in entities {
+            ids.entry(entity.entity_type).or_default().push(entity.id);
+        }
+
+        let mut latest = HashMap::new();
+        for (entity_type, ids) in ids {
+            for ids in ids.chunks(500) {
+                let changes: Vec<LastChange> = db::table("change_history")
+                    .filter(Self::entity_type.eq(entity_type) & Self::entity_id.is_in(ids.to_vec()))
+                    .filter(col("action").ne("verify"))
+                    .select(("entity_type", "entity_id", col("changed_at").max().alias("changed_at")))
+                    .group_by(["entity_type", "entity_id"])
+                    .get()
+                    .await?;
+                latest.extend(
+                    changes
+                        .into_iter()
+                        .map(|change| (change.entity_type.key(change.entity_id), change.changed_at)),
+                );
+            }
+        }
+
+        Ok(latest)
+    }
+
     /// Who made sure last that each entity is still right, and when.
     pub async fn latest_checks() -> laravel::Result<HashMap<EntityKey, Check>> {
         let latest = db::table("change_history")
@@ -243,7 +294,7 @@ impl Change {
 impl FieldChange {
     /// Keeps the values unless they look like a secret.
     pub fn new(field: String, before: Value, after: Value) -> Self {
-        if secrets::is_secret_name(&field) || secrets::find(&before).is_some() || secrets::find(&after).is_some() {
+        if secrets::is_secret_name(&field) || secrets::may_hold(&before) || secrets::may_hold(&after) {
             return Self {
                 field,
                 hidden: true,

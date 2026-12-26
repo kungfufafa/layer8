@@ -21,6 +21,10 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
         table.text("subject_name").default("");
     })
     .await?;
+    add_column(tx, "source", |table| {
+        table.string("source").nullable();
+    })
+    .await?;
 
     tx.schema()
         .alter(TABLE, |table| {

@@ -33,12 +33,15 @@ pub(super) async fn forget() -> laravel::Result<()> {
         .await?;
     let is_untouched = |entity: EntityKey| {
         let label = graph.label(entity);
+        // Rows from before the upgrade name their account only in their summary.
         let is_synced = |change: &&Change| {
-            graph.accounts.iter().any(|account| {
-                let source = &account.name;
-                change.summary == lang::get!(":name was added from :source.", name = label, source = source)
-                    || change.summary == lang::get!(":name was updated from :source.", name = label, source = source)
-            })
+            change.source.is_some()
+                || graph.accounts.iter().any(|account| {
+                    let source = &account.name;
+                    change.summary == lang::get!(":name was added from :source.", name = label, source = source)
+                        || change.summary
+                            == lang::get!(":name was updated from :source.", name = label, source = source)
+                })
         };
         let changes: Vec<&Change> = history
             .iter()

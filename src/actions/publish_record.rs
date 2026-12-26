@@ -67,7 +67,7 @@ pub async fn publish_record(record: &DnsRecord, edit: RecordEdit<'_>) -> laravel
         lang::get!(":name was removed from :source.", name = name, source = source)
     };
 
-    Change::record(record, ChangeAction::Update, summary).await
+    Change::record_from(&source, record, ChangeAction::Update, summary, Vec::new()).await
 }
 
 /// Settles a difference the other way around, by changing the provider instead of the inventory.

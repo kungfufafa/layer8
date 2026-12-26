@@ -710,3 +710,101 @@ async fn what_a_person_deletes_is_not_added_again_by_the_next_sync(app: Applicat
 
     Ok(())
 }
+
+#[laravel::test]
+async fn a_local_dns_edit_is_kept_after_it_was_checked(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    link(Source::Cloudflare, "Cloudflare").await?;
+    let (subdomain, local) = local_record().await?;
+    edit_record(&app, &user, &subdomain, &local, "192.0.2.50").await;
+
+    let _http = with_cloudflare(client::fake(), json!([record("local.example.com", "A", "192.0.2.10")]));
+    app.post("/verifications")
+        .acting_as(&user)
+        .json(json!({ "items": [{ "entity_type": "dns_record", "id": local.id }] }))
+        .await
+        .assert_valid(&[]);
+    app.post("/syncs").acting_as(&user).await.assert_redirect();
+
+    assert_eq!(DnsRecord::find_or_fail(local.id).await?.target, "192.0.2.50");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_local_dns_edit_is_kept_after_a_later_one_is_rolled_back(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    link(Source::Cloudflare, "Cloudflare").await?;
+    let (subdomain, local) = local_record().await?;
+    edit_record(&app, &user, &subdomain, &local, "192.0.2.50").await;
+    edit_record(&app, &user, &subdomain, &local, "192.0.2.60").await;
+    let later = Change::query().latest(Change::id).first_or_fail().await?;
+    app.post(format!("/changes/{}/restoration", later.id))
+        .acting_as(&user)
+        .await
+        .assert_valid(&[]);
+
+    let _http = with_cloudflare(client::fake(), json!([record("local.example.com", "A", "192.0.2.10")]));
+    app.post("/syncs").acting_as(&user).await.assert_redirect();
+
+    assert_eq!(DnsRecord::find_or_fail(local.id).await?.target, "192.0.2.50");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_value_taken_from_the_provider_follows_it_again(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    link(Source::Cloudflare, "Cloudflare").await?;
+    let (subdomain, local) = local_record().await?;
+    edit_record(&app, &user, &subdomain, &local, "192.0.2.50").await;
+
+    let _http = with_cloudflare(client::fake(), json!([record("local.example.com", "A", "192.0.2.10")]));
+    sync_accounts().await?;
+    let keys: Vec<String> = differences()
+        .await?
+        .into_iter()
+        .map(|difference| difference.key)
+        .collect();
+    app.post("/applied-differences")
+        .acting_as(&user)
+        .json(json!({ "keys": keys }))
+        .await
+        .assert_redirect();
+    assert_eq!(DnsRecord::find_or_fail(local.id).await?.target, "192.0.2.10");
+
+    let _http = with_cloudflare(client::fake(), json!([record("local.example.com", "A", "192.0.2.20")]));
+    app.post("/syncs").acting_as(&user).await.assert_redirect();
+
+    assert_eq!(DnsRecord::find_or_fail(local.id).await?.target, "192.0.2.20");
+
+    Ok(())
+}
+
+async fn local_record() -> laravel::Result<(Subdomain, DnsRecord)> {
+    let domain = create!(Domain::factory() { name: "example.com" }).await?;
+    let subdomain = create!(Subdomain::factory() { hostname: "local.example.com", domain: &domain }).await?;
+    let record = create!(DnsRecord {
+        subdomain: &subdomain,
+        record_type: "A",
+        target: "192.0.2.10",
+    })
+    .await?;
+
+    Ok((subdomain, record))
+}
+
+async fn edit_record(app: &Application, user: &User, subdomain: &Subdomain, record: &DnsRecord, target: &str) {
+    app.put(format!("/dns-records/{}", record.id))
+        .json(json!({
+            "subdomain_id": subdomain.id,
+            "record_type": "A",
+            "target": target,
+            "proxied": null,
+            "publish": false,
+            "details": { "lifecycle": "active", "tags": null, "notes": null, "not_applicable": [], "links": [] },
+        }))
+        .acting_as(user)
+        .await
+        .assert_valid(&[]);
+}
