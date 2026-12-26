@@ -9,12 +9,12 @@ use app::models::{
     DataStore, Deployment, DestinationKind, DnsRecord, Domain, Engine, EntityKey, EntityType, Environment,
     ExternalService, Frequency, GraphSetting, Hop, HopCategory, HopListener, HopRule, Ip, Limits, LinkedAccount,
     MailCheck, Monitor, MonitorStatus, Network, Outage, Person, Policy, PolicyAttachment, Project, Provider, Relation,
-    RelationType, Role, SelfBackup, SelfBackupPlan, ServerConnection, StorageAbility, StoragePermission, Subdomain,
-    Team, User, Workload, ZoneCheck,
+    RelationType, Role, SelfBackup, SelfBackupPlan, ServerConnection, ServiceKind, StorageAbility, StoragePermission,
+    Subdomain, Subscription, Team, User, Workload, ZoneCheck,
 };
 use app::seeders;
 use laravel::ai::Agent as _;
-use laravel::db::{self, col, values};
+use laravel::db::{self, Values, col, values};
 use laravel::http::Method;
 use laravel::model::{create, update};
 use laravel::testing::prelude::*;
@@ -757,6 +757,666 @@ async fn snapshot() -> laravel::Result<(Vec<Value>, u64)> {
         .collect();
 
     Ok((rows, Change::query().count().await?))
+}
+
+/// One way that an item points at another.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Pointer {
+    /// A link of a kind, from an item of the first kind to one of the second.
+    Link(RelationType, EntityType, EntityType),
+    /// The column of a child kind that holds the id of its parent, as `EntityType::children` lists them.
+    Column(EntityType, &'static str, EntityType),
+    /// A policy that protects an item of a kind.
+    Protection(EntityType),
+    /// The id of an item of the last kind among the attributes of one of the first.
+    Attribute(EntityType, &'static str, EntityType),
+}
+
+/// The ids of other items that items keep among their attributes, which no type lists.
+const ATTRIBUTE_POINTERS: [Pointer; 2] = [
+    Pointer::Attribute(EntityType::Hop, "provider_id", EntityType::Provider),
+    Pointer::Attribute(EntityType::DataStore, "server_id", EntityType::ComputeNode),
+];
+
+/// Every way that an item points at another, from the code, so that a new one gets crossed too.
+fn pointers() -> Vec<Pointer> {
+    let links = RelationType::VARIANTS.iter().flat_map(|&rel_type| {
+        EntityType::all().flat_map(move |from| {
+            EntityType::all()
+                .filter(move |&to| rel_type.allows(from, to))
+                .map(move |to| Pointer::Link(rel_type, from, to))
+        })
+    });
+    let columns = EntityType::all().flat_map(|parent| {
+        parent
+            .children()
+            .into_iter()
+            .map(move |child| Pointer::Column(parent, child.foreign_key, child.entity_type))
+    });
+    let protections = EntityType::all()
+        .filter(|entity_type| entity_type.can_be_protected())
+        .map(Pointer::Protection);
+
+    links
+        .chain(columns)
+        .chain(protections)
+        .chain(ATTRIBUTE_POINTERS)
+        .collect()
+}
+
+/// In which chains a pointer is crossed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Crossing {
+    /// With the other pointers that requests don't follow, in one pair of chains.
+    Together,
+    /// In a pair of its own, where the hostname of theirs leads into the other client's chain only here.
+    Alone,
+    /// Their items are in a project of the other client too, which only goes one way: an item of the
+    /// other client in a project of theirs is theirs.
+    IntoTheirProject,
+    Never,
+}
+
+fn crossing(pointer: Pointer) -> Crossing {
+    use EntityType::{ComputeNode, Deployment, DnsRecord, Hop, HopListener, HopRule, Ip, Subdomain, Workload};
+
+    match pointer {
+        // Every client shares the environments, and a project is the client's that it's under...
+        Pointer::Column(EntityType::Environment | EntityType::Client, ..) => Crossing::Never,
+        Pointer::Link(RelationType::BelongsToProject, ..) => Crossing::IntoTheirProject,
+        // A workload is named after its deployment and that after its app, so these two don't meet...
+        Pointer::Column(Subdomain, _, DnsRecord)
+        | Pointer::Column(Ip | Hop, _, HopListener)
+        | Pointer::Column(HopListener | Hop | Workload, _, HopRule)
+        | Pointer::Column(Deployment, _, Workload)
+        | Pointer::Link(RelationType::RunsOn, Workload | ComputeNode, _) => Crossing::Alone,
+        _ => Crossing::Together,
+    }
+}
+
+/// One item of every kind in a project, linked the way an inventory links them, so that its hostname
+/// leads through most of them: the record, the address, a proxy whose rule sends on to a second hop
+/// and to a workload, and the servers under that. Each item is in the project itself, so that it stays
+/// the client's whatever it points at.
+struct Chain {
+    project: Project,
+    items: Vec<EntityKey>,
+}
+
+impl Chain {
+    async fn of(project: &Project, tag: &str, who: &str, octet: u8) -> laravel::Result<Self> {
+        let production = Environment::query()
+            .filter(Environment::name.eq("Production"))
+            .first_or_fail()
+            .await?;
+        let notes = format!("catatan {tag}");
+        let notes = notes.as_str();
+        let provider = create!(Provider {
+            name: format!("Penyedia {who}"),
+            category: "hosting",
+            notes
+        })
+        .await?;
+        let domain = create!(Domain {
+            name: format!("{tag}.example"),
+            notes
+        })
+        .await?;
+        let subdomain = create!(Subdomain {
+            hostname: format!("www.{tag}.example"),
+            domain: &domain,
+            notes
+        })
+        .await?;
+        let network = create!(Network {
+            name: format!("{tag} lan"),
+            cidr: format!("10.{octet}.0.0/24"),
+            notes
+        })
+        .await?;
+        let ip = create!(Ip {
+            address: format!("10.{octet}.0.6"),
+            network: &network,
+            notes
+        })
+        .await?;
+        let record = create!(DnsRecord {
+            subdomain: &subdomain,
+            record_type: "A",
+            target: ip.address.clone(),
+            notes
+        })
+        .await?;
+        let host = create!(ComputeNode {
+            name: format!("{tag} host"),
+            category: ComputeCategory::Host,
+            environment: &production,
+            provider: &provider,
+            notes,
+        })
+        .await?;
+        let server = create!(ComputeNode {
+            name: format!("{tag} vm"),
+            category: ComputeCategory::Host,
+            environment: &production,
+            provider: &provider,
+            notes,
+        })
+        .await?;
+        let hop = create!(Hop {
+            name: format!("{tag} proxy"),
+            category: HopCategory::Proxy,
+            attributes: json!({ "provider_id": provider.id }),
+            notes,
+        })
+        .await?;
+        let listener = create!(HopListener {
+            hop: &hop,
+            ip: &ip,
+            port: 443u16,
+            notes
+        })
+        .await?;
+        let next_hop = create!(Hop {
+            name: format!("{tag} gateway"),
+            category: HopCategory::Proxy,
+            notes
+        })
+        .await?;
+        let next_listener = create!(HopListener {
+            hop: &next_hop,
+            port: 8080u16,
+            notes
+        })
+        .await?;
+        let app = create!(App {
+            service_name: format!("{tag} app"),
+            notes
+        })
+        .await?;
+        let deployment = create!(Deployment {
+            app: &app,
+            environment: &production,
+            location: tag,
+            notes
+        })
+        .await?;
+        let other_app = create!(App {
+            service_name: format!("{tag} api"),
+            notes
+        })
+        .await?;
+        let other_deployment = create!(Deployment {
+            app: &other_app,
+            environment: &production,
+            location: tag,
+            notes
+        })
+        .await?;
+        let workload = create!(Workload {
+            deployment: &deployment,
+            role: "web",
+            listen_port: 8080u16,
+            notes
+        })
+        .await?;
+        let rule = create!(HopRule {
+            listener: &listener,
+            match_host: subdomain.hostname.clone(),
+            target_hop: &next_hop,
+            notes,
+        })
+        .await?;
+        let next_rule = create!(HopRule {
+            listener: &next_listener,
+            match_host: subdomain.hostname.clone(),
+            target_workload: &workload,
+            notes,
+        })
+        .await?;
+        let certificate = create!(Certificate {
+            listener: &listener,
+            hostnames: subdomain.hostname.clone(),
+            notes
+        })
+        .await?;
+        let store = create!(DataStore {
+            name: format!("{tag} db"),
+            kind: "postgresql",
+            notes
+        })
+        .await?;
+        let replica = create!(DataStore {
+            name: format!("{tag} db replica"),
+            kind: "postgresql",
+            attributes: json!({ "server_id": server.id }),
+            notes,
+        })
+        .await?;
+        let resource = create!(DataResource {
+            store: &store,
+            name: format!("{tag} data"),
+            kind: "database",
+            notes
+        })
+        .await?;
+        let service = create!(ExternalService {
+            name: format!("{tag} mail"),
+            kind: "mail",
+            notes
+        })
+        .await?;
+        let policy = create!(Policy {
+            name: format!("{tag} firewall"),
+            category: "firewall",
+            notes
+        })
+        .await?;
+        let subscription = create!(Subscription {
+            provider: &provider,
+            service_kind: ServiceKind::Vps,
+            plan_name: format!("{tag} plan"),
+            notes,
+        })
+        .await?;
+        let person = create!(Person {
+            name: format!("Orang {who}"),
+            notes
+        })
+        .await?;
+        let team = create!(Team {
+            name: format!("Tim {who}"),
+            notes
+        })
+        .await?;
+
+        let items = vec![
+            EntityType::Client.key(project.client_id),
+            EntityKey::from(project),
+            EntityKey::from(&production),
+            EntityKey::from(&provider),
+            EntityKey::from(&domain),
+            EntityKey::from(&subdomain),
+            EntityKey::from(&network),
+            EntityKey::from(&ip),
+            EntityKey::from(&record),
+            EntityKey::from(&host),
+            EntityKey::from(&server),
+            EntityKey::from(&hop),
+            EntityKey::from(&listener),
+            EntityKey::from(&next_hop),
+            EntityKey::from(&next_listener),
+            EntityKey::from(&app),
+            EntityKey::from(&deployment),
+            EntityKey::from(&other_app),
+            EntityKey::from(&other_deployment),
+            EntityKey::from(&workload),
+            EntityKey::from(&rule),
+            EntityKey::from(&next_rule),
+            EntityKey::from(&certificate),
+            EntityKey::from(&store),
+            EntityKey::from(&replica),
+            EntityKey::from(&resource),
+            EntityKey::from(&service),
+            EntityKey::from(&policy),
+            EntityKey::from(&subscription),
+            EntityKey::from(&person),
+            EntityKey::from(&team),
+        ];
+        for item in &items {
+            if RelationType::BelongsToProject.allows(item.entity_type, EntityType::Project) {
+                relate(*item, RelationType::BelongsToProject, project).await?;
+            }
+        }
+        for (from, rel_type, to) in [
+            (
+                EntityKey::from(&workload),
+                RelationType::RunsOn,
+                EntityKey::from(&server),
+            ),
+            (EntityKey::from(&server), RelationType::RunsOn, EntityKey::from(&host)),
+            (EntityKey::from(&hop), RelationType::RunsOn, EntityKey::from(&server)),
+            (EntityKey::from(&store), RelationType::RunsOn, EntityKey::from(&server)),
+            (
+                EntityKey::from(&replica),
+                RelationType::ReplicaOf,
+                EntityKey::from(&store),
+            ),
+            (
+                EntityKey::from(&workload),
+                RelationType::BindsTo,
+                EntityKey::from(&resource),
+            ),
+            (
+                EntityKey::from(&deployment),
+                RelationType::BindsTo,
+                EntityKey::from(&resource),
+            ),
+            (
+                EntityKey::from(&deployment),
+                RelationType::DependsOn,
+                EntityKey::from(&other_deployment),
+            ),
+            (
+                EntityKey::from(&deployment),
+                RelationType::DependsOn,
+                EntityKey::from(&service),
+            ),
+            (
+                EntityKey::from(&deployment),
+                RelationType::AssignedTo,
+                EntityKey::from(&person),
+            ),
+            (
+                EntityKey::from(&deployment),
+                RelationType::OwnedBy,
+                EntityKey::from(&team),
+            ),
+            (
+                EntityKey::from(&domain),
+                RelationType::RegisteredAt,
+                EntityKey::from(&provider),
+            ),
+            (
+                EntityKey::from(&domain),
+                RelationType::DnsHostedAt,
+                EntityKey::from(&provider),
+            ),
+            (
+                EntityKey::from(&domain),
+                RelationType::HostedAt,
+                EntityKey::from(&provider),
+            ),
+            (
+                EntityKey::from(&domain),
+                RelationType::MailAt,
+                EntityKey::from(&provider),
+            ),
+        ] {
+            relate(from, rel_type, to).await?;
+        }
+        for covered in [
+            EntityKey::from(&domain),
+            EntityKey::from(&server),
+            EntityKey::from(&provider),
+            EntityKey::from(&network),
+            EntityKey::from(&certificate),
+            EntityKey::from(&service),
+        ] {
+            relate(&subscription, RelationType::Covers, covered).await?;
+        }
+        for protected in [
+            EntityKey::from(&hop),
+            EntityKey::from(&server),
+            EntityKey::from(&network),
+            EntityKey::from(&store),
+            EntityKey::from(&app),
+        ] {
+            create!(PolicyAttachment {
+                policy: &policy,
+                target_type: protected.entity_type,
+                target_id: protected.id,
+            })
+            .await?;
+        }
+
+        Ok(Self {
+            project: project.clone(),
+            items,
+        })
+    }
+
+    fn has(&self, key: EntityKey) -> bool {
+        self.items.contains(&key)
+    }
+
+    /// The item of the other chain in the place of this one of this chain.
+    fn counterpart(&self, other: &Chain, key: EntityKey) -> EntityKey {
+        let place = self.items.iter().position(|item| *item == key);
+
+        other.items[place.unwrap_or_else(|| panic!("{key} isn't in the chain"))]
+    }
+
+    /// The first item of a kind that points with `read` at one of this chain, and that one.
+    fn pointing(
+        &self,
+        graph: &Graph,
+        holder: EntityType,
+        target: EntityType,
+        read: impl Fn(&Value) -> Option<u64>,
+    ) -> Option<(EntityKey, EntityKey)> {
+        graph.rows(holder).iter().find_map(|row| {
+            let key = holder.key(row["id"].as_u64()?);
+            let points_at = target.key(read(row)?);
+
+            (self.has(key) && self.has(points_at)).then_some((key, points_at))
+        })
+    }
+
+    /// Makes this chain point at the other one where the pointer is and nowhere else, and tells which
+    /// item of this chain now points at which of the other.
+    async fn cross(&self, other: &Chain, pointer: Pointer, graph: &Graph) -> laravel::Result<(EntityKey, EntityKey)> {
+        let (holder, target) = match pointer {
+            Pointer::Link(RelationType::BelongsToProject, kind, _) => {
+                let holder = *self
+                    .items
+                    .iter()
+                    .find(|key| key.entity_type == kind)
+                    .unwrap_or_else(|| missing(pointer));
+                relate(holder, RelationType::BelongsToProject, &other.project).await?;
+                return Ok((holder, (&other.project).into()));
+            }
+            Pointer::Link(rel_type, from, to) => {
+                let relation = graph
+                    .relations
+                    .iter()
+                    .find(|relation| {
+                        (relation.rel_type, relation.from_type, relation.to_type) == (rel_type, from, to)
+                            && self.has(relation.from_key())
+                            && self.has(relation.to_key())
+                    })
+                    .unwrap_or_else(|| missing(pointer));
+                let target = self.counterpart(other, relation.to_key());
+                db::table("relations")
+                    .filter(col("id").eq(relation.id))
+                    .update(values! { to_id: target.id })
+                    .await?;
+                return Ok((relation.from_key(), target));
+            }
+            Pointer::Column(parent, column, child) => {
+                let (holder, target) = self
+                    .pointing(graph, child, parent, |row| row[column].as_u64())
+                    .unwrap_or_else(|| missing(pointer));
+                let target = self.counterpart(other, target);
+                db::table(child.table())
+                    .filter(col("id").eq(holder.id))
+                    .update(Values::new().set(column, target.id))
+                    .await?;
+                (holder, target)
+            }
+            Pointer::Attribute(kind, attribute, target) => {
+                let (holder, target) = self
+                    .pointing(graph, kind, target, |row| row["attributes"][attribute].as_u64())
+                    .unwrap_or_else(|| missing(pointer));
+                let target = self.counterpart(other, target);
+                db::table(kind.table())
+                    .filter(col("id").eq(holder.id))
+                    .update(Values::new().set(format!("attributes->{attribute}"), target.id))
+                    .await?;
+                (holder, target)
+            }
+            Pointer::Protection(kind) => {
+                let attachment = graph
+                    .attachments
+                    .iter()
+                    .find(|attachment| attachment.target_type == kind && self.has(attachment.policy_key()))
+                    .unwrap_or_else(|| missing(pointer));
+                let target = self.counterpart(other, attachment.target_key());
+                db::table("policy_attachments")
+                    .filter(col("id").eq(attachment.id))
+                    .update(values! { target_id: target.id })
+                    .await?;
+                (attachment.policy_key(), target)
+            }
+        };
+
+        Ok((holder, target))
+    }
+}
+
+fn missing<T>(pointer: Pointer) -> T {
+    panic!("the chains have nothing for {pointer:?}, add it to Chain::of")
+}
+
+/// Pairs of chains of A and B, crossed at every pointer from the code: an item of A points at one of B
+/// there, and one of B at one of A. Every item of B is named with `sembunyi`, but the providers, teams
+/// and people, which may be named where an item of A uses them, have it in their notes. Tells which
+/// items of A point at B or are pointed at.
+async fn crossed_chains(alfa: &Alfa) -> laravel::Result<Vec<EntityKey>> {
+    let portal = Project::query()
+        .filter(Project::name.eq("Portal"))
+        .first_or_fail()
+        .await?;
+    let mut pairs: Vec<Vec<Pointer>> = vec![Vec::new(), Vec::new()];
+    for pointer in pointers() {
+        match crossing(pointer) {
+            Crossing::Together => pairs[0].push(pointer),
+            Crossing::IntoTheirProject => pairs[1].push(pointer),
+            Crossing::Alone => pairs.push(vec![pointer]),
+            Crossing::Never => {}
+        }
+    }
+
+    let mut chains = Vec::new();
+    for (place, pointers) in pairs.into_iter().enumerate() {
+        let octet = u8::try_from(100 + place).unwrap_or(u8::MAX);
+        let theirs = Chain::of(&alfa.project, &format!("milik-{place}"), &format!("A{place}"), octet).await?;
+        let others = Chain::of(&portal, &format!("sembunyi-{place}"), &format!("B{place}"), octet + 100).await?;
+        chains.push((theirs, others, pointers));
+    }
+
+    let graph = Graph::load().await?;
+    let mut touched = Vec::new();
+    for (theirs, others, pointers) in &chains {
+        for pointer in pointers {
+            touched.push(theirs.cross(others, *pointer, &graph).await?.0);
+            if crossing(*pointer) != Crossing::IntoTheirProject {
+                touched.push(others.cross(theirs, *pointer, &graph).await?.1);
+            }
+        }
+    }
+    touched.sort();
+    touched.dedup();
+
+    Ok(touched)
+}
+
+#[laravel::test]
+async fn every_pointer_from_the_code_is_crossed_between_two_clients(_app: Application) -> laravel::Result<()> {
+    let alfa = two_clients().await?;
+    crossed_chains(&alfa).await?;
+    let graph = Graph::load().await?;
+    let columns: Vec<(EntityType, &str)> = pointers()
+        .into_iter()
+        .filter_map(|pointer| match pointer {
+            Pointer::Column(_, column, child) => Some((child, column)),
+            _ => None,
+        })
+        .collect();
+
+    // A column that names a parent but isn't one of its children has no crossing either...
+    for entity_type in EntityType::all() {
+        for row in graph.rows(entity_type) {
+            for column in row.as_object().into_iter().flat_map(|row| row.keys()) {
+                assert!(
+                    !column.ends_with("_id") || columns.contains(&(entity_type, column.as_str())),
+                    "{entity_type:?}.{column} points at another item, list it in EntityType::children"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn nothing_that_their_items_point_at_or_that_points_at_theirs_shows(app: Application) -> laravel::Result<()> {
+    let _http = laravel::http::client::fake().prevent_stray_requests();
+    let alfa = two_clients().await?;
+    let touched = crossed_chains(&alfa).await?;
+    let mut secrets = Secrets::hidden_from(&alfa.client).await?;
+    secrets.words.push("sembunyi".to_owned());
+    let viewer = limited_to(&alfa.client, Role::Viewer).await?;
+    let editor = limited_to(&alfa.client, Role::Editor).await?;
+    let assert_hidden = |user: &User, what: &str, text: &str| {
+        let found = secrets.found_in(text);
+        assert!(
+            found.is_empty(),
+            "{what} shows another client to {:?}: {found:?}",
+            user.role
+        );
+    };
+
+    assert_no_page_shows_b(&app, &alfa, &secrets).await?;
+
+    let item_routes: Vec<(Method, String, EntityType)> = routes(&app)
+        .into_iter()
+        .filter_map(|(method, uri)| {
+            let kind = EntityType::all().find(|kind| uri.contains(&format!("{{{}}}", kind.name())))?;
+            (uri.matches('{').count() == 1).then_some((method, uri, kind))
+        })
+        .collect();
+    for user in [&viewer, &editor] {
+        for key in &touched {
+            for (_, uri, _) in item_routes
+                .iter()
+                .filter(|(method, _, kind)| *method == Method::GET && *kind == key.entity_type)
+            {
+                let page = uri.replace(&format!("{{{}}}", key.entity_type.name()), &key.id.to_string());
+                assert_hidden(user, &page, &page_text(&app.get(&page).acting_as(user).await));
+            }
+        }
+
+        let keys: Vec<String> = touched.iter().map(ToString::to_string).collect();
+        let mut asked = vec![
+            ("get_overview", json!({})),
+            ("find_items", json!({})),
+            ("find_items", json!({ "text": "milik" })),
+            ("list_hosts", json!({})),
+            ("list_problems", json!({})),
+            ("list_costs", json!({})),
+            ("list_monitors", json!({})),
+            ("list_backups", json!({})),
+            ("list_changes", json!({})),
+        ];
+        asked.extend(keys.chunks(30).map(|keys| ("look_at_items", json!({ "keys": keys }))));
+        for (tool, arguments) in asked {
+            assert_hidden(user, tool, &tool_answer(&app, user, tool, arguments).await?);
+        }
+    }
+
+    // What they're told when they may not delete an item of theirs that the other client points at...
+    for key in &touched {
+        let route = item_routes
+            .iter()
+            .find(|(method, _, kind)| *method == Method::DELETE && *kind == key.entity_type);
+        if let Some((_, uri, _)) = route {
+            let uri = uri.replace(&format!("{{{}}}", key.entity_type.name()), &key.id.to_string());
+            let response = app.delete(&uri).acting_as(&editor).await;
+            let next = page_of(
+                &app.get("/changes")
+                    .acting_as(&editor)
+                    .with_cookies_from(&response)
+                    .await,
+            );
+            assert_hidden(
+                &editor,
+                &format!("DELETE {uri}"),
+                &format!("{} {next}", page_text(&response)),
+            );
+        }
+    }
+
+    Ok(())
 }
 
 #[laravel::test]
