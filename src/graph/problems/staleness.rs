@@ -17,9 +17,9 @@ struct Vouch {
 impl Findings<'_> {
     /// What nobody made sure of for too long: entities, and links, which are counted at the entity
     /// that they start at. What an account or a server read counts from its last read. What people
-    /// keep counts from when they last checked or changed it, and their links from their check, else
-    /// from the last change of where they start. Nothing counts from before checks existed. A part
-    /// counts only what it holds, from what the whole inventory read.
+    /// keep counts from when they last checked, changed, or made it, and their links from their check
+    /// or when they were made, else from the last change of where they start. Nothing counts from
+    /// before checks existed. A part counts only what it holds, from what the whole inventory read.
     pub(super) fn check_staleness(&mut self) {
         let graph = self.graph;
         let Some(last_changes) = &graph.last_changes else {
@@ -29,15 +29,15 @@ impl Findings<'_> {
             return;
         }
         let confirmations = graph.whole().confirmations();
-        let read_at = graph.whole().read_at();
 
         for entity in graph.keys() {
             let checked = graph.checks.get(&entity).map(|check| check.at);
             let changed = last_changes.get(&entity).copied();
+            let made_or_changed = changed.max(graph.made_at(entity));
             let confirmation = confirmations
                 .get(&entity)
                 .filter(|confirmation| Some(confirmation.at) > checked);
-            let latest = confirmation.map_or(checked.max(changed), |confirmation| Some(confirmation.at));
+            let latest = confirmation.map_or(checked.max(made_or_changed), |confirmation| Some(confirmation.at));
             let since = graph.counted_from(latest.and_then(date));
             let age = -graph.days_left(since);
 
@@ -45,7 +45,7 @@ impl Findings<'_> {
                 continue;
             }
 
-            let is_checked = confirmation.is_none() && checked.is_some() && checked >= changed;
+            let is_checked = confirmation.is_none() && checked.is_some() && checked >= made_or_changed;
             let finding = self
                 .add(Severity::Info, ProblemCode::DataStale, entity)
                 .with("since", since.to_string())
@@ -67,11 +67,13 @@ impl Findings<'_> {
 
         for relation in &graph.relations {
             let start = relation.from_key();
-            let read = read_at.get(relation.source.as_str()).copied().and_then(date);
+            let read = graph.whole().link_read(relation, &confirmations).and_then(date);
+            let made = relation.created_at.and_then(date);
             let since = graph.counted_from(
                 relation
                     .last_verified
                     .max(read)
+                    .max(made)
                     .or_else(|| last_changes.get(&start).copied().and_then(date)),
             );
 
@@ -90,14 +92,13 @@ impl Findings<'_> {
 
 impl Graph {
     /// The entities whose age may count from their last change, which only the stale check needs:
-    /// those that people keep, and where links start that nobody checked and no source reads.
+    /// those that people keep, and where links start that tell neither when they were checked nor made.
     pub(crate) fn aged_by_changes(&self) -> Vec<EntityKey> {
         if !self.can_be_stale() {
             return Vec::new();
         }
 
         let confirmations = self.confirmations();
-        let read_at = self.read_at();
         let kept_by_people = self.keys().filter(|entity| {
             let checked = self.checks.get(entity).map(|check| check.at);
             confirmations
@@ -107,7 +108,7 @@ impl Graph {
         let link_starts = self
             .relations
             .iter()
-            .filter(|relation| relation.last_verified.is_none() && !read_at.contains_key(relation.source.as_str()))
+            .filter(|relation| relation.last_verified.is_none() && relation.created_at.is_none())
             .map(Relation::from_key);
 
         kept_by_people
@@ -128,7 +129,43 @@ impl Graph {
         })
     }
 
-    /// When each account and connected server last read, by the name that the history and links use.
+    /// When the sync that made a link last read. One whose account or server is gone leaves the link to
+    /// whichever reads where it starts now, as it leaves what it added to the panel that comes after.
+    fn link_read(&self, relation: &Relation, confirmations: &HashMap<EntityKey, Vouch>) -> Option<Timestamp> {
+        if relation.source.is_empty() {
+            return None;
+        }
+
+        let maker = relation
+            .account_id
+            .map(DifferenceOrigin::Account)
+            .or(relation.connection_id.map(DifferenceOrigin::Server));
+
+        maker.and_then(|origin| self.last_read(origin)).or_else(|| {
+            confirmations
+                .get(&relation.from_key())
+                .filter(|vouch| vouch.source.is_some())
+                .map(|vouch| vouch.at)
+        })
+    }
+
+    /// When an account or a server connection that is still there last read.
+    fn last_read(&self, origin: DifferenceOrigin) -> Option<Timestamp> {
+        match origin {
+            DifferenceOrigin::Account(id) => self
+                .accounts
+                .iter()
+                .find(|account| account.id == id)
+                .and_then(|account| account.synced_at),
+            DifferenceOrigin::Server(id) => self
+                .connections
+                .iter()
+                .find(|connection| connection.id == id)
+                .and_then(|connection| connection.read_at),
+        }
+    }
+
+    /// When each account and connected server last read, by the name that a comparison uses.
     fn read_at(&self) -> HashMap<&str, Timestamp> {
         let mut read_at: HashMap<&str, Timestamp> = HashMap::new();
 
@@ -171,20 +208,7 @@ impl Graph {
         }
 
         for difference in comparison.differences {
-            let at = match difference.origin {
-                DifferenceOrigin::Account(id) => self
-                    .accounts
-                    .iter()
-                    .find(|account| account.id == id)
-                    .and_then(|account| account.synced_at),
-                DifferenceOrigin::Server(id) => self
-                    .connections
-                    .iter()
-                    .find(|connection| connection.id == id)
-                    .and_then(|connection| connection.read_at),
-            };
-
-            if let (Some(entity), Some(at)) = (difference.entity, at) {
+            if let (Some(entity), Some(at)) = (difference.entity, self.last_read(difference.origin)) {
                 confirm(entity, at, Some(difference.source));
             }
         }

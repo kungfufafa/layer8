@@ -1,5 +1,6 @@
 use laravel::model::{BelongsTo, Faker, HasMany, IntoCreate, create, factory, model};
 use laravel::prelude::*;
+use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -27,6 +28,8 @@ pub struct Environment {
     pub deployments: HasMany<Deployment>,
     #[has_many]
     pub compute_nodes: HasMany<ComputeNode>,
+    #[serde(skip)]
+    pub created_at: Option<Timestamp>,
 }
 
 slug_from!(Environment: name);
@@ -62,6 +65,8 @@ pub struct ComputeNode {
     pub environment: BelongsTo<Option<Environment>>,
     #[belongs_to]
     pub provider: BelongsTo<Option<Provider>>,
+    #[serde(skip)]
+    pub created_at: Option<Timestamp>,
 }
 
 slug_from!(ComputeNode: name);

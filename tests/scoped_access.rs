@@ -7,9 +7,9 @@ use app::models::{
     App, Backup, BackupDestination, BackupPlan, BackupStatus, Certificate, Change, ChangeAction, Clearance, Client,
     ComputeCategory, ComputeNode, DataResource, DataStore, Deployment, DestinationKind, DnsRecord, Domain, Engine,
     EntityKey, EntityType, Environment, ExternalService, Frequency, GraphSetting, Hop, HopCategory, HopListener,
-    HopRule, Ip, Limits, MailCheck, Monitor, MonitorStatus, Network, Outage, Person, Policy, PolicyAttachment, Project,
-    Provider, Relation, RelationType, Role, ServerConnection, StorageAbility, StoragePermission, Subdomain, Team, User,
-    Workload, ZoneCheck,
+    HopRule, Ip, Limits, LinkedAccount, MailCheck, Monitor, MonitorStatus, Network, Outage, Person, Policy,
+    PolicyAttachment, Project, Provider, Relation, RelationType, Role, ServerConnection, StorageAbility,
+    StoragePermission, Subdomain, Team, User, Workload, ZoneCheck,
 };
 use app::seeders;
 use laravel::db::{self, col, values};
@@ -2024,6 +2024,30 @@ async fn only_what_they_see_goes_stale_for_them(app: Application) -> laravel::Re
     assert!(theirs.to_string().contains("data_stale"));
     let found = Secrets::hidden_from(&alfa.client).await?.found_in(&theirs.to_string());
     assert!(found.is_empty(), "{found:?}");
+
+    // A sync read their own link just now, which the part knows only from the whole inventory...
+    let graph = Graph::load().await?;
+    let scope = graph.scope(&limits_of(&alfa.client));
+    let mut own_link = Relation::query()
+        .filter(Relation::from_type.eq(EntityType::Workload) & Relation::from_id.eq(alfa.workload.id))
+        .get()
+        .await?
+        .into_iter()
+        .find(|link| scope.sees(link.to_key()))
+        .expect("a link of their own");
+    let mut panel = create!(LinkedAccount::factory() { name: "Panel Alfa" }).await?;
+    update!(own_link {
+        source: "Panel Alfa",
+        account_id: Some(panel.id),
+    })
+    .await?;
+    update!(panel {
+        synced_at: laravel::now().timestamp()
+    })
+    .await?;
+
+    assert_eq!(stale_links(&problems(&admin).await), Some(json!(1)));
+    assert_eq!(stale_links(&problems(&viewer).await), None);
 
     Ok(())
 }

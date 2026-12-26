@@ -144,6 +144,14 @@ macro_rules! graph {
                 })
             }
 
+            /// When an entity was made, unless that was before the app kept track. Every kind keeps it, so
+            /// what a form or a sync makes along the way counts from then without a history row of its own.
+            pub fn made_at(&self, entity: EntityKey) -> Option<Timestamp> {
+                match entity.entity_type {
+                    $(EntityType::$model => self.find::<$model>(entity.id)?.created_at,)*
+                }
+            }
+
             async fn read() -> laravel::Result<Self> {
                 $(let $list = $model::query().order_by($model::id).get().await?;)*
                 let mut rows = HashMap::new();

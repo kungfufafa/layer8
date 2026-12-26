@@ -198,7 +198,7 @@ export function ItemPanel({ type, item, problems, onEdit, onDelete, onClose }: P
                     )}
                 </TabsContent>
                 <TabsContent value="related" className="flex flex-col gap-4 overflow-y-auto p-3">
-                    {related.length === 0 && (
+                    {related.length === 0 && item.relations.length === 0 && (
                         <p className="text-muted-foreground">Belum ada yang terhubung ke {label.toLowerCase()} ini.</p>
                     )}
                     {related.map(([group, keys]) => (

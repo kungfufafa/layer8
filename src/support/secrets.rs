@@ -1,3 +1,4 @@
+use std::net::{IpAddr, SocketAddr};
 use std::sync::LazyLock;
 
 use regex::{Regex, RegexBuilder};
@@ -79,6 +80,12 @@ static AWS_KEY: LazyLock<Regex> =
 static LONG_RUN: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[A-Za-z0-9_+/=-]{24,}").expect("the pattern is valid"));
 
+/// A hostname with at least one dot, such as `*.example.com` or `_dmarc.example.com`, and maybe a port.
+static HOSTNAME: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^(\*\.)?([a-z0-9_]([a-z0-9_-]*[a-z0-9_])?\.)+[a-z0-9]([a-z0-9-]*[a-z0-9])?\.?(:\d{1,5})?$")
+        .expect("the pattern is valid")
+});
+
 /// Words that make a name a secret's, wherever they stand in it.
 const SECRET_WORDS: [&str; 19] = [
     "password",
@@ -122,9 +129,8 @@ const ABOUT_A_SECRET: [&str; 16] = [
     "days", "required",
 ];
 
-/// The names of fields that hold what anyone can look up, besides addresses: hostnames and the targets of DNS
-/// records, such as the keys that mail servers and site checks publish there.
-const PUBLIC: [&str; 6] = ["target", "hostname", "host", "match_host", "fqdn", "nameservers"];
+/// The names of fields for hostnames, besides those of addresses.
+const HOSTNAMES: [&str; 5] = ["hostname", "host", "match_host", "fqdn", "nameservers"];
 
 /// Whether the name of a field says that it holds a secret, such as `api_key` or `ssh_pass`.
 pub fn is_secret_name(name: &str) -> bool {
@@ -140,14 +146,42 @@ pub fn is_secret_name(name: &str) -> bool {
     })
 }
 
-/// Whether a field holds what anyone can look up, which is never hidden.
-pub fn is_public(field: &str) -> bool {
+/// Whether a value holds only what anyone can look up, which is never hidden: the target of a DNS record,
+/// such as the keys that mail servers and site checks publish there, or nothing but hostnames and
+/// addresses in a field named for them.
+pub fn is_public(field: &str, value: &Value) -> bool {
+    field == "target" || (is_named_for_a_place(field) && holds_only_places(value))
+}
+
+fn is_named_for_a_place(field: &str) -> bool {
     let name = field.rsplit('.').next().unwrap_or(field);
     let is_an_address = words_of(name)
         .last()
         .is_some_and(|word| matches!(word.as_str(), "address" | "ip" | "ipv4" | "ipv6"));
 
-    PUBLIC.contains(&name) || is_an_address
+    HOSTNAMES.contains(&name) || is_an_address
+}
+
+fn holds_only_places(value: &Value) -> bool {
+    match value {
+        Value::Null => true,
+        Value::String(text) => text
+            .split([',', ' ', '\t', '\n'])
+            .filter(|part| !part.is_empty())
+            .all(is_place),
+        Value::Array(items) => items.iter().all(holds_only_places),
+        _ => false,
+    }
+}
+
+/// An address, maybe with a port or the length of its prefix, or a hostname.
+fn is_place(text: &str) -> bool {
+    let address = match text.split_once('/') {
+        Some((address, prefix)) if prefix.parse::<u8>().is_ok() => address,
+        _ => text,
+    };
+
+    address.parse::<IpAddr>().is_ok() || address.parse::<SocketAddr>().is_ok() || HOSTNAME.is_match(text)
 }
 
 /// The lowercase words of a name, whether they're split by signs or by capitals as in `privateKey`.

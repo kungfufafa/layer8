@@ -4,8 +4,8 @@ use app::actions::{apply_safe_differences, sync_accounts};
 use app::ai;
 use app::graph::{Difference, DifferenceKind, Graph, Path, PathStatus, ProblemCode, Severity, StepNote};
 use app::models::{
-    App, ComputeCategory, ComputeNode, DataResource, EntityKey, Environment, EnvironmentClass, FieldState, Hop,
-    HopRule, Ip, Lifecycle, LinkedAccount, RelationType, Source, User, Workload,
+    App, ComputeCategory, ComputeNode, DataResource, EntityKey, Environment, EnvironmentClass, FieldState,
+    GraphSetting, Hop, HopRule, Ip, Lifecycle, LinkedAccount, RelationType, Source, User, Workload,
 };
 use app::sources::{EdgePart, TunnelStatus, parse_discovery};
 use app::topology::build_topology;
@@ -14,6 +14,7 @@ use laravel::http::client::{self, HttpFake};
 use laravel::model::{create, update};
 use laravel::process;
 use laravel::testing::prelude::*;
+use laravel::time::Timestamp;
 
 const TUNNEL: &str = "11111111-2222-4333-8444-555555555555";
 
@@ -67,6 +68,20 @@ async fn connect_office_server(app: &Application) -> laravel::Result<()> {
         .assert_valid(&[]);
 
     Ok(())
+}
+
+async fn started_on(date: &str) -> laravel::Result<()> {
+    GraphSetting::update_or_create(
+        GraphSetting::key.eq("verification_started_on"),
+        create!(GraphSetting { value: date, .. }),
+    )
+    .await?;
+
+    Ok(())
+}
+
+fn at(moment: &str) -> Timestamp {
+    moment.parse().expect("the moment is valid")
 }
 
 fn list(result: serde_json::Value) -> serde_json::Value {
@@ -647,6 +662,30 @@ async fn a_tunnel_without_a_known_server_waits_for_it(app: Application) -> larav
     sync().await?;
 
     assert_eq!(path_of("kasir.example.com").await?.status, PathStatus::Complete);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn what_a_tunnel_brings_along_counts_from_the_day_it_is_found(app: Application) -> laravel::Result<()> {
+    app.travel_to(at("2027-01-01T08:00:00Z"));
+    started_on("2027-01-01").await?;
+    app.travel_to(at("2027-05-01T08:00:00Z"));
+    link().await?;
+    let _http = cloudflare();
+    sync().await?;
+    connect_office_server(&app).await?;
+    sync().await?;
+    assert!(Hop::query().count().await? > 0);
+
+    let graph = Graph::load_with_ages().await?;
+    let stale: Vec<String> = graph
+        .problems(&graph.paths())
+        .into_iter()
+        .filter(|problem| matches!(problem.code, ProblemCode::DataStale | ProblemCode::LinksStale))
+        .map(|problem| graph.label(problem.entity))
+        .collect();
+    assert_eq!(stale, Vec::<String>::new());
 
     Ok(())
 }

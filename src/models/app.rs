@@ -1,4 +1,5 @@
 use laravel::model::{BelongsTo, Faker, HasMany, IntoCreate, create, factory, model};
+use laravel::time::Timestamp;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -26,6 +27,8 @@ pub struct App {
 
     #[has_many]
     pub deployments: HasMany<Deployment>,
+    #[serde(skip)]
+    pub created_at: Option<Timestamp>,
 }
 
 slug_from!(App: service_name);
@@ -55,6 +58,8 @@ pub struct Deployment {
     pub environment: BelongsTo<Environment>,
     #[has_many]
     pub workloads: HasMany<Workload>,
+    #[serde(skip)]
+    pub created_at: Option<Timestamp>,
 }
 
 slug_from!(Deployment: app_id -> App, environment_id -> Environment, location);
@@ -90,6 +95,8 @@ pub struct Workload {
 
     #[belongs_to]
     pub deployment: BelongsTo<Deployment>,
+    #[serde(skip)]
+    pub created_at: Option<Timestamp>,
 }
 
 slug_from!(Workload: deployment_id -> Deployment, role);

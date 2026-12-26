@@ -270,6 +270,8 @@ impl Graph {
             };
             let mut comparing = ComparingServer::new(self, server, None, DifferenceOrigin::Server(connection.id));
             comparing.compare(&connection.discovery, &self.addresses_of(server, connection));
+            // The server itself is what a connection reads first...
+            comparing.recognized.insert(server.into());
 
             comparison.differences.extend(comparing.differences);
             comparison.reports.extend(comparing.reports);

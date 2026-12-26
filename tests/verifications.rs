@@ -1,14 +1,18 @@
+use std::collections::HashMap;
+
 use app::actions::{mark_checked, refresh_inventory, relate};
 use app::graph::{Graph, Problem, ProblemCode, Severity};
 use app::models::{
     App, Change, ChangeAction, ComputeCategory, ComputeNode, DataStore, Deployment, DnsRecord, Domain, EntityKey,
-    EntityType, GraphSetting, LinkedAccount, Monitor, MonitorStatus, Provider, Relation, RelationType, Role, Subdomain,
-    SubjectType, User, Workload,
+    EntityType, GraphSetting, LinkedAccount, Monitor, MonitorStatus, Provider, Relation, RelationType, Role,
+    ServerConnection, StackTemplate, Subdomain, SubjectType, User, Workload,
 };
 use app::sources::Observation;
+use laravel::db;
 use laravel::http::client::{self, HttpFake};
 use laravel::lang;
 use laravel::model::{create, update};
+use laravel::process::{self, ProcessFake};
 use laravel::testing::prelude::*;
 use laravel::time::Timestamp;
 use serde_json::Value;
@@ -299,6 +303,7 @@ async fn links_that_people_made_go_stale_where_they_start(app: Application) -> l
     let user = User::factory().create().await?;
     app.travel_to(at("2027-01-01T08:00:00Z"));
     started_on("2027-01-01").await?;
+    let mut cloudflare = create!(LinkedAccount::factory() { name: "Cloudflare" }).await?;
     let domain = create!(Domain::factory() { name: "example.com" }).await?;
     let registrar = relate(
         &domain,
@@ -308,12 +313,15 @@ async fn links_that_people_made_go_stale_where_they_start(app: Application) -> l
     .await?;
     relate(&domain, RelationType::DnsHostedAt, &Provider::factory().create().await?).await?;
     let mut synced = relate(&domain, RelationType::HostedAt, &Provider::factory().create().await?).await?;
-    update!(synced { source: "Cloudflare" }).await?;
+    update!(synced {
+        source: "Cloudflare",
+        account_id: Some(cloudflare.id),
+    })
+    .await?;
 
     app.travel_to(at("2027-04-15T08:00:00Z"));
-    create!(LinkedAccount::factory() {
-        name: "Cloudflare",
-        synced_at: laravel::now().timestamp(),
+    update!(cloudflare {
+        synced_at: laravel::now().timestamp()
     })
     .await?;
     mark_checked(&[EntityKey::from(&domain)], &[]).await?;
@@ -406,58 +414,421 @@ async fn what_a_silent_sync_made_ages_from_its_last_read(app: Application) -> la
 async fn links_that_a_sync_made_before_the_upgrade_stay_its_own(app: Application) -> laravel::Result<()> {
     app.travel_to(at("2027-01-01T08:00:00Z"));
     started_on("2027-01-01").await?;
+    let mut account = create!(LinkedAccount::factory() { name: "Panel" }).await?;
     let server = create!(ComputeNode {
-        name: "Web",
+        name: "vps-1",
         category: ComputeCategory::Host,
         kind: "vm",
     })
     .await?;
-    let store = create!(DataStore { name: "web-db" }).await?;
-    let copy = create!(DataStore { name: "web-db-copy" }).await?;
-    // The earlier version wrote down where an item came from only in its summary, and nothing on its links...
-    create!(Change {
-        entity_type: EntityType::DataStore,
-        entity_id: store.id,
-        action: ChangeAction::Create,
-        summary: lang::get!(":name was added from :source.", name = "web-db", source = "Panel"),
-        changed_at: laravel::now().timestamp(),
+    let mut connection = create!(ServerConnection {
+        compute_node_id: server.id,
+        host: "192.0.2.30",
+        port: 22u16,
+        username: "root",
     })
     .await?;
-    let runs_on = old_link(RelationType::RunsOn, EntityKey::from(&store), EntityKey::from(&server)).await?;
+    let [store, cache, mirror, copy] = [
+        create!(DataStore { name: "web-db" }).await?,
+        create!(DataStore { name: "cache" }).await?,
+        create!(DataStore { name: "mirror" }).await?,
+        create!(DataStore { name: "web-db-copy" }).await?,
+    ];
+    // The earlier version wrote down where an item came from only in its summary, and nothing on its links...
+    for (item, source) in [(&store, "Panel"), (&cache, "vps-1"), (&mirror, "Panel Lama")] {
+        create!(Change {
+            entity_type: EntityType::DataStore,
+            entity_id: item.id,
+            action: ChangeAction::Create,
+            summary: lang::get!(
+                ":name was added from :source.",
+                name = item.name.as_str(),
+                source = source
+            ),
+            changed_at: laravel::now().timestamp(),
+        })
+        .await?;
+    }
+    let on_server = |item: &DataStore| old_link(RelationType::RunsOn, EntityKey::from(item), EntityKey::from(&server));
+    let [by_account, by_server, by_nobody_now] = [
+        on_server(&store).await?,
+        on_server(&cache).await?,
+        on_server(&mirror).await?,
+    ];
     let replica = old_link(RelationType::ReplicaOf, EntityKey::from(&store), EntityKey::from(&copy)).await?;
 
     Relation::name_makers_from_history().await?;
+    Relation::find_makers_by_name().await?;
 
-    assert_eq!(Relation::find_or_fail(runs_on.id).await?.source, "Panel");
-    assert_eq!(Relation::find_or_fail(replica.id).await?.source, "");
+    let maker = async |link: &Relation| -> laravel::Result<_> {
+        let link = Relation::find_or_fail(link.id).await?;
+        Ok((link.source, link.account_id, link.connection_id))
+    };
+    assert_eq!(maker(&by_account).await?, ("Panel".to_owned(), Some(account.id), None));
+    assert_eq!(
+        maker(&by_server).await?,
+        ("vps-1".to_owned(), None, Some(connection.id))
+    );
+    // Nothing goes by that name anymore, so the link keeps only the name...
+    assert_eq!(maker(&by_nobody_now).await?, ("Panel Lama".to_owned(), None, None));
+    assert_eq!(maker(&replica).await?, (String::new(), None, None));
 
     app.travel_to(at("2027-04-20T08:00:00Z"));
-    create!(LinkedAccount::factory() {
-        name: "Panel",
-        synced_at: laravel::now().timestamp(),
+    update!(account {
+        synced_at: laravel::now().timestamp()
+    })
+    .await?;
+    update!(connection {
+        read_at: laravel::now().timestamp()
     })
     .await?;
     let graph = Graph::load_with_ages().await?;
-    let links = graph
+    let mut stale_links: Vec<_> = graph
         .problems(&graph.paths())
         .into_iter()
-        .find(|problem| problem.code == ProblemCode::LinksStale && problem.entity == EntityKey::from(&store))
-        .expect("the link that a person made is old");
-    assert_eq!(links.values["count"], 1);
+        .filter(|problem| problem.code == ProblemCode::LinksStale)
+        .map(|problem| (graph.label(problem.entity), problem.values["count"].as_u64()))
+        .collect();
+    stale_links.sort();
+    assert_eq!(
+        stale_links,
+        [("mirror".to_owned(), Some(1)), ("web-db".to_owned(), Some(1))]
+    );
 
     Ok(())
 }
 
-/// A link as the earlier version wrote it, whoever made it.
+#[laravel::test]
+async fn links_stay_fresh_when_their_account_gets_a_new_name(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    app.travel_to(at("2027-01-01T08:00:00Z"));
+    started_on("2027-01-01").await?;
+    let _http = panel(client::fake());
+    link_panel(&app, &user).await;
+    let account = LinkedAccount::query().first_or_fail().await?;
+
+    app.put(format!("/linked-accounts/{}", account.id))
+        .json(json!({ "name": "Coolify Kantor", "address": "https://coolify.example.com" }))
+        .acting_as(&user)
+        .await
+        .assert_valid(&[]);
+    assert_eq!(LinkedAccount::find_or_fail(account.id).await?.name, "Coolify Kantor");
+
+    app.travel_to(at("2027-04-20T08:00:00Z"));
+    refresh_inventory().await?;
+    assert_eq!(stale_lines().await?, []);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn links_stay_fresh_when_their_server_gets_a_new_name(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    app.travel_to(at("2027-01-01T08:00:00Z"));
+    started_on("2027-01-01").await?;
+    let _ssh = server_over_ssh();
+    connect_server(&app, &user).await;
+    let server = ComputeNode::query().first_or_fail().await?;
+    assert!(Relation::query().count().await? > 0);
+
+    app.put(format!("/compute-nodes/{}", server.id))
+        .json(json!({
+            "name": "kasir-gudang",
+            "category": "host",
+            "recorded_public_ip": null,
+            "details": { "lifecycle": "active" },
+        }))
+        .acting_as(&user)
+        .await
+        .assert_valid(&[]);
+
+    app.travel_to(at("2027-04-20T08:00:00Z"));
+    refresh_inventory().await?;
+    assert_eq!(ComputeNode::find_or_fail(server.id).await?.name, "kasir-gudang");
+    assert_eq!(stale_lines().await?, []);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_account_linked_again_under_its_old_name_reads_what_the_old_one_made(
+    app: Application,
+) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    app.travel_to(at("2027-01-01T08:00:00Z"));
+    started_on("2027-01-01").await?;
+    let _http = panel(client::fake());
+    link_panel(&app, &user).await;
+    let first = LinkedAccount::query().first_or_fail().await?;
+    app.delete(format!("/linked-accounts/{}", first.id))
+        .acting_as(&user)
+        .await
+        .assert_redirect();
+
+    app.travel_to(at("2027-01-10T08:00:00Z"));
+    link_panel(&app, &user).await;
+    let second = LinkedAccount::query().first_or_fail().await?;
+    assert_ne!(second.id, first.id);
+
+    app.travel_to(at("2027-04-20T08:00:00Z"));
+    refresh_inventory().await?;
+    assert_eq!(stale_lines().await?, []);
+
+    // With no account left to read them, they are up to people again...
+    app.delete(format!("/linked-accounts/{}", second.id))
+        .acting_as(&user)
+        .await
+        .assert_redirect();
+    let lines = stale_lines().await?;
+    assert!(
+        lines.iter().any(|(code, _)| *code == ProblemCode::LinksStale),
+        "{lines:?}"
+    );
+    assert!(
+        lines.iter().any(|(code, _)| *code == ProblemCode::DataStale),
+        "{lines:?}"
+    );
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn what_is_made_counts_from_the_day_it_was_made(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    app.travel_to(at("2027-01-01T08:00:00Z"));
+    started_on("2027-01-01").await?;
+    app.travel_to(at("2027-05-01T08:00:00Z"));
+    let _http = panel(client::fake());
+    let _ssh = server_over_ssh();
+
+    // One of every kind through its form, each pointing at what came before it by the path it was added at...
+    let forms: [(&str, &str, Value); 24] = [
+        ("clients", "clients", json!({ "name": "Toko Maju" })),
+        (
+            "projects",
+            "projects",
+            json!({ "name": "Kasir", "client_id": "clients" }),
+        ),
+        ("teams", "teams", json!({ "name": "Ops" })),
+        ("people", "people", json!({ "name": "Dewi", "active": true })),
+        (
+            "providers",
+            "provider_accounts",
+            json!({ "name": "Niagahoster", "kinds": ["registrar"] }),
+        ),
+        (
+            "domains",
+            "domains",
+            json!({ "name": "tokomaju.example", "renewal": { "expires_on": "2028-05-01", "auto_renew": true } }),
+        ),
+        (
+            "subdomains",
+            "subdomains",
+            json!({ "hostname": "www.tokomaju.example" }),
+        ),
+        (
+            "dns-records",
+            "dns_records",
+            json!({ "subdomain_id": "subdomains", "record_type": "a", "target": "192.0.2.40" }),
+        ),
+        (
+            "networks",
+            "networks",
+            json!({ "name": "Kantor", "cidr": "10.1.0.0/24", "gateway": "10.1.0.1" }),
+        ),
+        (
+            "ips",
+            "ips",
+            json!({ "address": "10.1.0.9", "network_id": "networks", "exposure": "internal" }),
+        ),
+        (
+            "environments",
+            "environments",
+            json!({ "name": "Staging", "class": "nonprod" }),
+        ),
+        (
+            "compute-nodes",
+            "compute_nodes",
+            json!({ "name": "nas-1", "category": "host" }),
+        ),
+        (
+            "apps",
+            "apps",
+            json!({ "service_name": "stok.tokomaju.example", "tier": 2 }),
+        ),
+        (
+            "deployments",
+            "deployments",
+            json!({ "app_id": "apps", "environment_id": "environments" }),
+        ),
+        (
+            "workloads",
+            "workloads",
+            json!({ "deployment_id": "deployments", "role": "web", "listen_port": 8000 }),
+        ),
+        (
+            "hops",
+            "hops",
+            json!({ "name": "haproxy", "category": "proxy", "tls_mode": "terminate" }),
+        ),
+        (
+            "hop-listeners",
+            "hop_listeners",
+            json!({ "hop_id": "hops", "ip_id": "ips", "port": 443, "protocol": "tcp" }),
+        ),
+        (
+            "hop-rules",
+            "hop_rules",
+            json!({ "listener_id": "hop-listeners", "target_workload_id": "workloads", "target_port": 8000 }),
+        ),
+        (
+            "certificates",
+            "certificates",
+            json!({ "listener_id": "hop-listeners", "hostnames": "tokomaju.example" }),
+        ),
+        (
+            "data-stores",
+            "data_stores",
+            json!({ "name": "mariadb", "kind": "mariadb" }),
+        ),
+        (
+            "data-resources",
+            "data_resources",
+            json!({ "store_id": "data-stores", "name": "stok", "kind": "database" }),
+        ),
+        ("external-services", "external_services", json!({ "name": "Midtrans" })),
+        (
+            "policies",
+            "policies",
+            json!({ "name": "Backup harian", "category": "backup" }),
+        ),
+        (
+            "subscriptions",
+            "subscriptions",
+            json!({ "service_kind": "vps", "plan_name": "VPS 4 GB", "currency": "idr", "billing_cycle": "monthly" }),
+        ),
+    ];
+    let mut made: HashMap<&str, u64> = HashMap::new();
+    for (path, table, mut input) in forms {
+        for value in input.as_object_mut().expect("a form").values_mut() {
+            if let Some(id) = value.as_str().and_then(|path| made.get(path)) {
+                *value = json!(id);
+            }
+        }
+        input["details"] = json!({ "lifecycle": "active" });
+        app.post(format!("/{path}"))
+            .acting_as(&user)
+            .json(input)
+            .await
+            .assert_valid(&[])
+            .assert_redirect();
+        let id = db::table(table).order_by(db::col("id").desc()).value("id").await?;
+        made.insert(path, id.expect("the form added a row"));
+    }
+
+    // A renewal added later makes a subscription of its own, and so does a template, a sync and a server...
+    let later = create!(Domain::factory() { name: "lama.example" }).await?;
+    app.put(format!("/domains/{}", later.id))
+        .acting_as(&user)
+        .json(json!({
+            "name": "lama.example",
+            "renewal": { "expires_on": "2028-01-01", "auto_renew": false },
+            "details": { "lifecycle": "active" },
+        }))
+        .await
+        .assert_valid(&[]);
+    let template = StackTemplate::query()
+        .filter(StackTemplate::slug.eq("laravel-shared-nginx"))
+        .first_or_fail()
+        .await?;
+    app.post(format!("/templates/{}/applications", template.id))
+        .acting_as(&user)
+        .json(json!({
+            "service_name": "kasir.tokomaju.example",
+            "environment_id": made["environments"],
+            "listener_id": made["hop-listeners"],
+            "listen_port": 9000,
+        }))
+        .await
+        .assert_valid(&[]);
+    link_panel(&app, &user).await;
+    connect_server(&app, &user).await;
+
+    assert_eq!(stale_lines().await?, []);
+
+    // ...and each of them ages from that day on.
+    app.travel_to(at("2027-07-30T08:00:00Z"));
+    assert_eq!(stale_lines().await?, []);
+    app.travel_to(at("2027-07-31T08:00:00Z"));
+    let covering = Relation::query()
+        .filter(Relation::rel_type.eq(RelationType::Covers) & Relation::to_id.eq(made["domains"]))
+        .first_or_fail()
+        .await?;
+    let subscription = EntityType::Subscription.key(covering.from_id);
+    let problem = stale(subscription)
+        .await?
+        .expect("the subscription is as old as its domain");
+    assert_eq!(problem.values["since"], "2027-05-01");
+
+    Ok(())
+}
+
+/// A link as the earlier version wrote it, whoever made it, and without the time it was made.
 async fn old_link(rel_type: RelationType, from: EntityKey, to: EntityKey) -> laravel::Result<Relation> {
-    create!(Relation {
+    let link = create!(Relation {
         rel_type,
         from_type: from.entity_type,
         from_id: from.id,
         to_type: to.entity_type,
         to_id: to.id,
     })
-    .await
+    .await?;
+    db::table("relations")
+        .filter(db::col("id").eq(link.id))
+        .update(db::values! { created_at: Option::<Timestamp>::None })
+        .await?;
+
+    Ok(link)
+}
+
+/// A server that shows one app behind nginx when Layer8 reads it over SSH.
+fn server_over_ssh() -> ProcessFake {
+    const READ: &str = "hostname kasir-vps
+cpus 2
+memory 4096000
+available 2048000
+uptime 86400.00 1000.00
+system Debian GNU/Linux 12
+virtualization kvm
+address eth0 192.0.2.50/24
+disk /dev/vda1 80000000 20000000 /
+---layer8-discovery---
+===listeners===
+LISTEN 0      511    0.0.0.0:80         0.0.0.0:*         users:((\"nginx\",pid=11,fd=6))
+LISTEN 0      511    127.0.0.1:3000     0.0.0.0:*         users:((\"node\",pid=101,fd=18))
+proc\t101\tnode\t/usr/bin/node\t/srv/pos
+===nginx===
+>>>source:/etc/nginx
+http {
+    server {
+        listen 80;
+        server_name pos.example.com;
+        location / { proxy_pass http://127.0.0.1:3000; }
+    }
+}
+===databases===
+";
+
+    process::fake().with("ssh *", process::result().output(READ))
+}
+
+async fn connect_server(app: &Application, user: &User) {
+    app.post("/server-connections")
+        .json(json!({ "host": "192.0.2.50", "port": 22, "username": "root" }))
+        .acting_as(user)
+        .await
+        .assert_redirect()
+        .assert_valid(&[]);
 }
 
 /// A Coolify panel with one server, which has two apps and a database.

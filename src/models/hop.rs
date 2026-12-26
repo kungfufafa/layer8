@@ -1,5 +1,6 @@
 use laravel::model::{BelongsTo, HasMany, model};
 use laravel::prelude::*;
+use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -30,6 +31,8 @@ pub struct Hop {
 
     #[has_many]
     pub listeners: HasMany<HopListener>,
+    #[serde(skip)]
+    pub created_at: Option<Timestamp>,
 }
 
 slug_from!(Hop: name);
@@ -89,6 +92,8 @@ pub struct HopListener {
     pub rules: HasMany<HopRule>,
     #[has_many(foreign_key = "listener_id")]
     pub certificates: HasMany<Certificate>,
+    #[serde(skip)]
+    pub created_at: Option<Timestamp>,
 }
 
 slug_from!(HopListener: hop_id -> Hop, port);
@@ -120,6 +125,8 @@ pub struct HopRule {
     pub target_hop: BelongsTo<Option<Hop>>,
     #[belongs_to]
     pub target_workload: BelongsTo<Option<Workload>>,
+    #[serde(skip)]
+    pub created_at: Option<Timestamp>,
 }
 
 slug_from!(HopRule: listener_id -> HopListener, match_host, match_path);
@@ -154,6 +161,8 @@ pub struct Certificate {
 
     #[belongs_to]
     pub listener: BelongsTo<HopListener>,
+    #[serde(skip)]
+    pub created_at: Option<Timestamp>,
 }
 
 slug_from!(Certificate: listener_id -> HopListener, issuer);

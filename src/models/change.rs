@@ -421,9 +421,11 @@ fn names_an_item(summary: &str, template: &str) -> bool {
 
 impl FieldChange {
     /// Hides what may hold a secret: free text that people write, and what looks like a credential or
-    /// is named like one. What anyone can look up, such as hostnames and DNS records, is never hidden.
+    /// is named like one. What anyone can look up, such as a hostname or the target of a DNS record, is
+    /// never hidden.
     pub fn new(field: String, before: Value, after: Value) -> Self {
-        let is_hidden = !secrets::is_public(&field)
+        let is_public = secrets::is_public(&field, &before) && secrets::is_public(&field, &after);
+        let is_hidden = !is_public
             && (is_free_text(&field)
                 || secrets::is_secret_name(&field)
                 || secrets::may_hold(&before)
