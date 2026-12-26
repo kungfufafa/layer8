@@ -30,6 +30,7 @@ use laravel::db;
 use laravel::http::client::{self, Backoff, Error, PendingRequest};
 use laravel::numeric::Decimal;
 use laravel::prelude::*;
+use laravel::task;
 use laravel::time::civil::Date;
 use serde::{Deserialize, Serialize};
 
@@ -240,10 +241,22 @@ pub async fn observe(access: &Access) -> Result<Observation, ObserveError> {
         Source::Kubernetes => panels::kubernetes::observe(access).await,
     }?;
 
-    for host in &mut observation.hosts {
-        let addresses = [host.address.as_slice(), &host.entrances].concat();
-        health::keep_open_ports(&mut host.found.stores, &addresses).await;
-    }
+    let addresses: Vec<BTreeSet<String>> = observation
+        .hosts
+        .iter()
+        .map(|host| host.address.iter().chain(&host.entrances).cloned().collect())
+        .collect();
+    let hosts = observation.hosts.iter_mut().zip(&addresses);
+
+    task::map(hosts, 4, async |(host, own)| -> Result<(), ObserveError> {
+        // Which one of the servers behind an address answers can't be told from outside...
+        let is_alone = |address: &&String| addresses.iter().filter(|others| others.contains(*address)).count() == 1;
+        let own: Vec<String> = own.iter().filter(is_alone).cloned().collect();
+        health::keep_open_ports(&mut host.found.stores, &own).await;
+
+        Ok(())
+    })
+    .await?;
 
     Ok(observation)
 }

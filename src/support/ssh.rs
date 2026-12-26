@@ -12,6 +12,9 @@ use tempfile::NamedTempFile;
 
 use crate::models::SyncFailure;
 
+/// The port that a server is entered at unless someone changed it.
+pub const SSH_PORT: u16 = 22;
+
 /// The exit code for when the program doesn't get to run anything on the server.
 const NOT_CONNECTED: i32 = 255;
 

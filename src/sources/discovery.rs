@@ -333,9 +333,10 @@ echo "===firewall==="
             to = ""
             for (i = 1; i < NF && $i !~ /^(ALLOW|DENY|REJECT|LIMIT)$/; i++) to = to (to == "" ? "" : " ") $i
             if ($(i + 1) ~ /^(OUT|FWD)$/) next
-            # The first rule for a port counts, and one that denies can be for many...
-            if ($i == "DENY" || $i == "REJECT") exit
-            if (to ~ /^[0-9][0-9,:]*(\/(tcp|udp))?$/) print "allowed\t" to
+            decision = ($i == "DENY" || $i == "REJECT") ? "denied" : "allowed"
+            if (to ~ /^[0-9][0-9,:]*(\/(tcp|udp))?$/) { print decision "\t" to; next }
+            # The first rule for a port counts, and this one can be for many...
+            if (decision == "denied") exit
         }
     '
     # Docker passes the ports that containers publish around the rules for incoming requests...
@@ -482,8 +483,8 @@ struct Context {
 struct Firewall {
     /// Nothing filters requests to the server itself.
     is_open: bool,
-    /// The ports that `ufw` lets anyone in at.
-    allowed: Vec<RangeInclusive<u16>>,
+    /// The ports that `ufw` lets anyone in at or not, of which the first rule for a port counts.
+    rules: Vec<(RangeInclusive<u16>, bool)>,
     /// Something may filter requests to the ports that containers publish.
     filters_containers: bool,
 }
@@ -583,6 +584,14 @@ impl RawProxy {
     }
 }
 
+impl Firewall {
+    fn lets_in_at(&self, port: u16) -> bool {
+        let rule = self.rules.iter().find(|(ports, _)| ports.contains(&port));
+
+        self.is_open || rule.is_some_and(|(_, lets_in)| *lets_in)
+    }
+}
+
 impl Context {
     /// The port at which anyone gets in to a data store, as far as the server says so.
     fn open_port(&self, store: &ObservedStore) -> Option<u16> {
@@ -609,7 +618,7 @@ impl Context {
             .filter(|listener| listener.comm.as_deref().is_some_and(|comm| programs.contains(&comm)))
             .filter(|listener| is_open_address(&listener.address))
             .map(|listener| listener.port)
-            .find(|port| self.firewall.is_open || self.firewall.allowed.iter().any(|ports| ports.contains(port)))
+            .find(|port| self.firewall.lets_in_at(*port))
     }
 
     /// Where an address leads to from a proxy that is often in front of other servers.
@@ -1005,7 +1014,10 @@ fn parse_firewall(section: &str) -> Firewall {
         match line.trim().split('\t').collect::<Vec<_>>()[..] {
             ["server", "open"] => firewall.is_open = true,
             ["containers", "filtered"] => firewall.filters_containers = true,
-            ["allowed", ports] => firewall.allowed.extend(tcp_ports_in(ports)),
+            [decision @ ("allowed" | "denied"), ports] => {
+                let ports = tcp_ports_in(ports).into_iter();
+                firewall.rules.extend(ports.map(|ports| (ports, decision == "allowed")));
+            }
             _ => {}
         }
     }

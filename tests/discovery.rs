@@ -977,6 +977,44 @@ async fn the_names_that_cpanel_gives_its_own_programs_are_left_out(app: Applicat
 }
 
 #[laravel::test]
+async fn servers_behind_one_address_are_not_told_apart_by_an_open_port(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let output = Arc::new(Mutex::new(String::new()));
+    let _ssh = ssh_with(output.clone());
+    app.swap(PortCheck::fake(["db.example.com:5432", "nat.example.com:5432"]));
+
+    for (host, port, expected) in [
+        ("nat.example.com", 2201, &[][..]),
+        ("db.example.com", 22, &["db.example.com:22"]),
+        // Another one behind the same address could be the one that answers...
+        ("db.example.com", 2201, &[]),
+    ] {
+        *output.lock().expect("output lock") = format!(
+            "{}---layer8-discovery---\n===docker===\ncontainer\tpg\tpostgres:17\t172.18.0.2,\t0.0.0.0:5432->5432/tcp\n===databases===\ncontainer\tpg\nstore\tpostgres\t17.2\n",
+            BASE_SPECS
+                .replace("203.0.113.10", "10.0.0.10")
+                .replace("app-vps", &format!("{host}:{port}")),
+        );
+        app.post("/server-connections")
+            .json(json!({ "host": host, "port": port, "username": "root" }))
+            .acting_as(&user)
+            .await
+            .assert_valid(&[]);
+
+        let graph = Graph::load().await?;
+        let found: Vec<_> = graph
+            .problems(&graph.paths())
+            .into_iter()
+            .filter(|problem| problem.code == ProblemCode::DatabaseExposed)
+            .map(|problem| problem.values["server"].clone())
+            .collect();
+        assert_eq!(found, expected, "{host}:{port}");
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_database_that_a_server_opens_is_reported(app: Application) -> laravel::Result<()> {
     let user = User::factory().create().await?;
     let output = Arc::new(Mutex::new(String::new()));
@@ -1071,6 +1109,18 @@ async fn a_database_that_a_server_opens_is_reported(app: Application) -> laravel
             "native and let in for UDP",
             server("203.0.113.10"),
             native("*") + "===firewall===\nallowed\t3306/udp\n",
+            None,
+        ),
+        (
+            "native and let in after another port was denied",
+            server("203.0.113.10"),
+            native("*") + "===firewall===\ndenied\t5432\nallowed\t3306/tcp\n",
+            Some(3306),
+        ),
+        (
+            "native and denied before it's let in",
+            server("203.0.113.10"),
+            native("*") + "===firewall===\ndenied\t3300:3310/tcp\nallowed\t3306/tcp\n",
             None,
         ),
     ] {

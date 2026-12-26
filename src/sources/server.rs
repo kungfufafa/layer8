@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::models::SyncFailure;
 use crate::sources::discovery::{self, ServerDiscovery};
 use crate::sources::health::keep_open_ports;
+use crate::sources::is_public;
 use crate::support::ssh::{self, Login};
 
 /// Prints one fact per line, with tools that every Linux server has.
@@ -74,9 +75,11 @@ pub async fn read_server(login: &Login, private_key: &str) -> Result<Reading, Sy
         );
         SyncFailure::Unexpected
     })?;
-    // Many clouds only give a server a private address, and pass on what comes in at its public one...
     let mut addresses = reading.specs.addresses.clone();
-    addresses.push(login.host.clone());
+    // Many clouds only give a server a private address, and pass on what comes in at its public one...
+    if !addresses.iter().any(|address| is_public(address)) {
+        addresses = vec![login.host.clone()];
+    }
     keep_open_ports(&mut reading.discovery.stores, &addresses).await;
 
     Ok(reading)

@@ -996,6 +996,21 @@ async fn a_database_that_coolify_makes_public_is_reported(app: Application) -> l
         assert!(open_databases().await?.is_empty());
     }
 
+    // Another server behind the same address could be the one that answers...
+    {
+        let worker = json!({
+            "uuid": "srv-worker", "name": "Worker", "ip": "203.0.113.21", "settings": { "public_ipv4": "203.0.113.20" },
+        });
+        let _http = coolify(
+            client::fake().with("coolify.example.com/api/v1/servers/srv-worker*", worker),
+            json!(coolify_apps()),
+            database(true, json!("5433")),
+            &ON_FIRST,
+        );
+        sync(&app, &user).await;
+        assert!(open_databases().await?.is_empty());
+    }
+
     let _http = coolify(
         client::fake(),
         json!(coolify_apps()),

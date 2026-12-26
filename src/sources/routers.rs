@@ -195,12 +195,12 @@ impl ObservedGateway {
                         entry.insert(gateway.forwards.len());
                         gateway.forwards.push(forward);
                     }
-                    // The first rule for a port wins, and a later one still passes on what the first one leaves out...
+                    // The first rule for a port wins, but one that is only for some leaves the rest to a later one...
                     Entry::Occupied(entry) => {
                         let first = &mut gateway.forwards[*entry.get()];
 
-                        if first.service() == forward.service() && !is_limited(&forward.source) {
-                            first.source.clear();
+                        if is_limited(&first.source) && !is_limited(&forward.source) {
+                            *first = forward;
                         }
                     }
                 }

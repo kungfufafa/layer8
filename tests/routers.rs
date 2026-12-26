@@ -1527,8 +1527,13 @@ async fn a_port_that_opens_for_some_and_then_for_everyone_is_open(_app: Applicat
     let office = json!({ "src-address": "198.51.100.0/24" });
     // Everyone else gets to the website of another server...
     let website = json!({ "to-addresses": "192.168.1.30", "to-ports": "443" });
+    let other_database = json!({ "to-addresses": "192.168.1.30" });
 
-    for (rest, expected) in [(json!({}), &["Router kantor :5432"][..]), (website, &[])] {
+    for (rest, expected) in [
+        (json!({}), &["Router kantor :5432"][..]),
+        (website, &[]),
+        (other_database, &["Router kantor :5432"]),
+    ] {
         let _http = mikrotik(json!([forward(office.clone()), forward(rest)]))
             .with("192.168.1.1/rest/ip/firewall/filter", json!([]))
             .with("192.168.1.1/rest/ipv6/firewall/filter", json!([]));

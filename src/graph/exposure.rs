@@ -2,8 +2,11 @@
 
 use crate::graph::Graph;
 use crate::graph::differences::is_same_store;
-use crate::models::{ComputeNode, DataStore, Exposure, Hop, HopCategory, HopListener, HopRule, Ip, Lifecycle};
+use crate::models::{
+    ComputeNode, DataStore, Exposure, Hop, HopCategory, HopListener, HopRule, Ip, Lifecycle, ServerConnection,
+};
 use crate::sources::{Destination, is_public};
+use crate::support::ssh::SSH_PORT;
 
 /// The ports that databases listen at unless someone changed it, as long as little else does.
 const DATABASE_PORTS: [(u16, &str); 10] = [
@@ -84,7 +87,10 @@ impl Graph {
     /// The port at which a server lets anyone in to a data store, as the server or its panel found it.
     pub(super) fn open_port_of(&self, store: &DataStore) -> Option<(&ComputeNode, u16)> {
         self.hosts_of_store(store).into_iter().find_map(|server| {
-            let of_server = self.connection(server).map(|connection| &connection.discovery);
+            let of_server = self
+                .connection(server)
+                .filter(|connection| self.is_alone_at_its_address(connection))
+                .map(|connection| &connection.discovery);
             let of_panel = self.panel_hosts_of(server).map(|host| &host.found);
             let mut found = of_server.into_iter().chain(of_panel).flat_map(|found| &found.stores);
 
@@ -92,6 +98,15 @@ impl Graph {
                 .find_map(|found| found.open_port.filter(|_| is_same_store(store, found)))
                 .map(|port| (server, port))
         })
+    }
+
+    /// Whether what answers at the address that a server is entered at surely is that server. Several can be
+    /// behind one address, and then SSH has another port for most of them.
+    fn is_alone_at_its_address(&self, connection: &ServerConnection) -> bool {
+        let has_same_host = |other: &&ServerConnection| other.host.eq_ignore_ascii_case(&connection.host);
+
+        connection.specs.addresses.iter().any(|address| is_public(address))
+            || connection.port == SSH_PORT && self.connections.iter().filter(has_same_host).count() == 1
     }
 
     fn is_router(&self, listener: &HopListener) -> bool {

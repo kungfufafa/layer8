@@ -1,7 +1,9 @@
 //! Finds out whether something answers, the way that a visitor would.
 
+use std::collections::BTreeSet;
 use std::error::Error as StdError;
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind};
+use std::net::SocketAddr;
 use std::time::Instant;
 
 use laravel::container::singleton;
@@ -10,7 +12,7 @@ use laravel::prelude::*;
 use laravel::time::Timestamp;
 use laravel::{lang, task};
 use rustls::CertificateError;
-use tokio::net::TcpStream;
+use tokio::net::{TcpStream, lookup_host};
 use url::Url;
 
 use crate::models::SyncFailure;
@@ -227,38 +229,37 @@ impl PortCheck {
             return open.iter().any(|known| *known == format!("{address}:{port}"));
         }
 
-        task::timeout(3.seconds(), TcpStream::connect((address, port)))
-            .await
-            .is_ok_and(|stream| stream.is_ok())
+        let connected = async {
+            let found: Vec<SocketAddr> = lookup_host((address, port)).await?.collect();
+            let is_outside = found.iter().all(|address| is_public(&address.ip().to_string()));
+
+            // Whoever gets in over the private network says nothing about the internet...
+            Ok::<_, io::Error>(is_outside && TcpStream::connect(&found[..]).await.is_ok())
+        };
+
+        matches!(task::timeout(3.seconds(), connected).await, Ok(Ok(true)))
     }
 }
 
 /// Only keeps the open ports of data stores that Layer8 gets in at itself. Neither a server nor its panel
 /// knows about a router or a firewall of the provider in front of it.
 pub(super) async fn keep_open_ports(stores: &mut [ObservedStore], addresses: &[String]) {
-    let addresses: Vec<&String> = addresses.iter().filter(|address| is_public(address)).collect();
+    let ports: BTreeSet<u16> = stores.iter().filter_map(|store| store.open_port).collect();
+    let tries: Vec<_> = ports
+        .into_iter()
+        .flat_map(|port| addresses.iter().map(move |address| (address, port)))
+        .collect();
+    let answers = task::map(tries, 16, async |(address, port)| -> laravel::Result<_> {
+        let check = laravel::resolve::<PortCheck>().await?;
+
+        Ok(check.is_open(address, port).await.then_some(port))
+    })
+    .await
+    .unwrap_or_default();
 
     for store in stores {
-        if let Some(port) = store.open_port
-            && !is_open_at_any(&addresses, port).await
-        {
-            store.open_port = None;
-        }
+        store.open_port = store.open_port.filter(|port| answers.contains(&Some(*port)));
     }
-}
-
-async fn is_open_at_any(addresses: &[&String], port: u16) -> bool {
-    let Ok(check) = laravel::resolve::<PortCheck>().await else {
-        return false;
-    };
-
-    for address in addresses {
-        if check.is_open(address, port).await {
-            return true;
-        }
-    }
-
-    false
 }
 
 /// Says what an answer means that a site shouldn't give.

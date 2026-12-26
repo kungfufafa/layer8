@@ -11,8 +11,7 @@ use crate::models::{
     Lifecycle, RelationType, Workload,
 };
 use crate::sources::Destination;
-
-const SSH_PORT: u16 = 22;
+use crate::support::ssh::SSH_PORT;
 
 /// Words that only say where on a server something is, in Indonesian and English.
 const FILLER_WORDS: [&str; 26] = [
