@@ -35,7 +35,7 @@ pub async fn index() -> laravel::Result<Page> {
 
 impl Filters {
     async fn view(self) -> laravel::Result<View> {
-        let graph = Graph::load().await?;
+        let graph = Graph::load_with_ages().await?;
         let paths = graph.paths();
         let problems = graph.problems(&paths);
         let selection = Selection {

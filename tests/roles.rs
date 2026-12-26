@@ -72,6 +72,7 @@ const ROUTES: &[(&str, Who)] = &[
     ("POST /ignored-differences", Editors),
     ("DELETE /ignored-differences/{ignored_difference}", Editors),
     ("POST /changes/{change}/restoration", Editors),
+    ("POST /verifications", Editors),
     ("POST /templates/{template}/applications", Editors),
     ("POST /kept-records", Editors),
     ("DELETE /kept-records/{kept_record}", Editors),

@@ -11,7 +11,7 @@ pub struct Filters {
 }
 
 pub async fn show(Query(filters): Query<Filters>) -> laravel::Result<Json<TopologyModel>> {
-    let graph = Graph::load().await?;
+    let graph = Graph::load_with_ages().await?;
     let scope = scope(&graph, filters.project.as_deref())?;
     let paths = graph.paths();
     let problems = graph.problems(&paths);

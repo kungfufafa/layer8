@@ -70,6 +70,15 @@ macro_rules! entity_types {
                     $(Self::$model => $model::META.morph),*
                 }
             }
+
+            /// The columns of the table, which an edit can change.
+            pub fn columns(self) -> Vec<&'static str> {
+                let columns: Vec<&'static str> = match self {
+                    $(Self::$model => $model::META.columns.iter().map(|column| column.name).collect()),*
+                };
+
+                columns.into_iter().filter(|name| *name != "created_at").collect()
+            }
         }
 
         $(

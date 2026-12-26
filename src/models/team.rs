@@ -1,4 +1,5 @@
 use laravel::model::model;
+use laravel::time::Timestamp;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -20,6 +21,8 @@ pub struct Team {
     pub notes: String,
     #[default]
     pub attributes: Value,
+    #[serde(skip)]
+    pub created_at: Option<Timestamp>,
 }
 
 slug_from!(Team: name);
@@ -41,6 +44,8 @@ pub struct Person {
     pub notes: String,
     #[default]
     pub attributes: Value,
+    #[serde(skip)]
+    pub created_at: Option<Timestamp>,
 }
 
 slug_from!(Person: name);

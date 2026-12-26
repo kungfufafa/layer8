@@ -414,6 +414,8 @@ interface DataTableProps<TData extends RowData> {
     groups?: DataTableGroup<TData>[];
     toolbar?: (table: DataTableInstance<TData>) => ReactNode;
     footer?: (table: DataTableInstance<TData>) => ReactNode;
+    /** Page controls for rows that the server pages, shown instead of paging them here. */
+    pager?: ReactNode;
     empty?: ReactNode;
 }
 
@@ -432,6 +434,7 @@ export function DataTable<TData extends RowData>({
     groups,
     toolbar,
     footer,
+    pager,
     empty,
 }: DataTableProps<TData>) {
     'use no memo';
@@ -480,7 +483,7 @@ export function DataTable<TData extends RowData>({
 
     const isGrouped = Boolean(groups && activeSorting.length === 0);
     const allSortedRows = table.getSortedRowModel().rows;
-    const displayRows = isGrouped ? allSortedRows : table.getPaginatedRowModel().rows;
+    const displayRows = isGrouped || pager ? allSortedRows : table.getPaginatedRowModel().rows;
     const totalRows = allSortedRows.length;
     const visibleColumnCount = table.getVisibleLeafColumns().length;
     const isResized = Object.keys(table.state.columnSizing).length > 0;
@@ -646,14 +649,15 @@ export function DataTable<TData extends RowData>({
                             {footer && <TableFooter>{footer(table)}</TableFooter>}
                         </Table>
                     </div>
-                    {!isGrouped && (
-                        <DataTablePagination
-                            table={table}
-                            pagination={table.state.pagination}
-                            totalRows={totalRows}
-                            selectedCount={selectedCount}
-                        />
-                    )}
+                    {!isGrouped &&
+                        (pager ?? (
+                            <DataTablePagination
+                                table={table}
+                                pagination={table.state.pagination}
+                                totalRows={totalRows}
+                                selectedCount={selectedCount}
+                            />
+                        ))}
                 </>
             )}
         </>

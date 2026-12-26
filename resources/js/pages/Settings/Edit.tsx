@@ -1,6 +1,7 @@
 import { Link, router, useForm, usePage } from '@inertiajs/react';
 import {
     IconCalendarDue,
+    IconChecklist,
     IconChevronRight,
     IconCode,
     IconDatabaseImport,
@@ -54,6 +55,12 @@ const limits = [
         title: 'Uji restore',
         description: 'Masuk ke Masalah kalau uji terakhirnya sudah lebih lama dari ini.',
     },
+    {
+        name: 'verification_max_days',
+        icon: IconChecklist,
+        title: 'Data yang diisi manual',
+        description: 'Masuk ke Masalah kalau terakhir dicek atau diubah sudah lebih lama dari ini.',
+    },
 ] as const;
 
 type Limits = Record<(typeof limits)[number]['name'], number>;
@@ -78,6 +85,7 @@ function Overview({ kinds, days, autoApplySync }: { kinds: Kind[]; days: Limits;
     const { data, setData, errors, processing, isDirty, transform, put, reset, clearErrors } = useForm({
         domain_expiry_warn_days: String(days.domain_expiry_warn_days),
         restore_test_max_days: String(days.restore_test_max_days),
+        verification_max_days: String(days.verification_max_days),
         auto_apply_sync: autoApplySync,
     });
     const { setHasChanges, isAsking, discard, keepEditing } = useUnsavedChanges();
@@ -95,6 +103,7 @@ function Overview({ kinds, days, autoApplySync }: { kinds: Kind[]; days: Limits;
                         ? Number(current.domain_expiry_warn_days)
                         : null,
                     restore_test_max_days: current.restore_test_max_days ? Number(current.restore_test_max_days) : null,
+                    verification_max_days: current.verification_max_days ? Number(current.verification_max_days) : null,
                     auto_apply_sync: current.auto_apply_sync,
                 }) as never,
         );
