@@ -18,7 +18,7 @@ Layer8 mencatat semua infrastruktur Anda di satu tempat: domain, DNS, server, ap
 - **Backup database:** PostgreSQL, MySQL, dan MariaDB disalin terjadwal ke Google Drive, S3, R2, SFTP, FTP, atau tempat lain yang didukung rclone. Hasilnya dicoba dipulihkan supaya ketahuan kalau rusak.
 - **Tanya AI:** ngobrol dengan AI dari halaman mana saja. Jawabannya dicari di inventaris, atau langsung ke sumbernya: registry domain dan IP, DNS publik, situsnya, dan akun provider serta server yang terhubung. Langkah mencarinya bisa dilihat. AI juga bisa menyiapkan perubahan atau data baru, yang baru disimpan setelah Anda setujui. Admin mengatur API key dan modelnya dari panel yang sama, dengan mengklik nama model di bawah kotak pesan.
 - **Evaluasi AI:** Claude, Gemini, atau layanan lain yang cocok dengan OpenAI membaca seluruh inventaris, lalu menunjukkan data yang salah, basi, atau belum terhubung, dan saran untuk susunannya. Usulan perbaikannya baru disimpan setelah Anda menekan **Terapkan**.
-- **Masalah dan biaya:** daftar hal yang perlu dibereskan, perpanjangan yang dekat, dan biaya bulanan per proyek.
+- **Masalah dan biaya:** daftar hal yang perlu dibereskan, perpanjangan yang dekat, dan biaya bulanan per proyek. Yang berisiko ikut ketahuan sendiri: database yang terbuka ke internet, backup di mesin yang sama dengan datanya, dan aplikasi penting yang bergantung pada satu firewall, proxy, atau mesin.
 - **Pengguna dan hak akses:** tiap orang jadi admin, editor, atau hanya melihat, dan boleh menyalakan [login dua langkah](#pengguna-dan-hak-akses).
 
 ## Yang bisa dihubungkan
@@ -50,6 +50,7 @@ Yang perlu diketahui:
 - Aturan firewall yang dicatat cuma yang menentukan permintaan baru dari internet, untuk IPv4 dan IPv6, termasuk aturan floating dan aturan untuk grup antarmuka. Aturan yang dibuat router sendiri dilewati.
 - Di OPNsense, aturan firewall terbaca mulai versi 25.1, sedangkan port forwarding dan aturan yang berjadwal mulai versi 26.1.
 - Rentang port yang panjang di router, lebih dari 20 port, tidak dicatat satu per satu. Jumlah aturan yang dilewati ditulis di akunnya.
+- Database dilaporkan terbuka ke internet kalau router, server, atau panelnya membuka port-nya untuk siapa saja. Untuk server dan panel, Layer8 lebih dulu mencoba tersambung ke port itu, jadi yang ditahan firewall penyedia tidak ikut dilaporkan. Firewall di servernya cuma terbaca kalau penggunanya root atau boleh `sudo` tanpa password.
 - Portainer cuma mencatat container yang port-nya dibuka, dan Kubernetes cuma aplikasi yang punya Service.
 - Kalau servernya juga dihubungkan lewat SSH, hasil SSH yang dipakai untuk reverse proxy, situs, dan database. Panel melengkapi sisanya.
 - Router dan panel harus bisa dijangkau dari Layer8 lewat HTTPS. Sertifikat buatan sendiri boleh, setelah sidik jarinya Anda cocokkan sekali.

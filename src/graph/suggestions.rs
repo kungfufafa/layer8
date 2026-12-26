@@ -273,7 +273,8 @@ impl EntityType {
             Self::Domain | Self::Certificate | Self::Provider => &["covers"],
             Self::ComputeNode => &["covers", "site"],
             Self::Deployment => &["workloads"],
-            Self::Hop => &["encryption"],
+            Self::Hop => &["encryption", "standby"],
+            Self::HopListener | Self::DataStore => &["public_access"],
             Self::Workload => &["subdomain"],
             _ => &[],
         }

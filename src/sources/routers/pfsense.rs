@@ -21,6 +21,7 @@ struct Answer<T> {
 struct PortForward {
     interface: String,
     protocol: Option<String>,
+    source: Option<String>,
     destination: Option<String>,
     destination_port: Option<String>,
     target: String,
@@ -114,6 +115,7 @@ pub async fn observe(access: &Access) -> Result<Observation, ObserveError> {
         .map(|rule| ReadRule {
             interfaces: names.interfaces(&rule.interface).map(str::to_owned).collect(),
             protocol: rule.protocol.unwrap_or_default(),
+            source: place_of(&rule.source.unwrap_or_default(), &aliases),
             destination: names.destination(&filled(rule.destination)),
             ports: filled(rule.destination_port),
             target: filled(Some(rule.target)),
@@ -267,6 +269,7 @@ impl Names {
 struct ReadRule {
     interfaces: Vec<String>,
     protocol: String,
+    source: String,
     destination: String,
     ports: String,
     target: String,
@@ -288,6 +291,7 @@ impl ReadRule {
         Rule {
             addresses: addresses.applying(is_from, is_address.then_some(&self.destination)),
             protocol: &self.protocol,
+            source: self.source.clone(),
             ports: &self.ports,
             target: &self.target,
             target_ports: &self.target_port,

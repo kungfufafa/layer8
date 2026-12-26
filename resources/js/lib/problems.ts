@@ -56,6 +56,10 @@ const describers: Record<string, Describe> = {
                   title: `${label}: tidak ada di ${source}`,
                   hint: 'Hapus atau hentikan juga di sini kalau memang sudah tidak dipakai. Pilihan lain ada di Sinkronisasi.',
               },
+    database_exposed: (label, { database, server, port }) => ({
+        title: server ? `${label}: terbuka ke internet` : `${label}: ${database} terbuka ke internet`,
+        hint: `${server ? `Port ${port} di ${server} menerima siapa saja.` : 'Siapa saja bisa mencoba masuk.'} Tutup, atau batasi ke alamat yang perlu. Kalau firewall lain sudah membatasinya, centang “Akses dari internet” di “Memang tidak ada”.`,
+    }),
     path_incomplete: (label, { note, at }) => ({
         title: `${label}: jalurnya berhenti di ${at}`,
         hint: stepNotes[note as keyof typeof stepNotes],
@@ -144,13 +148,27 @@ const describers: Record<string, Describe> = {
         title: `${label}: hanya satu instance`,
         hint: 'Aplikasi tier 1 ikut mati kalau instance ini mati.',
     }),
-    spof_host: (label) => ({
-        title: `${label}: bergantung pada satu server`,
-        hint: 'Aplikasi tier 1 ikut mati kalau server ini mati.',
+    spof_host: (label, { server, instances }) =>
+        instances
+            ? {
+                  title: `${label}: semua instance-nya di satu mesin`,
+                  hint: `Ada ${instances} instance, tapi semuanya mati kalau ${server} mati. Pindahkan salah satunya ke mesin lain.`,
+              }
+            : {
+                  title: `${label}: bergantung pada satu server`,
+                  hint: `Aplikasi tier 1 ikut mati kalau ${server} mati.`,
+              },
+    spof_hop: (label, { count, apps }) => ({
+        title: `${label}: satu-satunya jalan ke ${count === 1 ? apps : `${count} aplikasi tier 1`}`,
+        hint: `Kalau ini mati, ${apps}${Number(count) > 3 ? `, dan ${Number(count) - 3} lainnya` : ''} tidak bisa dibuka. Kalau ada cadangannya, catat semua servernya di “Berjalan di”. Kalau memang cukup satu, centang “Cadangan” di “Memang tidak ada”.`,
     }),
     backup_policy_missing: (label) => ({
         title: `${label}: data produksi belum punya jadwal backup`,
         hint: 'Hubungkan servernya, lalu tambahkan databasenya di halaman Backup.',
+    }),
+    backup_same_server: (label, { server }) => ({
+        title: `${label}: backup-nya di mesin yang sama`,
+        hint: `Kalau ${server} rusak, data dan backup-nya hilang bersamaan. Simpan juga di tempat lain, misalnya S3 atau Google Drive. Kalau sudah, catat tempatnya di “Disimpan ke”.`,
     }),
     restore_untested: (label) => ({
         title: `${label}: backup belum pernah diuji`,
@@ -334,6 +352,7 @@ const fieldsToFix: Record<string, string> = {
     profile_runs_on: 'runs_on',
     project_missing: 'belongs_to_project',
     restore_stale: 'last_restore_test',
+    spof_hop: 'runs_on',
     subdomain_orphan: 'hostname',
     subscription_auto_renew: 'auto_renew',
     subscription_covers_nothing: 'covers',
@@ -347,6 +366,12 @@ interface NextStep {
     href: string;
 }
 
+const edit =
+    (field: string) =>
+    ({ entity }: Problem) => ({
+        label: 'Perbaiki',
+        href: `${hrefOf(entity)}&edit&focus=${field}`,
+    });
 const seeStatus = ({ entity }: Problem) => ({ label: 'Lihat status', href: `/monitors?entity=${keyOf(entity)}` });
 const seeMail = ({ entity }: Problem) => ({ label: 'Lihat rute email', href: `/mail-checks?domain=${entity.id}` });
 const tidyDns = ({ entity }: Problem) => ({ label: 'Rapikan DNS', href: `/zone-checks?domain=${entity.id}` });
@@ -361,6 +386,7 @@ const nextSteps: Record<string, (problem: Problem) => NextStep> = {
     backup_failed: seeBackups,
     backup_overdue: seeBackups,
     backup_policy_missing: seeBackups,
+    backup_same_server: (problem) => (problem.values.is_planned ? seeBackups() : edit('backup_target')(problem)),
     certificate_expiring: seeStatus,
     dkim_missing: seeMail,
     dmarc_missing: tidyDns,
@@ -395,7 +421,7 @@ export function nextStepOf(problem: Problem): NextStep {
     }
 
     if (field) {
-        return { label: 'Perbaiki', href: `${hrefOf(entity)}&edit&focus=${field}` };
+        return edit(field)(problem);
     }
 
     return nextSteps[code]?.(problem) ?? { label: 'Buka', href: hrefOf(entity) };

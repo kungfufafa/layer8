@@ -4,7 +4,7 @@ use laravel::task;
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::{App, CONCURRENCY, ObservedHost, Site, address_at, discovery};
+use super::{App, CONCURRENCY, ObservedHost, Site, address_at, discovery, port_in};
 use crate::sources::discovery::{ObservedResource, ObservedStore};
 use crate::sources::own_server::{OwnServer, address_of, host_of};
 use crate::sources::{Access, Observation, ObserveError};
@@ -69,6 +69,9 @@ struct Database {
     app_name: Option<String>,
     server_id: Option<String>,
     database_name: Option<String>,
+    /// The port of the server that anyone gets in at, when there is one.
+    #[serde(default)]
+    external_port: Value,
 }
 
 #[derive(Deserialize)]
@@ -222,6 +225,7 @@ impl Database {
                     kind: "database".to_owned(),
                 })
                 .collect(),
+            open_port: port_in(&self.external_port),
         }
     }
 }

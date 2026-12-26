@@ -5,14 +5,24 @@ mod haproxy;
 mod traefik;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr};
+use std::ops::RangeInclusive;
 
 use laravel::db;
 use serde::{Deserialize, Serialize};
 
-use crate::sources::{ObservedIngress, databases, is_local_host};
+use crate::sources::{ObservedIngress, databases, is_local_host, is_public};
 
 pub(super) const MARKER: &str = "---layer8-discovery---";
+
+/// The kinds of databases with the port that they listen at in a container, and what their program on a
+/// server is called.
+const ENGINES: [(&str, u16, &[&str]); 4] = [
+    ("postgresql", 5432, &["postgres"]),
+    ("mysql", 3306, &["mysqld", "mariadbd"]),
+    ("mariadb", 3306, &["mysqld", "mariadbd"]),
+    ("redis", 6379, &["redis-server", "valkey-server"]),
+];
 
 const SCRIPT: &str = r#"
 echo "---layer8-discovery---"
@@ -270,6 +280,79 @@ echo "===databases==="
         done
     fi
 } 2>/dev/null || true
+
+echo "===firewall==="
+{
+    # Fail2ban only shuts out single visitors...
+    iptables_blocks() {
+        awk '
+            $1 == "-P" && $3 != "ACCEPT" { found = 1 }
+            $1 == "-A" {
+                target = ""
+                for (i = 3; i < NF; i++) if ($i == "-j" || $i == "-g") target = $(i + 1)
+                if (target != "" && target !~ /^(ACCEPT|RETURN|LOG)$/ && target !~ /^f2b-/) found = 1
+            }
+            END { exit !found }
+        '
+    }
+    nft_blocks() {
+        awk -v hook="$1" -v skipped="$2" '
+            $1 == "table" { table = $2 " " $3 }
+            $1 == "chain" { chain = $2; hooked = 0 }
+            $0 ~ ("hook " hook "[ ;]") { hooked = (table !~ skipped) && (chain !~ /^f2b-/) }
+            hooked && $1 == "}" { hooked = 0 }
+            hooked && /(^|[ \t])(drop|reject|queue)([ \t;,]|$)/ { found = 1 }
+            hooked { for (i = 1; i < NF; i++) if (($i == "jump" || $i == "goto") && $(i + 1) !~ /^f2b-/) found = 1 }
+            END { exit !found }
+        '
+    }
+    is_there() { command -v "$1" >/dev/null || [ -d "/sys/module/$2" ]; }
+    is_read=""
+    is_nft_read=""
+    is_unsure=""
+    if rules="$(as root iptables -S INPUT 2>/dev/null)"; then
+        is_read=1
+        printf '%s\n' "$rules" | iptables_blocks && is_unsure=1
+    elif is_there iptables ip_tables; then
+        is_unsure=1
+    fi
+    # Lists of blocked addresses can be long, but older versions can't leave them out...
+    if ruleset="$(as root nft -t list ruleset 2>/dev/null || as root nft list ruleset 2>/dev/null)"; then
+        is_read=1
+        is_nft_read=1
+        printf '%s\n' "$ruleset" | nft_blocks '(input|ingress)' '^(ip6|arp) |^[^ ]+ f2b-' && is_unsure=1
+    elif is_there nft nf_tables; then
+        is_unsure=1
+    fi
+    if [ -n "$is_read" ] && [ -z "$is_unsure" ]; then printf 'server\topen\n'; fi
+    as root ufw status 2>/dev/null | awk '
+        { sub(/ +#.*$/, "") }
+        /^Status: active/ { is_active = 1 }
+        !is_active || $NF != "Anywhere" { next }
+        {
+            to = ""
+            for (i = 1; i < NF && $i !~ /^(ALLOW|DENY|REJECT|LIMIT)$/; i++) to = to (to == "" ? "" : " ") $i
+            if ($(i + 1) ~ /^(OUT|FWD)$/) next
+            decision = ($i == "DENY" || $i == "REJECT") ? "denied" : "allowed"
+            if (to ~ /^[0-9][0-9,:]*(\/(tcp|udp))?$/) { print decision "\t" to; next }
+            # The first rule for a port counts, and this one can be for many...
+            if (decision == "denied") exit
+        }
+    '
+    # Docker passes the ports that containers publish around the rules for incoming requests...
+    is_filtered=""
+    if rules="$(as root iptables -S DOCKER-USER 2>/dev/null)"; then
+        printf '%s\n' "$rules" | iptables_blocks && is_filtered=1
+    else
+        is_filtered=1
+    fi
+    if [ -n "$is_nft_read" ]; then
+        printf '%s\n' "$ruleset" | nft_blocks '(forward|ingress)' '^ip6 |^ip filter$|^[^ ]+ f2b-' && is_filtered=1
+    elif is_there nft nf_tables; then
+        is_filtered=1
+    fi
+    if [ -n "$is_filtered" ]; then printf 'containers\tfiltered\n'; fi
+} 2>/dev/null || true
 } </dev/null 2>/dev/null || true
 true
 "#;
@@ -347,6 +430,9 @@ pub struct ObservedStore {
     pub name: Option<String>,
     pub container: Option<String>,
     pub resources: Vec<ObservedResource>,
+    /// The port of the server that lets anyone in to it, which Layer8 got in at itself.
+    #[serde(default)]
+    pub open_port: Option<u16>,
 }
 
 impl ObservedStore {
@@ -354,6 +440,24 @@ impl ObservedStore {
     pub fn label(&self) -> Option<&str> {
         self.name.as_deref().or(self.container.as_deref())
     }
+
+    /// The port that it listens at inside its container, unless someone changed it.
+    pub fn usual_port(&self) -> Option<u16> {
+        self.engine().map(|(port, _)| port)
+    }
+
+    fn engine(&self) -> Option<(u16, &'static [&'static str])> {
+        let engine = ENGINES.iter().find(|(kind, _, _)| *kind == self.kind);
+
+        engine.map(|(_, port, programs)| (*port, *programs))
+    }
+}
+
+/// Whether anyone reaches a program that listens at an address, as long as the server has a public address.
+pub fn is_open_address(address: &str) -> bool {
+    address
+        .parse::<Ipv4Addr>()
+        .is_ok_and(|ip| ip.is_unspecified() || is_public(address))
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -371,6 +475,18 @@ struct Context {
     procs: HashMap<u32, ProcInfo>,
     containers: Vec<DockerContainer>,
     approots: HashMap<String, AppRoot>,
+    firewall: Firewall,
+}
+
+/// What the firewall of a server lets through, as far as it could be read.
+#[derive(Debug, Default)]
+struct Firewall {
+    /// Nothing filters requests to the server itself.
+    is_open: bool,
+    /// The ports that `ufw` lets anyone in at or not, of which the first rule for a port counts.
+    rules: Vec<(RangeInclusive<u16>, bool)>,
+    /// Something may filter requests to the ports that containers publish.
+    filters_containers: bool,
 }
 
 #[derive(Debug)]
@@ -408,6 +524,8 @@ struct DockerContainer {
 struct PortMap {
     host_ip: String,
     host_port: u16,
+    /// The port inside the container with its protocol, such as `5432/tcp`.
+    inside: String,
 }
 
 #[derive(Debug, Clone)]
@@ -466,7 +584,43 @@ impl RawProxy {
     }
 }
 
+impl Firewall {
+    fn lets_in_at(&self, port: u16) -> bool {
+        let rule = self.rules.iter().find(|(ports, _)| ports.contains(&port));
+
+        self.is_open || rule.is_some_and(|(_, lets_in)| *lets_in)
+    }
+}
+
 impl Context {
+    /// The port at which anyone gets in to a data store, as far as the server says so.
+    fn open_port(&self, store: &ObservedStore) -> Option<u16> {
+        let (usual_port, programs) = store.engine()?;
+
+        if let Some(name) = &store.container {
+            // Docker passes published ports around the filter of the server, but not around its own...
+            if self.firewall.filters_containers {
+                return None;
+            }
+
+            let container = self.containers.iter().find(|container| container.name == *name)?;
+            let inside = format!("{usual_port}/tcp");
+            // An app can hold a database too and only publish its website...
+            let mut published = container.port_maps.iter().filter(|map| map.inside == inside);
+
+            return published
+                .find(|map| is_open_address(&map.host_ip))
+                .map(|map| map.host_port);
+        }
+
+        self.tcp
+            .iter()
+            .filter(|listener| listener.comm.as_deref().is_some_and(|comm| programs.contains(&comm)))
+            .filter(|listener| is_open_address(&listener.address))
+            .map(|listener| listener.port)
+            .find(|port| self.firewall.lets_in_at(*port))
+    }
+
     /// Where an address leads to from a proxy that is often in front of other servers.
     fn target_at(&self, address: &str, usual_port: u16) -> Option<UpstreamTarget> {
         let address = ["ipv4@", "ipv6@", "unix@"]
@@ -510,7 +664,11 @@ pub(super) fn script() -> String {
 pub fn parse_discovery(text: &str) -> ServerDiscovery {
     let sections = split_sections(text);
     let context = parse_context(&sections);
-    let stores = parse_stores(sections.get("databases").copied().unwrap_or_default());
+    let mut stores = parse_stores(sections.get("databases").copied().unwrap_or_default());
+
+    for store in &mut stores {
+        store.open_port = context.open_port(store);
+    }
 
     let mut raw_proxies = Vec::new();
     raw_proxies.extend(parse_nginx(sections.get("nginx").copied().unwrap_or_default()));
@@ -844,7 +1002,44 @@ fn parse_context(sections: &HashMap<&str, &str>) -> Context {
         }
     }
 
+    context.firewall = parse_firewall(sections.get("firewall").copied().unwrap_or_default());
+
     context
+}
+
+fn parse_firewall(section: &str) -> Firewall {
+    let mut firewall = Firewall::default();
+
+    for line in section.lines() {
+        match line.trim().split('\t').collect::<Vec<_>>()[..] {
+            ["server", "open"] => firewall.is_open = true,
+            ["containers", "filtered"] => firewall.filters_containers = true,
+            [decision @ ("allowed" | "denied"), ports] => {
+                let ports = tcp_ports_in(ports).into_iter();
+                firewall.rules.extend(ports.map(|ports| (ports, decision == "allowed")));
+            }
+            _ => {}
+        }
+    }
+
+    firewall
+}
+
+/// Reads ports such as `5432/tcp`, `80,443` or `6000:6007/tcp`, of which none are for TCP when they're for UDP.
+fn tcp_ports_in(ports: &str) -> Vec<RangeInclusive<u16>> {
+    let (ports, protocol) = ports.split_once('/').unwrap_or((ports, "tcp"));
+    if protocol != "tcp" {
+        return Vec::new();
+    }
+
+    ports
+        .split(',')
+        .filter_map(|part| {
+            let (first, last) = part.split_once(':').unwrap_or((part, part));
+
+            Some(first.parse().ok()?..=last.parse().ok()?)
+        })
+        .collect()
 }
 
 fn parse_tcp_listener(line: &str) -> Option<TcpListener> {
@@ -903,9 +1098,14 @@ fn parse_ss_user(line: &str) -> (Option<u32>, Option<String>) {
 fn parse_port_map(token: &str) -> Option<PortMap> {
     let (host_part, container_part) = token.trim().split_once("->")?;
     let (host_ip, host_port) = split_host_port(host_part)?;
-    let _container_port: u16 = container_part.split('/').next()?.parse().ok()?;
+    let inside = container_part.trim();
+    let _container_port: u16 = inside.split('/').next()?.parse().ok()?;
 
-    Some(PortMap { host_ip, host_port })
+    Some(PortMap {
+        host_ip,
+        host_port,
+        inside: inside.to_owned(),
+    })
 }
 
 fn split_host_port(value: &str) -> Option<(String, u16)> {
@@ -941,6 +1141,7 @@ fn parse_stores(section: &str) -> Vec<ObservedStore> {
                     kind: "database".to_owned(),
                 })
                 .collect(),
+            open_port: None,
         })
         .collect();
 
@@ -960,6 +1161,7 @@ fn parse_stores(section: &str) -> Vec<ObservedStore> {
                         name: "cache".to_owned(),
                         kind: "cache".to_owned(),
                     }],
+                    open_port: None,
                 });
             }
         }

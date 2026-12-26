@@ -98,6 +98,7 @@ const project: LinkField = {
 
 const optionalProject: LinkField = { ...project, tracked: false };
 const covers = { covers: 'Langganan' };
+const publicAccess = { public_access: 'Akses dari internet' };
 
 const exposures = { public: 'Publik', internal: 'Internal', partner: 'Partner' };
 const hopCategories = { forwarding: 'Penerus (NAT, firewall)', proxy: 'Proxy' };
@@ -315,7 +316,7 @@ export const entities: Record<EntityType, EntityConfig> = {
             },
             optionalProject,
         ],
-        gaps: { encryption: 'Enkripsi ke aplikasi' },
+        gaps: { encryption: 'Enkripsi ke aplikasi', standby: 'Cadangan' },
         columns: ['kind', 'tls_mode', 'runs_on'],
         children: { hop_listener: 'hop_id' },
     },
@@ -338,6 +339,7 @@ export const entities: Record<EntityType, EntityConfig> = {
             },
         ],
         links: [],
+        gaps: publicAccess,
         columns: ['hop_id', 'ip_id', 'port'],
         children: { hop_rule: 'listener_id', certificate: 'listener_id' },
     },
@@ -597,6 +599,7 @@ export const entities: Record<EntityType, EntityConfig> = {
             },
             project,
         ],
+        gaps: publicAccess,
         columns: ['kind', 'runs_on', 'backup_schedule', 'last_restore_test'],
         children: { data_resource: 'store_id' },
         quickAdd: 'name',

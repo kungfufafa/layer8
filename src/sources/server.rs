@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::models::SyncFailure;
 use crate::sources::discovery::{self, ServerDiscovery};
+use crate::sources::health::keep_open_ports;
+use crate::sources::is_public;
 use crate::support::ssh::{self, Login};
 
 /// Prints one fact per line, with tools that every Linux server has.
@@ -65,14 +67,22 @@ pub async fn read_server(login: &Login, private_key: &str) -> Result<Reading, Sy
     let full_script = format!("{SCRIPT}\n{}", discovery::script());
     let output = ssh::run(login, private_key, &full_script).await?;
 
-    parse(&output.text, output.host_key).ok_or_else(|| {
+    let mut reading = parse(&output.text, output.host_key).ok_or_else(|| {
         tracing::warn!(
             host = login.host,
             output = output.text,
             "a server gave an answer that couldn't be read"
         );
         SyncFailure::Unexpected
-    })
+    })?;
+    let mut addresses = reading.specs.addresses.clone();
+    // Many clouds only give a server a private address, and pass on what comes in at its public one...
+    if !addresses.iter().any(|address| is_public(address)) {
+        addresses = vec![login.host.clone()];
+    }
+    keep_open_ports(&mut reading.discovery.stores, &addresses).await;
+
+    Ok(reading)
 }
 
 /// Returns `None` when this doesn't come from a Linux server.

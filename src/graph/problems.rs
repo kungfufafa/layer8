@@ -66,6 +66,7 @@ pub enum ProblemCode {
     SubscriptionAutoRenew,
     ProdSubscriptionExpiring,
     DiffersFromProvider,
+    DatabaseExposed,
     PathLoop,
     PathIncomplete,
     PortMismatch,
@@ -101,7 +102,9 @@ pub enum ProblemCode {
     TierInversion,
     SpofInstance,
     SpofHost,
+    SpofHop,
     BackupPolicyMissing,
+    BackupSameServer,
     RestoreUntested,
     RestoreStale,
     BackupFailed,
@@ -146,7 +149,8 @@ impl Graph {
         findings.check_addresses();
         findings.check_references();
         findings.check_sharing();
-        findings.check_resilience();
+        findings.check_exposure();
+        findings.check_resilience(paths);
         findings.check_data();
         findings.check_backups();
         findings.check_monitors();
@@ -213,12 +217,20 @@ impl Findings<'_> {
     }
 
     /// Reports information that is missing, unless the field was marked as not applicable.
-    fn missing(&mut self, severity: Severity, code: ProblemCode, entity: impl Into<EntityKey>, field: &str) {
+    fn missing(
+        &mut self,
+        severity: Severity,
+        code: ProblemCode,
+        entity: impl Into<EntityKey>,
+        field: &str,
+    ) -> Finding<'_> {
         let entity = entity.into();
 
-        if self.graph.field_states(entity).get(field) != Some(&FieldState::NotApplicable) {
-            self.add(severity, code, entity).with("field", field);
+        if self.graph.field_states(entity).get(field) == Some(&FieldState::NotApplicable) {
+            return Finding(None);
         }
+
+        self.add(severity, code, entity).with("field", field)
     }
 
     fn check_providers(&mut self) {
@@ -312,7 +324,14 @@ impl Findings<'_> {
             let is_read = hop.category == HopCategory::Forwarding && !hop.attributes["account_id"].is_null();
 
             if !used.contains(&hop.into()) {
-                if !is_private && !is_read && (is_public || hop.category == HopCategory::Proxy) {
+                // No hostname leads to a database, which is a problem of its own when it's open...
+                let listeners = self.graph.active_listeners_of(hop.into());
+                let is_for_data = !listeners.is_empty()
+                    && listeners
+                        .iter()
+                        .all(|listener| self.graph.database_behind(listener).is_some());
+
+                if !is_private && !is_read && !is_for_data && (is_public || hop.category == HopCategory::Proxy) {
                     self.add(Severity::Info, ProblemCode::HopUnused, hop);
                 }
             } else if let Some(tunnel) = tunnel {
@@ -703,7 +722,29 @@ impl Findings<'_> {
         }
     }
 
-    fn check_resilience(&mut self) {
+    fn check_exposure(&mut self) {
+        for listener in &self.graph.listeners {
+            let database = self
+                .graph
+                .database_behind(listener)
+                .filter(|_| listener.lifecycle == Lifecycle::Active && self.graph.is_open_to_anyone(listener));
+
+            if let Some(database) = database {
+                self.missing(Severity::Error, ProblemCode::DatabaseExposed, listener, "public_access")
+                    .with("database", database);
+            }
+        }
+
+        for store in &self.graph.data_stores {
+            if let Some((server, port)) = self.graph.open_port_of(store) {
+                self.missing(Severity::Warning, ProblemCode::DatabaseExposed, store, "public_access")
+                    .with("server", server.name.as_str())
+                    .with("port", port);
+            }
+        }
+    }
+
+    fn check_resilience(&mut self, paths: &[Path]) {
         for deployment in self.graph.deployments.iter().filter(|it| self.graph.is_critical(it)) {
             for target in self.graph.related(deployment, RelationType::DependsOn) {
                 let is_hard = self
@@ -723,20 +764,36 @@ impl Findings<'_> {
             }
 
             for workload in self.graph.workloads_of(deployment) {
-                let hosts = self.graph.hosts_of(workload);
-                let is_spread = hosts.len() > 1 || hosts.iter().any(|host| !host.is_machine());
-
                 if workload.fewest_instances() == Some(1) {
                     self.add(Severity::Warning, ProblemCode::SpofInstance, workload);
                 }
 
-                if workload.fewest_instances().unwrap_or(1) <= 1
-                    && !is_spread
-                    && self.graph.servers_of(workload).len() <= 1
-                {
-                    self.add(Severity::Info, ProblemCode::SpofHost, workload);
+                let hosts = self.graph.live_hosts_of(workload);
+                let Some(machine) = self.graph.machine_under(&hosts) else {
+                    continue;
+                };
+                let instances = usize::max(
+                    self.graph.count_apart(&hosts),
+                    workload.fewest_instances().unwrap_or(1) as usize,
+                );
+
+                if instances > 1 {
+                    self.add(Severity::Warning, ProblemCode::SpofHost, workload)
+                        .with("server", machine.name.as_str())
+                        .with("instances", instances);
+                } else if !self.graph.is_restarted_elsewhere(machine) {
+                    self.add(Severity::Info, ProblemCode::SpofHost, workload)
+                        .with("server", machine.name.as_str());
                 }
             }
+        }
+
+        for (hop, apps) in self.graph.single_ways(paths) {
+            let names: Vec<&str> = apps.iter().take(3).map(|app| app.service_name.as_str()).collect();
+
+            self.missing(Severity::Warning, ProblemCode::SpofHop, hop, "standby")
+                .with("count", apps.len())
+                .with("apps", names.join(", "));
         }
     }
 
@@ -796,6 +853,16 @@ impl Findings<'_> {
     }
 
     fn check_backups(&mut self) {
+        for store in &self.graph.data_stores {
+            if let Some(machine) = self.graph.machine_under_backup(store) {
+                let is_planned = self.graph.plan_of(store.id).is_some();
+
+                self.add(Severity::Warning, ProblemCode::BackupSameServer, store)
+                    .with("server", machine.name.as_str())
+                    .with("is_planned", is_planned);
+            }
+        }
+
         for plan in &self.graph.backup_plans {
             let Some(store) = self.graph.find::<DataStore>(plan.data_store_id) else {
                 continue;
@@ -1340,7 +1407,7 @@ impl Graph {
     }
 
     /// Whether real work stops together with a deployment, unlike where a tier-1 app is only tried out.
-    fn is_critical(&self, deployment: &Deployment) -> bool {
+    pub(super) fn is_critical(&self, deployment: &Deployment) -> bool {
         self.class_of(deployment.into()) == Some(EnvironmentClass::Prod)
             && self.find::<App>(deployment.app_id).and_then(|app| app.tier) == Some(1)
     }
@@ -1381,7 +1448,7 @@ impl Graph {
         are_among(&from, &to) && are_among(&to, &from)
     }
 
-    fn class_of(&self, key: EntityKey) -> Option<EnvironmentClass> {
+    pub(super) fn class_of(&self, key: EntityKey) -> Option<EnvironmentClass> {
         let environment = match key.entity_type {
             EntityType::Workload => self.environment_of(key.id),
             EntityType::Deployment => self.find(self.find::<Deployment>(key.id)?.environment_id),

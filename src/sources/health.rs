@@ -1,20 +1,23 @@
 //! Finds out whether something answers, the way that a visitor would.
 
+use std::collections::BTreeSet;
 use std::error::Error as StdError;
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind};
+use std::net::SocketAddr;
 use std::time::Instant;
 
+use laravel::container::singleton;
 use laravel::http::client::{Client, Error, StreamedResponse};
 use laravel::prelude::*;
 use laravel::time::Timestamp;
 use laravel::{lang, task};
 use rustls::CertificateError;
-use tokio::net::TcpStream;
+use tokio::net::{TcpStream, lookup_host};
 use url::Url;
 
 use crate::models::SyncFailure;
 use crate::sources::databases::check_script;
-use crate::sources::{Page, Place};
+use crate::sources::{ObservedStore, Page, Place, is_public};
 use crate::support::certificates::{ShownCertificate, Trust};
 use crate::support::ssh::{self, Login};
 
@@ -199,6 +202,63 @@ async fn check_port(address: &str) -> Finding {
         }),
         Ok(Err(error)) => Finding::Silent(explain(&error)),
         Err(_) => Finding::Silent(lang::get!("It took too long to answer.")),
+    }
+}
+
+/// Tries whether a port lets anyone in. Tests swap it for one that knows the answers.
+#[derive(Default)]
+pub struct PortCheck {
+    open: Option<Vec<String>>,
+}
+
+#[singleton]
+async fn port_check() -> laravel::Result<PortCheck> {
+    Ok(PortCheck::default())
+}
+
+impl PortCheck {
+    /// Only finds these open, such as `192.0.2.10:5432`.
+    pub fn fake<const COUNT: usize>(open: [&str; COUNT]) -> Self {
+        Self {
+            open: Some(open.map(str::to_owned).to_vec()),
+        }
+    }
+
+    async fn is_open(&self, address: &str, port: u16) -> bool {
+        if let Some(open) = &self.open {
+            return open.iter().any(|known| *known == format!("{address}:{port}"));
+        }
+
+        let connected = async {
+            let found: Vec<SocketAddr> = lookup_host((address, port)).await?.collect();
+            let is_outside = found.iter().all(|address| is_public(&address.ip().to_string()));
+
+            // Whoever gets in over the private network says nothing about the internet...
+            Ok::<_, io::Error>(is_outside && TcpStream::connect(&found[..]).await.is_ok())
+        };
+
+        matches!(task::timeout(3.seconds(), connected).await, Ok(Ok(true)))
+    }
+}
+
+/// Only keeps the open ports of data stores that Layer8 gets in at itself. Neither a server nor its panel
+/// knows about a router or a firewall of the provider in front of it.
+pub(super) async fn keep_open_ports(stores: &mut [ObservedStore], addresses: &[String]) {
+    let ports: BTreeSet<u16> = stores.iter().filter_map(|store| store.open_port).collect();
+    let tries: Vec<_> = ports
+        .into_iter()
+        .flat_map(|port| addresses.iter().map(move |address| (address, port)))
+        .collect();
+    let answers = task::map(tries, 16, async |(address, port)| -> laravel::Result<_> {
+        let check = laravel::resolve::<PortCheck>().await?;
+
+        Ok(check.is_open(address, port).await.then_some(port))
+    })
+    .await
+    .unwrap_or_default();
+
+    for store in stores {
+        store.open_port = store.open_port.filter(|port| answers.contains(&Some(*port)));
     }
 }
 

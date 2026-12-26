@@ -6,7 +6,7 @@ use app::models::{
     App, ComputeNode, DataResource, DataStore, Deployment, DnsRecord, Domain, EntityKey, Hop, HopRule, Ip,
     RelationType, ServiceKind, Subdomain, Subscription, User, Workload,
 };
-use app::sources::parse_discovery;
+use app::sources::{PortCheck, parse_discovery};
 use laravel::model::create;
 use laravel::process::{self, Invocation, ProcessFake};
 use laravel::testing::prelude::*;
@@ -972,6 +972,180 @@ async fn the_names_that_cpanel_gives_its_own_programs_are_left_out(app: Applicat
         .first_or_fail()
         .await?;
     assert_eq!(workload.listen_port, None);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn servers_behind_one_address_are_not_told_apart_by_an_open_port(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let output = Arc::new(Mutex::new(String::new()));
+    let _ssh = ssh_with(output.clone());
+    app.swap(PortCheck::fake(["db.example.com:5432", "nat.example.com:5432"]));
+
+    for (host, port, expected) in [
+        ("nat.example.com", 2201, &[][..]),
+        ("db.example.com", 22, &["db.example.com:22"]),
+        // Another one behind the same address could be the one that answers...
+        ("db.example.com", 2201, &[]),
+    ] {
+        *output.lock().expect("output lock") = format!(
+            "{}---layer8-discovery---\n===docker===\ncontainer\tpg\tpostgres:17\t172.18.0.2,\t0.0.0.0:5432->5432/tcp\n===databases===\ncontainer\tpg\nstore\tpostgres\t17.2\n",
+            BASE_SPECS
+                .replace("203.0.113.10", "10.0.0.10")
+                .replace("app-vps", &format!("{host}:{port}")),
+        );
+        app.post("/server-connections")
+            .json(json!({ "host": host, "port": port, "username": "root" }))
+            .acting_as(&user)
+            .await
+            .assert_valid(&[]);
+
+        let graph = Graph::load().await?;
+        let found: Vec<_> = graph
+            .problems(&graph.paths())
+            .into_iter()
+            .filter(|problem| problem.code == ProblemCode::DatabaseExposed)
+            .map(|problem| problem.values["server"].clone())
+            .collect();
+        assert_eq!(found, expected, "{host}:{port}");
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_database_that_a_server_opens_is_reported(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let output = Arc::new(Mutex::new(String::new()));
+    let _ssh = ssh_with(output.clone());
+    app.swap(PortCheck::fake(["203.0.113.10:3306", "203.0.113.10:15432"]));
+    let contained = |ports: &str| {
+        format!(
+            "===docker===\ncontainer\tpg-main\tpostgres:17\t172.18.0.2,\t{ports}\n===databases===\ncontainer\tpg-main\nstore\tpostgres\t17.2\ndatabase\t1000\tshop\n"
+        )
+    };
+    let native = |address: &str| {
+        format!(
+            "===listeners===\nLISTEN 0 151 {address}:3306 0.0.0.0:* users:((\"mysqld\",pid=9,fd=3))\n===databases===\nstore\tmysql\t8.0.40\ndatabase\t1000\tshop\n"
+        )
+    };
+    let server = |address: &str| BASE_SPECS.replace("203.0.113.10", address);
+
+    for (name, specs, discovery, open_port) in [
+        (
+            "published",
+            server("203.0.113.10"),
+            contained("0.0.0.0:15432->5432/tcp,:::15432->5432/tcp"),
+            Some(15432),
+        ),
+        (
+            "only for the server",
+            server("203.0.113.10"),
+            contained("127.0.0.1:15432->5432/tcp"),
+            None,
+        ),
+        (
+            "at a public address",
+            server("203.0.113.10"),
+            contained("203.0.113.10:15432->5432/tcp"),
+            Some(15432),
+        ),
+        (
+            "behind a firewall of the provider",
+            server("203.0.113.10"),
+            contained("0.0.0.0:5432->5432/tcp"),
+            None,
+        ),
+        (
+            "another port",
+            server("203.0.113.10"),
+            contained("0.0.0.0:8080->8080/tcp,5432/tcp"),
+            None,
+        ),
+        (
+            "with a private address that a cloud leads the public one to",
+            server("10.0.0.10"),
+            contained("0.0.0.0:15432->5432/tcp"),
+            Some(15432),
+        ),
+        (
+            "published behind a filter",
+            server("203.0.113.10"),
+            contained("0.0.0.0:15432->5432/tcp") + "===firewall===\ncontainers\tfiltered\n",
+            None,
+        ),
+        (
+            "native",
+            server("203.0.113.10"),
+            native("0.0.0.0") + "===firewall===\nserver\topen\n",
+            Some(3306),
+        ),
+        (
+            "native for the server",
+            server("203.0.113.10"),
+            native("127.0.0.1") + "===firewall===\nserver\topen\n",
+            None,
+        ),
+        (
+            "native behind a filter",
+            server("203.0.113.10"),
+            native("*") + "===firewall===\n",
+            None,
+        ),
+        (
+            "native and let in",
+            server("203.0.113.10"),
+            native("*") + "===firewall===\nallowed\t22/tcp\nallowed\t3306/tcp\n",
+            Some(3306),
+        ),
+        (
+            "native in a range that is let in",
+            server("203.0.113.10"),
+            native("*") + "===firewall===\nallowed\t80,3300:3310\n",
+            Some(3306),
+        ),
+        (
+            "native and let in for UDP",
+            server("203.0.113.10"),
+            native("*") + "===firewall===\nallowed\t3306/udp\n",
+            None,
+        ),
+        (
+            "native and let in after another port was denied",
+            server("203.0.113.10"),
+            native("*") + "===firewall===\ndenied\t5432\nallowed\t3306/tcp\n",
+            Some(3306),
+        ),
+        (
+            "native and denied before it's let in",
+            server("203.0.113.10"),
+            native("*") + "===firewall===\ndenied\t3300:3310/tcp\nallowed\t3306/tcp\n",
+            None,
+        ),
+    ] {
+        *output.lock().expect("output lock") = format!("{specs}---layer8-discovery---\n{discovery}");
+        if name == "published" {
+            app.post("/server-connections")
+                .json(connect_payload())
+                .acting_as(&user)
+                .await
+                .assert_valid(&[]);
+        } else {
+            app.post("/syncs").acting_as(&user).await.assert_redirect();
+        }
+
+        let graph = Graph::load().await?;
+        let problems = graph.problems(&graph.paths());
+        let found = problems
+            .iter()
+            .find(|problem| problem.code == ProblemCode::DatabaseExposed);
+        assert_eq!(
+            found.and_then(|problem| problem.values["port"].as_u64()),
+            open_port,
+            "{name}"
+        );
+    }
 
     Ok(())
 }

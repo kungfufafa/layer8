@@ -30,6 +30,10 @@ struct DestinationRule {
     nordr: String,
     interface: String,
     protocol: String,
+    #[serde(rename = "source.network")]
+    source: String,
+    #[serde(rename = "source.not")]
+    is_other_source: String,
     #[serde(rename = "destination.network")]
     destination: String,
     #[serde(rename = "destination.not")]
@@ -127,6 +131,7 @@ pub async fn observe(access: &Access) -> Result<Observation, ObserveError> {
         .flatten()
         .filter(|rule| rule.disabled != "1" && rule.nordr != "1")
         .map(|rule| DestinationRule {
+            source: other_than(place_of(&rule.source, &aliases), rule.is_other_source == "1"),
             destination: filled_in(&rule.destination, &aliases),
             ports: filled_in(&rule.ports, &aliases),
             target: filled_in(&rule.target, &aliases),
@@ -276,13 +281,16 @@ impl End {
     }
 
     fn read(&self, aliases: &Aliases) -> String {
-        let place = place_of(&self.place, aliases);
+        other_than(place_of(&self.place, aliases), self.is_other)
+    }
+}
 
-        if self.is_other && !place.is_empty() && !place.starts_with('!') {
-            format!("!{place}")
-        } else {
-            place
-        }
+/// Writes a place as `!…` when a rule is about every place but this one.
+fn other_than(place: String, is_other: bool) -> String {
+    if is_other && !place.is_empty() && !place.starts_with('!') {
+        format!("!{place}")
+    } else {
+        place
     }
 }
 
@@ -305,6 +313,7 @@ impl DestinationRule {
         Rule {
             addresses: addresses.applying(is_from, is_there.then_some(&self.destination)),
             protocol: &self.protocol,
+            source: self.source.clone(),
             ports: &self.ports,
             target: &self.target,
             target_ports: &self.target_port,

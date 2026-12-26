@@ -278,16 +278,33 @@ pub fn describe_zone(domain: &Domain, review: &ZoneReview) -> Value {
 /// What a problem means and how the inventory settles it, where its name doesn't say that.
 pub fn explain_problem(code: ProblemCode) -> Option<&'static str> {
     use ProblemCode::{
-        CertHostname, DiffersFromProvider, DkimMissing, DnsConflict, DnsDangling, DnsLeftover, DnsMissing,
-        DomainNsMismatch, HopUnused, HttpAfterTls, ListenConflict, ListenerConflict, MailDetour, MailSplit,
-        PaidWithoutSubscription, PathIncomplete, PortMismatch, ProdWorkloadUnused, ProfileListen, ProfileRunsOn,
-        ProjectMissing, SpfBroken, SpfIncomplete, SpfMissing, SubscriptionCoversNothing, SubscriptionSplitMissing,
-        TlsTerminationUnknown,
+        BackupSameServer, CertHostname, DatabaseExposed, DiffersFromProvider, DkimMissing, DnsConflict, DnsDangling,
+        DnsLeftover, DnsMissing, DomainNsMismatch, HopUnused, HttpAfterTls, ListenConflict, ListenerConflict,
+        MailDetour, MailSplit, PaidWithoutSubscription, PathIncomplete, PortMismatch, ProdWorkloadUnused,
+        ProfileListen, ProfileRunsOn, ProjectMissing, SpfBroken, SpfIncomplete, SpfMissing, SpofHop, SpofHost,
+        SubscriptionCoversNothing, SubscriptionSplitMissing, TlsTerminationUnknown,
     };
 
     Some(match code {
         DiffersFromProvider => {
             "A linked provider or server reports something else. Someone takes that over or ignores it on /syncs."
+        }
+        DatabaseExposed => {
+            "Anyone on the internet can connect to this database, as far as the inventory, the router, or the server \
+             itself tells. Close the port, or let only the addresses in that need it. When a firewall that Layer8 \
+             can't read already does that, propose not_applicable for public_access."
+        }
+        SpofHop => {
+            "It's the only way to critical apps that wouldn't stop together otherwise. When it's a pair of machines, record both with runs_on. When \
+             one is enough for them, propose not_applicable for standby."
+        }
+        SpofHost => {
+            "Everything that this critical app runs on stops with the one machine in server. With instances, there \
+             are several of them, which only helps on different machines."
+        }
+        BackupSameServer => {
+            "The backup is kept on the machine that the database is on too, so both are lost together. When a copy \
+             is kept elsewhere too, name that place in backup_target."
         }
         PathIncomplete => {
             "The way of this host ends too early. no_listener: nothing is recorded at the address. When a company \

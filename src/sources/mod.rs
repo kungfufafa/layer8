@@ -30,6 +30,7 @@ use laravel::db;
 use laravel::http::client::{self, Backoff, Error, PendingRequest};
 use laravel::numeric::Decimal;
 use laravel::prelude::*;
+use laravel::task;
 use laravel::time::civil::Date;
 use serde::{Deserialize, Serialize};
 
@@ -46,7 +47,7 @@ pub use edge::{
     Destination, EdgePart, ObservedConnector, ObservedEdge, ObservedIngress, ObservedProgram, ObservedRoute,
     ObservedTunnel, ProgramKind, TUNNEL_SUFFIX, TunnelStatus, UsedData, is_local_host,
 };
-pub use health::{Answer, Finding, Probe, Prober, explain_status};
+pub use health::{Answer, Finding, PortCheck, Probe, Prober, explain_status};
 pub use mail::{MailRecords, MailServer, Spf, SpfFault, greet, has_key, read_mail_records, read_mail_server};
 pub use panels::{ObservedHost, ObservedNode};
 pub use publish::{PublishError, RecordChange};
@@ -216,7 +217,7 @@ impl Access {
 }
 
 pub async fn observe(access: &Access) -> Result<Observation, ObserveError> {
-    match access.source {
+    let mut observation = match access.source {
         Source::Cloudflare => Ok(cloudflare::observe(&access.token).await?),
         Source::Hostinger => Ok(hostinger::observe(&access.token).await?),
         Source::Proxmox => proxmox::observe(access).await,
@@ -238,7 +239,26 @@ pub async fn observe(access: &Access) -> Result<Observation, ObserveError> {
         Source::Dokploy => panels::dokploy::observe(access).await,
         Source::Portainer => panels::portainer::observe(access).await,
         Source::Kubernetes => panels::kubernetes::observe(access).await,
-    }
+    }?;
+
+    let addresses: Vec<BTreeSet<String>> = observation
+        .hosts
+        .iter()
+        .map(|host| host.address.iter().chain(&host.entrances).cloned().collect())
+        .collect();
+    let hosts = observation.hosts.iter_mut().zip(&addresses);
+
+    task::map(hosts, 4, async |(host, own)| -> Result<(), ObserveError> {
+        // Which one of the servers behind an address answers can't be told from outside...
+        let is_alone = |address: &&String| addresses.iter().filter(|others| others.contains(*address)).count() == 1;
+        let own: Vec<String> = own.iter().filter(is_alone).cloned().collect();
+        health::keep_open_ports(&mut host.found.stores, &own).await;
+
+        Ok(())
+    })
+    .await?;
+
+    Ok(observation)
 }
 
 pub async fn publish(access: &Access, change: &RecordChange) -> Result<(), PublishError> {

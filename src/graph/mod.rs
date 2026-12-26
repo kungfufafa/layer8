@@ -4,6 +4,7 @@
 mod billing;
 mod differences;
 mod edge;
+mod exposure;
 mod facts;
 mod interruptions;
 mod labels;
@@ -12,12 +13,14 @@ mod monitoring;
 mod paths;
 mod problems;
 mod projects;
+mod resilience;
 mod suggestions;
 mod trace;
 mod zones;
 
 use std::collections::HashMap;
 
+use laravel::db;
 use laravel::time::civil::Date;
 use serde::Serialize;
 use serde_json::Value;
@@ -80,6 +83,8 @@ macro_rules! graph {
             pub connections: Vec<ServerConnection>,
             pub heartbeats: Vec<Heartbeat>,
             pub backup_plans: Vec<BackupPlan>,
+            /// The name of every backup destination and what may be shown of its settings, by its id.
+            pub backup_destinations: HashMap<u64, (String, Value)>,
             pub running_backups: Vec<Backup>,
             /// The latest backup of every plan that is over.
             pub finished_backups: Vec<Backup>,
@@ -120,6 +125,13 @@ macro_rules! graph {
                     connections: ServerConnection::query().get().await?,
                     heartbeats: Heartbeat::query().get().await?,
                     backup_plans: BackupPlan::query().order_by(BackupPlan::id).get().await?,
+                    backup_destinations: db::table("backup_destinations")
+                        .select(["id", "name", "settings"])
+                        .get::<(u64, String, db::Json<Value>)>()
+                        .await?
+                        .into_iter()
+                        .map(|(id, name, settings)| (id, (name, settings.0)))
+                        .collect(),
                     running_backups: Backup::query()
                         .filter(Backup::status.eq(BackupStatus::Running))
                         .get()
