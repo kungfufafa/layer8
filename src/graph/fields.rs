@@ -8,7 +8,14 @@ use crate::models::{EntityKey, EntityType, FieldChange, FieldState, ServiceKind}
 const LINK_FIELDS: [&str; 3] = ["share_pct", "strength", "dns_url"];
 
 /// What the form of a domain changes in the subscription that renews it.
-pub const RENEWAL_FIELDS: [&str; 5] = ["starts_on", "expires_on", "auto_renew", "renewal_url", "price"];
+pub const RENEWAL_FIELDS: [&str; 6] = [
+    "provider_id",
+    "starts_on",
+    "expires_on",
+    "auto_renew",
+    "renewal_url",
+    "price",
+];
 
 impl Graph {
     /// Every field that the form of an entity saves, by name: its columns, the keys of its
@@ -29,11 +36,7 @@ impl Graph {
                     }
                 }
                 _ => {
-                    let value = match parent_of(entity.entity_type, column) {
-                        Some(parent) => value.as_u64().map_or(Value::Null, |id| reference(parent.key(id))),
-                        None => value.clone(),
-                    };
-                    fields.insert(column.clone(), value);
+                    fields.insert(column.clone(), column_value(entity.entity_type, column, value));
                 }
             }
         }
@@ -79,7 +82,8 @@ impl Graph {
 
         if let Some(renewal) = self.renewal_of(entity).and_then(|subscription| self.row(subscription)) {
             for name in RENEWAL_FIELDS {
-                fields.insert(format!("renewal.{name}"), renewal[name].clone());
+                let value = column_value(EntityType::Subscription, name, &renewal[name]);
+                fields.insert(format!("renewal.{name}"), value);
             }
         }
 
@@ -157,6 +161,14 @@ pub fn parent_of(entity_type: EntityType, column: &str) -> Option<EntityType> {
             .iter()
             .any(|child| child.entity_type == entity_type && child.foreign_key == column)
     })
+}
+
+/// What a column holds, with the type and id of the entity that it points at, if it does.
+fn column_value(entity_type: EntityType, column: &str, value: &Value) -> Value {
+    match parent_of(entity_type, column) {
+        Some(parent) => value.as_u64().map_or(Value::Null, |id| reference(parent.key(id))),
+        None => value.clone(),
+    }
 }
 
 fn reference(key: EntityKey) -> Value {
