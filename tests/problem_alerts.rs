@@ -1,4 +1,4 @@
-use app::actions::send_alerts;
+use app::actions::{check_storages, send_alerts};
 use app::models::{
     Announcement, Backup, BackupDestination, BackupPlan, BackupStatus, ComputeCategory, ComputeNode, DataStore,
     DestinationKind, DnsRecord, Engine, Frequency, Heartbeat, Hop, HopCategory, Lifecycle, LinkedAccount,
@@ -8,6 +8,7 @@ use app::sources::{Observation, ObservedEdge, ObservedTunnel, TUNNEL_SUFFIX, Tun
 use laravel::db::{self, values};
 use laravel::http::client::{self, HttpFake};
 use laravel::model::{create, update};
+use laravel::process::{self, FakeResult, ProcessFake};
 use laravel::testing::prelude::*;
 use laravel::time::Timestamp;
 use laravel::time::civil::Date;
@@ -792,6 +793,133 @@ async fn a_backup_that_did_not_happen_is_told_once_the_scheduler_had_its_chance(
         pass(&app, 60, &ALL).await?;
         assert!(told(&app).await?.is_empty());
     }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_storage_is_told_about_once_it_stays_unreachable(app: Application) -> laravel::Result<()> {
+    add_channel(&app).await?;
+    let storage = create!(BackupDestination {
+        name: "NAS kantor",
+        kind: DestinationKind::Sftp,
+        config: "",
+        checked_at: at("2026-12-24T02:00:00Z"),
+        failure: "connection refused",
+        failing_since: at("2026-12-24T02:00:00Z"),
+    })
+    .await?;
+    let fail_until = async |time: &str| {
+        let mut storage = BackupDestination::find_or_fail(storage.id).await?;
+        update!(storage {
+            checked_at: at(time),
+            failure: "connection refused",
+            failing_since: at("2026-12-24T02:00:00Z"),
+        })
+        .await
+    };
+    app.travel_to(at("2026-12-24T04:00:00Z"));
+    fail_until("2026-12-24T04:00:00Z").await?;
+    assert!(told(&app).await?.is_empty());
+
+    is_told_once_while_it_lasts(
+        &app,
+        async || fail_until("2026-12-24T05:00:00Z").await,
+        async || {
+            let mut storage = BackupDestination::find_or_fail(storage.id).await?;
+            update!(storage {
+                failure: None,
+                failing_since: None
+            })
+            .await
+        },
+        &format!(
+            "MASALAH NAS kantor | Tidak bisa dihubungi sejak 24/12/2026 09.00: connection refused\n\n{}",
+            link("/backups")
+        ),
+    )
+    .await
+}
+
+/// A NAS that keeps what it is given, and answers like this when it's asked about its space.
+fn nas_answering(about: FakeResult) -> ProcessFake {
+    process::fake()
+        .with("rclone obscure -", process::result().output("hidden\n"))
+        .with("rclone rcat *", process::result())
+        .with("rclone cat *", process::result().output(".layer8-check"))
+        .with("rclone deletefile *", process::result())
+        .with("rclone about *", about)
+        .prevent_stray_processes()
+}
+
+#[laravel::test]
+async fn a_full_storage_is_told_about_once_while_it_stays_full(app: Application) -> laravel::Result<()> {
+    add_channel(&app).await?;
+    let admin = User::factory().create().await?;
+    let full = || process::result().output(r#"{"total":1000,"used":950,"free":50}"#);
+    app.travel_to(at("2026-12-26T01:00:00Z"));
+    let answering = nas_answering(full());
+    app.post("/backup-destinations")
+        .json(
+            json!({ "name": "NAS", "kind": "sftp", "host": "192.0.2.20", "port": 22, "username": "backup",
+            "password": "very-secret", "folder": "layer8" }),
+        )
+        .acting_as(&admin)
+        .await
+        .assert_valid(&[]);
+    assert_eq!(told(&app).await?.len(), 1);
+    drop(answering);
+
+    // The space can't be read for a moment, while the storage keeps working...
+    let quiet = nas_answering(
+        process::result()
+            .exit_code(1)
+            .error_output("ERROR : Failed to about: read tcp 192.0.2.20:22: i/o timeout"),
+    );
+    app.travel_to(at("2026-12-26T02:00:00Z"));
+    check_storages().await?;
+    assert_eq!(told(&app).await?, Vec::<String>::new());
+    drop(quiet);
+
+    // Then it's away for hours, and comes back as full as it was...
+    let away = process::fake()
+        .with(
+            "rclone *",
+            process::result()
+                .exit_code(1)
+                .error_output("ERROR : connection refused"),
+        )
+        .prevent_stray_processes();
+    for (time, count) in [("03", 0), ("04", 0), ("05", 0), ("06", 1)] {
+        app.travel_to(at(&format!("2026-12-26T{time}:00:00Z")));
+        check_storages().await?;
+        assert_eq!(told(&app).await?.len(), count, "{time}:00");
+    }
+    drop(away);
+
+    let _back = nas_answering(full());
+    app.travel_to(at("2026-12-26T07:00:00Z"));
+    check_storages().await?;
+    assert_eq!(told(&app).await?, Vec::<String>::new());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn storages_from_before_their_checks_are_quiet(app: Application) -> laravel::Result<()> {
+    add_channel(&app).await?;
+    for (name, kind, checked_at, failure) in [
+        ("Drive lama", "drive", None, Some("Google refused the login.")),
+        ("NAS lama", "sftp", Some(at("2026-12-20T02:00:00Z")), None),
+    ] {
+        db::table("backup_destinations")
+            .insert(values! { name: name, kind: kind, config: "", checked_at: checked_at, failure: failure })
+            .await?;
+    }
+    app.travel_to(at("2026-12-26T02:00:00Z"));
+
+    assert!(told(&app).await?.is_empty());
+    assert_eq!(app::graph::storage_problems().await?, []);
 
     Ok(())
 }

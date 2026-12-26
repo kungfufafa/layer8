@@ -63,6 +63,9 @@ fn rclone(files: &Files, process: &Invocation) -> FakeResult {
         }
         ["lsjson", "--stat", target] => process::result().output(json!({ "Size": files[target].len() }).to_string()),
         ["delete", _, "--include", "*.partial", "--min-age", "1d"] => process::result(),
+        ["about", "--json", _] => process::result()
+            .exit_code(1)
+            .error_output("ERROR : doesn't support about"),
         ["deletefile", target] => files.remove(target).map_or_else(missing, |_| process::result()),
         _ => panic!("unexpected: {}", process.command()),
     }
@@ -71,14 +74,14 @@ fn rclone(files: &Files, process: &Invocation) -> FakeResult {
 /// Copies between a server and a place for backups, and restores whatever is a copy.
 fn copy(files: &Files, process: &Invocation) -> FakeResult {
     let arguments = arguments(process);
-    let [_, script, _, target, notes, command @ ..] = &arguments[..] else {
+    let [_, script, _, _, target, notes, command @ ..] = &arguments[..] else {
         panic!("unexpected: {}", process.command());
     };
     assert_eq!(command[0], "ssh");
     std::fs::write(format!("{notes}/status"), "0\n").expect("the notes can be written");
     let mut files = files.lock().unwrap();
 
-    if script.contains("rclone rcat") {
+    if script.contains(" rcat ") {
         files.insert(target.clone(), b"copy".to_vec());
         process::result()
     } else if files[target] == b"copy" {
@@ -89,13 +92,26 @@ fn copy(files: &Files, process: &Invocation) -> FakeResult {
 }
 
 fn servers_and_files(files: &Files) -> ProcessFake {
+    servers_and_files_at(files, "rclone")
+}
+
+/// Copies with the `rclone` at this path.
+fn servers_and_files_at(files: &Files, program: &str) -> ProcessFake {
     let (copied, kept) = (files.clone(), files.clone());
 
     process::fake()
         .with("ssh *", FOUND)
         .with("sh *", move |process: &Invocation| copy(&copied, process))
-        .with("rclone *", move |process: &Invocation| rclone(&kept, process))
+        .with(&format!("{program} *"), move |process: &Invocation| {
+            rclone(&kept, process)
+        })
         .prevent_stray_processes()
+}
+
+fn rclone_elsewhere() -> Application {
+    app::testing::configure()
+        .with_env("RCLONE_PATH", "/opt/rclone/bin/rclone")
+        .create()
 }
 
 fn bucket() -> Value {
@@ -282,13 +298,36 @@ async fn databases_are_found_on_connected_servers(app: Application) -> laravel::
     Ok(())
 }
 
+#[laravel::test(app = rclone_elsewhere)]
+async fn the_rclone_that_is_set_up_does_everything(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let processes = servers_and_files_at(&Files::default(), "/opt/rclone/bin/rclone");
+
+    plan(&app, &user).await?;
+
+    processes.assert_ran("/opt/rclone/bin/rclone rcat layer8:backups/layer8/.layer8-check");
+    processes.assert_ran_where(|process: &Invocation| {
+        process.program() == "sh" && arguments(process)[3] == "/opt/rclone/bin/rclone"
+    });
+    assert_eq!(Backup::query().first_or_fail().await?.status, BackupStatus::Succeeded);
+
+    Ok(())
+}
+
 #[laravel::test]
 async fn databases_are_backed_up_and_the_backup_is_tried_out(app: Application) -> laravel::Result<()> {
     let user = User::factory().create().await?;
     let files = Files::default();
-    let _processes = servers_and_files(&files);
+    let processes = servers_and_files(&files);
     app.travel_to(at("2026-12-23T03:00:00Z"));
     let plan = plan(&app, &user).await?;
+    // Backups keep their own patience, which is longer than a check's...
+    processes.assert_ran_where(|process| {
+        process.command().starts_with("sh ")
+            && process.timeout().is_none()
+            && process.env("RCLONE_RETRIES") == Some(std::ffi::OsStr::new("2"))
+            && process.env("RCLONE_CONTIMEOUT") == Some(std::ffi::OsStr::new("20s"))
+    });
 
     let paths = [
         "vps-1/PostgreSQL-vps-1/shop/shop-2026-12-23-100000.dump",
@@ -437,9 +476,13 @@ async fn old_backups_are_deleted_once_there_is_a_new_one(app: Application) -> la
     }
 
     app.travel(2.hours());
-    let _processes = servers_and_files(&files);
+    let processes = servers_and_files(&files);
     start_due_backups().await?;
     assert!(Backup::find(first.id).await?.is_none());
+    // Only the file of a check skips the trash of a Drive or a OneDrive, never a backup...
+    assert!(!processes.ran().iter().any(|process| {
+        process.env("RCLONE_DRIVE_USE_TRASH").is_some() || process.env("RCLONE_ONEDRIVE_HARD_DELETE").is_some()
+    }));
     assert_eq!(Backup::query().count().await?, 2);
     let files = files.lock().unwrap();
     assert_eq!(files.len(), 2);

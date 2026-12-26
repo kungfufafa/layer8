@@ -11,6 +11,7 @@ name = "app"
 
 [dependencies]
 base64 = "0.23"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 getrandom = "0.4"
 hmac = "0.13"
 laravel-rust = { version = "0.5", features = [

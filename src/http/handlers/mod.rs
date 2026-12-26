@@ -43,6 +43,7 @@ pub mod project_assignments;
 pub mod projects;
 pub mod providers;
 pub mod published_differences;
+pub mod rclone_installation;
 pub mod renewals;
 pub mod server_connections;
 pub mod settings;

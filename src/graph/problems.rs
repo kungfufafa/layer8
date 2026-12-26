@@ -22,6 +22,10 @@ use crate::sources::{MailRecords, SpfFault, TunnelStatus, proves_ownership};
 use crate::support::cidr::Cidr;
 use crate::support::mail_services::MailService;
 
+mod storages;
+
+pub use storages::{StorageProblem, storage_problems};
+
 /// An expiry that is this many days away is an error rather than a warning.
 const CRITICAL_DAYS: i64 = 7;
 
@@ -110,6 +114,8 @@ pub enum ProblemCode {
     BackupFailed,
     BackupOverdue,
     RestoreFailed,
+    StorageUnreachable,
+    StorageNearlyFull,
     NotAnswering,
     CertificateExpiring,
     PicInactive,

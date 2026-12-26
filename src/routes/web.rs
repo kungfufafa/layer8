@@ -8,9 +8,9 @@ use crate::http::handlers::{
     domains, environments, evaluations, external_services, findings, home, hop_listeners, hop_rules, hops,
     ignored_differences, ips, kept_records, kinds, linked_accounts, login, mail_checks, monitors, networks,
     notification_channels, password, password_resets, people, policies, problems, project_assignments, projects,
-    providers, published_differences, renewals, server_connections, settings, setup, subdomains, subscriptions, syncs,
-    teams, telegram_chats, telegram_messages, templates, topology, two_factor, two_factor_challenge, users, workloads,
-    zone_checks, zone_edits,
+    providers, published_differences, rclone_installation, renewals, server_connections, settings, setup, subdomains,
+    subscriptions, syncs, teams, telegram_chats, telegram_messages, templates, topology, two_factor,
+    two_factor_challenge, users, workloads, zone_checks, zone_edits,
 };
 use crate::http::middleware::{reject_secrets, remember_author};
 
@@ -39,9 +39,22 @@ pub fn routes(route: &mut Router) {
             backup_destinations::authorization::create,
         );
         route.get(
-            backup_destinations::authorization::CALLBACK,
+            backup_destinations::authorization::GOOGLE_CALLBACK,
             backup_destinations::authorization::store,
         );
+        route.get(
+            backup_destinations::authorization::MICROSOFT_CALLBACK,
+            backup_destinations::authorization::store,
+        );
+        route.post(
+            "/backup-destinations/{backup_destination}/check",
+            backup_destinations::check::store,
+        );
+        route.post(
+            "/backup-destinations/{backup_destination}/host-key",
+            backup_destinations::host_key::store,
+        );
+        resource!(rclone_installation).single();
         resource!(notification_channels);
         resource!(notification_channels::pause).single();
         resource!(telegram_chats);

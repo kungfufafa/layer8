@@ -1,8 +1,8 @@
 import { describeValue, labelOfField } from '@/lib/differences';
 import { entities } from '@/lib/entities';
-import { formatDateTime, keyOf, stepNotes } from '@/lib/inventory';
+import { formatDateTime, formatSize, keyOf, stepNotes } from '@/lib/inventory';
 import { hrefOf } from '@/lib/navigation';
-import type { EntityType, Problem } from '@/types/inventory';
+import type { EntityType, Problem, StorageProblem } from '@/types/inventory';
 
 interface Text {
     title: string;
@@ -331,6 +331,20 @@ export function describeProblem({ code, entity, label, host, values }: Problem):
     const name = host && code !== 'dns_dangling' ? host : label;
 
     return describers[code]?.(name, values, entity.entity_type) ?? { title: label, hint: code };
+}
+
+export function describeStorageProblem({ code, label, values }: StorageProblem): Text {
+    if (code === 'storage_unreachable') {
+        return {
+            title: `${label}: tidak bisa dihubungi`,
+            hint: `Gagal dicek sejak ${formatDateTime(String(values.since))}: ${values.reason}`,
+        };
+    }
+
+    return {
+        title: `${label}: hampir penuh`,
+        hint: `${values.used_percent}% terpakai, tinggal ${formatSize(Number(values.free))} dari ${formatSize(Number(values.total))}${values.read_at ? ` (per ${formatDateTime(String(values.read_at))})` : ''}.`,
+    };
 }
 
 /** What to fill in or correct, for the problems that are about one field of an item. */
