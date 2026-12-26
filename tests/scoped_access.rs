@@ -9,8 +9,8 @@ use app::models::{
     DataStore, Deployment, DestinationKind, DnsRecord, Domain, Engine, EntityKey, EntityType, Environment,
     ExternalService, Frequency, GraphSetting, Hop, HopCategory, HopListener, HopRule, Ip, Limits, LinkedAccount,
     MailCheck, Monitor, MonitorStatus, Network, Outage, Person, Policy, PolicyAttachment, Project, Provider, Relation,
-    RelationType, Role, ServerConnection, StorageAbility, StoragePermission, Subdomain, Team, User, Workload,
-    ZoneCheck,
+    RelationType, Role, SelfBackup, SelfBackupPlan, ServerConnection, StorageAbility, StoragePermission, Subdomain,
+    Team, User, Workload, ZoneCheck,
 };
 use app::seeders;
 use laravel::ai::Agent as _;
@@ -271,8 +271,8 @@ async fn rows_of_b_behind_every_page(server: &ComputeNode) -> laravel::Result<()
     Ok(())
 }
 
-/// What the jobs make by themselves within a minute: a monitor for everything that can be checked, and
-/// the reading of a domain's DNS and mail.
+/// What the jobs make by themselves: a monitor for everything that can be checked, the reading of a
+/// domain's DNS and mail, and backups of Layer8 itself, one of which failed.
 async fn made_by_the_jobs(domain: &Domain) -> laravel::Result<()> {
     add_monitors().await?;
     create!(MailCheck {
@@ -285,6 +285,31 @@ async fn made_by_the_jobs(domain: &Domain) -> laravel::Result<()> {
         checked_at: laravel::now().timestamp(),
     })
     .await?;
+    let archive = storage("Arsip Layer8").await?;
+    create!(SelfBackupPlan {
+        backup_destination_id: archive.id,
+        frequency: Frequency::Daily,
+        hour: 2,
+        timezone: "Asia/Jakarta",
+        keep_days: 7,
+    })
+    .await?;
+    for failure in [None, Some("layer8-rahasia ditolak")] {
+        create!(SelfBackup {
+            backup_destination_id: archive.id,
+            status: if failure.is_some() {
+                BackupStatus::Failed
+            } else {
+                BackupStatus::Succeeded
+            },
+            path: failure.is_none().then_some("layer8/layer8-rahasia.sql.gz"),
+            key_fingerprint: "layer8-rahasia",
+            failure,
+            started_at: laravel::now().timestamp(),
+            finished_at: laravel::now().timestamp(),
+        })
+        .await?;
+    }
 
     Ok(())
 }
@@ -342,7 +367,11 @@ impl Secrets {
             .keys()
             .filter(|key| is_named_only(*key))
             .flat_map(|key| words_of(&graph, key))
-            .chain(["rahasia-b".to_owned(), "192.0.2.99".to_owned()])
+            .chain([
+                "rahasia-b".to_owned(),
+                "192.0.2.99".to_owned(),
+                "layer8-rahasia".to_owned(),
+            ])
             .filter(|word| word.len() >= 4 && !seen.contains(word.as_str()))
             .collect::<BTreeSet<_>>()
             .into_iter()
@@ -717,6 +746,8 @@ async fn snapshot() -> laravel::Result<(Vec<Value>, u64)> {
         .chain(graph.connections.iter().map(|connection| json!(connection)))
         .chain(graph.mail_checks.iter().map(|check| json!(check)))
         .chain(graph.zone_checks.iter().map(|check| json!(check)))
+        .chain(SelfBackupPlan::query().get().await?.iter().map(|plan| json!(plan)))
+        .chain(SelfBackup::query().get().await?.iter().map(|backup| json!(backup)))
         .collect();
 
     Ok((rows, Change::query().count().await?))
@@ -1809,6 +1840,94 @@ async fn every_route_of_a_storage_asks_whether_it_was_given(app: Application) ->
 }
 
 #[laravel::test]
+async fn layer8s_own_backups_stay_with_the_admins_whoever_has_their_storage(app: Application) -> laravel::Result<()> {
+    let _http = laravel::http::client::fake().prevent_stray_requests();
+    let alfa = two_clients().await?;
+    let archive = BackupDestination::query()
+        .filter(BackupDestination::name.eq("Arsip Layer8"))
+        .first_or_fail()
+        .await?;
+    let people = [
+        (limited_to(&alfa.client, Role::Editor).await?, StorageAbility::Manage),
+        (person(Role::Editor).await?, StorageAbility::Manage),
+        (person(Role::Viewer).await?, StorageAbility::View),
+    ];
+    for (user, ability) in &people {
+        create!(StoragePermission {
+            user_id: user.id,
+            backup_destination_id: archive.id,
+            ability: *ability,
+        })
+        .await?;
+    }
+    let admin = person(Role::Admin).await?;
+    assert!(page_text(&app.get("/backups").acting_as(&admin).await).contains("layer8-rahasia"));
+
+    let graph = Graph::load().await?;
+    let placeholder = Regex::new(r"\{(\w+)\}")?;
+    let pages: Vec<String> = routes(&app)
+        .into_iter()
+        .filter(|(method, _)| *method == Method::GET)
+        .map(|(_, uri)| {
+            placeholder
+                .replace_all(&uri, |captures: &regex::Captures| {
+                    graph
+                        .keys()
+                        .find(|key| key.entity_type.name() == &captures[1])
+                        .map_or("1".to_owned(), |key| key.id.to_string())
+                })
+                .into_owned()
+        })
+        .collect();
+    let own_backups = async || -> laravel::Result<Value> {
+        Ok(json!([
+            SelfBackupPlan::query().get().await?,
+            SelfBackup::query().get().await?
+        ]))
+    };
+    let before = own_backups().await?;
+    let plan = json!({
+        "backup_destination_id": archive.id,
+        "frequency": "daily",
+        "hour": 3,
+        "timezone": "Asia/Jakarta",
+        "keep_days": 1,
+    });
+
+    for (user, _) in &people {
+        for page in &pages {
+            let text = page_text(&app.get(page).acting_as(user).await);
+            assert!(
+                !text.contains("layer8-rahasia"),
+                "{page} shows Layer8's own backups to {:?}",
+                user.role
+            );
+        }
+        for (method, uri) in routes(&app)
+            .into_iter()
+            .filter(|(_, uri)| uri.starts_with("/self-backup"))
+        {
+            let status = app
+                .request(method.clone(), &uri)
+                .acting_as(user)
+                .json(plan.clone())
+                .await
+                .status();
+            assert_eq!(status.as_u16(), 403, "{method} {uri} is open to {:?}", user.role);
+        }
+        let answer = tool_answer(&app, user, "list_problems", json!({})).await?;
+        assert!(
+            !answer.contains("layer8-rahasia"),
+            "the assistant tells {:?}: {answer}",
+            user.role
+        );
+    }
+    assert_eq!(own_backups().await?, before);
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn two_admins_saving_someones_access_at_once_end_with_one_of_the_saves(app: Application) -> laravel::Result<()> {
     let alfa = two_clients().await?;
     let contoh = Client::query()
@@ -2654,6 +2773,10 @@ async fn toast_after(app: &Application, user: &User, response: &laravel::testing
 }
 
 async fn ai_connection() -> laravel::Result<AiConnection> {
+    if let Some(connection) = AiConnection::query().first().await? {
+        return Ok(connection);
+    }
+
     create!(AiConnection {
         name: "AI kantor",
         provider: AiProvider::Anthropic,

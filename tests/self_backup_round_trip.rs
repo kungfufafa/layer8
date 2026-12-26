@@ -362,7 +362,11 @@ async fn a_backup_of_an_older_layer8_is_restored(app: Application) -> laravel::R
     let _programs = programs(folder.path());
     let earlier_copies = previous_copies();
 
-    for older in ["before backing up Layer8", "before logging in in two steps"] {
+    for older in [
+        "before backing up Layer8",
+        "before access per client",
+        "before logging in in two steps",
+    ] {
         app.command("migrate:fresh --force").await.assert_successful();
         User::factory().create().await?;
 
@@ -370,6 +374,22 @@ async fn a_backup_of_an_older_layer8_is_restored(app: Application) -> laravel::R
             db::query!("DROP TABLE self_backups").statement().await?;
             db::query!("DROP TABLE self_backup_plans").statement().await?;
             db::query!("DELETE FROM migrations WHERE migration LIKE '2026_12_26_13000%'")
+                .statement()
+                .await?;
+        } else if older == "before access per client" {
+            for statement in [
+                "DROP TABLE storage_permissions",
+                "DROP TABLE project_user",
+                "DROP TABLE client_user",
+                "ALTER TABLE users DROP COLUMN sees_all_clients",
+                "ALTER TABLE users DROP COLUMN access_narrowed_at",
+            ] {
+                db::default_connection()?
+                    .query(AssertSqlSafe(statement))
+                    .statement()
+                    .await?;
+            }
+            db::query!("DELETE FROM migrations WHERE migration LIKE '2026_12_26_1201%'")
                 .statement()
                 .await?;
         } else {
@@ -399,6 +419,9 @@ async fn a_backup_of_an_older_layer8_is_restored(app: Application) -> laravel::R
             .assert_successful()
             .assert_output_contains("Nyalakan lagi");
         assert_eq!(User::query().count().await?, 1, "{older}");
+        app.command("migrate --force").await.assert_successful();
+        let user = User::query().first_or_fail().await?;
+        assert!(user.sees_all_clients && user.access_narrowed_at.is_none(), "{older}");
     }
 
     for copy in previous_copies().difference(&earlier_copies) {
