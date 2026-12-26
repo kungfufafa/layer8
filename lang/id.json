@@ -434,6 +434,7 @@
     "Verify email address": "Verifikasi email",
     "Verify your email address": "Verifikasi email Anda",
     "We received a request to reset the password for your :app account. Use the button below to choose a new password.": "Kami menerima permintaan atur ulang password akun :app Anda. Klik tombol di bawah untuk membuat password baru.",
+    "Web, queue, or scheduler still runs (:processes). Stop them first, then try again five minutes later. Add --force only when they're stopped anyway.": "Web, queue, atau scheduler masih berjalan (:processes). Hentikan dulu, lalu coba lagi lima menit kemudian. Tambahkan --force hanya kalau semuanya memang sudah berhenti.",
     "What :name may do was changed.": "Peran :name sudah diubah.",
     "What was kept there came back differently.": "File yang disimpan di sana kembali dengan isi yang berbeda.",
     "Your password was changed.": "Password diganti.",

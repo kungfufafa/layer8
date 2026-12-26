@@ -722,3 +722,39 @@ async fn a_restore_takes_only_a_backup_of_this_layer8_or_an_older_one(app: Appli
 
     Ok(())
 }
+
+#[laravel::test]
+async fn a_restore_waits_until_web_queue_and_scheduler_have_stopped(app: Application) -> laravel::Result<()> {
+    let _programs = process::fake().prevent_stray_processes();
+    let folder = TempDir::new()?;
+    let file = folder.path().join(format!("layer8.{}", engine().extension()));
+    fs::write(&file, packed(&backup_of(engine(), &LAYER8).await?))?;
+    let file = file.display().to_string();
+    app.travel_to(at("2026-12-26T03:00:00Z"));
+    for (process, beat_at) in [
+        (Process::Worker, "2026-12-26T02:59:10Z"),
+        (Process::Web, "2026-12-26T02:50:00Z"),
+    ] {
+        create!(Heartbeat {
+            process,
+            running_since: at("2026-12-20T00:00:00Z"),
+            beat_at: at(beat_at),
+        })
+        .await?;
+    }
+
+    app.command_args(["db:restore", &file])
+        .await
+        .assert_exit_code(1)
+        .assert_error_output_contains("masih berjalan (queue)");
+    app.command_args(["db:restore", &file, "--force"])
+        .await
+        .assert_error_output_missing("masih berjalan");
+
+    app.travel_to(at("2026-12-26T03:05:00Z"));
+    app.command_args(["db:restore", &file])
+        .await
+        .assert_error_output_missing("masih berjalan");
+
+    Ok(())
+}

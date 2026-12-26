@@ -10,7 +10,7 @@ use regex::Regex;
 use tempfile::TempDir;
 
 use crate::jobs::BackUpLayer8;
-use crate::models::{BackupDestination, BackupStatus, SelfBackup, SelfBackupPlan, User};
+use crate::models::{BackupDestination, BackupStatus, Heartbeat, Process, SelfBackup, SelfBackupPlan, User};
 use crate::support::credentials::{self, Unreadable};
 use crate::support::own_database::{Database, Dump, Engine};
 use crate::support::rclone::Storage;
@@ -251,6 +251,15 @@ pub async fn restore_self(file: &Path, force: bool) -> laravel::Result<Result<Re
         return Ok(Err(refusal));
     }
 
+    let running = still_running().await?;
+
+    if !running.is_empty() && !force {
+        return Ok(Err(lang::get!(
+            "Web, queue, or scheduler still runs (:processes). Stop them first, then try again five minutes later. Add --force only when they're stopped anyway.",
+            processes = running.join(", ")
+        )));
+    }
+
     let users = count_users().await?;
 
     if users > 0 && !force {
@@ -434,6 +443,27 @@ async fn put_back(database: &Database, previous: Option<&Path>, reason: String) 
             file = previous.display().to_string()
         ),
     }
+}
+
+/// What still gave a sign of life lately, by the names that Docker Compose and systemd give them. What they
+/// write meanwhile would be lost or end up in the restored database.
+async fn still_running() -> laravel::Result<Vec<&'static str>> {
+    if !db::default_connection()?.schema().has_table("heartbeats").await? {
+        return Ok(Vec::new());
+    }
+
+    let heartbeats = Heartbeat::query().get().await?;
+    let is_running = |process: Process| {
+        heartbeats
+            .iter()
+            .any(|heartbeat| heartbeat.process == process && heartbeat.is_recent())
+    };
+
+    Ok([(Process::Web, "web"), (Process::Worker, "queue"), (Process::Scheduler, "scheduler")]
+        .into_iter()
+        .filter(|(process, _)| is_running(*process))
+        .map(|(_, name)| name)
+        .collect())
 }
 
 async fn count_users() -> laravel::Result<u64> {
