@@ -62,6 +62,7 @@ const kindChoices: Record<string, string> = {
     ...Object.fromEntries(Object.entries(entities).map(([type, { label }]) => [type, label])),
     storage: outside.storage,
     user: outside.user,
+    relation: outside.relation,
 };
 
 const actions = Object.fromEntries(Object.entries(changeActions).map(([action, { label }]) => [action, label]));

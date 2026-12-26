@@ -609,6 +609,9 @@ async fn odd_filters_do_not_break_the_history(app: Application) -> laravel::Resu
         "page=abc",
         "page=99999999999999999999999",
         "item=domain:99999999999999999999999",
+        "item=domain:9223372036854775808",
+        "item=relation:18446744073709551615",
+        "item=storage:9223372036854775808",
         "item=domain:-1",
         "item=:",
         "kind=bogus",
@@ -618,6 +621,19 @@ async fn odd_filters_do_not_break_the_history(app: Application) -> laravel::Resu
         let response = app.get(format!("/changes?{query}")).acting_as(&user).await;
 
         assert!(!response.status().is_server_error(), "{query}: {}", response.status());
+    }
+
+    // An item that no row can be has no history, rather than all of it...
+    for item in [
+        "domain:9223372036854775808",
+        "domain:99999999999999999999999",
+        "domain:-1",
+    ] {
+        app.get(format!("/changes?item={item}"))
+            .acting_as(&user)
+            .await
+            .assert_inertia()
+            .has_count("changes.data", 0);
     }
 
     Ok(())

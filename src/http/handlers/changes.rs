@@ -127,7 +127,12 @@ impl Kind {
 /// One item, written like `domain:3`.
 fn item(key: &str) -> Option<Condition> {
     let (kind, id) = key.split_once(':')?;
-    let id: u64 = id.parse().ok()?;
+    // Ids start at 1, and one that the database can't hold belongs to no row either...
+    let id = id
+        .parse::<i64>()
+        .ok()
+        .and_then(|id| u64::try_from(id).ok())
+        .unwrap_or(0);
 
     Some(match Kind::parse(kind)? {
         Kind::Entity(entity_type) => Change::entity_type.eq(entity_type) & Change::entity_id.eq(id),
