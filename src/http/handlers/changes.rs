@@ -62,7 +62,7 @@ pub async fn index(
         .filter(|change| {
             change
                 .entity()
-                .is_none_or(|key| graph.row(key).is_none() || graph.may_change(key))
+                .is_none_or(|key| graph.is_gone(key) || graph.may_change(key))
         })
         .map(|change| change.id)
         .collect();

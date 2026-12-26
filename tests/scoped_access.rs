@@ -1198,6 +1198,143 @@ async fn someone_with_limits_takes_back_only_a_deletion_of_theirs(app: Applicati
 }
 
 #[laravel::test]
+async fn what_came_back_from_a_deletion_of_theirs_is_read_by_where_it_is_now(app: Application) -> laravel::Result<()> {
+    let alfa = two_clients().await?;
+    let admin = User::factory().create().await?;
+    let editor = limited_to(&alfa.client, Role::Editor).await?;
+    let viewer = limited_to(&alfa.client, Role::Viewer).await?;
+    let portal = Project::query()
+        .filter(Project::name.eq("Portal"))
+        .first_or_fail()
+        .await?;
+    let domain = Domain::query()
+        .filter(Domain::name.eq("alfa.example"))
+        .first_or_fail()
+        .await?;
+    let www = Subdomain::query()
+        .filter(Subdomain::hostname.eq("www.alfa.example"))
+        .first_or_fail()
+        .await?;
+    let (item, side) = (EntityKey::from(&domain), EntityKey::from(&www));
+    let last_deletion = async || {
+        Change::query()
+            .filter(Change::snapshot.is_not_null())
+            .latest(Change::id)
+            .first_or_fail()
+            .await
+    };
+
+    app.delete(format!("/domains/{}?force=true", domain.id))
+        .acting_as(&editor)
+        .await
+        .assert_redirect();
+    let deletion = last_deletion().await?;
+    app.post(format!("/changes/{}/restoration", deletion.id))
+        .acting_as(&editor)
+        .await
+        .assert_redirect();
+    app.post("/domains")
+        .acting_as(&editor)
+        .json(domain_in(&alfa.project, "alfa-tetap-hapus.example"))
+        .await
+        .assert_redirect();
+    let stays_away = Domain::query()
+        .filter(Domain::name.eq("alfa-tetap-hapus.example"))
+        .first_or_fail()
+        .await?;
+    app.delete(format!("/domains/{}", stays_away.id))
+        .acting_as(&editor)
+        .await
+        .assert_redirect();
+
+    app.post("/project-assignments")
+        .acting_as(&admin)
+        .json(json!({ "project_id": portal.id, "entities": [item] }))
+        .await
+        .assert_redirect();
+    let graph = Graph::load().await?;
+    let scope = graph.scope(&limits_of(&alfa.client));
+    assert!(!scope.sees(item) && !scope.sees(side), "both are another client's now");
+    app.put(format!("/domains/{}", domain.id))
+        .acting_as(&admin)
+        .json(json!({
+            "name": "alfa.example",
+            "renewal": {},
+            "details": {
+                "lifecycle": "active",
+                "notes": "catatan-b-rahasia",
+                "links": [{ "rel_type": "belongs_to_project", "targets": [{ "entity_type": "project", "id": portal.id }] }],
+            },
+        }))
+        .await
+        .assert_valid(&[]);
+    app.put(format!("/subdomains/{}", www.id))
+        .acting_as(&admin)
+        .json(json!({
+            "hostname": "www.alfa.example",
+            "details": { "lifecycle": "active", "notes": "catatan-sub-rahasia" },
+        }))
+        .await
+        .assert_valid(&[]);
+    let edit = Change::query()
+        .filter(Change::entity_type.eq(EntityType::Subdomain) & Change::entity_id.eq(www.id))
+        .latest(Change::id)
+        .first_or_fail()
+        .await?;
+
+    let is_about = |row: &Value| {
+        [item, side]
+            .iter()
+            .any(|key| row["entity_type"] == json!(key.entity_type) && row["entity_id"] == json!(key.id))
+    };
+    for user in [&viewer, &editor] {
+        let rows = every_change(&app, user).await;
+        let text = Value::Array(rows.clone()).to_string();
+        assert!(
+            !rows.iter().any(is_about),
+            "{:?} reads what lives elsewhere now: {text}",
+            user.role
+        );
+        for word in ["catatan-b-rahasia", "catatan-sub-rahasia", admin.name.as_str()] {
+            assert!(!text.contains(word), "{:?} reads {word}: {text}", user.role);
+        }
+        assert_eq!(
+            text.matches("alfa-tetap-hapus.example").count(),
+            2,
+            "a deletion that stays keeps telling"
+        );
+
+        let page = props_of(&app.get("/changes").acting_as(user).await);
+        assert_eq!(page["changes"]["total"], json!(rows.len()));
+        assert!(!page["people"].to_string().contains(&admin.name));
+        for filter in [
+            format!("item=domain:{}", domain.id),
+            format!("item=subdomain:{}", www.id),
+        ] {
+            let filtered = props_of(&app.get(format!("/changes?{filter}")).acting_as(user).await);
+            assert_eq!(
+                filtered["changes"]["total"],
+                json!(0),
+                "{:?} counts rows for {filter}",
+                user.role
+            );
+        }
+    }
+    for change in [&deletion, &edit] {
+        app.post(format!("/changes/{}/restoration", change.id))
+            .acting_as(&editor)
+            .await
+            .assert_not_found();
+    }
+    let answer = tool_answer(&app, &editor, "list_changes", json!({})).await?;
+    for word in ["catatan-b-rahasia", "catatan-sub-rahasia", admin.name.as_str()] {
+        assert!(!answer.contains(word), "the assistant tells {word}: {answer}");
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn their_record_works_at_an_address_they_dont_see_and_shows_nothing_behind_it(
     app: Application,
 ) -> laravel::Result<()> {

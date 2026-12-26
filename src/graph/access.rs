@@ -292,7 +292,11 @@ impl Graph {
     /// Which changes the person of this graph reads, unless they read every one.
     pub async fn seen_changes(&self, access: &Clearance) -> laravel::Result<Option<Condition>> {
         let items = match &self.limited {
-            Some(limited) => Some(changes_of(self.keys().collect(), limited.projects.clone()).await?),
+            Some(limited) => {
+                let visible: HashSet<EntityKey> = self.keys().collect();
+                let hidden = limited.whole.keys().filter(|key| !visible.contains(key)).collect();
+                Some(changes_of(visible, hidden, limited.projects.clone()).await?)
+            }
             None => None,
         };
 
@@ -300,14 +304,14 @@ impl Graph {
     }
 
     /// The own names of the items of these changes that deletions within the person's projects took
-    /// away, which they may read. Only an item's own name, never what it was under...
+    /// away, while they stay away. Only an item's own name, never what it was under...
     pub async fn gone_names(&self, changes: &[Change]) -> laravel::Result<HashMap<EntityKey, String>> {
         let mut names = HashMap::new();
         let Some(limited) = &self.limited else { return Ok(names) };
         let gone: HashSet<EntityKey> = changes
             .iter()
             .filter_map(Change::entity)
-            .filter(|key| self.row(*key).is_none())
+            .filter(|key| self.is_gone(*key))
             .collect();
         if gone.is_empty() {
             return Ok(names);
@@ -458,6 +462,11 @@ impl Graph {
     /// The whole inventory that this graph is a part of, or the graph itself.
     pub(super) fn whole(&self) -> &Graph {
         self.limited.as_ref().map_or(self, |limited| &limited.whole)
+    }
+
+    /// Whether an item is nowhere in the inventory anymore, rather than only out of the person's sight.
+    pub fn is_gone(&self, key: EntityKey) -> bool {
+        self.whole().row(key).is_none()
     }
 
     /// Whether a name or an address is one of an item that the person of a part doesn't see.
@@ -731,10 +740,11 @@ impl Scope<'_> {
     }
 
     pub fn seen_changes(&self, access: &Clearance) -> impl Future<Output = laravel::Result<Option<Condition>>> + use<> {
-        let visible: Vec<EntityKey> = self.graph.keys().filter(|key| self.sees(*key)).collect();
+        let (visible, hidden): (HashSet<EntityKey>, HashSet<EntityKey>) =
+            self.graph.keys().partition(|key| self.sees(*key));
         let (projects, access) = (self.projects.clone(), access.clone());
 
-        async move { Ok(seen_by(&access, Some(changes_of(visible, projects).await?))) }
+        async move { Ok(seen_by(&access, Some(changes_of(visible, hidden, projects).await?))) }
     }
 
     /// An item shows when one of its projects is allowed. One that only inherits its projects shows
@@ -846,20 +856,28 @@ fn capitalized(sentence: &str) -> String {
         .map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
 }
 
-/// The changes of what someone sees, and of everything of theirs that was deleted. What a change is
-/// about decides, never what its summary says.
-async fn changes_of(visible: Vec<EntityKey>, projects: BTreeSet<u64>) -> laravel::Result<Condition> {
+/// The changes of what someone sees, and of what a deletion within their projects took away while it
+/// stays away. An item that came back is read by where it is now, which may be another client's
+/// project. What a change is about decides, never what its summary says.
+async fn changes_of(
+    visible: HashSet<EntityKey>,
+    hidden: HashSet<EntityKey>,
+    projects: BTreeSet<u64>,
+) -> laravel::Result<Condition> {
     let mut items: BTreeMap<EntityType, Vec<u64>> = BTreeMap::new();
     let mut deletions = Vec::new();
 
     for change in Change::query().filter(Change::snapshot.is_not_null()).get().await? {
         let snapshot: Snapshot = serde_json::from_value(change.snapshot.unwrap_or_default())?;
+        if !snapshot.is_within(&projects) {
+            continue;
+        }
 
-        if snapshot.is_within(&projects) {
+        if !snapshot.keys().any(|key| hidden.contains(&key)) {
             deletions.push(change.id);
-            for key in snapshot.keys() {
-                items.entry(key.entity_type).or_default().push(key.id);
-            }
+        }
+        for key in snapshot.keys().filter(|key| !hidden.contains(key)) {
+            items.entry(key.entity_type).or_default().push(key.id);
         }
     }
     for key in visible {
