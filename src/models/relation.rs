@@ -79,6 +79,9 @@ struct OldRow {
     summary: String,
 }
 
+/// The account id, or the server connection id, that made a link.
+type MakerIds = (Option<u64>, Option<u64>);
+
 #[derive(db::FromRow)]
 struct NamedLink {
     id: u64,
@@ -153,7 +156,7 @@ impl Relation {
             .await?
             .into_iter()
             .collect();
-        let mut makers: HashMap<String, Vec<(Option<u64>, Option<u64>)>> = HashMap::new();
+        let mut makers: HashMap<String, Vec<MakerIds>> = HashMap::new();
         for (id, name) in db::table("linked_accounts")
             .select(["id", "name"])
             .get::<(u64, String)>()
