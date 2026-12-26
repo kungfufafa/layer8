@@ -108,6 +108,7 @@ fn keeping_host(current: Option<&BackupDestination>, mut new: NewDestination) ->
         && current.settings["host"] == new.settings["host"]
         && current.settings["port"] == new.settings["port"];
 
+    // Settings that can't be read anymore, such as after APP_KEY changed, are saved as for a new server...
     if is_same_server && let Some(known) = current.decrypted().ok().as_deref().and_then(rclone::known_host) {
         new.config = rclone::with_settings(&new.config, &[("host_keys", &known)]);
     }
@@ -179,8 +180,8 @@ pub fn check_lock(destination: &BackupDestination) -> laravel::Result<Lock> {
     cache::lock(&format!("check-storage:{}", destination.id), 2.minutes())
 }
 
-/// Does `work` once no check of the place runs, which gives up within a minute, so that the two don't trip over
-/// each other's file, and the check doesn't write down what it found about settings that are gone.
+/// Does `work` once no check of the place runs, waiting a minute at most, so that the two don't trip over each
+/// other's file, and a check doesn't write down what it found about settings that are gone.
 pub async fn after_checks<T, F, Fut>(running: Lock, work: F) -> laravel::Result<T>
 where
     F: FnOnce() -> Fut,
