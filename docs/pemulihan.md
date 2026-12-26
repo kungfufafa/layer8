@@ -16,7 +16,7 @@ Backup database tidak berisi `APP_KEY`. Tanpa kunci itu, akun dan inventaris tet
 
 - **`APP_KEY`** dari `.env`.
 - **Login ke penyimpanannya**, misalnya akun Google Drive atau kunci R2. Pengaturan penyimpanan di Layer8 ikut terkunci di dalam backup, jadi di server baru Anda mengambil backup-nya sendiri.
-- **Sidik kunci**, 12 huruf dan angka yang tampil di bagian Layer8 halaman Backup. Setiap nama backup memuat sidik kunci yang membukanya, jadi kalau kuncinya pernah diganti, Anda tahu kunci mana untuk backup mana. Sidik kunci tidak bisa dipakai untuk menebak kuncinya.
+- **Sidik jari `APP_KEY`**, 12 huruf dan angka yang tampil di bagian Layer8 halaman Backup. Setiap nama backup memuat sidik jari kunci yang membukanya, jadi kalau kuncinya pernah diganti, Anda tahu kunci mana untuk backup mana. Sidik jari itu tidak bisa dipakai untuk menebak kuncinya.
 
 ## Mem-backup
 
@@ -30,7 +30,7 @@ layer8 db:backup
 
 Kalau belum ada jadwal, atau untuk penyimpanan lain, sebutkan namanya, misalnya `layer8 db:backup --storage=R2`.
 
-Backup disimpan di folder `layer8` di penyimpanan itu, misalnya `layer8/layer8-20261226T190000Z-1a2b3c4d5e6f.sql.gz`: waktunya dalam UTC, lalu sidik kuncinya. Isinya hasil `pg_dump`, `mysqldump`, atau `mariadb-dump` yang dipadatkan dengan gzip, atau salinan berkas SQLite untuk `.sqlite.gz`, jadi bisa juga dipulihkan tanpa Layer8. Setelah backup baru berhasil, backup yang lebih tua dari jumlah hari di jadwal dihapus, tetapi yang terbaru tidak pernah.
+Backup disimpan di folder `layer8` di penyimpanan itu, misalnya `layer8/layer8-20261226T190000Z-1a2b3c4d5e6f.sql.gz`: waktunya dalam UTC, lalu sidik jari kuncinya. Isinya hasil `pg_dump`, `mysqldump`, atau `mariadb-dump` yang dipadatkan dengan gzip, atau salinan berkas SQLite untuk `.sqlite.gz`, jadi bisa juga dipulihkan tanpa Layer8. Setelah backup baru berhasil, backup yang lebih tua dari jumlah hari di jadwal dihapus, tetapi yang terbaru tidak pernah.
 
 Untuk melihat yang tersimpan, yang terbaru di atas:
 
@@ -44,7 +44,7 @@ Layer8 memakai program database-nya sendiri: `pg_dump` dan `psql` untuk PostgreS
 
 1. Pasang Layer8 seperti di [README](../README.md#memasang-di-server), dengan jenis database yang sama, tetapi isi `APP_KEY` dengan kunci yang lama. Jangan nyalakan web, queue, dan scheduler dulu.
 
-2. Ambil backup terbaru dari folder `layer8` di penyimpanannya, misalnya dengan mengunduhnya dari Google Drive atau dengan `rclone copy`. Pilih yang sidik kuncinya cocok dengan `APP_KEY` Anda.
+2. Ambil backup terbaru dari folder `layer8` di penyimpanannya, misalnya dengan mengunduhnya dari Google Drive atau dengan `rclone copy`. Pilih yang sidik jari kuncinya cocok dengan `APP_KEY` Anda.
 
 3. Pulihkan. Dengan Docker, nyalakan database-nya saja, pulihkan, lalu nyalakan sisanya. Berkasnya harus bisa dibaca semua pengguna, karena Layer8 di dalam container tidak berjalan sebagai Anda:
 
@@ -86,7 +86,7 @@ Dengan Docker, ganti `docker compose exec web` dengan `docker compose run --rm -
 
 ### Kalau ada kunci yang tidak terbuka
 
-Kalau `APP_KEY` berbeda dari kunci saat backup dibuat, `db:restore` menyebut berapa login dan kunci yang tidak terbuka, dan sidik kunci yang dibutuhkan. Isi `APP_PREVIOUS_KEYS` di `.env` dengan kunci lama itu, nyalakan ulang, lalu jalankan `layer8 credentials:reencrypt` seperti di bawah. Kalau kunci lamanya hilang, isi ulang token dan kuncinya di Layer8, dan matikan login dua langkah dengan `layer8 user:reset-two-factor`.
+Kalau `APP_KEY` berbeda dari kunci saat backup dibuat, `db:restore` menyebut berapa login dan kunci yang tidak terbuka, dan sidik jari kunci yang dibutuhkan. Isi `APP_PREVIOUS_KEYS` di `.env` dengan kunci lama itu, nyalakan ulang, lalu jalankan `layer8 credentials:reencrypt` seperti di bawah. Kalau kunci lamanya hilang, isi ulang token dan kuncinya di Layer8, dan matikan login dua langkah dengan `layer8 user:reset-two-factor`.
 
 ## Mengganti `APP_KEY`
 
@@ -113,4 +113,4 @@ Ganti `APP_KEY` kalau kunci itu mungkin bocor. Layer8 tetap membuka nilai lama d
 
    Semuanya diubah dalam satu transaksi, dan aman dijalankan lagi. Perintah ini menyebut berapa nilai yang diubah, dan nilai mana yang tidak terbuka oleh kunci mana pun.
 
-5. Kalau tidak ada yang tersisa, hapus kunci lama dari `APP_PREVIOUS_KEYS`, lalu nyalakan ulang lagi. Simpan kunci lama di password manager selama backup yang dibuat dengannya masih ada, sesuai jumlah hari di jadwal backup. Backup sesudahnya memakai sidik kunci yang baru.
+5. Kalau tidak ada yang tersisa, hapus kunci lama dari `APP_PREVIOUS_KEYS`, lalu nyalakan ulang lagi. Simpan kunci lama di password manager selama backup yang dibuat dengannya masih ada, sesuai jumlah hari di jadwal backup. Backup sesudahnya memakai sidik jari kunci yang baru.
