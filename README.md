@@ -167,7 +167,7 @@ sudo install -D -m 755 target/release/layer8 /opt/layer8/layer8
 sudo cp -r public lang /opt/layer8/
 sudo install -d /opt/layer8/resources && sudo cp -r resources/views /opt/layer8/resources/
 sudo install -d -o layer8 -g layer8 -m 750 /opt/layer8/storage /opt/layer8/storage/app /opt/layer8/storage/logs
-sudo install -o root -g layer8 -m 640 deploy/systemd/layer8.env.example /opt/layer8/.env
+[ -e /opt/layer8/.env ] || sudo install -o root -g layer8 -m 640 deploy/systemd/layer8.env.example /opt/layer8/.env
 ```
 
 Sudah pernah memasang Layer8 di folder lain? Hentikan dulu, lalu pakai `.env` dan folder `storage` yang lama di `/opt/layer8`, jangan contohnya. `key:generate` di bawah tidak mengganti kunci yang sudah ada.
