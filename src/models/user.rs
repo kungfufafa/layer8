@@ -1,9 +1,11 @@
 use laravel::auth::{Authenticatable, RememberToken};
 use laravel::hash::PasswordHash;
-use laravel::model::{Faker, IntoCreate, create, factory, model};
+use laravel::model::{BelongsToMany, Faker, IntoCreate, create, factory, model};
 use laravel::prelude::*;
 use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
+
+use crate::models::{Client, Project};
 
 #[model]
 #[derive(Authenticatable)]
@@ -17,6 +19,9 @@ pub struct User {
     #[serde(skip)]
     pub remember_token: Option<RememberToken>,
     pub role: Role,
+    /// Admins always do. Everyone else sees only the clients and projects below when this is off.
+    #[default]
+    pub sees_all_clients: bool,
     /// Encrypted, and only decrypted to check a code, so that a changed APP_KEY doesn't break pages.
     #[serde(skip)]
     pub two_factor_secret: Option<String>,
@@ -29,6 +34,10 @@ pub struct User {
     pub two_factor_used_step: Option<u64>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
+    #[belongs_to_many]
+    pub clients: BelongsToMany<Client>,
+    #[belongs_to_many]
+    pub projects: BelongsToMany<Project>,
 }
 
 impl User {
@@ -74,5 +83,10 @@ impl UserFactory {
 
     pub fn viewer(self) -> Self {
         self.state(|user, _| user.role(Role::Viewer))
+    }
+
+    /// Someone who only sees the clients and projects that are given to them.
+    pub fn limited(self) -> Self {
+        self.state(|user, _| user.sees_all_clients(false))
     }
 }
