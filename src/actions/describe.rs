@@ -67,6 +67,11 @@ impl LinkTarget {
 }
 
 pub async fn describe(entity: EntityKey, details: &Details) -> laravel::Result<()> {
+    // Before the first link is written, whichever kind of link comes first...
+    if details.links.iter().any(|links| links.rel_type == RelationType::RunsOn) {
+        wait_for_other_hosts(entity, RelationType::RunsOn).await?;
+    }
+
     db::table(entity.entity_type.table())
         .filter(col("id").eq(entity.id))
         .update(values! {
