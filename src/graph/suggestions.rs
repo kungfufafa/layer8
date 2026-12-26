@@ -254,7 +254,7 @@ impl EntityType {
         match self {
             Self::Subdomain => &["hostname"],
             Self::DnsRecord => &["subdomain_id", "record_type", "target"],
-            Self::Ip => &["address", "network_id"],
+            Self::Ip => &["address"],
             Self::HopListener => &["hop_id", "ip_id", "port"],
             Self::HopRule => &["listener_id", "match_host", "match_path"],
             Self::Certificate => &["listener_id", "hostnames"],
@@ -265,6 +265,11 @@ impl EntityType {
             Self::Subscription => &["plan_name", "provider_id"],
             _ => &["name"],
         }
+    }
+
+    /// What tells apart the ones that share an identity, which only has to be given when several do.
+    fn place(self) -> Option<&'static str> {
+        (self == Self::Ip).then_some("network_id")
     }
 
     /// What isn't a field or relation of this type, but can still be marked as not applicable.
@@ -363,16 +368,31 @@ impl Graph {
 
     /// The entity that a draft describes, if it's in the inventory.
     pub fn find_same(&self, draft: &Draft) -> Option<EntityKey> {
-        let given = |field: &str| draft.values.iter().find(|value| value.field == field);
-        let identity = draft.entity_type.identity();
-
-        if identity.iter().all(|field| given(field).is_none()) {
+        if self.unclear_place(draft).is_some() {
             return None;
         }
 
+        self.all_same(draft).next()
+    }
+
+    /// The field that a draft has to give, because several entities fit it without that, such as the
+    /// network of an address that several networks have.
+    pub fn unclear_place(&self, draft: &Draft) -> Option<&'static str> {
+        let place = draft.entity_type.place()?;
+        let is_given = draft.values.iter().any(|value| value.field == place);
+
+        (!is_given && self.all_same(draft).nth(1).is_some()).then_some(place)
+    }
+
+    fn all_same<'a>(&'a self, draft: &'a Draft) -> impl Iterator<Item = EntityKey> + 'a {
+        let given = move |field: &str| draft.values.iter().find(|value| value.field == field);
+        let place = draft.entity_type.place().filter(|place| given(place).is_some());
+        let identity: Vec<&str> = draft.entity_type.identity().iter().copied().chain(place).collect();
+        let is_known = identity.iter().any(|field| given(field).is_some());
+
         self.keys()
-            .filter(|key| key.entity_type == draft.entity_type && !self.is_decommissioned(*key))
-            .find(|key| {
+            .filter(move |key| is_known && key.entity_type == draft.entity_type && !self.is_decommissioned(*key))
+            .filter(move |key| {
                 let is_same = identity.iter().all(|field| {
                     let current = self.current_value(*key, field);
 
