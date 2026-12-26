@@ -168,7 +168,7 @@ const describers: Record<string, Describe> = {
     }),
     backup_same_server: (label, { server }) => ({
         title: `${label}: backup-nya di mesin yang sama`,
-        hint: `Kalau ${server} rusak, data dan backup-nya hilang bersamaan. Simpan juga di tempat lain, misalnya S3 atau Google Drive.`,
+        hint: `Kalau ${server} rusak, data dan backup-nya hilang bersamaan. Simpan juga di tempat lain, misalnya S3 atau Google Drive. Kalau sudah, catat tempatnya di “Disimpan ke”.`,
     }),
     restore_untested: (label) => ({
         title: `${label}: backup belum pernah diuji`,
@@ -366,6 +366,12 @@ interface NextStep {
     href: string;
 }
 
+const edit =
+    (field: string) =>
+    ({ entity }: Problem) => ({
+        label: 'Perbaiki',
+        href: `${hrefOf(entity)}&edit&focus=${field}`,
+    });
 const seeStatus = ({ entity }: Problem) => ({ label: 'Lihat status', href: `/monitors?entity=${keyOf(entity)}` });
 const seeMail = ({ entity }: Problem) => ({ label: 'Lihat rute email', href: `/mail-checks?domain=${entity.id}` });
 const tidyDns = ({ entity }: Problem) => ({ label: 'Rapikan DNS', href: `/zone-checks?domain=${entity.id}` });
@@ -380,6 +386,7 @@ const nextSteps: Record<string, (problem: Problem) => NextStep> = {
     backup_failed: seeBackups,
     backup_overdue: seeBackups,
     backup_policy_missing: seeBackups,
+    backup_same_server: (problem) => (problem.values.is_planned ? seeBackups() : edit('backup_target')(problem)),
     certificate_expiring: seeStatus,
     dkim_missing: seeMail,
     dmarc_missing: tidyDns,
@@ -414,7 +421,7 @@ export function nextStepOf(problem: Problem): NextStep {
     }
 
     if (field) {
-        return { label: 'Perbaiki', href: `${hrefOf(entity)}&edit&focus=${field}` };
+        return edit(field)(problem);
     }
 
     return nextSteps[code]?.(problem) ?? { label: 'Buka', href: hrefOf(entity) };

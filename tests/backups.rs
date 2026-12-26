@@ -566,5 +566,29 @@ async fn a_backup_that_stays_on_the_server_is_a_problem(app: Application) -> lar
         );
     }
 
+    // What a person adds to the destination of the plan counts too...
+    update!(destination {
+        settings: json!({ "host": "192.0.2.10", "port": 22 })
+    })
+    .await?;
+    let mut store = DataStore::find_or_fail(plan.data_store_id).await?;
+    let target = store.backup_target.clone().expect("a plan writes its destination down");
+
+    for (target, is_reported) in [
+        (target.clone(), true),
+        ("lokal".to_owned(), true),
+        (format!("{target}, disalin ke Google Drive"), false),
+    ] {
+        update!(store { backup_target: &target }).await?;
+
+        assert_eq!(
+            problems(plan.data_store_id)
+                .await?
+                .contains(&ProblemCode::BackupSameServer),
+            is_reported,
+            "{target}"
+        );
+    }
+
     Ok(())
 }

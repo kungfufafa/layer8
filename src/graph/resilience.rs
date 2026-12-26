@@ -3,10 +3,12 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
+use serde_json::Value;
+
 use crate::graph::{Graph, Path, StepNote};
 use crate::models::{
-    App, BackupPlan, ComputeNode, DataResource, DataStore, Deployment, EntityKey, EntityType, EnvironmentClass, Hop,
-    HopCategory, Lifecycle, RelationType, Workload,
+    App, ComputeNode, DataResource, DataStore, Deployment, EntityKey, EntityType, EnvironmentClass, Hop, HopCategory,
+    Lifecycle, RelationType, Workload,
 };
 use crate::sources::Destination;
 
@@ -252,14 +254,23 @@ impl Graph {
 
         let own = self.live_hosts_of_store(store);
         let mut servers = own.clone();
+        let mut written = store.backup_target.as_deref();
 
         if own.is_empty() {
             return None;
         }
 
-        match self.plan_of(store.id) {
-            Some(plan) => servers.push(self.server_keeping(plan)?),
-            None => servers.extend(self.servers_named_in(store.backup_target.as_deref()?, &own)?),
+        if let Some(plan) = self.plan_of(store.id) {
+            let (name, settings) = self.backup_destinations.get(&plan.backup_destination_id)?;
+            servers.push(self.server_with(settings)?);
+            // A plan writes its destination down, but a person may add where else a copy is kept...
+            written = written.filter(|target| target != name);
+        } else if written.is_none() {
+            return None;
+        }
+
+        if let Some(target) = written {
+            servers.extend(self.servers_named_in(target, &own)?);
         }
 
         // The data is still there as long as a copy of it runs elsewhere...
@@ -304,9 +315,8 @@ impl Graph {
             .filter(|replica| replica.lifecycle != Lifecycle::Decommissioned)
     }
 
-    /// The server that the destination of a backup plan is on, by its address or by a hostname of it.
-    fn server_keeping(&self, plan: &BackupPlan) -> Option<&ComputeNode> {
-        let settings = self.destination_settings.get(&plan.backup_destination_id)?;
+    /// The server that a backup destination with these settings is on, by its address or by a hostname of it.
+    fn server_with(&self, settings: &Value) -> Option<&ComputeNode> {
         let host = match (settings["host"].as_str(), settings["endpoint"].as_str()) {
             (Some(host), _) => host.trim().to_lowercase(),
             (None, Some(endpoint)) => match Destination::of(endpoint) {

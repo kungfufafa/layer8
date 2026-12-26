@@ -772,16 +772,16 @@ impl Findings<'_> {
                 let Some(machine) = self.graph.machine_under(&hosts) else {
                     continue;
                 };
-                let severity = if workload.fewest_instances().is_some_and(|count| count >= 2) || hosts.len() > 1 {
-                    Severity::Warning
-                } else if !self.graph.is_restarted_elsewhere(machine) {
-                    Severity::Info
-                } else {
-                    continue;
-                };
+                let instances = usize::max(hosts.len(), workload.fewest_instances().unwrap_or(1) as usize);
 
-                self.add(severity, ProblemCode::SpofHost, workload)
-                    .with("server", machine.name.as_str());
+                if instances > 1 {
+                    self.add(Severity::Warning, ProblemCode::SpofHost, workload)
+                        .with("server", machine.name.as_str())
+                        .with("instances", instances);
+                } else if !self.graph.is_restarted_elsewhere(machine) {
+                    self.add(Severity::Info, ProblemCode::SpofHost, workload)
+                        .with("server", machine.name.as_str());
+                }
             }
         }
 
@@ -852,8 +852,11 @@ impl Findings<'_> {
     fn check_backups(&mut self) {
         for store in &self.graph.data_stores {
             if let Some(machine) = self.graph.machine_under_backup(store) {
+                let is_planned = self.graph.plan_of(store.id).is_some();
+
                 self.add(Severity::Warning, ProblemCode::BackupSameServer, store)
-                    .with("server", machine.name.as_str());
+                    .with("server", machine.name.as_str())
+                    .with("is_planned", is_planned);
             }
         }
 

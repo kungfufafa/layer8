@@ -10,6 +10,7 @@ use app::seeders;
 use laravel::db;
 use laravel::model::{create, update};
 use laravel::testing::prelude::*;
+use serde_json::Value;
 
 async fn problems() -> laravel::Result<Vec<(ProblemCode, String)>> {
     let graph = Graph::load().await?;
@@ -1351,7 +1352,7 @@ async fn instances_that_stop_together_are_reported(_app: Application) -> laravel
     let listener = create!(HopListener { hop: &hop }).await?;
     let (first, second) = (machine("vm-1").await?, machine("vm-2").await?);
     let (mut workload, _) = critical_app("bank.example.com", &listener, &[&first]).await?;
-    let severity = async || -> laravel::Result<Option<(Severity, String)>> {
+    let severity = async || -> laravel::Result<Option<(Severity, String, Option<u64>)>> {
         let graph = Graph::load().await?;
         let found = graph.problems(&graph.paths());
         let found = found.iter().find(|problem| problem.code == ProblemCode::SpofHost);
@@ -1360,14 +1361,16 @@ async fn instances_that_stop_together_are_reported(_app: Application) -> laravel
             (
                 problem.severity,
                 problem.values["server"].as_str().unwrap_or_default().to_owned(),
+                problem.values.get("instances").and_then(Value::as_u64),
             )
         }))
     };
-    let at = |severity, server: &str| Some((severity, server.to_owned()));
+    let one_at = |server: &str| Some((Severity::Info, server.to_owned(), None));
+    let all_at = |server: &str, instances| Some((Severity::Warning, server.to_owned(), Some(instances)));
 
-    assert_eq!(severity().await?, at(Severity::Info, "vm-1"));
-    update!(workload { instance_count: 2 }).await?;
-    assert_eq!(severity().await?, at(Severity::Warning, "vm-1"));
+    assert_eq!(severity().await?, one_at("vm-1"));
+    update!(workload { instance_count: 3 }).await?;
+    assert_eq!(severity().await?, all_at("vm-1", 3));
 
     let on_second = relate(&workload, RelationType::RunsOn, &second).await?;
     assert_eq!(severity().await?, None);
@@ -1375,12 +1378,12 @@ async fn instances_that_stop_together_are_reported(_app: Application) -> laravel
     let hypervisor = machine("pve").await?;
     relate(&first, RelationType::RunsOn, &hypervisor).await?;
     relate(&second, RelationType::RunsOn, &hypervisor).await?;
-    assert_eq!(severity().await?, at(Severity::Warning, "pve"));
+    assert_eq!(severity().await?, all_at("pve", 3));
     on_second.delete().await?;
 
     // A cluster starts a server elsewhere when the machine below it stops...
     update!(workload { instance_count: 1 }).await?;
-    assert_eq!(severity().await?, at(Severity::Info, "vm-1"));
+    assert_eq!(severity().await?, one_at("vm-1"));
     let mut hypervisor = hypervisor;
     update!(hypervisor {
         category: ComputeCategory::Cluster
