@@ -3,16 +3,25 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde_json::Value;
 
+const NAME: &str = r"(password|passwd|sandi|secret|api[\s_-]?key|token|private[\s_-]?key)";
+
+static SECRET_NAME: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(&format!("(?i){NAME}")).expect("the pattern is valid"));
+
 static SECRET: LazyLock<Regex> = LazyLock::new(|| {
-    let name = r"(password|passwd|sandi|secret|api[\s_-]?key|token|private[\s_-]?key)";
     // With words in between, it's only a secret when it looks like one, and not a place such as "1Password"...
     let sentence = r"\w*(\s+\w+){0,3}\s*[:=]\s*[^\s/]*[a-z][^\s/]*\d";
 
     Regex::new(&format!(
-        r"(?i){name}\s*[:=]\s*\S+|{name}{sentence}|BEGIN [A-Z ]*PRIVATE KEY"
+        r"(?i){NAME}\s*[:=]\s*\S+|{NAME}{sentence}|BEGIN [A-Z ]*PRIVATE KEY"
     ))
     .expect("the pattern is valid")
 });
+
+/// Whether the name of a field says that it holds a secret, such as `api_key`.
+pub fn is_secret_name(name: &str) -> bool {
+    SECRET_NAME.is_match(name)
+}
 
 /// The path of the first text that looks like a password, token, or private key.
 pub fn find(input: &Value) -> Option<String> {

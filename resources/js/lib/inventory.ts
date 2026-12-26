@@ -27,6 +27,12 @@ export const changeActions = {
     restore: { label: 'Dipulihkan', color: 'purple' },
     assign_project: { label: 'Project diatur', color: 'purple' },
     apply_template: { label: 'Template dipakai', color: 'purple' },
+    revert: { label: 'Dibatalkan', color: 'orange' },
+    verify: { label: 'Dicek', color: 'turquoise' },
+    grant: { label: 'Akses diberikan', color: 'blue' },
+    revoke: { label: 'Akses dicabut', color: 'red' },
+    upload: { label: 'Diunggah', color: 'green' },
+    copy: { label: 'Disalin', color: 'sky' },
 } as const satisfies Record<ChangeAction, unknown>;
 
 export const severities = {

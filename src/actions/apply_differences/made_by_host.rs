@@ -42,7 +42,7 @@ pub(super) async fn forget() -> laravel::Result<()> {
         };
         let changes: Vec<&Change> = history
             .iter()
-            .filter(|change| change.entity_type == entity.entity_type && change.entity_id == Some(entity.id))
+            .filter(|change| change.entity() == Some(entity))
             .collect();
         let is_unknown = graph
             .edges_to(entity)

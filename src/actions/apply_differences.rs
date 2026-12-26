@@ -12,7 +12,7 @@ use laravel::{db, lang};
 use serde_json::{Value, json};
 
 use crate::actions::{delete_entity, parent_domain, relate, set_domain_expiry};
-use crate::graph::{Difference, DifferenceKind, DifferenceOrigin, Fix, Graph, RuleTarget};
+use crate::graph::{Difference, DifferenceKind, DifferenceOrigin, Fix, Graph, RuleTarget, diff};
 use crate::models::{
     App, BillingCycle, Change, ChangeAction, ComputeCategory, ComputeNode, DataResource, DataStore, Deployment,
     DnsRecord, Domain, EntityKey, EntityType, Environment, EnvironmentClass, Exposure, FieldMeta, FieldState,
@@ -111,7 +111,9 @@ pub async fn apply_differences(keys: &[String]) -> laravel::Result<usize> {
         let mut chosen: HashSet<&str> = keys.iter().map(String::as_str).collect();
         let mut added: HashSet<EntityKey> = HashSet::new();
         let mut updated: HashSet<EntityKey> = HashSet::new();
+        let mut summaries = Vec::new();
         let mut applied = 0;
+        let before = Graph::load().await?;
 
         for _ in 0..MAX_PASSES {
             let graph = Graph::load().await?;
@@ -155,13 +157,18 @@ pub async fn apply_differences(keys: &[String]) -> laravel::Result<usize> {
                         name = difference.label,
                         source = difference.source
                     );
-                    Change::record(entity, ChangeAction::Update, summary).await?;
+                    summaries.push((entity, summary));
                 }
             }
 
             if is_done {
                 break;
             }
+        }
+
+        let after = Graph::load().await?;
+        for (entity, summary) in summaries {
+            Change::record_diff(entity, ChangeAction::Update, summary, diff(&before, &after, entity)).await?;
         }
 
         Ok(applied)

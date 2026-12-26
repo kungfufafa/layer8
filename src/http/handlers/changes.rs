@@ -1,21 +1,124 @@
 pub mod restoration;
 
+use laravel::db::{self, Builder, Condition};
 use laravel::inertia::{self, Page, props};
+use laravel::prelude::*;
+use laravel::time::Timestamp;
+use laravel::time::civil::Date;
+use serde::Serialize;
+use serde_json::json;
 
 use crate::graph::Graph;
-use crate::models::Change;
+use crate::models::{Change, ChangeAction, EntityType, SubjectType};
 
-pub async fn index() -> laravel::Result<Page> {
-    let changes = Change::query().order_by(Change::id.desc()).limit(200).get().await?;
+const PER_PAGE: u64 = 50;
+
+/// Which part of the history to show. The dates are days in the reader's time zone.
+#[laravel::query]
+#[derive(Serialize)]
+pub struct ChangeFilters {
+    /// A kind of entity, or of something outside the inventory, such as `domain` or `storage`.
+    #[validate(max_length(50))]
+    kind: Option<String>,
+    /// One of them, such as `domain:3`.
+    #[validate(max_length(80))]
+    item: Option<String>,
+    action: Option<ChangeAction>,
+    #[validate(max_length(255))]
+    by: Option<String>,
+    /// Only what nobody in particular did, such as a sync.
+    #[default]
+    system: bool,
+    from: Option<Date>,
+    to: Option<Date>,
+    #[validate(timezone)]
+    tz: Option<String>,
+}
+
+enum Kind {
+    Entity(EntityType),
+    Outside(SubjectType),
+}
+
+pub async fn index(Query(filters): Query<ChangeFilters>) -> laravel::Result<Page> {
+    let changes = history(&filters)?.paginate(PER_PAGE).await?.with_query_string();
     let restorable: Vec<_> = changes
+        .items()
         .iter()
         .filter(|change| change.is_restorable())
         .map(|change| change.id)
         .collect();
+    let people: Vec<String> = db::table("change_history")
+        .select(["changed_by"])
+        .filter(db::col("changed_by").ne(""))
+        .distinct()
+        .order_by("changed_by")
+        .pluck("changed_by")
+        .await?;
     let graph = Graph::load().await?;
 
     Ok(inertia::render(
         "Changes/Index",
-        props! { changes, restorable, "directory" => graph.directory() },
+        props! { changes, restorable, filters, people, "directory" => graph.directory() },
     ))
+}
+
+/// The changes that the filters let through, newest first. The page reads only through this, so
+/// that whatever limits who sees which change goes in one place.
+pub fn history(filters: &ChangeFilters) -> laravel::Result<Builder<Change>> {
+    let by = match (filters.system, filters.by.as_deref()) {
+        (true, _) => Some(""),
+        (false, by) => by,
+    };
+    let (start, end) = filters.period()?;
+
+    Ok(Change::query()
+        .filter(filters.kind.as_deref().and_then(Kind::parse).map(Kind::condition))
+        .filter(filters.item.as_deref().and_then(item))
+        .filter(Change::action.eq_if_some(filters.action))
+        .filter(Change::changed_by.eq_if_some(by))
+        .filter(start.map(|start| Change::changed_at.ge(start)))
+        .filter(end.map(|end| Change::changed_at.lt(end)))
+        .order_by(Change::id.desc()))
+}
+
+impl ChangeFilters {
+    /// When the first day starts and the day after the last one begins.
+    fn period(&self) -> laravel::Result<(Option<Timestamp>, Option<Timestamp>)> {
+        let tz = self.tz.as_deref().unwrap_or("UTC");
+        let start = |date: Date| -> laravel::Result<Timestamp> { Ok(date.at(0, 0, 0, 0).in_tz(tz)?.timestamp()) };
+        let end = |date: Date| -> laravel::Result<Timestamp> { start(date.tomorrow()?) };
+
+        Ok((self.from.map(start).transpose()?, self.to.map(end).transpose()?))
+    }
+}
+
+impl Kind {
+    fn parse(name: &str) -> Option<Self> {
+        if let Some(entity_type) = EntityType::all().find(|entity_type| entity_type.name() == name) {
+            return Some(Self::Entity(entity_type));
+        }
+
+        serde_json::from_value(json!(name)).ok().map(Self::Outside)
+    }
+
+    fn condition(self) -> Condition {
+        match self {
+            Self::Entity(entity_type) => Change::entity_type.eq(entity_type),
+            Self::Outside(subject_type) => Change::subject_type.eq(subject_type) & Change::entity_type.is_null(),
+        }
+    }
+}
+
+/// One item, written like `domain:3`.
+fn item(key: &str) -> Option<Condition> {
+    let (kind, id) = key.split_once(':')?;
+    let id: u64 = id.parse().ok()?;
+
+    Some(match Kind::parse(kind)? {
+        Kind::Entity(entity_type) => Change::entity_type.eq(entity_type) & Change::entity_id.eq(id),
+        Kind::Outside(subject_type) => {
+            Change::subject_type.eq(subject_type) & Change::subject_id.eq(id) & Change::entity_type.is_null()
+        }
+    })
 }
