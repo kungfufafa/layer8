@@ -693,7 +693,8 @@ async fn read_sqlite_migrations(connection: &Connection) -> laravel::Result<Opti
 }
 
 /// The migrations in the rows that a dump writes into the table `migrations`, wherever its program breaks the
-/// lines of a statement: mysqldump puts the rows of an INSERT on one line, and mariadb-dump each on its own.
+/// lines of a statement: mysqldump puts the rows of an INSERT on one line, and mariadb-dump each on its own. A dump
+/// made on Windows may end its lines with \r\n, which psql takes as the end of a row too.
 fn dumped_migrations(path: &Path) -> io::Result<Vec<String>> {
     let mut names = Vec::new();
     let mut is_copying = false;
@@ -701,7 +702,8 @@ fn dumped_migrations(path: &Path) -> io::Result<Vec<String>> {
 
     for line in BufReader::new(File::open(path)?).split(b'\n') {
         let line = line?;
-        let text = || String::from_utf8_lossy(&line);
+        let line = line.strip_suffix(b"\r").unwrap_or(&line);
+        let text = || String::from_utf8_lossy(line);
 
         if is_copying {
             is_copying = line != b"\\.";

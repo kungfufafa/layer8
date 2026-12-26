@@ -170,7 +170,8 @@ fn dump_of(engine: Engine, migrations: &[&str]) -> Vec<u8> {
             } else {
                 format!(
                     "CREATE TABLE public.migrations (id integer, migration character varying(255), batch integer);\n\
-                     COPY public.migrations (id, migration, batch) FROM stdin;\n{rows}\\.\n"
+                     COPY public.migrations (id, migration, batch) FROM stdin;\n{rows}\\.\n\n\
+                     COPY public.users (id, name) FROM stdin;\n1\tAdmin\n\\.\n"
                 )
             };
 
@@ -883,6 +884,23 @@ async fn a_backup_is_known_however_its_program_lays_out_the_migrations(_app: App
             "{}: {refused}",
             engine.name()
         );
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_backup_with_the_line_ends_of_windows_is_known(_app: Application) -> laravel::Result<()> {
+    let folder = TempDir::new()?;
+    let file = folder.path().join("backup.sql");
+
+    for engine in [Engine::Postgres, Engine::Mysql, Engine::Mariadb] {
+        let dump = String::from_utf8(dump_of(engine, &LAYER8))?.replace('\n', "\r\n");
+
+        for written in [dump.clone().into_bytes(), packed(dump.as_bytes())] {
+            fs::write(&file, written)?;
+            assert_eq!(origin(&file).await, Ok(()), "{}", engine.name());
+        }
     }
 
     Ok(())
