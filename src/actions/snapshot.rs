@@ -6,6 +6,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::actions::relate::refuse_loop;
 use crate::graph::Graph;
 use crate::models::*;
 
@@ -87,9 +88,15 @@ impl Snapshot {
             }
         }
 
-        for relation in self.relations {
-            if exists(&relation, "from_type", "from_id").await? && exists(&relation, "to_type", "to_id").await? {
-                insert::<Relation>(relation).await?;
+        for row in self.relations {
+            if exists(&row, "from_type", "from_id").await? && exists(&row, "to_type", "to_id").await? {
+                let relation: Relation = serde_json::from_value(row.clone())?;
+
+                if relation.rel_type == RelationType::RunsOn {
+                    refuse_loop(relation.from_key(), relation.to_key()).await?;
+                }
+
+                insert::<Relation>(row).await?;
             }
         }
 

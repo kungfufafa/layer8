@@ -65,6 +65,10 @@ const describers: Record<string, Describe> = {
         hint: stepNotes[note as keyof typeof stepNotes],
     }),
     path_loop: (label) => ({ title: `${label}: jalurnya berputar`, hint: 'Periksa CNAME dan aturan hop-nya.' }),
+    runs_on_loop: (label, { loop }) => ({
+        title: `${label}: berjalan di atas dirinya sendiri`,
+        hint: `${loop}. Ubah salah satu “Berjalan di” supaya putarannya terlepas.`,
+    }),
     port_mismatch: (label, { target_port, listen_port }) => ({
         title: `${label}: port tujuan tidak cocok`,
         hint: `Aturannya mengirim ke port ${target_port}, tapi workload-nya listen di ${listen_port}.`,
@@ -350,6 +354,7 @@ const fieldsToFix: Record<string, string> = {
     profile_owner: 'owned_by',
     profile_pic: 'assigned_to',
     profile_runs_on: 'runs_on',
+    runs_on_loop: 'runs_on',
     project_missing: 'belongs_to_project',
     restore_stale: 'last_restore_test',
     spof_hop: 'runs_on',

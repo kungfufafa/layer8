@@ -22,6 +22,10 @@ use crate::sources::{MailRecords, SpfFault, TunnelStatus, proves_ownership};
 use crate::support::cidr::Cidr;
 use crate::support::mail_services::MailService;
 
+mod hosts;
+
+pub use hosts::way_up;
+
 /// An expiry that is this many days away is an error rather than a warning.
 const CRITICAL_DAYS: i64 = 7;
 
@@ -68,6 +72,7 @@ pub enum ProblemCode {
     DiffersFromProvider,
     DatabaseExposed,
     PathLoop,
+    RunsOnLoop,
     PathIncomplete,
     PortMismatch,
     DuplicateMatch,
@@ -148,6 +153,7 @@ impl Graph {
         findings.check_tls(paths);
         findings.check_addresses();
         findings.check_references();
+        findings.check_hosts();
         findings.check_sharing();
         findings.check_exposure();
         findings.check_resilience(paths);
