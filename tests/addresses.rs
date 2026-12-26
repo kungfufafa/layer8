@@ -1,12 +1,16 @@
+use std::collections::HashMap;
+
 use app::actions::{delete_entity, relate, restore_entity};
 use app::graph::{Graph, ProblemCode, StepNote};
 use app::models::{
-    App, Change, Client, ComputeCategory, ComputeNode, Deployment, DnsRecord, Hop, HopCategory, HopListener, HopRule,
-    Ip, Lifecycle, Network, Project, RelationType, Subdomain, User, Workload,
+    App, Change, Client, ComputeCategory, ComputeNode, Deployment, DnsRecord, Environment, Hop, HopCategory,
+    HopListener, HopRule, Ip, Lifecycle, Network, Project, RelationType, StackTemplate, Subdomain, User, Workload,
 };
+use app::sources::is_public;
 use app::topology::build_topology;
 use laravel::db::{self, col};
 use laravel::model::{create, update};
+use laravel::process;
 use laravel::testing::prelude::*;
 
 struct Place {
@@ -117,22 +121,349 @@ async fn two_clients_can_use_the_same_private_address(app: Application) -> larav
         .await
         .assert_invalid(&["address"]);
 
-    assert!(
-        update!(moved {
-            network_id: second.network.id
-        })
+    update!(moved {
+        network_id: second.network.id
+    })
+    .await?;
+    assert_eq!(Ip::find_or_fail(moved.id).await?.client_scope, None);
+    assert_in_place().await?;
+    app.put(format!("/ips/{}", moved.id))
+        .acting_as(&user)
+        .json(ip("10.0.0.5", Some(&second.network)))
         .await
-        .is_err()
+        .assert_invalid(&["address"]);
+
+    Ok(())
+}
+
+fn ip_at(address: &str, network: Option<&Network>, projects: &[&Project]) -> serde_json::Value {
+    let targets: Vec<_> = projects
+        .iter()
+        .map(|project| json!({ "entity_type": "project", "id": project.id }))
+        .collect();
+    let links = json!([{ "rel_type": "belongs_to_project", "targets": targets }]);
+
+    json!({
+        "address": address,
+        "network_id": network.map(|network| network.id),
+        "details": { "lifecycle": "active", "links": links },
+    })
+}
+
+fn ip_in(address: &str, project: &Project) -> serde_json::Value {
+    ip_at(address, None, &[project])
+}
+
+async fn the(address: &str) -> laravel::Result<Ip> {
+    Ip::query()
+        .filter(Ip::address.eq(address))
+        .latest(Ip::id)
+        .first_or_fail()
+        .await
+}
+
+/// Every address is where its network, its projects, and their clients put it, or open while another one is
+/// there.
+async fn assert_in_place() -> laravel::Result<()> {
+    let ips = Ip::query().get().await?;
+    let clients: HashMap<u64, u64> = db::table("projects")
+        .select(["id", "client_id"])
+        .get()
+        .await?
+        .into_iter()
+        .collect();
+    let links: Vec<(u64, u64)> = db::table("relations")
+        .select(["from_id", "to_id"])
+        .filter(col("rel_type").eq("belongs_to_project") & col("from_type").eq("ip") & col("to_type").eq("project"))
+        .get()
+        .await?;
+    let client_of = |id: u64| {
+        links
+            .iter()
+            .filter(|(ip, _)| *ip == id)
+            .filter_map(|(_, project)| clients.get(project))
+            .min()
+            .copied()
+            .unwrap_or(0)
+    };
+    let placed: Vec<(&str, (u64, u64))> = ips
+        .iter()
+        .filter_map(|ip| Some((ip.address.as_str(), (ip.network_scope, ip.client_scope?))))
+        .collect();
+
+    for ip in &ips {
+        let (id, address) = (ip.id, ip.address.as_str());
+        let place = match ip.network_id {
+            _ if is_public(address) => (0, 0),
+            Some(network) => (network, 0),
+            None => (0, client_of(id)),
+        };
+
+        match ip.client_scope {
+            Some(client) => assert_eq!((ip.network_scope, client), place, "{address} #{id} is out of its place"),
+            None => assert!(
+                placed.contains(&(address, place)),
+                "{address} #{id} is open while nothing is at {place:?}"
+            ),
+        }
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn every_kind_of_write_leaves_each_address_in_its_place(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let (first, second) = (place("A").await?, place("B").await?);
+
+    for input in [
+        ip_in("10.0.0.9", &first.project),
+        ip_at("10.0.0.8", Some(&first.network), &[&first.project]),
+        ip_at("10.0.0.5", Some(&first.network), &[&first.project]),
+        ip("10.0.0.7", None),
+    ] {
+        app.post("/ips").acting_as(&user).json(input).await.assert_valid(&[]);
+        assert_in_place().await?;
+    }
+
+    app.put(format!("/ips/{}", the("10.0.0.8").await?.id))
+        .acting_as(&user)
+        .json(ip_in("10.0.0.8", &second.project))
+        .await
+        .assert_valid(&[]);
+    assert_in_place().await?;
+
+    let moved = the("10.0.0.9").await?;
+    app.post("/project-assignments")
+        .acting_as(&user)
+        .json(json!({ "project_id": second.project.id, "entities": [{ "entity_type": "ip", "id": moved.id }] }))
+        .await
+        .assert_valid(&[]);
+    assert_in_place().await?;
+
+    let answer = "hostname vps-1\ncpus 2\nmemory 2048000\navailable 1024000\nuptime 86400.51 1000.00\nsystem Debian GNU/Linux 12 (bookworm)\nvirtualization kvm\ndisk /dev/vda1 40960000 10240000 /\n";
+    let _ssh = process::fake().with("ssh *", process::result().output(answer));
+    app.post("/server-connections")
+        .acting_as(&user)
+        .json(json!({ "host": "192.0.2.10", "port": 22, "username": "root" }))
+        .await
+        .assert_valid(&[]);
+    assert_eq!(the("192.0.2.10").await?.client_scope, Some(0));
+    assert_in_place().await?;
+
+    let environment = create!(Environment::factory() { name: "Production" }).await?;
+    let proxy = create!(Hop {
+        name: "proxy",
+        category: HopCategory::Proxy
+    })
+    .await?;
+    let listener = create!(HopListener {
+        hop: &proxy,
+        ip: &the("10.0.0.5").await?,
+        port: 443u16
+    })
+    .await?;
+    let template = StackTemplate::query()
+        .filter(StackTemplate::slug.eq("laravel-shared-nginx"))
+        .first_or_fail()
+        .await?;
+    app.post(format!("/templates/{}/applications", template.id))
+        .acting_as(&user)
+        .json(json!({ "service_name": "app.example.com", "environment_id": environment.id, "listener_id": listener.id, "listen_port": 9000 }))
+        .await
+        .assert_valid(&[]);
+    assert_in_place().await?;
+
+    app.delete(format!("/ips/{}?force=true", the("10.0.0.7").await?.id))
+        .acting_as(&user)
+        .await
+        .assert_valid(&[]);
+    assert_in_place().await?;
+    let deletion = Change::query().latest(Change::id).first_or_fail().await?;
+    app.post(format!("/changes/{}/restoration", deletion.id))
+        .acting_as(&user)
+        .await
+        .assert_valid(&[]);
+    assert_in_place().await?;
+
+    for page in [
+        format!("/networks/{}?force=true", first.network.id),
+        format!("/projects/{}?force=true", second.project.id),
+        format!("/clients/{}?force=true", first.project.client_id),
+    ] {
+        app.delete(page).acting_as(&user).await.assert_valid(&[]);
+        assert_in_place().await?;
+    }
+    assert!(Network::find(first.network.id).await?.is_none());
+    assert!(Client::find(first.project.client_id).await?.is_none());
+    let addresses: Vec<String> = Ip::query().order_by(Ip::address).pluck(Ip::address).await?;
+    assert_eq!(
+        addresses,
+        ["10.0.0.5", "10.0.0.7", "10.0.0.8", "10.0.0.9", "192.0.2.10"]
     );
 
     Ok(())
 }
 
-fn ip_in(address: &str, project: &Project) -> serde_json::Value {
-    let links =
-        json!([{ "rel_type": "belongs_to_project", "targets": [{ "entity_type": "project", "id": project.id }] }]);
+#[laravel::test]
+async fn an_address_changes_its_network_or_projects_in_one_save(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let (first, second) = (place("A").await?, place("B").await?);
+    for input in [
+        ip_in("10.0.0.9", &first.project),
+        ip_at("10.0.0.9", Some(&first.network), &[&first.project]),
+        ip_in("10.0.0.5", &first.project),
+    ] {
+        app.post("/ips").acting_as(&user).json(input).await.assert_valid(&[]);
+    }
 
-    json!({ "address": address, "network_id": null, "details": { "lifecycle": "active", "links": links } })
+    let networked = the("10.0.0.9").await?;
+    app.put(format!("/ips/{}", networked.id))
+        .acting_as(&user)
+        .json(ip_in("10.0.0.9", &second.project))
+        .await
+        .assert_valid(&[]);
+    let moved = Ip::find_or_fail(networked.id).await?;
+    assert_eq!(
+        (moved.network_id, moved.client_scope),
+        (None, Some(second.project.client_id))
+    );
+
+    let unlinked = the("10.0.0.5").await?;
+    app.put(format!("/ips/{}", unlinked.id))
+        .acting_as(&user)
+        .json(ip_at("10.0.0.9", None, &[]))
+        .await
+        .assert_valid(&[]);
+    assert_eq!(Ip::find_or_fail(unlinked.id).await?.client_scope, Some(0));
+    assert_in_place().await?;
+
+    app.post("/ips")
+        .acting_as(&user)
+        .json(ip("10.0.0.9", None))
+        .await
+        .assert_invalid_messages(&[("address", "tanpa network dan tanpa klien")]);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn deleting_a_project_or_its_client_frees_their_addresses(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let (first, second) = (place("A").await?, place("B").await?);
+    let elsewhere = create!(Project::factory() {
+        client_id: first.project.client_id
+    })
+    .await?;
+    for input in [ip_in("10.0.0.9", &first.project), ip_in("10.0.0.8", &first.project)] {
+        app.post("/ips").acting_as(&user).json(input).await.assert_valid(&[]);
+    }
+    let freed = the("10.0.0.9").await?;
+
+    app.delete(format!("/projects/{}?force=true", first.project.id))
+        .acting_as(&user)
+        .await
+        .assert_valid(&[]);
+    assert_eq!(Ip::find_or_fail(freed.id).await?.client_scope, Some(0));
+    assert_in_place().await?;
+
+    app.post("/ips")
+        .acting_as(&user)
+        .json(ip("10.0.0.9", None))
+        .await
+        .assert_invalid_messages(&[("address", "tanpa network dan tanpa klien")]);
+    for input in [ip_in("10.0.0.9", &elsewhere), ip_in("10.0.0.8", &second.project)] {
+        app.post("/ips").acting_as(&user).json(input).await.assert_valid(&[]);
+    }
+    app.put(format!("/projects/{}", second.project.id))
+        .acting_as(&user)
+        .json(json!({ "client_id": elsewhere.client_id, "name": second.project.name, "details": { "lifecycle": "active" } }))
+        .await
+        .assert_valid(&[]);
+    assert_eq!(the("10.0.0.8").await?.client_scope, Some(elsewhere.client_id));
+    assert_in_place().await?;
+
+    app.delete(format!("/clients/{}?force=true", elsewhere.client_id))
+        .acting_as(&user)
+        .await
+        .assert_valid(&[]);
+    assert!(Client::find(elsewhere.client_id).await?.is_none());
+    assert_in_place().await?;
+
+    // Both 10.0.0.9 are of nobody again, and only one of them can be...
+    let open: Vec<Ip> = Ip::query()
+        .filter(Ip::address.eq("10.0.0.9") & Ip::client_scope.is_null())
+        .get()
+        .await?;
+    let [open] = &open[..] else {
+        panic!("{} open addresses instead of 1", open.len());
+    };
+    app.put(format!("/ips/{}", open.id))
+        .acting_as(&user)
+        .json(ip(&open.address, None))
+        .await
+        .assert_invalid_messages(&[("address", "tanpa network dan tanpa klien")]);
+    app.put(format!("/ips/{}", open.id))
+        .acting_as(&user)
+        .json(ip("10.0.0.7", None))
+        .await
+        .assert_valid(&[]);
+    assert_in_place().await?;
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn deleting_a_network_puts_its_addresses_at_their_client(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let (first, second) = (place("A").await?, place("B").await?);
+    app.post("/ips")
+        .acting_as(&user)
+        .json(ip_at("10.0.0.5", Some(&first.network), &[&first.project]))
+        .await
+        .assert_valid(&[]);
+    let kept = the("10.0.0.5").await?;
+
+    let deletion = delete_entity(&first.network, true).await?;
+    assert_in_place().await?;
+    app.post("/ips")
+        .acting_as(&user)
+        .json(ip_in("10.0.0.5", &first.project))
+        .await
+        .assert_invalid_messages(&[("address", "10.0.0.5 sudah dipakai tanpa network di A.")]);
+    app.put(format!("/ips/{}", kept.id))
+        .acting_as(&user)
+        .json(ip_in("10.0.0.5", &first.project))
+        .await
+        .assert_valid(&[]);
+    restore_entity(deletion).await?;
+    app_has_scope(kept.id, first.network.id).await?;
+    assert_in_place().await?;
+
+    app.post("/ips")
+        .acting_as(&user)
+        .json(ip_at("10.0.0.6", Some(&first.network), &[]))
+        .await
+        .assert_valid(&[]);
+    let deletion = delete_entity(&first.network, true).await?;
+    app.put(format!("/ips/{}", the("10.0.0.6").await?.id))
+        .acting_as(&user)
+        .json(ip_in("10.0.0.5", &second.project))
+        .await
+        .assert_valid(&[]);
+    assert_in_place().await?;
+
+    app.post(format!("/changes/{}/restoration", deletion.id))
+        .acting_as(&user)
+        .await
+        .assert_invalid_messages(&[(
+            "restoration",
+            "Namanya sudah dipakai item lain, jadi tidak bisa dipulihkan.",
+        )]);
+    assert!(Network::find(first.network.id).await?.is_none());
+    assert_in_place().await?;
+
+    Ok(())
 }
 
 #[laravel::test]

@@ -3,7 +3,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::models::entity::slug_from;
-use crate::models::{EntityType, Ip, Lifecycle, Relation, RelationType};
+use crate::models::{EntityType, Ip, Lifecycle, Relation, RelationType, address_scope};
 
 #[model(hooks)]
 #[derive(Deserialize)]
@@ -59,20 +59,22 @@ impl Hooks for Project {
         Ok(())
     }
 
-    /// The addresses of a project move along to its new client, where each of them has to be unique too.
+    /// The addresses of a project move along to its new client, where each of them has to be unique too. They
+    /// are put there once the change is recorded.
     async fn updating(&mut self, changes: &Changes<Self>) -> laravel::Result<()> {
         if !changes.has(Project::client_id) {
             return Ok(());
         }
 
-        let addresses: Vec<u64> = Relation::query()
+        let ids: Vec<u64> = Relation::query()
             .filter(Relation::rel_type.eq(RelationType::BelongsToProject) & Relation::from_type.eq(EntityType::Ip))
             .filter(Relation::to_type.eq(EntityType::Project) & Relation::to_id.eq(self.id))
             .pluck(Relation::from_id)
             .await?;
 
-        for id in addresses {
-            Ip::rescope(id, Some(self), "client_id").await?;
+        for ip in Ip::query().filter(Ip::id.is_in(ids)).get().await? {
+            let place = address_scope(&ip.address, ip.network_id, Ip::client_of(ip.id, Some(self)).await?);
+            Ip::refuse_taken(Some(ip.id), &ip.address, place, "client_id").await?;
         }
 
         Ok(())

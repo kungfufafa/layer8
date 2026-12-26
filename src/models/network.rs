@@ -1,5 +1,8 @@
+use std::collections::{HashMap, HashSet};
+
+use laravel::db::{self, col, values};
 use laravel::lang;
-use laravel::model::{BelongsTo, Changes, Draft, HasMany, Hooks, model, update};
+use laravel::model::{BelongsTo, Changes, Draft, HasMany, Hooks, model};
 use laravel::prelude::*;
 use laravel::validation::invalid;
 use serde::{Deserialize, Serialize};
@@ -42,14 +45,12 @@ pub struct Ip {
     pub slug: String,
     pub address: String,
     pub network_id: Option<u64>,
-    /// Where the address is unique, as [`address_scope`] works it out: the network, or 0. It stays when the
-    /// network is deleted, where 0 could clash with the same address elsewhere, until the address, its network,
-    /// or its project changes.
+    /// Where the address is unique, as [`address_scope`] works it out: the network, or 0.
     #[default]
     pub network_scope: u64,
-    /// The client that a private address without a network is unique at, 0 where the client doesn't matter,
-    /// and `None` without a client. A unique index lets any number of rows be empty, so those are checked when
-    /// someone saves them.
+    /// The client that a private address without a network is unique at, or 0 for nobody and where the client
+    /// doesn't matter. `None` leaves the address open while another one is where it belongs, which a unique
+    /// index allows any number of times, until that one moves away or this one is changed.
     pub client_scope: Option<u64>,
     pub exposure: Option<Exposure>,
     #[default]
@@ -67,8 +68,8 @@ pub struct Ip {
     pub listeners: HasMany<HopListener>,
 }
 
-/// An address is written before its links, so its client stays open until [`Ip::rescope`] settles it with the
-/// projects that the save chose. The client that it had may already have the new address.
+/// An address takes its place at once where that is free, and stays open where another one already is. Its
+/// projects are linked after it's written, so [`Ip::settle`] has the last word.
 impl Hooks for Ip {
     async fn creating(draft: &mut Draft<Self>) -> laravel::Result<()> {
         let address = draft.get(Ip::address).cloned().unwrap_or_default();
@@ -77,16 +78,22 @@ impl Hooks for Ip {
         if draft.get(Ip::slug).is_none() {
             draft.set(Ip::slug, EntityType::Ip.unique_slug(&address).await?);
         }
-        let (network, client) = address_scope(&address, network_id, None);
-        draft.set(Ip::network_scope, network);
-        draft.set(Ip::client_scope, client);
+        let place = address_scope(&address, network_id, None);
+        draft.set(Ip::network_scope, place.0);
+        draft.set(
+            Ip::client_scope,
+            Box::pin(Ip::client_if_free(None, &address, place)).await?,
+        );
 
         Ok(())
     }
 
     async fn updating(&mut self, changes: &Changes<Self>) -> laravel::Result<()> {
         if changes.has(Ip::address) || changes.has(Ip::network_id) {
-            (self.network_scope, self.client_scope) = address_scope(&self.address, self.network_id, None);
+            let client = Box::pin(Ip::client_of(self.id, None)).await?;
+            let place = address_scope(&self.address, self.network_id, client);
+            self.network_scope = place.0;
+            self.client_scope = Box::pin(Ip::client_if_free(Some(self.id), &self.address, place)).await?;
         }
 
         Ok(())
@@ -105,53 +112,102 @@ impl Ip {
         client_of_projects(projects, moved).await
     }
 
-    /// Puts an address where it can only be once after its project or the client of that changed, or refuses
-    /// the change.
-    pub async fn rescope(id: u64, moved: Option<&Project>, field: &str) -> laravel::Result<()> {
-        let Some(mut ip) = Ip::find(id).await? else {
-            return Ok(());
-        };
-        let (network, client) = address_scope(&ip.address, ip.network_id, Ip::client_of(id, moved).await?);
-        Ip::refuse_taken(Some(id), &ip.address, (network, client), field).await?;
-
-        if (network, client) != (ip.network_scope, ip.client_scope) {
-            update!(ip {
-                network_scope: network,
-                client_scope: client
-            })
+    /// Puts every address whose network, projects, or their clients changed where it now belongs, or leaves it
+    /// open while another one is there. Those in `placing` go first, and the first of them that another one
+    /// keeps out is returned with where it belongs. It runs deep inside syncs, so it reads only the columns it
+    /// needs...
+    pub async fn settle(placing: &[u64]) -> laravel::Result<Option<(String, (u64, u64))>> {
+        let links: Vec<(u64, u64)> = db::table("relations")
+            .select(["from_id", "to_id"])
+            .filter(col("rel_type").eq(RelationType::BelongsToProject) & col("from_type").eq(EntityType::Ip))
+            .filter(col("to_type").eq(EntityType::Project))
+            .get()
             .await?;
+        let clients: HashMap<u64, u64> = db::table("projects")
+            .select(["id", "client_id"])
+            .get::<(u64, u64)>()
+            .await?
+            .into_iter()
+            .collect();
+        let client_of = |id: u64| {
+            links
+                .iter()
+                .filter(|(ip, _)| *ip == id)
+                .filter_map(|(_, project)| clients.get(project))
+                .min()
+                .copied()
+        };
+        let ips: Vec<Placed> = db::table("ips")
+            .select(["id", "address", "network_id", "network_scope", "client_scope"])
+            .order_by("id")
+            .get()
+            .await?;
+
+        let mut taken = HashSet::new();
+        let mut moving = Vec::new();
+        for ip in ips {
+            let place = address_scope(&ip.address, ip.network_id, client_of(ip.id));
+
+            if (ip.network_scope, ip.client_scope) == (place.0, Some(place.1)) {
+                taken.insert((ip.address.clone(), place));
+            } else {
+                moving.push((ip, place));
+            }
+        }
+
+        // Out of their places first, so that two of them can trade places...
+        let leaving: Vec<u64> = moving
+            .iter()
+            .filter(|(ip, _)| ip.client_scope.is_some())
+            .map(|(ip, _)| ip.id)
+            .collect();
+        if !leaving.is_empty() {
+            db::table("ips")
+                .filter(col("id").is_in(&leaving))
+                .update(values! { client_scope: None::<u64> })
+                .await?;
+        }
+
+        moving.sort_by_key(|(ip, _)| (!placing.contains(&ip.id), ip.id));
+        let mut kept_out = None;
+        for (ip, place) in moving {
+            let client = taken.insert((ip.address.clone(), place)).then_some(place.1);
+
+            if client.is_none() && placing.contains(&ip.id) {
+                kept_out.get_or_insert((ip.address, place));
+            } else if client.is_some() || ip.network_scope != place.0 {
+                db::table("ips")
+                    .filter(col("id").eq(ip.id))
+                    .update(values! { network_scope: place.0, client_scope: client })
+                    .await?;
+            }
+        }
+
+        Ok(kept_out)
+    }
+
+    /// Refuses an address where another one already is, with where that is and what to change.
+    pub async fn refuse_taken(id: Option<u64>, address: &str, place: (u64, u64), field: &str) -> laravel::Result<()> {
+        if Ip::is_taken(id, address, place).await? {
+            invalid!(field.to_owned() => Ip::taken(address, place).await?);
         }
 
         Ok(())
     }
 
-    /// Refuses an address where another one already is, with where that is and what to change. It only names
-    /// the network or the client that the address is being put in.
-    pub async fn refuse_taken(
-        id: Option<u64>,
-        address: &str,
-        (network, client): (u64, Option<u64>),
-        field: &str,
-    ) -> laravel::Result<()> {
-        let mut others = Ip::query().filter(Ip::address.eq(address) & Ip::network_scope.eq(network));
-        others = match client {
-            Some(client) => others.filter(Ip::client_scope.eq(client)),
-            None => others.filter(Ip::client_scope.is_null()),
-        };
-        if let Some(id) = id {
-            others = others.filter(Ip::id.ne(id));
-        }
-
-        if !others.exists().await? {
-            return Ok(());
-        }
-
-        let refusal = match (network, client) {
+    /// Where another address already is, and what to change. It only names the network or the client that the
+    /// address is being put in.
+    pub async fn taken(address: &str, place: (u64, u64)) -> laravel::Result<String> {
+        Ok(match place {
             _ if is_public(address) => lang::get!(
                 ":address is already recorded. A public address is recorded once, so use that one.",
                 address = address
             ),
-            (0, Some(client)) => {
+            (0, 0) => lang::get!(
+                ":address is already used without a network or a client. Choose a network or a project for one of them.",
+                address = address
+            ),
+            (0, client) => {
                 let client = Client::find(client)
                     .await?
                     .map(|client| client.name)
@@ -163,10 +219,6 @@ impl Ip {
                     client = client
                 )
             }
-            (0, None) => lang::get!(
-                ":address is already used without a network or a client. Choose a network or a project for one of them.",
-                address = address
-            ),
             (network, _) => {
                 let network = Network::find(network)
                     .await?
@@ -179,10 +231,31 @@ impl Ip {
                     network = network
                 )
             }
-        };
-
-        invalid!(field.to_owned() => refusal);
+        })
     }
+
+    async fn is_taken(id: Option<u64>, address: &str, (network, client): (u64, u64)) -> laravel::Result<bool> {
+        let mut others =
+            Ip::query().filter(Ip::address.eq(address) & Ip::network_scope.eq(network) & Ip::client_scope.eq(client));
+        if let Some(id) = id {
+            others = others.filter(Ip::id.ne(id));
+        }
+
+        others.exists().await
+    }
+
+    async fn client_if_free(id: Option<u64>, address: &str, place: (u64, u64)) -> laravel::Result<Option<u64>> {
+        Ok((!Ip::is_taken(id, address, place).await?).then_some(place.1))
+    }
+}
+
+#[derive(db::FromRow)]
+struct Placed {
+    id: u64,
+    address: String,
+    network_id: Option<u64>,
+    network_scope: u64,
+    client_scope: Option<u64>,
 }
 
 /// The client of the first of these projects, with `moved` as it will be.
@@ -200,13 +273,13 @@ pub async fn client_of_projects(ids: Vec<u64>, moved: Option<&Project>) -> larav
         .min())
 }
 
-/// Where an address can only be once: a private one in its network, or else at the client of its project,
-/// and any other one everywhere.
-pub fn address_scope(address: &str, network_id: Option<u64>, client_id: Option<u64>) -> (u64, Option<u64>) {
+/// Where an address can only be once, as a network and a client: a private one in its network, or else at the
+/// client of its project, or 0 for nobody, and any other one everywhere.
+pub fn address_scope(address: &str, network_id: Option<u64>, client_id: Option<u64>) -> (u64, u64) {
     match network_id {
-        _ if is_public(address) => (0, Some(0)),
-        Some(network) => (network, Some(0)),
-        None => (0, client_id),
+        _ if is_public(address) => (0, 0),
+        Some(network) => (network, 0),
+        None => (0, client_id.unwrap_or(0)),
     }
 }
 

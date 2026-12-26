@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use crate::actions::relate;
 use crate::actions::relate::wait_for_other_hosts;
-use crate::models::{EntityKey, EntityType, FieldMeta, FieldState, Ip, Lifecycle, Relation, RelationType};
+use crate::models::{EntityKey, EntityType, FieldMeta, FieldState, Lifecycle, Relation, RelationType};
 
 /// What can be recorded about every kind of entity.
 #[laravel::input]
@@ -82,10 +82,6 @@ pub async fn describe(entity: EntityKey, details: &Details) -> laravel::Result<(
     }
 
     mark_not_applicable(entity, &details.not_applicable).await?;
-
-    if entity.entity_type == EntityType::Ip {
-        Box::pin(Ip::rescope(entity.id, None, "address")).await?;
-    }
 
     Ok(())
 }

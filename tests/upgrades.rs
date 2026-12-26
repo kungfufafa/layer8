@@ -119,7 +119,7 @@ async fn addresses_from_before_keep_their_ids_and_links(app: Application) -> lar
     assert_eq!(scope_of(101).await?, Some((first.id, Some(0))));
     assert_eq!(scope_of(102).await?, Some((0, Some(0))));
     assert_eq!(scope_of(103).await?, Some((0, Some(own.client_id))));
-    assert_eq!(scope_of(104).await?, Some((0, None)));
+    assert_eq!(scope_of(104).await?, Some((0, Some(0))));
     app.assert_database_has("hop_listeners", json!({ "id": 201, "ip_id": 101 }))
         .await;
 
@@ -129,14 +129,12 @@ async fn addresses_from_before_keep_their_ids_and_links(app: Application) -> lar
     })
     .await?;
     assert_eq!(other.network_scope, second.id);
-    assert!(
-        create!(Ip {
-            address: "203.0.113.5",
-            network: &second
-        })
-        .await
-        .is_err()
-    );
+    let again = create!(Ip {
+        address: "203.0.113.5",
+        network: &second
+    })
+    .await?;
+    assert_eq!(scope_of(again.id).await?, Some((0, None)));
     let elsewhere = create!(Ip { address: "10.0.0.9" }).await?;
     relate(&elsewhere, RelationType::BelongsToProject, &theirs).await?;
     assert_eq!(scope_of(elsewhere.id).await?, Some((0, Some(theirs.client_id))));

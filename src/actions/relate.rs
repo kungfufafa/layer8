@@ -49,8 +49,11 @@ pub async fn relate(
         )
         .await?;
 
-        if rel_type == RelationType::BelongsToProject && from.entity_type == EntityType::Ip {
-            Box::pin(Ip::rescope(from.id, None, "relation")).await?;
+        if rel_type == RelationType::BelongsToProject
+            && from.entity_type == EntityType::Ip
+            && let Some((address, place)) = Box::pin(Ip::settle(&[from.id])).await?
+        {
+            invalid!(relation => Box::pin(Ip::taken(&address, place)).await?);
         }
 
         Ok(created)

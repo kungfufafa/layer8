@@ -1,6 +1,6 @@
 use laravel::db::{self, Values, col};
 use laravel::lang;
-use laravel::model::{Model, update};
+use laravel::model::Model;
 use laravel::validation::invalid;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -85,12 +85,10 @@ impl Snapshot {
         for (entity_type, mut row) in self.entities {
             find_parents(entity_type, &mut row).await?;
 
-            // Its client follows from its project, which comes back below...
+            // Open until what it belongs to is back, which decides where it is...
             if entity_type == EntityType::Ip {
-                let address = row["address"].as_str().unwrap_or_default();
-                let (network, client) = address_scope(address, row["network_id"].as_u64(), None);
-                row["network_scope"] = network.into();
-                row["client_scope"] = client.into();
+                row["network_scope"] = 0.into();
+                row["client_scope"] = Value::Null;
                 addresses.extend(row["id"].as_u64());
             }
 
@@ -128,10 +126,14 @@ impl Snapshot {
 
         for detached in &self.detached {
             detached.attach().await?;
+
+            if detached.child.0 == EntityType::Ip {
+                addresses.push(detached.child.1);
+            }
         }
 
-        for id in addresses {
-            Ip::rescope(id, None, "restoration").await?;
+        if Ip::settle(&addresses).await?.is_some() {
+            invalid!(restoration => lang::get!("Something else already uses this name, so it can't be restored."));
         }
 
         Ok(())
@@ -148,20 +150,6 @@ impl Detached {
         else {
             return Ok(());
         };
-
-        // Through the model, which makes an address unique in its network again...
-        if child.entity_type == EntityType::Ip {
-            let detached = Ip::query().filter(Ip::id.eq(self.child.1) & Ip::network_id.is_null());
-
-            if let Some(mut ip) = detached.first().await? {
-                update!(ip {
-                    network_id: self.parent.1
-                })
-                .await?;
-            }
-
-            return Ok(());
-        }
 
         db::table(child.entity_type.table())
             .filter(col("id").eq(self.child.1))
