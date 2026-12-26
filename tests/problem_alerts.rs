@@ -1,4 +1,4 @@
-use app::actions::send_alerts;
+use app::actions::{check_storages, send_alerts};
 use app::models::{
     Announcement, Backup, BackupDestination, BackupPlan, BackupStatus, ComputeCategory, ComputeNode, DataStore,
     DestinationKind, DnsRecord, Engine, Frequency, Heartbeat, Hop, HopCategory, Lifecycle, LinkedAccount,
@@ -8,6 +8,7 @@ use app::sources::{Observation, ObservedEdge, ObservedTunnel, TUNNEL_SUFFIX, Tun
 use laravel::db::{self, values};
 use laravel::http::client::{self, HttpFake};
 use laravel::model::{create, update};
+use laravel::process::{self, FakeResult, ProcessFake};
 use laravel::testing::prelude::*;
 use laravel::time::Timestamp;
 use laravel::time::civil::Date;
@@ -838,6 +839,70 @@ async fn a_storage_is_told_about_once_it_stays_unreachable(app: Application) -> 
         ),
     )
     .await
+}
+
+/// A NAS that keeps what it is given, and answers like this when it's asked about its space.
+fn nas_answering(about: FakeResult) -> ProcessFake {
+    process::fake()
+        .with("rclone obscure -", process::result().output("hidden\n"))
+        .with("rclone rcat *", process::result())
+        .with("rclone cat *", process::result().output(".layer8-check"))
+        .with("rclone deletefile *", process::result())
+        .with("rclone about *", about)
+        .prevent_stray_processes()
+}
+
+#[laravel::test]
+async fn a_full_storage_is_told_about_once_while_it_stays_full(app: Application) -> laravel::Result<()> {
+    add_channel(&app).await?;
+    let admin = User::factory().create().await?;
+    let full = || process::result().output(r#"{"total":1000,"used":950,"free":50}"#);
+    app.travel_to(at("2026-12-26T01:00:00Z"));
+    let answering = nas_answering(full());
+    app.post("/backup-destinations")
+        .json(
+            json!({ "name": "NAS", "kind": "sftp", "host": "192.0.2.20", "port": 22, "username": "backup",
+            "password": "very-secret", "folder": "layer8" }),
+        )
+        .acting_as(&admin)
+        .await
+        .assert_valid(&[]);
+    assert_eq!(told(&app).await?.len(), 1);
+    drop(answering);
+
+    // The space can't be read for a moment, while the storage keeps working...
+    let quiet = nas_answering(
+        process::result()
+            .exit_code(1)
+            .error_output("ERROR : Failed to about: read tcp 192.0.2.20:22: i/o timeout"),
+    );
+    app.travel_to(at("2026-12-26T02:00:00Z"));
+    check_storages().await?;
+    assert_eq!(told(&app).await?, Vec::<String>::new());
+    drop(quiet);
+
+    // Then it's away for hours, and comes back as full as it was...
+    let away = process::fake()
+        .with(
+            "rclone *",
+            process::result()
+                .exit_code(1)
+                .error_output("ERROR : connection refused"),
+        )
+        .prevent_stray_processes();
+    for (time, count) in [("03", 0), ("04", 0), ("05", 0), ("06", 1)] {
+        app.travel_to(at(&format!("2026-12-26T{time}:00:00Z")));
+        check_storages().await?;
+        assert_eq!(told(&app).await?.len(), count, "{time}:00");
+    }
+    drop(away);
+
+    let _back = nas_answering(full());
+    app.travel_to(at("2026-12-26T07:00:00Z"));
+    check_storages().await?;
+    assert_eq!(told(&app).await?, Vec::<String>::new());
+
+    Ok(())
 }
 
 #[laravel::test]

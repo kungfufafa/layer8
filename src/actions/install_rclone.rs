@@ -83,7 +83,10 @@ async fn install() -> Result<String, String> {
         .timeout(5.minutes())
         .ensure_successful()
         .await
-        .map_err(|error| lang::get!("rclone couldn't be downloaded: :reason", reason = error.to_string()))?;
+        .map_err(|error| {
+            tracing::warn!(%error, %url, "rclone couldn't be downloaded");
+            lang::get!("rclone couldn't be downloaded from downloads.rclone.org. Make sure this server can reach it, then try again.")
+        })?;
     let archive = download.bytes();
 
     if hex(&Sha256::digest(archive)) != sum {
@@ -94,7 +97,7 @@ async fn install() -> Result<String, String> {
 
     let name = format!("rclone-{VERSION}-{platform}/rclone{}", std::env::consts::EXE_SUFFIX);
     let binary = unzip(archive, &name).ok_or_else(|| lang::get!("rclone couldn't be unpacked."))?;
-    place(&target, &binary).map_err(|error| error.to_string())?;
+    place_rclone(&target, &binary)?;
 
     version_of(&program)
         .await
@@ -116,6 +119,31 @@ fn archive() -> Result<(&'static str, &'static str), String> {
                 arch = arch
             )
         })
+}
+
+/// Puts the program where Layer8 runs it from, or says in words what is in the way and what to do about it.
+pub fn place_rclone(target: &Path, binary: &[u8]) -> Result<(), String> {
+    let folder = target.parent().unwrap_or(Path::new("."));
+
+    place(target, binary).map_err(|error| {
+        tracing::warn!(%error, folder = %folder.display(), "rclone couldn't be written");
+        let folder = folder.display().to_string();
+
+        match error.kind() {
+            io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => lang::get!(
+                "Layer8 may not write to :folder. Make sure the user that runs Layer8 may write there, or install rclone yourself and set RCLONE_PATH to it.",
+                folder = folder
+            ),
+            io::ErrorKind::StorageFull => lang::get!(
+                "There's no space left at :folder. Make sure some is free, then try again.",
+                folder = folder
+            ),
+            _ => lang::get!(
+                "rclone couldn't be saved in :folder. Make sure that folder can be made and written to, or install rclone yourself and set RCLONE_PATH to it.",
+                folder = folder
+            ),
+        }
+    })
 }
 
 /// Writes the program next to where it goes and then moves it there, which replaces the old copy at once.

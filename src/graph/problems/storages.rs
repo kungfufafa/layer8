@@ -29,32 +29,42 @@ pub async fn storage_problems() -> laravel::Result<Vec<StorageProblem>> {
         .get()
         .await?;
 
-    Ok(storages.iter().filter_map(problem_of).collect())
+    Ok(storages.iter().flat_map(problems_of).collect())
 }
 
-fn problem_of(storage: &BackupDestination) -> Option<StorageProblem> {
-    let (code, severity, values) = if let Some(since) = unreachable_since(storage) {
+/// A storage can be both: one that stays away keeps the space it had, so that it isn't nearly full anew
+/// when it comes back as full as it left.
+fn problems_of(storage: &BackupDestination) -> impl Iterator<Item = StorageProblem> + '_ {
+    let unreachable = unreachable_since(storage).map(|since| {
         (
             ProblemCode::StorageUnreachable,
             Severity::Error,
             json!({ "since": since, "reason": storage.failure }),
         )
-    } else {
-        let used = used_percent(storage)?;
+    });
+    let nearly_full = used_percent(storage).map(|used| {
         (
             ProblemCode::StorageNearlyFull,
             Severity::Warning,
-            json!({ "used_percent": used, "free": storage.free_bytes, "total": storage.total_bytes }),
+            json!({
+                "used_percent": used,
+                "free": storage.free_bytes,
+                "total": storage.total_bytes,
+                "read_at": storage.usage_read_at,
+            }),
         )
-    };
+    });
 
-    Some(StorageProblem {
-        code,
-        severity,
-        backup_destination_id: storage.id,
-        label: storage.name.clone(),
-        values: values.as_object().cloned().unwrap_or_default(),
-    })
+    unreachable
+        .into_iter()
+        .chain(nearly_full)
+        .map(|(code, severity, values)| StorageProblem {
+            code,
+            severity,
+            backup_destination_id: storage.id,
+            label: storage.name.clone(),
+            values: values.as_object().cloned().unwrap_or_default(),
+        })
 }
 
 fn unreachable_since(storage: &BackupDestination) -> Option<laravel::time::Timestamp> {

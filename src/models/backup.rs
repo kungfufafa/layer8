@@ -43,6 +43,8 @@ pub struct BackupDestination {
     pub used_bytes: Option<u64>,
     pub free_bytes: Option<u64>,
     pub total_bytes: Option<u64>,
+    /// When the space above was read, which can be before the latest check.
+    pub usage_read_at: Option<Timestamp>,
 }
 
 /// What Layer8 may do at a place besides keeping backups. Only Google Drive also holds it to that.
@@ -160,36 +162,54 @@ impl BackupDestination {
         self.access == Access::AllFiles
     }
 
-    /// Writes down how a check went. A failed check keeps the space that the last one that worked told.
-    pub async fn remember_check(&mut self, checked: Result<Usage, String>) -> laravel::Result<()> {
+    /// Writes down how a check went, with the settings as `rclone` left them, because it renews logins there.
+    /// A check that couldn't read the space keeps what was read before, and when. Nothing is written when someone
+    /// else changed the settings since they were loaded, such as with a new login, and then this returns `false`.
+    pub async fn remember_check(
+        &mut self,
+        checked: Result<Option<Usage>, String>,
+        config: &str,
+    ) -> laravel::Result<bool> {
         let now = laravel::now().timestamp();
+        let known = Usage {
+            used: self.used_bytes,
+            free: self.free_bytes,
+            total: self.total_bytes,
+        };
+        let (failure, failing_since, usage, usage_read_at) = match checked {
+            Ok(Some(usage)) => (None, None, usage, Some(now)),
+            Ok(None) => (None, None, known, self.usage_read_at),
+            Err(failure) => (
+                Some(failure),
+                Some(self.failing_since.unwrap_or(now)),
+                known,
+                self.usage_read_at,
+            ),
+        };
+        let encrypted = self.encrypted(config)?;
+        let written = update!(self.unchanged() {
+            config: &encrypted,
+            checked_at: now,
+            failure: failure,
+            failing_since: failing_since,
+            used_bytes: usage.used,
+            free_bytes: usage.free,
+            total_bytes: usage.total,
+            usage_read_at: usage_read_at,
+        })
+        .await?;
 
-        match checked {
-            Ok(usage) => {
-                update!(self {
-                    checked_at: now,
-                    failure: None,
-                    failing_since: None,
-                    used_bytes: usage.used,
-                    free_bytes: usage.free,
-                    total_bytes: usage.total,
-                })
-                .await
-            }
-            Err(failure) => {
-                let failing_since = self.failing_since.unwrap_or(now);
-
-                update!(self {
-                    checked_at: now,
-                    failure,
-                    failing_since,
-                })
-                .await
-            }
+        if written == 0 {
+            return Ok(false);
         }
+
+        self.refresh().await?;
+
+        Ok(true)
     }
 
-    /// Keeps the settings as `rclone` left them, because it renews logins and remembers servers there.
+    /// Keeps the settings as `rclone` left them, because it renews logins and remembers servers there. Settings
+    /// that someone changed meanwhile are newer, and stay.
     pub async fn keep_config(&mut self, storage: &Storage) -> laravel::Result<()> {
         let config = storage.config()?;
 
@@ -197,10 +217,28 @@ impl BackupDestination {
             return Ok(());
         }
 
-        update!(self {
-            config: crypt::encrypt_string(&config)?
-        })
-        .await
+        let encrypted = self.encrypted(&config)?;
+
+        if update!(self.unchanged() { config: &encrypted }).await? > 0 {
+            self.config = encrypted;
+        }
+
+        Ok(())
+    }
+
+    /// The row, as long as its settings are still the ones that were loaded.
+    fn unchanged(&self) -> db::Builder<Self> {
+        Self::query()
+            .filter(Self::id.eq(self.id))
+            .filter(Self::config.eq(self.config.clone()))
+    }
+
+    fn encrypted(&self, config: &str) -> laravel::Result<String> {
+        if config == self.decrypted()? {
+            Ok(self.config.clone())
+        } else {
+            crypt::encrypt_string(config)
+        }
     }
 }
 

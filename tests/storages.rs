@@ -1,35 +1,54 @@
-use app::actions::check_storages;
+use std::ffi::OsStr;
+use std::time::Duration;
+
+use app::actions::{Checked, check_destination, check_lock, check_storages, place_rclone};
 use app::graph::{ProblemCode, Severity, storage_problems};
 use app::jobs::CheckStorage;
 use app::models::{Access, BackupDestination, User};
 use app::support::rclone;
 use laravel::auth::social::{self, Provider};
+use laravel::crypt;
 use laravel::http::client;
-use laravel::process::{self, ProcessFake};
+use laravel::model::update;
+use laravel::process::{self, Invocation, ProcessFake};
 use laravel::queue;
 use laravel::testing::prelude::*;
 use laravel::time::Timestamp;
 use serde_json::{Map, Value};
 
+/// How `rclone` writes down a server that it was told to remember.
+const PINNED: &str = "host_keys = ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAaWInRmUC8VNAeWBlP7NsAoYLyWBR8z";
+
+/// What `rclone` says when a server shows another kind of key than the one it remembers.
+const ANOTHER_KEY: &str = "CRITICAL: Failed to create file system for \"layer8:layer8\": NewFs: couldn't connect SSH: \
+    ssh: handshake failed: ssh: no common algorithm for host key; we offered: [\"ssh-ed25519\"], peer offered: \
+    [\"rsa-sha2-256\" \"rsa-sha2-512\" \"ssh-rsa\"]";
+
 /// Answers like `rclone` for a place that keeps what it's given, and tells its space like this.
 fn working_place(about: &str) -> ProcessFake {
-    process::fake()
-        .with("rclone obscure -", process::result().output("hidden\n"))
-        .with("rclone rcat *", process::result())
-        .with("rclone cat *", process::result().output(".layer8-check"))
-        .with("rclone deletefile *", process::result())
-        .with("rclone about *", process::result().output(about))
-        .prevent_stray_processes()
+    otherwise_working(process::fake().with("rclone about *", process::result().output(about)))
 }
 
 /// Like S3, which doesn't tell how much space it has.
 fn silent_place() -> ProcessFake {
-    working_place("").with(
-        "rclone about *",
-        process::result()
-            .exit_code(1)
-            .error_output("ERROR : doesn't support about"),
+    otherwise_working(
+        process::fake().with(
+            "rclone about *",
+            process::result()
+                .exit_code(1)
+                .error_output("ERROR : doesn't support about"),
+        ),
     )
+}
+
+/// A place that works, after the answers that `fake` has already, which come first.
+fn otherwise_working(fake: ProcessFake) -> ProcessFake {
+    fake.with("rclone obscure -", process::result().output("hidden\n"))
+        .with("rclone rcat *", process::result())
+        .with("rclone cat *", process::result().output(".layer8-check"))
+        .with("rclone deletefile *", process::result())
+        .with("rclone about *", process::result().output("{}"))
+        .prevent_stray_processes()
 }
 
 fn unreachable_place() -> ProcessFake {
@@ -87,6 +106,24 @@ fn usage(storage: &BackupDestination) -> (Option<u64>, Option<u64>, Option<u64>)
     (storage.used_bytes, storage.free_bytes, storage.total_bytes)
 }
 
+/// Whether `rclone` was told to remember how a server identifies itself.
+fn pins(process: &Invocation) -> bool {
+    process.env("RCLONE_SFTP_PIN_HOST_KEY") == Some(OsStr::new("true"))
+}
+
+/// The steps of the checks that `rclone` took.
+fn checking(processes: &ProcessFake) -> Vec<Invocation> {
+    processes
+        .ran()
+        .into_iter()
+        .filter(|process| {
+            ["rcat", "cat", "deletefile", "about"]
+                .iter()
+                .any(|step| process.command().starts_with(&format!("rclone {step} ")))
+        })
+        .collect()
+}
+
 #[laravel::test]
 async fn rclone_is_only_installed_as_it_was_published(app: Application) -> laravel::Result<()> {
     let installed = rclone::installed_path();
@@ -121,24 +158,231 @@ async fn rclone_is_only_installed_as_it_was_published(app: Application) -> larav
 }
 
 #[laravel::test]
+async fn an_installation_that_fails_says_what_to_do(app: Application) -> laravel::Result<()> {
+    let _processes = process::fake().with("* version", process::result().exit_code(1));
+    let _http = client::fake().with("downloads.rclone.org/*", client::response().status(503));
+    app.command("rclone:install")
+        .await
+        .assert_failed()
+        .assert_error_output_contains("tidak bisa diunduh dari downloads.rclone.org. Pastikan");
+
+    let folder = tempfile::tempdir()?;
+    let taken = folder.path().join("rclone");
+    std::fs::write(&taken, "a file where the folder should be")?;
+    let failure = place_rclone(&taken.join("rclone"), b"a program").expect_err("nothing can be written there");
+    assert!(failure.contains(&taken.display().to_string()), "{failure}");
+    assert!(failure.contains("Pastikan"), "{failure}");
+    assert!(!failure.contains("os error"), "{failure}");
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_storage_tells_how_much_space_it_has_when_it_can(app: Application) -> laravel::Result<()> {
     let admin = User::factory().create().await?;
+    app.travel_to(at("2026-12-26T01:00:00Z"));
     let working = working_place(r#"{"total":1000,"used":950,"free":50,"trashed":0}"#);
     let mut storage = added(&app, &admin, nas()).await?;
     drop(working);
 
     assert_eq!(usage(&storage), (Some(950), Some(50), Some(1000)));
+    assert_eq!(storage.usage_read_at, Some(at("2026-12-26T01:00:00Z")));
     assert_eq!(storage.access, Access::BackupsOnly);
     assert!(!storage.may_browse());
 
-    let _silent = silent_place();
+    // The space can't be read for a moment, while everything else works...
+    let silent = silent_place();
+    app.travel_to(at("2026-12-26T02:00:00Z"));
     app.post(format!("/backup-destinations/{}/check", storage.id))
         .acting_as(&admin)
         .await
         .assert_valid(&[]);
     storage.refresh().await?;
-    assert_eq!(usage(&storage), (None, None, None));
-    assert_eq!(storage.failure, None);
+    assert_eq!(usage(&storage), (Some(950), Some(50), Some(1000)));
+    assert_eq!(storage.usage_read_at, Some(at("2026-12-26T01:00:00Z")));
+    assert_eq!(
+        (storage.checked_at, &storage.failure),
+        (Some(at("2026-12-26T02:00:00Z")), &None)
+    );
+
+    let bucket = added(
+        &app,
+        &admin,
+        json!({ "name": "Bucket", "kind": "s3", "endpoint": "https://s3.example.com",
+        "folder": "backups", "access_key_id": "key-id", "secret_access_key": "very-secret" }),
+    )
+    .await?;
+    drop(silent);
+    assert_eq!((usage(&bucket), bucket.usage_read_at), ((None, None, None), None));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_storage_over_its_limit_is_full(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let _over = working_place(r#"{"total":1000,"used":1200,"free":-200,"trashed":0}"#);
+    let storage = added(&app, &admin, nas()).await?;
+
+    assert_eq!(usage(&storage), (Some(1200), Some(0), Some(1000)));
+    let [full] = &storage_problems().await?[..] else {
+        panic!("the storage is full");
+    };
+    assert_eq!(
+        (full.code, &full.values["used_percent"]),
+        (ProblemCode::StorageNearlyFull, &json!(100))
+    );
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_server_is_only_trusted_as_it_was_first_connected(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let connecting = working_place("{}");
+    let mut storage = added(&app, &admin, nas()).await?;
+    connecting.assert_ran_where(|process| process.command().starts_with("rclone rcat ") && pins(process));
+    drop(connecting);
+    let config = format!("{}{PINNED}\n", storage.decrypted()?);
+    update!(storage {
+        config: crypt::encrypt_string(&config)?
+    })
+    .await?;
+
+    let impostor = process::fake()
+        .with("rclone *", process::result().exit_code(1).error_output(ANOTHER_KEY))
+        .prevent_stray_processes();
+    check_storages().await?;
+    assert!(
+        !impostor.ran().iter().any(pins),
+        "an hourly check trusted whatever answered"
+    );
+    storage.refresh().await?;
+    assert_eq!(storage.decrypted()?, config);
+    assert!(
+        storage
+            .failure
+            .as_deref()
+            .is_some_and(|failure| failure.starts_with("Kunci servernya berbeda dari sebelumnya.")),
+        "{:?}",
+        storage.failure
+    );
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_check_gives_up_within_half_a_minute(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let processes = working_place("{}");
+    let storage = added(&app, &admin, nas()).await?;
+    app.post(format!("/backup-destinations/{}/check", storage.id))
+        .acting_as(&admin)
+        .await
+        .assert_valid(&[]);
+
+    let steps = checking(&processes);
+    assert_eq!(steps.len(), 8);
+    for step in &steps {
+        let limit = step.timeout().map(|limit| *limit);
+        assert!(
+            limit.is_some_and(|limit| limit <= Duration::from_secs(30)),
+            "{} {limit:?}",
+            step.command()
+        );
+        assert_eq!(
+            step.env("RCLONE_CONTIMEOUT"),
+            Some(OsStr::new("10s")),
+            "{}",
+            step.command()
+        );
+        assert_eq!(step.env("RCLONE_RETRIES"), Some(OsStr::new("1")), "{}", step.command());
+        assert_eq!(
+            step.env("RCLONE_LOW_LEVEL_RETRIES"),
+            Some(OsStr::new("1")),
+            "{}",
+            step.command()
+        );
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_storage_is_checked_once_at_a_time(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let working = working_place("{}");
+    let storage = added(&app, &admin, nas()).await?;
+    drop(working);
+    let processes = working_place("{}");
+
+    let running = check_lock(&storage)?;
+    assert!(running.acquire().await?);
+    check_storages().await?;
+    processes.assert_nothing_ran();
+
+    // A click while the other check runs waits for it, and tells what it found...
+    let check = format!("/backup-destinations/{}/check", storage.id);
+    let (clicked, released) = tokio::join!(async { app.post(&check).acting_as(&admin).await }, async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        running.release().await
+    });
+    released?;
+    clicked.assert_valid(&[]);
+    processes.assert_nothing_ran();
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_check_that_began_before_a_new_login_keeps_the_new_one(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let working = working_place("{}");
+    let login = social::fake().with(Provider::GOOGLE, social::User::fake("google-123"));
+    let started = app
+        .post("/backup-destinations")
+        .json(drive("all_files"))
+        .acting_as(&admin)
+        .await;
+    app.get("/auth/google/callback")
+        .acting_as(&admin)
+        .with_cookies_from(&started)
+        .await;
+    let mut loaded_by_the_check = BackupDestination::query().first_or_fail().await?;
+
+    let wish = json!({ "name": "Drive", "kind": "drive", "access": "backups_only", "folder": "layer8",
+        "client_id": "client" });
+    let asked = app
+        .put(format!("/backup-destinations/{}", loaded_by_the_check.id))
+        .json(wish)
+        .acting_as(&admin)
+        .await;
+    app.get("/auth/google/callback")
+        .acting_as(&admin)
+        .with_cookies_from(&asked)
+        .await;
+    drop((working, login));
+
+    // The check's `rclone` renews the login that it was given, as it does once its hour is over...
+    let _renewing = otherwise_working(process::fake().with("rclone rcat *", |process: &Invocation| {
+        let file = process.env("RCLONE_CONFIG").expect("the settings");
+        let config = std::fs::read_to_string(file).expect("the settings are read");
+        std::fs::write(
+            file,
+            config.replace("\"access_token\":\"", "\"access_token\":\"renewed-"),
+        )
+        .expect("written");
+
+        process::result()
+    }));
+    let checked = check_destination(&mut loaded_by_the_check).await?;
+
+    let storage = BackupDestination::query().first_or_fail().await?;
+    let config = storage.decrypted()?;
+    assert_eq!(checked, Checked::Recorded);
+    assert_eq!(storage.access, Access::BackupsOnly);
+    assert!(config.contains("\nscope = drive.file\n"), "{config}");
+    assert!(config.contains("\"access_token\":\"renewed-"), "{config}");
 
     Ok(())
 }
@@ -275,6 +519,84 @@ async fn google_drive_only_sees_more_once_google_agrees(app: Application) -> lar
     assert_eq!(storage.access, Access::AllFiles);
     assert!(storage.may_browse());
     assert!(storage.decrypted()?.contains("\nscope = drive\n"));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn new_settings_wait_for_google_whatever_was_typed(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let _processes = working_place("{}");
+    let login = social::fake().with(Provider::GOOGLE, social::User::fake("google-123"));
+    let started = app
+        .post("/backup-destinations")
+        .json(drive("backups_only"))
+        .acting_as(&admin)
+        .await;
+    app.get("/auth/google/callback")
+        .acting_as(&admin)
+        .with_cookies_from(&started)
+        .await;
+    drop(login);
+    let mut storage = BackupDestination::query().first_or_fail().await?;
+    let url = format!("/backup-destinations/{}", storage.id);
+    let wish = json!({ "name": "Drive kantor", "kind": "drive", "access": "all_files", "folder": "backups",
+        "client_id": "client-2", "client_secret": "another-secret" });
+
+    {
+        let refused = social::fake().denied(Provider::GOOGLE);
+        let asked = app.put(&url).json(wish.clone()).acting_as(&admin).await;
+        refused.assert_redirected(Provider::GOOGLE);
+        app.get("/auth/google/callback")
+            .acting_as(&admin)
+            .with_cookies_from(&asked)
+            .await;
+    }
+    storage.refresh().await?;
+    let config = storage.decrypted()?;
+    assert_eq!(
+        (storage.name.as_str(), storage.access),
+        ("Drive kantor", Access::BackupsOnly)
+    );
+    assert_eq!(storage.folder, "layer8");
+    assert!(config.contains("\nscope = drive.file\n"), "{config}");
+    assert!(config.contains("\nclient_id = client\n"), "{config}");
+    assert!(config.contains("\ntoken = "), "{config}");
+    assert!(storage.checked_at.is_some());
+
+    let _agreed = social::fake().with(Provider::GOOGLE, social::User::fake("google-123"));
+    let asked = app.put(&url).json(wish).acting_as(&admin).await;
+    app.get("/auth/google/callback")
+        .acting_as(&admin)
+        .with_cookies_from(&asked)
+        .await;
+    storage.refresh().await?;
+    let config = storage.decrypted()?;
+    assert_eq!((storage.access, storage.folder.as_str()), (Access::AllFiles, "backups"));
+    assert!(config.contains("\nscope = drive\n"), "{config}");
+    assert!(config.contains("\nclient_id = client-2\n"), "{config}");
+    assert_eq!(storage.settings["client_id"], "client-2");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_login_for_a_removed_storage_goes_back_quietly(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let _processes = process::fake().prevent_stray_processes();
+    let _login = social::fake().with(Provider::GOOGLE, social::User::fake("google-123"));
+    let started = app
+        .post("/backup-destinations")
+        .json(drive("backups_only"))
+        .acting_as(&admin)
+        .await;
+    BackupDestination::query().first_or_fail().await?.delete().await?;
+
+    app.get("/auth/google/callback")
+        .acting_as(&admin)
+        .with_cookies_from(&started)
+        .await
+        .assert_redirect_to("/backups");
 
     Ok(())
 }

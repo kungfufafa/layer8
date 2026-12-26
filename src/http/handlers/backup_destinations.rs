@@ -77,18 +77,26 @@ pub async fn update(
         && (input.kind == DestinationKind::Other || input.settings() == backup_destination.settings)
         && input.folder() == backup_destination.folder;
 
-    if is_same && !input.has_secret() {
-        let access = input.access();
-        // Another access is only given once the place has agreed to it at the next login...
-        let needs_login = input.kind.needs_login() && access != backup_destination.access;
-        let kept = if needs_login { backup_destination.access } else { access };
-        relabel_destination(&mut backup_destination, &input.name, kept).await?;
+    let keeps_settings = is_same && !input.has_secret();
+    let access = input.access();
 
-        if needs_login {
-            return authorization::redirect(&backup_destination, access, &session);
-        }
+    if keeps_settings && !(input.kind.needs_login() && access != backup_destination.access) {
+        relabel_destination(&mut backup_destination, &input.name, access).await?;
 
         return toast(&lang::get!(":name was updated.", name = backup_destination.name));
+    }
+
+    // A place that someone logs in at keeps its login and access until the next login works, whatever changed...
+    if input.kind.needs_login() && (keeps_settings || backup_destination.checked_at.is_some()) {
+        let settings = if keeps_settings {
+            authorization::as_saved(&backup_destination, access)?
+        } else {
+            input.destination().await?
+        };
+        let kept = backup_destination.access;
+        relabel_destination(&mut backup_destination, &input.name, kept).await?;
+
+        return authorization::redirect(&backup_destination, &settings, &session);
     }
 
     let new = input.destination().await?;
@@ -110,7 +118,11 @@ pub async fn destroy(backup_destination: BackupDestination) -> laravel::Result<R
 
 fn saved(destination: &BackupDestination, session: &Session, message: String) -> laravel::Result<Redirect> {
     if destination.kind.needs_login() {
-        authorization::redirect(destination, destination.access, session)
+        authorization::redirect(
+            destination,
+            &authorization::as_saved(destination, destination.access)?,
+            session,
+        )
     } else {
         toast(&message)
     }

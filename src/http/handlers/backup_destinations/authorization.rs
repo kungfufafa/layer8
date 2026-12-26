@@ -1,13 +1,13 @@
 use laravel::auth::social::{self, Provider, Token};
 use laravel::config::social::Credentials;
 use laravel::http::client;
-use laravel::lang;
 use laravel::model::update;
 use laravel::prelude::*;
+use laravel::{crypt, lang};
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::actions::authorize_destination;
+use crate::actions::{NewDestination, authorize_destination};
 use crate::http::handlers::backups;
 use crate::http::inventory::notify;
 use crate::models::{Access, BackupDestination, DestinationKind};
@@ -19,7 +19,8 @@ pub const MICROSOFT_CALLBACK: &str = "/auth/microsoft/callback";
 
 const PENDING: &str = "authorizing_destination";
 
-const PENDING_ACCESS: &str = "authorizing_access";
+/// The settings that the place gets once the login works, encrypted, because they can hold a client secret.
+const PENDING_SETTINGS: &str = "authorizing_settings";
 
 /// The drive that a Microsoft account keeps its files at.
 #[derive(Deserialize)]
@@ -31,9 +32,9 @@ struct Drive {
 
 /// Sends someone to Google or Microsoft, to let Layer8 keep files there.
 pub async fn create(backup_destination: BackupDestination, session: Session) -> laravel::Result<Redirect> {
-    let access = backup_destination.access;
+    let settings = as_saved(&backup_destination, backup_destination.access)?;
 
-    redirect(&backup_destination, access, &session)
+    redirect(&backup_destination, &settings, &session)
 }
 
 /// Where Google or Microsoft sends them back to.
@@ -41,22 +42,28 @@ pub async fn store(session: Session) -> laravel::Result<Redirect> {
     let Some(id) = session.pull::<u64>(PENDING) else {
         return Ok(redirect!(backups::index));
     };
-    let mut destination = BackupDestination::find_or_fail(id).await?;
-    let access = session.pull::<Access>(PENDING_ACCESS).unwrap_or(destination.access);
-    let login = social::provider(provider(destination.kind))
-        .client(credentials(&destination)?)
+    let pending = session.pull::<String>(PENDING_SETTINGS);
+    let Some(mut destination) = BackupDestination::find(id).await? else {
+        return Ok(redirect!(backups::index));
+    };
+    let settings = match pending {
+        Some(sealed) => serde_json::from_str(&crypt::decrypt_string(&sealed)?)?,
+        None => as_saved(&destination, destination.access)?,
+    };
+    let login = social::provider(provider(settings.kind))
+        .client(credentials(&settings))
         .user()
         .await;
 
     match login {
-        Ok(user) => match logged_in(&destination, &user.token, access).await? {
-            Ok(config) => authorize_destination(&mut destination, access, &config).await?,
+        Ok(user) => match logged_in(settings, &user.token).await? {
+            Ok(settings) => authorize_destination(&mut destination, settings).await?,
             Err(failure) => update!(destination { failure }).await?,
         },
         Err(social::Error::Denied) => {}
         Err(social::Error::Provider(error)) => {
-            tracing::warn!(%error, kind = ?destination.kind, "a login was refused");
-            let failure = match destination.kind {
+            tracing::warn!(%error, kind = ?settings.kind, "a login was refused");
+            let failure = match settings.kind {
                 DestinationKind::Onedrive => {
                     lang::get!("Microsoft refused the login. Check the client ID and the client secret.")
                 }
@@ -74,13 +81,21 @@ pub async fn store(session: Session) -> laravel::Result<Redirect> {
     Ok(redirect!(backups::index))
 }
 
-/// Sends someone to log in for the access that the place should have from then on.
-pub fn redirect(destination: &BackupDestination, access: Access, session: &Session) -> laravel::Result<Redirect> {
+/// Sends someone to log in with the settings that the place should have from then on.
+pub fn redirect(
+    destination: &BackupDestination,
+    settings: &NewDestination,
+    session: &Session,
+) -> laravel::Result<Redirect> {
     session.put(PENDING, destination.id);
-    session.put(PENDING_ACCESS, access);
-    let login = social::provider(provider(destination.kind)).client(credentials(destination)?);
+    session.put(
+        PENDING_SETTINGS,
+        crypt::encrypt_string(&serde_json::to_string(settings)?)?,
+    );
+    let access = settings.access;
+    let login = social::provider(provider(settings.kind)).client(credentials(settings));
 
-    match destination.kind {
+    match settings.kind {
         DestinationKind::Onedrive => login
             .scopes(onedrive_scopes(access).split(' '))
             .with([("prompt", "select_account")])
@@ -117,28 +132,36 @@ fn provider(kind: DestinationKind) -> Provider {
     }
 }
 
-fn credentials(destination: &BackupDestination) -> laravel::Result<Credentials> {
-    let settings = rclone::sections(&destination.decrypted()?);
-    let read = |key: &str| settings.values().find_map(|section| section.get(key).cloned());
-    let callback = match destination.kind {
+/// The settings that a place has now, with another access.
+pub fn as_saved(destination: &BackupDestination, access: Access) -> laravel::Result<NewDestination> {
+    Ok(NewDestination {
+        name: destination.name.clone(),
+        kind: destination.kind,
+        access,
+        settings: destination.settings.clone(),
+        config: destination.decrypted()?,
+        folder: destination.folder.clone(),
+    })
+}
+
+fn credentials(settings: &NewDestination) -> Credentials {
+    let sections = rclone::sections(&settings.config);
+    let read = |key: &str| sections.values().find_map(|section| section.get(key).cloned());
+    let callback = match settings.kind {
         DestinationKind::Onedrive => MICROSOFT_CALLBACK,
         _ => GOOGLE_CALLBACK,
     };
 
-    Ok(Credentials {
+    Credentials {
         client_id: read("client_id").unwrap_or_default(),
         client_secret: read("client_secret").unwrap_or_default(),
         redirect: Some(callback.to_owned()),
-    })
+    }
 }
 
 /// The settings with the login, in the way that `rclone` keeps it, for the access that it was given for.
-async fn logged_in(
-    destination: &BackupDestination,
-    token: &Token,
-    access: Access,
-) -> laravel::Result<Result<String, String>> {
-    let config = destination.decrypted()?;
+async fn logged_in(mut settings: NewDestination, token: &Token) -> laravel::Result<Result<NewDestination, String>> {
+    let access = settings.access;
     let login = json!({
         "access_token": token.access,
         "token_type": "Bearer",
@@ -147,11 +170,10 @@ async fn logged_in(
     })
     .to_string();
 
-    if destination.kind != DestinationKind::Onedrive {
-        return Ok(Ok(with_settings(
-            &config,
-            &[("scope", drive_scope(access)), ("token", &login)],
-        )));
+    if settings.kind != DestinationKind::Onedrive {
+        settings.config = with_settings(&settings.config, &[("scope", drive_scope(access)), ("token", &login)]);
+
+        return Ok(Ok(settings));
     }
 
     let Some(drive) = drive_of(&token.access).await else {
@@ -160,15 +182,17 @@ async fn logged_in(
         )));
     };
 
-    Ok(Ok(with_settings(
-        &config,
+    settings.config = with_settings(
+        &settings.config,
         &[
             ("access_scopes", onedrive_scopes(access)),
             ("drive_id", &drive.id),
             ("drive_type", &drive.kind),
             ("token", &login),
         ],
-    )))
+    );
+
+    Ok(Ok(settings))
 }
 
 async fn drive_of(token: &str) -> Option<Drive> {

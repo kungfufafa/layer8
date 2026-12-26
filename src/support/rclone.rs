@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::env::{self, consts};
 use std::fmt::Write;
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 use std::{fs, io};
 
 use laravel::lang;
@@ -27,9 +28,21 @@ const OPTIONS: [(&str, &str); 7] = [
     ("RCLONE_S3_CHUNK_SIZE", "16M"),
 ];
 
-/// Remembers how a server identified itself. Only for the first time, because `rclone` would also
-/// accept another kind of key later.
+/// Remembers how a server identified itself. Only when it is first connected and nothing is remembered yet,
+/// because `rclone` would also accept and remember another kind of key later.
 const REMEMBER_HOST: (&str, &str) = ("RCLONE_SFTP_PIN_HOST_KEY", "true");
+
+/// How long a whole check may take. One worker runs every check and every backup one after another, so a place
+/// that swallows what it is sent mustn't hold the others up for minutes.
+const CHECK_LIMIT: Duration = Duration::from_secs(30);
+
+/// The options of a check, which gives up sooner than a backup does.
+const CHECK_OPTIONS: [(&str, &str); 4] = [
+    ("RCLONE_CONTIMEOUT", "10s"),
+    ("RCLONE_TIMEOUT", "15s"),
+    ("RCLONE_RETRIES", "1"),
+    ("RCLONE_LOW_LEVEL_RETRIES", "1"),
+];
 
 /// Passes what a command prints to `rclone`, and writes down how the command ended.
 const RECEIVE: &str = r#"
@@ -59,14 +72,43 @@ pub struct Storage {
     program: String,
     config: NamedTempFile,
     root: String,
+    /// Whether the settings already say how an SFTP server identifies itself.
+    knows_host: bool,
+}
+
+/// Whether a place is checked for the first time, which is the only time that an SFTP server is believed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Visit {
+    First,
+    Again,
 }
 
 /// How much space a place has, as far as it tells. What it doesn't tell is unknown, which isn't none.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Usage {
     pub used: Option<u64>,
     pub free: Option<u64>,
     pub total: Option<u64>,
+}
+
+/// What `rclone about` tells. A Drive over its limit has less than nothing free.
+#[derive(Deserialize)]
+struct About {
+    used: Option<i64>,
+    free: Option<i64>,
+    total: Option<i64>,
+}
+
+impl From<About> for Usage {
+    fn from(about: About) -> Self {
+        let bytes = |number: Option<i64>| number.map(|number| u64::try_from(number).unwrap_or(0));
+
+        Self {
+            used: bytes(about.used),
+            free: bytes(about.free),
+            total: bytes(about.total),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -83,30 +125,39 @@ impl Storage {
             program: program(),
             config: private_file(config)?,
             root: format!("{name}:{folder}"),
+            knows_host: sections(config)
+                .values()
+                .any(|settings| settings.contains_key("host_keys")),
         })
     }
 
-    /// Writes, reads, and deletes something, which is everything that backups need.
-    pub async fn check(&self) -> Result<(), String> {
-        let target = self.path(CHECK_FILE);
-        let write = self.rclone(["rcat", &target]).env(REMEMBER_HOST.0, REMEMBER_HOST.1);
+    /// Checks that backups can be kept there, and asks how much space is left. The space is `None` when the
+    /// place didn't answer that this time.
+    pub async fn inspect(&self, visit: Visit) -> Result<Option<Usage>, String> {
+        let deadline = Instant::now() + CHECK_LIMIT;
+        self.check(visit, deadline).await?;
 
-        run(write.input(CHECK_FILE)).await?;
-        let read = run(self.rclone(["cat", &target])).await?;
-        run(self.rclone(["deletefile", &target])).await?;
+        Ok(self.usage(deadline).await)
+    }
+
+    /// Writes, reads, and deletes something, which is everything that backups need.
+    async fn check(&self, visit: Visit, deadline: Instant) -> Result<(), String> {
+        let target = self.path(CHECK_FILE);
+        let mut write = self.step(["rcat", &target], deadline).input(CHECK_FILE);
+
+        if visit == Visit::First && !self.knows_host {
+            write = write.env(REMEMBER_HOST.0, REMEMBER_HOST.1);
+        }
+
+        run(write).await?;
+        let read = run(self.step(["cat", &target], deadline)).await?;
+        run(self.step(["deletefile", &target], deadline)).await?;
 
         if read.output() == CHECK_FILE {
             Ok(())
         } else {
             Err(lang::get!("What was kept there came back differently."))
         }
-    }
-
-    /// Checks that backups can be kept there, and asks how much space is left.
-    pub async fn inspect(&self) -> Result<Usage, String> {
-        self.check().await?;
-
-        Ok(self.usage().await)
     }
 
     /// Keeps what a command prints, and returns its size. Nothing is kept under this path unless the
@@ -177,13 +228,21 @@ impl Storage {
         Ok(fs::read_to_string(self.config.path())?)
     }
 
-    async fn usage(&self) -> Usage {
-        let about = run(self.rclone(["about", "--json", &self.root]).timeout(2.minutes())).await;
+    async fn usage(&self, deadline: Instant) -> Option<Usage> {
+        let about = run(self.step(["about", "--json", &self.root], deadline)).await.ok()?;
 
-        about
+        serde_json::from_slice::<About>(about.output_bytes())
             .ok()
-            .and_then(|about| serde_json::from_slice(about.output_bytes()).ok())
-            .unwrap_or_default()
+            .map(Usage::from)
+    }
+
+    /// A step of a check, which only has what is left of the check's time.
+    fn step<const N: usize>(&self, arguments: [&str; N], deadline: Instant) -> Process {
+        let left = deadline
+            .saturating_duration_since(Instant::now())
+            .max(Duration::from_secs(1));
+
+        self.rclone(arguments).envs(CHECK_OPTIONS).timeout(left)
     }
 
     fn path(&self, path: &str) -> String {
@@ -436,7 +495,11 @@ fn explain(errors: &str) -> String {
     let detail: String = detail.trim().chars().take(300).collect();
     let mentions = |reasons: &[&str]| reasons.iter().any(|reason| line.contains(reason));
 
-    let explanation = if mentions(&["host key mismatch", "Host key verification failed"]) {
+    let explanation = if mentions(&[
+        "host key mismatch",
+        "Host key verification failed",
+        "no common algorithm for host key",
+    ]) {
         lang::get!("The server identified itself differently than before.")
     } else if mentions(&[
         "unable to authenticate",

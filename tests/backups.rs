@@ -318,9 +318,16 @@ async fn the_rclone_that_is_set_up_does_everything(app: Application) -> laravel:
 async fn databases_are_backed_up_and_the_backup_is_tried_out(app: Application) -> laravel::Result<()> {
     let user = User::factory().create().await?;
     let files = Files::default();
-    let _processes = servers_and_files(&files);
+    let processes = servers_and_files(&files);
     app.travel_to(at("2026-12-23T03:00:00Z"));
     let plan = plan(&app, &user).await?;
+    // Backups keep their own patience, which is longer than a check's...
+    processes.assert_ran_where(|process| {
+        process.command().starts_with("sh ")
+            && process.timeout().is_none()
+            && process.env("RCLONE_RETRIES") == Some(std::ffi::OsStr::new("2"))
+            && process.env("RCLONE_CONTIMEOUT") == Some(std::ffi::OsStr::new("20s"))
+    });
 
     let paths = [
         "vps-1/PostgreSQL-vps-1/shop/shop-2026-12-23-100000.dump",

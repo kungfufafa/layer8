@@ -43,14 +43,16 @@ pub struct CheckStorage {
     pub destination: BackupDestination,
 }
 
-#[job(unique_for = 1.hours(), timeout = 30.minutes())]
+#[job(unique_for = 1.hours(), timeout = 5.minutes())]
 impl CheckStorage {
     fn unique_id(&self) -> u64 {
         self.destination.id
     }
 
     async fn handle(mut self) -> laravel::Result<()> {
-        check_destination(&mut self.destination).await
+        check_destination(&mut self.destination).await?;
+
+        Ok(())
     }
 }
 
