@@ -2274,6 +2274,163 @@ async fn a_rollback_puts_back_nothing_of_another_client_and_asks_what_a_save_ask
 }
 
 #[laravel::test]
+async fn a_refusal_names_no_place_of_another_client(app: Application) -> laravel::Result<()> {
+    let alfa = two_clients().await?;
+    let admin = User::factory().create().await?;
+    let editor = limited_to(&alfa.client, Role::Editor).await?;
+    let portal = Project::query()
+        .filter(Project::name.eq("Portal"))
+        .first_or_fail()
+        .await?;
+    // An address of theirs in B's network, where B has an address of its own...
+    let lan = create!(Network {
+        name: "rahasia-b-lan",
+        cidr: "10.60.0.0/24"
+    })
+    .await?;
+    relate(&lan, RelationType::BelongsToProject, &portal).await?;
+    let ip_in_lan =
+        |address: &str| json!({ "address": address, "network_id": lan.id, "details": { "lifecycle": "active" } });
+    app.post("/ips")
+        .acting_as(&admin)
+        .json(ip_in_lan("10.60.0.5"))
+        .await
+        .assert_valid(&[]);
+    let ours = create!(Ip {
+        address: "10.60.0.6",
+        network: &lan
+    })
+    .await?;
+    relate(&ours, RelationType::BelongsToProject, &alfa.project).await?;
+    // A form sent as JSON reads the refusal in the answer, and an undo on the page it goes back to...
+    let refused = async |user: &User, response: laravel::testing::TestResponse| {
+        let next = page_of(&app.get("/changes").acting_as(user).with_cookies_from(&response).await);
+        format!("{} {}", response.text(), next["props"]["errors"])
+    };
+    let assert_told = async |taken: &str, save: &dyn Fn(&User) -> laravel::testing::TestRequest| {
+        let told = refused(&admin, save(&admin).await).await;
+        assert!(told.contains("rahasia-b-lan"), "an admin reads where: {told}");
+        let told = refused(&editor, save(&editor).await).await;
+        assert!(told.contains(taken), "they read that it's taken: {told}");
+        assert!(!told.contains("rahasia-b"), "they read where: {told}");
+    };
+
+    assert_told("10.60.0.5", &|user| {
+        app.put(format!("/ips/{}", ours.id))
+            .acting_as(user)
+            .json(ip_in_lan("10.60.0.5"))
+    })
+    .await;
+
+    app.put(format!("/ips/{}", ours.id))
+        .acting_as(&editor)
+        .json(ip_in_lan("10.60.0.7"))
+        .await
+        .assert_valid(&[]);
+    let edit = Change::query()
+        .filter(Change::entity_type.eq(EntityType::Ip) & Change::entity_id.eq(ours.id))
+        .latest(Change::id)
+        .first_or_fail()
+        .await?;
+    app.post("/ips")
+        .acting_as(&admin)
+        .json(ip_in_lan("10.60.0.6"))
+        .await
+        .assert_valid(&[]);
+    assert_told("10.60.0.6", &|user| {
+        app.post(format!("/changes/{}/restoration", edit.id)).acting_as(user)
+    })
+    .await;
+
+    app.delete(format!("/ips/{}?force=true", ours.id))
+        .acting_as(&editor)
+        .await
+        .assert_valid(&[]);
+    let deletion = Change::query()
+        .filter(Change::snapshot.is_not_null())
+        .latest(Change::id)
+        .first_or_fail()
+        .await?;
+    app.post("/ips")
+        .acting_as(&admin)
+        .json(ip_in_lan("10.60.0.7"))
+        .await
+        .assert_valid(&[]);
+    let told = refused(
+        &admin,
+        app.post(format!("/changes/{}/restoration", deletion.id))
+            .acting_as(&admin)
+            .await,
+    )
+    .await;
+    assert!(told.contains("rahasia-b-lan"), "an admin reads where: {told}");
+    let told = refused(
+        &editor,
+        app.post(format!("/changes/{}/restoration", deletion.id))
+            .acting_as(&editor)
+            .await,
+    )
+    .await;
+    assert!(
+        !told.contains("rahasia-b") && told != "{}",
+        "they read why, but not where: {told}"
+    );
+    assert!(Ip::find(ours.id).await?.is_none());
+
+    // A loop through B's server tells only that it goes through another client...
+    let production = Environment::query()
+        .filter(Environment::name.eq("Production"))
+        .first_or_fail()
+        .await?;
+    let mut servers = Vec::new();
+    for (name, project) in [
+        ("alfa-guest", &alfa.project),
+        ("alfa-host", &alfa.project),
+        ("rahasia-b-host", &portal),
+        ("alfa-base", &alfa.project),
+    ] {
+        let server = create!(ComputeNode {
+            name,
+            category: ComputeCategory::Host,
+            environment: &production,
+        })
+        .await?;
+        relate(&server, RelationType::BelongsToProject, project).await?;
+        servers.push(server);
+    }
+    for pair in [[1, 2], [2, 3], [3, 0]] {
+        relate(&servers[pair[0]], RelationType::RunsOn, &servers[pair[1]]).await?;
+    }
+    let onto_host = json!({
+        "name": "alfa-guest",
+        "category": "host",
+        "details": { "lifecycle": "active", "links": [{
+            "rel_type": "runs_on",
+            "targets": [{ "entity_type": "compute_node", "id": servers[1].id }],
+        }] },
+    });
+
+    app.put(format!("/compute-nodes/{}", servers[0].id))
+        .acting_as(&admin)
+        .json(onto_host.clone())
+        .await
+        .assert_invalid_messages(&[(
+            "relation",
+            "alfa-guest → alfa-host → rahasia-b-host → alfa-base → alfa-guest",
+        )]);
+    app.put(format!("/compute-nodes/{}", servers[0].id))
+        .acting_as(&editor)
+        .json(onto_host)
+        .await
+        .assert_invalid_messages(&[(
+            "relation",
+            "alfa-guest → alfa-host → Item klien lain → alfa-base → alfa-guest",
+        )]);
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn saving_a_policy_keeps_what_it_protects_of_another_client(app: Application) -> laravel::Result<()> {
     let alfa = two_clients().await?;
     let editor = limited_to(&alfa.client, Role::Editor).await?;

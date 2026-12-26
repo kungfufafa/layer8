@@ -41,7 +41,7 @@ use crate::models::{
     RelationType, ServerConnection, Subdomain, Subscription, Team, Workload, ZoneCheck, for_each_entity,
 };
 
-pub use access::{Scope, ensure_within_access, out_of_reach, unseen, with_graph_as_found};
+pub use access::{Scope, ensure_within_access, out_of_reach, unseen, way_told, with_graph_as_found};
 pub use billing::{Coverage, DomainCare, ExpiryBucket, ProjectCost, SubscriptionBilling};
 pub use certificates::CertificateExpiry;
 pub use differences::{

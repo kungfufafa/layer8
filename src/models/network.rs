@@ -9,6 +9,7 @@ use laravel::validation::invalid;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::graph::unseen;
 use crate::models::entity::slug_from;
 use crate::models::{Client, EntityKey, EntityType, HopListener, Lifecycle, Project, Relation, RelationType};
 use crate::sources::is_public;
@@ -274,8 +275,23 @@ impl Ip {
     }
 
     /// Where another address already is, and what to change. It only names the network or the client that the
-    /// address is being put in.
+    /// address is being put in, and only to someone who sees it. Anybody may learn that an address is taken.
     pub async fn taken(address: &str, place: (u64, u64)) -> laravel::Result<String> {
+        let holder = match place {
+            (0, 0) => None,
+            (0, client) => Some(EntityType::Client.key(client)),
+            (network, _) => Some(EntityType::Network.key(network)),
+        };
+        if !is_public(address)
+            && let Some(holder) = holder
+            && !unseen([holder]).await?.is_empty()
+        {
+            return Ok(lang::get!(
+                ":address is already used where you have no access. Choose another address, or ask an admin.",
+                address = address
+            ));
+        }
+
         Ok(match place {
             _ if is_public(address) => lang::get!(
                 ":address is already recorded. A public address is recorded once, so use that one.",

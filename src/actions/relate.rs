@@ -5,7 +5,7 @@ use laravel::lang;
 use laravel::model::create;
 use laravel::validation::invalid;
 
-use crate::graph::{DifferenceOrigin, way_up};
+use crate::graph::{DifferenceOrigin, unseen, way_told, way_up};
 use crate::models::{ComputeNode, EntityKey, EntityType, Ip, Lifecycle, Relation, RelationType};
 
 /// The sync that makes a link: the account or server connection, and the name that it goes by now.
@@ -142,13 +142,23 @@ pub async fn refuse_loop(from: EntityKey, to: EntityKey) -> laravel::Result<()> 
         .into_iter()
         .map(|server| (server.id, server.name))
         .collect();
-    let name = |id: &u64| names.get(id).cloned().unwrap_or_default();
-    let way: Vec<_> = [from.id].iter().chain(&way).map(name).collect();
+    // The server being saved is theirs, also when it's new and the request didn't find it...
+    let hidden = unseen(
+        way.iter()
+            .filter(|&&id| id != from.id)
+            .map(|&id| EntityType::ComputeNode.key(id)),
+    )
+    .await?;
+    let name = |id: &u64| {
+        let is_hidden = hidden.contains(&EntityType::ComputeNode.key(*id));
+        (!is_hidden).then(|| names.get(id).cloned().unwrap_or_default())
+    };
+    let way = way_told([from.id].iter().chain(&way).map(name));
 
     invalid!(relation => lang::get!(
         ":name would run on itself: :loop.",
-        name = name(&from.id),
-        loop = way.join(" → ")
+        name = name(&from.id).unwrap_or_default(),
+        loop = way
     ));
 }
 

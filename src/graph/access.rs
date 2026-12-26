@@ -809,6 +809,24 @@ fn capitalized(sentence: &str) -> String {
         .map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
 }
 
+/// A way through items, each by its name, and a stretch of those that the person doesn't see, given as
+/// `None`, as one item of another client.
+pub fn way_told(names: impl IntoIterator<Item = Option<String>>) -> String {
+    let mut told: Vec<String> = Vec::new();
+    let mut is_in_hidden_stretch = false;
+    for name in names {
+        let is_hidden = name.is_none();
+        match name {
+            Some(name) => told.push(name),
+            None if !is_in_hidden_stretch => told.push(lang::get!("Another client's item")),
+            None => {}
+        }
+        is_in_hidden_stretch = is_hidden;
+    }
+
+    told.join(" → ")
+}
+
 /// Refuses what would leave items that a person with limits just saved outside of what they may
 /// change. The graph is the inventory after the save. A sync or a job saves outside of a request,
 /// for nobody in particular.
