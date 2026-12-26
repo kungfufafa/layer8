@@ -65,7 +65,7 @@
     ":name was unlinked.": ":name diputuskan. Data yang sudah dicatat tetap ada.",
     ":name was updated from :source.": ":name disamakan dengan :source.",
     ":name was updated.": "Perubahan :name disimpan.",
-    ":name would run on itself: :loop.": ":name jadi berjalan di atas dirinya sendiri: :loop. Ubah dulu salah satu \"Berjalan di\" itu.",
+    ":name would run on itself: :loop.": ":name jadi berjalan di atas dirinya sendiri: :loop. Ubah dulu salah satu “Berjalan di” itu.",
     ":names can't be deleted yet, still used by :usage. Move or delete those first.": ":names belum bisa dihapus karena masih dipakai: :usage. Pindahkan atau hapus dulu.",
     ":place, with everything on it (:count)": ":place dan semua isinya (:count)",
     ":previous was renamed to :name.": ":previous diganti menjadi :name.",

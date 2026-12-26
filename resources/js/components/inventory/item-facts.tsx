@@ -47,10 +47,13 @@ function CareFacts({ care }: { care: DomainCare }) {
     );
 }
 
+/** The date that was entered is a field already, so only the date that a monitor read is shown here. */
 function ExpiryFacts({ expiry }: { expiry: CertificateExpiry }) {
     return (
         <Facts title="Masa berlaku">
-            <Row label="Habis pada">{expiry.expires_on ? formatDate(expiry.expires_on) : <Unknown />}</Row>
+            {expiry.watched_by && expiry.expires_on && (
+                <Row label="Habis menurut monitor">{formatDate(expiry.expires_on)}</Row>
+            )}
             <Row label="Sisa waktu">
                 <ExpiryBadge billing={expiry} />
             </Row>
