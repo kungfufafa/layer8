@@ -3,7 +3,7 @@ use laravel::lang;
 use laravel::model::create;
 
 use crate::actions::relate;
-use crate::graph::ensure_within_access;
+use crate::graph::{Graph, ensure_within_access};
 use crate::models::{
     App, Change, ChangeAction, ComputeNode, Deployment, EntityKey, Environment, HopListener, HopRule, Project,
     RelationType, StackTemplate, Workload,
@@ -86,7 +86,7 @@ pub async fn apply_template(template: &StackTemplate, input: &TemplateInput) -> 
             }
         }
 
-        ensure_within_access(&made).await?;
+        ensure_within_access(&Box::pin(Graph::load()).await?, &made)?;
 
         let summary = lang::get!(
             ":name was created from the template :template.",

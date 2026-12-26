@@ -232,6 +232,17 @@ impl Engine {
 }
 
 impl Backup {
+    /// Tells only that it failed, for someone who wasn't given its storage: why it failed can name
+    /// what is in there.
+    pub fn hide_failures(&mut self) {
+        if self.failure.is_some() {
+            self.failure = Some(lang::get!("The backup failed. An admin can see why."));
+        }
+        if self.test_failure.is_some() {
+            self.test_failure = Some(lang::get!("Trying out the restore failed. An admin can see why."));
+        }
+    }
+
     /// Whether it has been running for longer than its job may, so nothing works on it anymore.
     pub fn should_be_finished(&self) -> bool {
         self.started_at < (laravel::now() - BACKUP_TIMEOUT_HOURS.hours()).timestamp()

@@ -35,7 +35,7 @@ use crate::models::{
     ServerConnection, Subdomain, Subscription, Team, Workload, ZoneCheck, for_each_entity,
 };
 
-pub use access::{Scope, ensure_within_access};
+pub use access::{Scope, ensure_within_access, unseen, with_graph_as_found};
 pub use billing::{Coverage, DomainCare, ExpiryBucket, ProjectCost, SubscriptionBilling};
 pub use differences::{
     Comparison, Confirmation, Difference, DifferenceKind, DifferenceOrigin, Fix, Report, Reports, RuleTarget,
@@ -72,7 +72,14 @@ impl Edge {
     pub fn is_from(&self, child: &Child) -> bool {
         self.from.entity_type == child.entity_type && self.via == child.foreign_key
     }
+
+    /// Whether this only follows from a matching address, which nothing stores.
+    pub fn is_derived(&self) -> bool {
+        self.via == MATCHING_ADDRESS
+    }
 }
+
+const MATCHING_ADDRESS: &str = "target";
 
 macro_rules! graph {
     ($($model:ident: $list:ident),* $(,)?) => {
@@ -105,8 +112,8 @@ macro_rules! graph {
             edges: Vec<Edge>,
             outgoing: HashMap<EntityKey, Vec<usize>>,
             incoming: HashMap<EntityKey, Vec<usize>>,
-            /// Everything, for a graph that only holds what one person sees.
-            whole: Option<Arc<Graph>>,
+            /// What a graph that only holds what one person sees knows besides.
+            limited: Option<Arc<access::Limited>>,
         }
 
         impl Graph {
@@ -160,7 +167,7 @@ macro_rules! graph {
                     edges: Vec::new(),
                     outgoing: HashMap::new(),
                     incoming: HashMap::new(),
-                    whole: None,
+                    limited: None,
                 };
                 graph.connect();
 
@@ -328,7 +335,7 @@ impl Graph {
             Some(Edge {
                 from: record.into(),
                 to: ip.into(),
-                via: "target",
+                via: MATCHING_ADDRESS,
             })
         }));
 

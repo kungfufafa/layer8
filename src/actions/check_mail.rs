@@ -14,6 +14,12 @@ pub async fn check_mail() -> laravel::Result<usize> {
         .order_by(Domain::id)
         .get()
         .await?;
+
+    check_mail_of(domains).await
+}
+
+/// Looks up where the email of these domains goes.
+pub async fn check_mail_of(domains: Vec<Domain>) -> laravel::Result<usize> {
     let count = domains.len();
 
     let found = task::map(domains, 8, async |domain: Domain| -> laravel::Result<_> {

@@ -155,7 +155,8 @@ impl Path {
 
 impl Graph {
     pub fn paths(&self) -> Vec<Path> {
-        self.subdomains.iter().map(|subdomain| self.path(subdomain)).collect()
+        self.paths_seen()
+            .unwrap_or_else(|| self.subdomains.iter().map(|subdomain| self.path(subdomain)).collect())
     }
 
     pub fn path(&self, subdomain: &Subdomain) -> Path {

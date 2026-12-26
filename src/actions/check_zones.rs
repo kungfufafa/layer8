@@ -13,17 +13,18 @@ pub async fn check_zones() -> laravel::Result<usize> {
         .get()
         .await?;
 
-    check(domains).await
+    check_zones_of(domains).await
 }
 
 /// Reads the domains again whose DNS an account hosts, which can show more than everyone else sees.
 pub async fn check_zones_at(account: &LinkedAccount) -> laravel::Result<usize> {
     let names: Vec<_> = account.dns_zones().map(|zone| zone.name.to_owned()).collect();
 
-    check(Domain::query().filter(Domain::name.is_in(names)).get().await?).await
+    check_zones_of(Domain::query().filter(Domain::name.is_in(names)).get().await?).await
 }
 
-async fn check(domains: Vec<Domain>) -> laravel::Result<usize> {
+/// Reads everything that the DNS of these domains says.
+pub async fn check_zones_of(domains: Vec<Domain>) -> laravel::Result<usize> {
     let hosts = LinkedAccount::dns_hosts().await?;
     let count = domains.len();
     let now = laravel::now().timestamp();

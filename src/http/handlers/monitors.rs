@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use crate::graph::{Graph, Target};
 use crate::http::inventory::toast;
-use crate::models::{Monitor, NotificationChannel, Outage, start_of_hour};
+use crate::models::{Access, EntityKey, Monitor, NotificationChannel, Outage, start_of_hour};
 use crate::support::urls;
 
 const HOURS: i64 = 24;
@@ -69,6 +69,7 @@ pub async fn index() -> laravel::Result<Page> {
                 item["name"] = json!(name);
                 item["entity"] = json!(entity);
                 item["place"] = json!(place);
+                item["changeable"] = json!(entity.is_none_or(|key| graph.may_change(key)));
                 item["hours"] = json!(timeline(&hours, monitor.id, HOURS));
                 item["days"] = json!(timeline(&days, monitor.id, DAYS));
                 item["outages"] = json!(own.take(SHOWN).collect::<Vec<_>>());
@@ -100,9 +101,15 @@ pub async fn index() -> laravel::Result<Page> {
 }
 
 pub async fn store(Valid(input): Valid<NewMonitorInput>) -> laravel::Result<Redirect> {
+    let address = address(&input.address)?;
+    let subdomain_id = match Access::current()?.sees_every_client() {
+        true => None,
+        false => Some(own_subdomain(&address).await?),
+    };
     let monitor = create!(Monitor {
+        subdomain_id,
         name: &input.name,
-        address: address(&input.address)?,
+        address,
     })
     .await?;
 
@@ -141,6 +148,22 @@ pub async fn destroy(monitor: Monitor) -> laravel::Result<Redirect> {
     monitor.delete().await?;
 
     toast(&lang::get!(":name isn't watched anymore.", name = name))
+}
+
+/// Someone with limits only watches their own subdomains, which they name by their address.
+async fn own_subdomain(address: &str) -> laravel::Result<u64> {
+    let graph = Graph::visible().await?;
+    let host = urls::host_of(address);
+    let subdomain = graph.subdomains.iter().find(|subdomain| {
+        host.as_deref()
+            .is_some_and(|host| subdomain.hostname.eq_ignore_ascii_case(host))
+            && graph.may_change(EntityKey::from(*subdomain))
+    });
+
+    match subdomain {
+        Some(subdomain) => Ok(subdomain.id),
+        None => invalid!(address => lang::get!("Enter the address of one of your subdomains.")),
+    }
 }
 
 fn address(text: &str) -> laravel::Result<String> {

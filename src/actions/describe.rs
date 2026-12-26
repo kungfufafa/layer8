@@ -7,6 +7,7 @@ use laravel::validation::invalid;
 use serde_json::{Value, json};
 
 use crate::actions::relate;
+use crate::graph::unseen;
 use crate::models::{EntityKey, EntityType, FieldMeta, FieldState, Lifecycle, Relation, RelationType};
 
 /// What can be recorded about every kind of entity.
@@ -108,9 +109,12 @@ async fn link(entity: EntityKey, links: &Links) -> laravel::Result<()> {
         .filter(Relation::from_type.eq(entity.entity_type) & Relation::from_id.eq(entity.id))
         .get()
         .await?;
+    // Someone with limits isn't shown the links to other clients' items, so they can't keep them...
+    let unseen = unseen(relations.iter().map(Relation::to_key)).await?;
 
     for relation in relations {
-        if !links.targets.iter().any(|target| target.key() == relation.to_key()) {
+        if !links.targets.iter().any(|target| target.key() == relation.to_key()) && !unseen.contains(&relation.to_key())
+        {
             relation.delete().await?;
         }
     }

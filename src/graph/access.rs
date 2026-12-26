@@ -1,43 +1,112 @@
 //! What one person sees of the inventory, and what they may change.
 
-use std::collections::{BTreeSet, HashSet};
-use std::sync::Arc;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::{Arc, OnceLock};
 
+use laravel::db::Condition;
 use laravel::lang;
 use laravel::validation::invalid;
+use serde_json::{Map, Value};
 
-use crate::graph::{Comparison, Graph, Problem};
-use crate::models::{Access, EntityKey, EntityType, Limits, Project};
+use crate::actions::snapshot::Snapshot;
+use crate::graph::{Comparison, EffectiveProjects, Graph, Listing, Path, Problem, Step, StepStatus};
+use crate::models::{
+    Access, Change, ChangeAction, Domain, EntityKey, EntityType, Lifecycle, Limits, Project, Provider, RelationType,
+};
 
-/// Who sees what of a whole graph, for someone who doesn't see every client.
+tokio::task_local! {
+    static AS_FOUND: Arc<Graph>;
+}
+
+/// Runs the rest of a request with the inventory that its access check loaded already.
+pub async fn with_graph_as_found<F: Future>(graph: Arc<Graph>, rest: F) -> F::Output {
+    AS_FOUND.scope(graph, rest).await
+}
+
+/// What a graph that holds only what one person sees knows besides.
+pub(super) struct Limited {
+    whole: Arc<Graph>,
+    projects: BTreeSet<u64>,
+    changeable: HashSet<EntityKey>,
+    /// What they may pick by name without seeing it, such as a registrar.
+    offered: Vec<Listing>,
+    hidden_links: HashMap<EntityKey, BTreeMap<RelationType, usize>>,
+    /// The paths of the whole graph, which problems and paths of the part both start from.
+    paths: OnceLock<Vec<Path>>,
+}
+
+/// Who sees what of a whole graph, for someone who doesn't see every client. An item is worked out
+/// when it's asked about, since a save asks about a few of them and a page about all.
 pub struct Scope<'a> {
     graph: &'a Graph,
     /// The chosen projects, and every project of the chosen clients.
     projects: BTreeSet<u64>,
     /// The chosen clients, and the clients of the allowed projects.
     clients: BTreeSet<u64>,
-    visible: HashSet<EntityKey>,
+    known: RefCell<Known>,
+}
+
+#[derive(Default)]
+struct Known {
+    shown: HashMap<EntityKey, bool>,
+    seen: HashMap<EntityKey, bool>,
+    changeable: HashMap<EntityKey, bool>,
 }
 
 impl Graph {
     /// The inventory as the person of this request may see it.
     pub async fn visible() -> laravel::Result<Self> {
-        Self::load_for(&Access::current()?).await
+        let access = Access::current()?;
+
+        Ok(Self::seen_by(Self::as_found().await?, &access))
     }
 
     pub async fn load_for(access: &Access) -> laravel::Result<Self> {
         // The future of a whole load is large, and handlers that await several of them inline run out
         // of stack in debug builds...
-        let graph = Box::pin(Self::load()).await?;
+        let whole = Arc::new(Box::pin(Self::load()).await?);
 
-        Ok(match &access.limits {
-            Some(limits) => graph.part(limits),
-            None => graph,
-        })
+        Ok(Self::seen_by(whole, access))
+    }
+
+    /// The whole inventory as this request found it, before it changed anything.
+    pub async fn as_found() -> laravel::Result<Arc<Self>> {
+        match AS_FOUND.try_with(Arc::clone) {
+            Ok(graph) => Ok(graph),
+            Err(_) => Ok(Arc::new(Box::pin(Self::load()).await?)),
+        }
+    }
+
+    fn seen_by(whole: Arc<Self>, access: &Access) -> Self {
+        let mut graph = match &access.limits {
+            Some(limits) => Self::part(whole, limits),
+            None => Arc::unwrap_or_clone(whole),
+        };
+        graph.hide_backup_failures(access);
+
+        graph
     }
 
     pub fn sees_everything(&self) -> bool {
-        self.whole.is_none()
+        self.limited.is_none()
+    }
+
+    /// Whether the person of this graph may change or delete an item, which they may when they see
+    /// every client.
+    pub fn may_change(&self, key: EntityKey) -> bool {
+        self.limited
+            .as_ref()
+            .is_none_or(|limited| limited.changeable.contains(&key))
+    }
+
+    /// The domains in use that the person of this graph may change, and so check.
+    pub fn domains_to_check(&self) -> Vec<Domain> {
+        self.domains
+            .iter()
+            .filter(|domain| domain.lifecycle != Lifecycle::Decommissioned && self.may_change(EntityKey::from(*domain)))
+            .cloned()
+            .collect()
     }
 
     pub fn scope(&self, limits: &Limits) -> Scope<'_> {
@@ -54,26 +123,24 @@ impl Graph {
             .map(|project| project.client_id)
             .chain(limits.clients.iter().copied())
             .collect();
-        let mut scope = Scope {
+
+        Scope {
             graph: self,
             projects,
             clients,
-            visible: HashSet::new(),
-        };
-        scope.visible = self.keys().filter(|key| scope.shows(*key)).collect();
-
-        scope
+            known: RefCell::default(),
+        }
     }
 
     /// Only what someone with these limits sees, with the whole graph kept inside to tell which
     /// problems are true.
-    fn part(self, limits: &Limits) -> Self {
-        let whole = Arc::new(self);
+    fn part(whole: Arc<Self>, limits: &Limits) -> Self {
         let scope = whole.scope(limits);
-        let sees = |key: EntityKey| scope.sees(key);
+        let visible: HashSet<EntityKey> = whole.keys().filter(|key| scope.sees(*key)).collect();
+        let sees = |key: EntityKey| visible.contains(&key);
         let mut part = (*whole).clone();
 
-        part.retain_entities(&scope.visible);
+        part.retain_entities(&visible);
         part.relations
             .retain(|relation| sees(relation.from_key()) && sees(relation.to_key()));
         part.attachments
@@ -102,28 +169,230 @@ impl Graph {
         part.connections
             .retain(|connection| scope.may_change(EntityType::ComputeNode.key(connection.compute_node_id)));
         part.ignored.clear();
+        part.tell_only_what_shared_providers_are(&scope);
         part.connect();
-        part.whole = Some(whole);
+
+        let offered = whole
+            .keys()
+            .filter(|key| !visible.contains(key) && scope.offers(*key))
+            .map(|key| Listing {
+                projects: BTreeSet::new(),
+                ..whole.listing(key)
+            })
+            .collect();
+        let mut hidden_links: HashMap<EntityKey, BTreeMap<RelationType, usize>> = HashMap::new();
+        for relation in whole
+            .relations
+            .iter()
+            .filter(|relation| sees(relation.from_key()) && !sees(relation.to_key()))
+        {
+            *hidden_links
+                .entry(relation.from_key())
+                .or_default()
+                .entry(relation.rel_type)
+                .or_default() += 1;
+        }
+        part.limited = Some(Arc::new(Limited {
+            changeable: visible.iter().copied().filter(|key| scope.may_change(*key)).collect(),
+            projects: scope.projects.clone(),
+            whole: Arc::clone(&whole),
+            offered,
+            hidden_links,
+            paths: OnceLock::new(),
+        }));
 
         part
     }
 
-    /// Keeps the problems of a part that are problems of the whole graph too, in the words of the part,
-    /// which only names what its person sees.
-    pub(super) fn keep_true(&self, problems: &mut Vec<Problem>) {
-        let Some(whole) = &self.whole else { return };
-        let truth: HashSet<_> = whole
-            .problems(&whole.paths())
-            .into_iter()
-            .map(|problem| (problem.code, problem.entity, problem.host))
-            .collect();
+    /// A provider that serves other clients too, such as a registrar, is listed for what it is,
+    /// without the account and how to get in.
+    fn tell_only_what_shared_providers_are(&mut self, scope: &Scope) {
+        let is_shared = |provider: &Provider| {
+            let projects = scope.graph.direct_projects(provider);
 
-        problems.retain(|problem| truth.contains(&(problem.code, problem.entity, problem.host.clone())));
+            !projects.iter().any(|id| scope.projects.contains(id))
+        };
+
+        for provider in self.providers.iter_mut().filter(|provider| is_shared(provider)) {
+            *provider = Provider {
+                account_label: None,
+                manage_url: None,
+                ns_hint: None,
+                access_how: None,
+                tags: String::new(),
+                notes: String::new(),
+                attributes: Value::Null,
+                ..provider.clone()
+            };
+        }
+        let rows: Vec<Value> = self
+            .providers
+            .iter()
+            .map(|provider| serde_json::to_value(provider).unwrap_or_default())
+            .collect();
+        self.rows.insert(EntityType::Provider, rows);
+    }
+
+    /// Why a backup failed can name what is in its storage, which only whoever was given that storage
+    /// may read.
+    fn hide_backup_failures(&mut self, access: &Access) {
+        let backups = self
+            .running_backups
+            .iter_mut()
+            .chain(&mut self.finished_backups)
+            .chain(&mut self.tested_backups);
+
+        for backup in backups.filter(|backup| !access.may_view_storage(backup.backup_destination_id)) {
+            backup.hide_failures();
+        }
+    }
+
+    /// How many links of each type an item has to items that the person of the graph doesn't see.
+    pub fn hidden_links(&self, key: EntityKey) -> BTreeMap<RelationType, usize> {
+        self.limited
+            .as_ref()
+            .and_then(|limited| limited.hidden_links.get(&key).cloned())
+            .unwrap_or_default()
+    }
+
+    /// Which changes the person of this graph reads, unless they see every client.
+    pub async fn seen_changes(&self) -> laravel::Result<Option<Condition>> {
+        let Some(limited) = &self.limited else { return Ok(None) };
+
+        Ok(Some(changes_of(self.keys().collect(), limited.projects.clone()).await?))
+    }
+
+    /// A change as the person of this graph reads it. Where an item was moved to isn't kept, and may
+    /// be another client's project.
+    pub fn told(&self, mut change: Change) -> Change {
+        if self.limited.is_some() && change.action == ChangeAction::AssignProject {
+            let item = change.entity_id.map(|id| change.entity_type.key(id));
+
+            change.summary = match item.filter(|key| self.row(*key).is_some()) {
+                Some(key) => lang::get!(":name was moved to another project.", name = self.label(key)),
+                None => lang::get!("An item was moved to another project."),
+            };
+        }
+
+        change
+    }
+
+    pub(super) fn offered(&self) -> &[Listing] {
+        self.limited.as_ref().map_or(&[], |limited| &limited.offered)
+    }
+
+    /// What an item is called that the graph doesn't hold.
+    pub(super) fn unknown_label(&self, key: EntityKey) -> String {
+        if self.limited.is_none() {
+            return format!("#{}", key.id);
+        }
+
+        self.offered()
+            .iter()
+            .find(|listing| listing.entity_type == key.entity_type && listing.id == key.id)
+            .map_or_else(|| lang::get!("Another client's item"), |listing| listing.label.clone())
+    }
+
+    /// The problems of the whole graph with what the person of a part sees, in the words of the part
+    /// where it finds them too. The part can't find one whose cause they don't see, so that one names
+    /// nothing besides their item.
+    pub(super) fn true_problems(&self, own: Vec<Problem>) -> Vec<Problem> {
+        let Some(limited) = &self.limited else { return own };
+        let whole = &limited.whole;
+        let own: HashMap<_, Problem> = own
+            .into_iter()
+            .map(|problem| ((problem.code, problem.entity, problem.host.clone()), problem))
+            .collect();
+        let mut told = HashSet::new();
+        let mut problems = Vec::new();
+
+        for problem in whole.problems(limited.whole_paths()) {
+            if self.row(problem.entity).is_none() {
+                continue;
+            }
+
+            match own.get(&(problem.code, problem.entity, problem.host.clone())) {
+                Some(own) => problems.push(own.clone()),
+                None if told.insert((problem.code, problem.entity)) => problems.push(Problem {
+                    label: self.label(problem.entity),
+                    host: problem
+                        .host
+                        .filter(|host| self.subdomains.iter().any(|subdomain| &subdomain.hostname == host)),
+                    values: Map::new(),
+                    has_hidden_cause: true,
+                    ..problem
+                }),
+                None => {}
+            }
+        }
+
+        problems
+    }
+
+    /// The paths of what the person of a part sees, worked out on the whole graph so that whether
+    /// they work is true.
+    pub(super) fn paths_seen(&self) -> Option<Vec<Path>> {
+        let limited = self.limited.as_ref()?;
+
+        Some(
+            limited
+                .whole_paths()
+                .iter()
+                .filter(|path| self.row(EntityType::Subdomain.key(path.subdomain_id)).is_some())
+                .map(|path| self.told_path(path.clone()))
+                .collect(),
+        )
+    }
+
+    /// A path as the part tells it: a stretch through items that it doesn't hold is one step that
+    /// names none of them.
+    fn told_path(&self, mut path: Path) -> Path {
+        let sees = |key: &EntityKey| self.row(*key).is_some();
+        let mut steps: Vec<Step> = Vec::new();
+        let mut is_in_hidden_stretch = false;
+
+        for step in path.steps {
+            if step.entity.is_none_or(|key| sees(&key)) {
+                // Where a path stops right after the stretch is named after the last item of it...
+                let step = match step.entity.is_none() && is_in_hidden_stretch {
+                    true => Step {
+                        label: lang::get!("Another client's item"),
+                        detail: None,
+                        ..step
+                    },
+                    false => step,
+                };
+                is_in_hidden_stretch = false;
+                steps.push(step);
+                continue;
+            }
+
+            match steps.last_mut().filter(|_| is_in_hidden_stretch) {
+                Some(stretch) => stretch.status = worse(stretch.status, step.status),
+                None => steps.push(Step {
+                    kind: step.kind,
+                    status: step.status,
+                    label: lang::get!("Another client's item"),
+                    detail: None,
+                    entity: None,
+                    note: None,
+                }),
+            }
+            is_in_hidden_stretch = true;
+        }
+
+        path.steps = steps;
+        path.workload_id = path.workload_id.filter(|id| sees(&EntityType::Workload.key(*id)));
+        path.listeners.retain(|id| sees(&EntityType::HopListener.key(*id)));
+        path.servers.retain(|id| sees(&EntityType::ComputeNode.key(*id)));
+        path.reached.retain(sees);
+
+        path
     }
 
     /// The comparison of the whole graph, with only what the person of a part sees.
     pub(super) fn whole_comparison(&self) -> Option<Comparison> {
-        let whole = self.whole.as_ref()?;
+        let whole = &self.limited.as_ref()?.whole;
         let sees = |key: &EntityKey| self.row(*key).is_some();
         let mut comparison = whole.compare();
 
@@ -160,61 +429,188 @@ impl Graph {
     }
 }
 
-impl Scope<'_> {
-    pub fn sees(&self, key: EntityKey) -> bool {
-        self.visible.contains(&key)
-    }
-
-    /// Whether every project of an item is allowed, and changing or deleting it touches nothing
-    /// that the person doesn't see.
-    pub fn may_change(&self, key: EntityKey) -> bool {
-        let projects = self.graph.effective_projects(key).ids;
-
-        self.sees(key)
-            && !projects.is_empty()
-            && projects.iter().all(|id| self.projects.contains(id))
-            && self
-                .graph
-                .edges_from(key)
-                .chain(self.graph.edges_to(key))
-                .all(|edge| self.sees(edge.from) && self.sees(edge.to))
-            && self.graph.children_of(key).all(|child| self.may_change(child))
-    }
-
-    fn shows(&self, key: EntityKey) -> bool {
-        self.shows_by_project(key) && self.graph.parents(key).into_iter().all(|parent| self.shows(parent))
-    }
-
-    /// Environments, teams, and people can't belong to a project. A provider without a project of its
-    /// own, such as a registrar, is shared the same way: hiding it would hide every item that points at it.
-    fn shows_by_project(&self, key: EntityKey) -> bool {
-        match key.entity_type {
-            EntityType::Client => self.clients.contains(&key.id),
-            EntityType::Project => self.projects.contains(&key.id),
-            EntityType::Environment | EntityType::Team | EntityType::Person => true,
-            EntityType::Provider if self.graph.direct_projects(key).is_empty() => true,
-            _ => {
-                let effective = self.graph.effective_projects(key);
-                // An item inherits the projects of every client on a shared server...
-                let is_of_seen_clients = !effective.inherited
-                    || effective.ids.iter().all(|&id| {
-                        self.graph
-                            .find::<Project>(id)
-                            .is_some_and(|project| self.clients.contains(&project.client_id))
-                    });
-
-                is_of_seen_clients && effective.ids.iter().any(|id| self.projects.contains(id))
-            }
-        }
+fn worse(status: StepStatus, other: StepStatus) -> StepStatus {
+    match (status, other) {
+        (StepStatus::Problem, _) | (_, StepStatus::Problem) => StepStatus::Problem,
+        (StepStatus::Unknown, _) | (_, StepStatus::Unknown) => StepStatus::Unknown,
+        _ => StepStatus::Ok,
     }
 }
 
-/// Refuses what would leave items that a person with limits just saved outside of what they see.
-pub async fn ensure_within_access(keys: &[EntityKey]) -> laravel::Result<()> {
+/// What items are described with rather than what a client has: environments, teams, people, and
+/// providers.
+fn is_vocabulary(entity_type: EntityType) -> bool {
+    matches!(
+        entity_type,
+        EntityType::Environment | EntityType::Team | EntityType::Person | EntityType::Provider
+    )
+}
+
+impl Limited {
+    fn whole_paths(&self) -> &[Path] {
+        self.paths.get_or_init(|| self.whole.paths())
+    }
+}
+
+impl Scope<'_> {
+    pub fn sees(&self, key: EntityKey) -> bool {
+        if let Some(&sees) = self.known.borrow().seen.get(&key) {
+            return sees;
+        }
+        let sees = self.shows(key) || self.is_used(key);
+        self.known.borrow_mut().seen.insert(key, sees);
+
+        sees
+    }
+
+    /// Whether every project of an item is allowed, and changing or deleting it touches nothing
+    /// that the person doesn't see. What it points at may be hidden, since that stays as it is.
+    pub fn may_change(&self, key: EntityKey) -> bool {
+        if let Some(&changes) = self.known.borrow().changeable.get(&key) {
+            return changes;
+        }
+        self.known.borrow_mut().changeable.insert(key, false);
+
+        let changes = self.sees(key)
+            && self
+                .effective(key)
+                .is_some_and(|effective| !effective.ids.is_empty() && effective.ids.is_subset(&self.projects))
+            && self
+                .graph
+                .edges_to(key)
+                .filter(|edge| !edge.is_derived())
+                .all(|edge| self.sees(edge.from))
+            && self
+                .graph
+                .children_of(key)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .all(|child| self.may_change(child));
+        self.known.borrow_mut().changeable.insert(key, changes);
+
+        changes
+    }
+
+    /// What the person may pick by name without seeing it: teams, people, and providers that belong
+    /// to no project, such as a registrar.
+    pub fn offers(&self, key: EntityKey) -> bool {
+        matches!(
+            key.entity_type,
+            EntityType::Team | EntityType::Person | EntityType::Provider
+        ) && self.graph.direct_projects(key).is_empty()
+    }
+
+    pub fn may_point_at(&self, key: EntityKey) -> bool {
+        self.offers(key) || self.sees(key)
+    }
+
+    pub fn seen_changes(&self) -> impl Future<Output = laravel::Result<Condition>> + use<> {
+        let visible: Vec<EntityKey> = self.graph.keys().filter(|key| self.sees(*key)).collect();
+
+        changes_of(visible, self.projects.clone())
+    }
+
+    /// An item shows when one of its projects is allowed. One that only inherits its projects shows
+    /// when what it belongs to shows too, so that naming a hidden host after an app of the person's
+    /// doesn't bring that host into view.
+    fn shows(&self, key: EntityKey) -> bool {
+        if let Some(&is_shown) = self.known.borrow().shown.get(&key) {
+            return is_shown;
+        }
+        let Some(effective) = self.effective(key) else {
+            return false;
+        };
+        let is_allowed = effective.ids.iter().any(|id| self.projects.contains(id));
+
+        let is_shown = match key.entity_type {
+            EntityType::Client => self.clients.contains(&key.id),
+            EntityType::Project => self.projects.contains(&key.id),
+            EntityType::Environment => true,
+            EntityType::Provider | EntityType::Team | EntityType::Person => is_allowed && !effective.inherited,
+            _ if !effective.inherited => is_allowed,
+            _ => {
+                is_allowed
+                    && self.is_of_seen_clients(&effective)
+                    && self
+                        .graph
+                        .parents(key)
+                        .into_iter()
+                        .filter(|parent| !is_vocabulary(parent.entity_type))
+                        .all(|parent| self.shows(parent))
+            }
+        };
+        self.known.borrow_mut().shown.insert(key, is_shown);
+
+        is_shown
+    }
+
+    fn effective(&self, key: EntityKey) -> Option<EffectiveProjects> {
+        self.graph.row(key).map(|_| self.graph.effective_projects(key))
+    }
+
+    /// An item inherits the projects of every client on a shared server, and belongs to all of them.
+    fn is_of_seen_clients(&self, effective: &EffectiveProjects) -> bool {
+        effective.ids.iter().all(|&id| {
+            self.graph
+                .find::<Project>(id)
+                .is_some_and(|project| self.clients.contains(&project.client_id))
+        })
+    }
+
+    /// Whether an item of the person's points at this provider, team, or person, or it at one of theirs.
+    fn is_used(&self, key: EntityKey) -> bool {
+        let is_theirs = |other: EntityKey| {
+            !is_vocabulary(other.entity_type)
+                && !matches!(other.entity_type, EntityType::Client | EntityType::Project)
+                && self.shows(other)
+        };
+
+        matches!(
+            key.entity_type,
+            EntityType::Provider | EntityType::Team | EntityType::Person
+        ) && !self.shows(key)
+            && self
+                .graph
+                .edges_to(key)
+                .map(|edge| edge.from)
+                .chain(self.graph.edges_from(key).map(|edge| edge.to))
+                .any(is_theirs)
+    }
+}
+
+/// The changes of what someone sees, and of everything of theirs that was deleted. What a change is
+/// about decides, never what its summary says.
+async fn changes_of(visible: Vec<EntityKey>, projects: BTreeSet<u64>) -> laravel::Result<Condition> {
+    let mut items: BTreeMap<EntityType, Vec<u64>> = BTreeMap::new();
+    let mut deletions = Vec::new();
+
+    for change in Change::query().filter(Change::snapshot.is_not_null()).get().await? {
+        let snapshot: Snapshot = serde_json::from_value(change.snapshot.unwrap_or_default())?;
+
+        if snapshot.is_within(&projects) {
+            deletions.push(change.id);
+            for key in snapshot.keys() {
+                items.entry(key.entity_type).or_default().push(key.id);
+            }
+        }
+    }
+    for key in visible {
+        items.entry(key.entity_type).or_default().push(key.id);
+    }
+
+    Ok(items
+        .into_iter()
+        .fold(Change::id.is_in(deletions), |seen, (entity_type, ids)| {
+            seen | (Change::entity_type.eq(entity_type) & Change::entity_id.is_in(ids))
+        }))
+}
+
+/// Refuses what would leave items that a person with limits just saved outside of what they may
+/// change. The graph is the inventory after the save.
+pub fn ensure_within_access(graph: &Graph, keys: &[EntityKey]) -> laravel::Result<()> {
     let Some(limits) = Access::current()?.limits else {
         return Ok(());
     };
-    let graph = Box::pin(Graph::load()).await?;
     let scope = graph.scope(&limits);
 
     if !keys.iter().all(|key| scope.may_change(*key)) {
@@ -222,4 +618,15 @@ pub async fn ensure_within_access(keys: &[EntityKey]) -> laravel::Result<()> {
     }
 
     Ok(())
+}
+
+/// Which of these items the person of this request doesn't see, as the request found them.
+pub async fn unseen(keys: impl IntoIterator<Item = EntityKey>) -> laravel::Result<HashSet<EntityKey>> {
+    let Some(limits) = Access::current().ok().and_then(|access| access.limits) else {
+        return Ok(HashSet::new());
+    };
+    let graph = Graph::as_found().await?;
+    let scope = graph.scope(&limits);
+
+    Ok(keys.into_iter().filter(|key| !scope.sees(*key)).collect())
 }

@@ -328,22 +328,17 @@ pub async fn list_changes(
     }
 
     let graph = assistant.graph();
-    let mut changes = query
+    let changes = query
+        .filter(graph.seen_changes().await?)
         .latest(Change::changed_at)
         .latest(Change::id)
         .limit(REMEMBERED)
         .get()
         .await?;
-    if !graph.sees_everything() {
-        changes.retain(|change| {
-            change
-                .entity_id
-                .is_some_and(|id| graph.row(change.entity_type.key(id)).is_some())
-        });
-    }
 
     Ok(changes
-        .iter()
+        .into_iter()
+        .map(|change| graph.told(change))
         .map(|change| {
             json!({ "at": assistant.time(change.changed_at), "by": change.changed_by, "what": change.summary })
         })

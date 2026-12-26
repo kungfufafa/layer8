@@ -73,6 +73,8 @@ pub fn items(graph: &Graph, keys: impl Iterator<Item = EntityKey>, paths: &[Path
             "label": graph.label(key),
             "values": graph.row(key),
             "links": links(graph, key),
+            "hidden_links": graph.hidden_links(key),
+            "changeable": graph.may_change(key),
             "not_applicable": graph.not_applicable(key),
             "related": graph.connections(key),
             "projects": graph.effective_projects(key),
@@ -109,13 +111,13 @@ where
     let change = db::transaction(async |_| {
         let entity = EntityKey::from(&entity.await?);
         describe(entity, details).await?;
-        ensure_within_access(&[entity]).await?;
+        let graph = Graph::load().await?;
+        ensure_within_access(&graph, &[entity])?;
 
-        let name = Graph::load().await?.label(entity);
         Change::record(
             entity,
             ChangeAction::Create,
-            lang::get!(":name was added.", name = name),
+            lang::get!(":name was added.", name = graph.label(entity)),
         )
         .await
     })
@@ -131,12 +133,13 @@ pub async fn updated(
     changes: impl Future<Output = laravel::Result<()>>,
 ) -> laravel::Result<Redirect> {
     let change = db::transaction(async |_| {
-        let previous = Graph::load().await?.label(entity);
+        let previous = Graph::as_found().await?.label(entity);
         changes.await?;
         describe(entity, details).await?;
-        ensure_within_access(&[entity]).await?;
+        let graph = Graph::load().await?;
+        ensure_within_access(&graph, &[entity])?;
 
-        let name = Graph::load().await?.label(entity);
+        let name = graph.label(entity);
         let summary = if name == previous {
             lang::get!(":name was updated.", name = name)
         } else {

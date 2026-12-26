@@ -28,7 +28,13 @@ pub struct BackupInput {
 
 pub async fn index() -> laravel::Result<Page> {
     let graph = Graph::visible().await?;
-    let backups = Backup::query().latest(Backup::started_at).get().await?;
+    let access = Access::current()?;
+    let mut backups = Backup::query().latest(Backup::started_at).get().await?;
+    for backup in &mut backups {
+        if !access.may_view_storage(backup.backup_destination_id) {
+            backup.hide_failures();
+        }
+    }
     let plans: Vec<Value> = graph
         .backup_plans
         .iter()
@@ -59,7 +65,6 @@ pub async fn index() -> laravel::Result<Page> {
             })
         })
         .collect();
-    let access = Access::current()?;
     let mut destinations = BackupDestination::query()
         .order_by(BackupDestination::name)
         .get()

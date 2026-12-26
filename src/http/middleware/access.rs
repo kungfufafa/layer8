@@ -4,19 +4,20 @@
 
 use std::collections::HashMap;
 use std::pin::Pin;
+use std::sync::Arc;
 
 use laravel::auth::Auth;
 use laravel::http::{Method, Next, middleware};
 use laravel::lang;
 use laravel::prelude::*;
 use laravel::validation::invalid;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
-use crate::graph::{Graph, Scope};
-use crate::models::{Access, EntityKey, EntityType, Monitor, StorageAbility, User};
+use crate::graph::{Graph, Scope, with_graph_as_found};
+use crate::models::{Access, Change, EntityKey, EntityType, Monitor, StorageAbility, User};
 
 /// What only makes sense for the whole installation, or acts on all of it.
-const CLOSED: [&str; 8] = [
+pub const CLOSED: [&str; 7] = [
     "/syncs",
     "/applied-differences",
     "/ignored-differences",
@@ -24,11 +25,7 @@ const CLOSED: [&str; 8] = [
     "/evaluations",
     "/findings",
     "/settings",
-    "/changes/{change}/restoration",
 ];
-
-/// What makes something that belongs to no project, or checks every domain at once.
-const CLOSED_TO_ADD: [&str; 3] = ["/mail-checks", "/zone-checks", "/monitors"];
 
 /// Route parameters that aren't items, and are left to the handler or `authorize_storage`.
 const NOT_ITEMS: [&str; 5] = ["conversation", "template", "token", "fallback", "backup_destination"];
@@ -38,25 +35,31 @@ const NOT_ITEM_IDS: [&str; 1] = ["ai_connection_id"];
 
 #[middleware]
 pub async fn authorize_access(auth: Auth<User>, request: Request, next: Next) -> laravel::Result<Response> {
-    let request = within_access(auth, request).await?;
+    let (request, graph) = within_access(auth, request).await?;
 
-    Ok(next.run(request).await)
+    Ok(match graph {
+        Some(graph) => with_graph_as_found(graph, next.run(request)).await,
+        None => next.run(request).await,
+    })
 }
+
+/// The request, and the inventory if checking it took loading that.
+type Checked = (Request, Option<Arc<Graph>>);
 
 /// Gives the request back when it stays within the person's access. Boxed, so that the checks don't
 /// sit on the stack under every later middleware and handler.
 fn within_access(
     auth: Auth<User>,
     mut request: Request,
-) -> Pin<Box<dyn Future<Output = laravel::Result<Request>> + Send>> {
+) -> Pin<Box<dyn Future<Output = laravel::Result<Checked>> + Send>> {
     Box::pin(async move {
         let Some(user) = auth.user().await? else {
-            return Ok(request);
+            return Ok((request, None));
         };
         let access = Access::of(&user).await?;
         access.remember();
         let Some(limits) = &access.limits else {
-            return Ok(request);
+            return Ok((request, None));
         };
 
         let uri = request
@@ -64,42 +67,50 @@ fn within_access(
             .map(|route| route.uri().to_owned())
             .unwrap_or_default();
         let is_read = matches!(*request.method(), Method::GET | Method::HEAD);
-        let is_closed = CLOSED.iter().any(|page| is_under(&uri, page))
-            || *request.method() == Method::POST && CLOSED_TO_ADD.contains(&uri.as_str());
-        laravel::abort_if(is_closed, 403)?;
+        laravel::abort_if(CLOSED.iter().any(|page| is_under(&uri, page)), 403)?;
 
         let params: Vec<(String, String)> = request
             .current_route()
             .map(|route| route.params().to_vec())
             .unwrap_or_default();
         if is_read && params.is_empty() {
-            return Ok(request);
+            return Ok((request, None));
         }
 
-        let graph = Graph::load().await?;
+        let graph = Graph::as_found().await?;
         let scope = graph.scope(limits);
+        let mut own = None;
 
         for (name, value) in &params {
-            if !NOT_ITEMS.contains(&name.as_str()) {
+            if name == "change" {
+                let change: u64 = value.parse().unwrap_or_default();
+                let is_seen = Change::query()
+                    .filter(Change::id.eq(change))
+                    .filter(scope.seen_changes().await?)
+                    .exists()
+                    .await?;
+                laravel::abort_unless(is_seen, 404)?;
+            } else if !NOT_ITEMS.contains(&name.as_str()) {
                 let item = item_of_param(name, value).await?;
-                let is_allowed = item.is_some_and(|key| {
-                    if is_read {
-                        scope.sees(key)
-                    } else {
-                        scope.may_change(key)
-                    }
-                });
-                laravel::abort_unless(is_allowed, 404)?;
+                laravel::abort_unless(item.is_some_and(|key| scope.sees(key)), 404)?;
+                if !is_read {
+                    ensure_changeable(&scope, item, "item")?;
+                }
+                own = item.and_then(|key| graph.row(key).cloned());
             }
         }
 
         if !is_read {
             request.load_input().await?;
             let input: HashMap<String, Value> = request.parse()?;
-            check_input(&scope, &Value::Object(input.into_iter().collect()), "")?;
+            let check = Check {
+                scope: &scope,
+                own: own.as_ref(),
+            };
+            check.input(&Value::Object(input.into_iter().collect()), "")?;
         }
 
-        Ok(request)
+        Ok((request, Some(Arc::clone(&graph))))
     })
 }
 
@@ -119,68 +130,114 @@ async fn item_of_param(name: &str, value: &str) -> laravel::Result<Option<Entity
         .map(|entity_type| entity_type.key(id)))
 }
 
-/// Looks at every item that input names: by a foreign key, as `{entity_type, id}`, or as `entity_type`
-/// with `ids`. What is acted on (`ids` and `entities`) has to be changeable, what is pointed at visible.
-fn check_input(scope: &Scope, input: &Value, path: &str) -> laravel::Result<()> {
-    match input {
-        Value::Array(values) => {
-            for (index, value) in values.iter().enumerate() {
-                check_input(scope, value, &format!("{path}{index}."))?;
-            }
-        }
-        Value::Object(fields) => {
-            let entity_type = fields.get("entity_type").and_then(entity_type_of);
-            let acts_on = path.starts_with("entities.") || path.starts_with("ids.");
-
-            if let (Some(entity_type), Some(id)) = (entity_type, fields.get("id")) {
-                check_item(scope, entity_type, id, acts_on, &format!("{path}id"))?;
-            }
-            if let (Some(entity_type), Some(Value::Array(ids))) = (entity_type, fields.get("ids")) {
-                for (index, id) in ids.iter().enumerate() {
-                    check_item(scope, entity_type, id, true, &format!("{path}ids.{index}"))?;
-                }
-            }
-
-            for (name, value) in fields {
-                let field = format!("{path}{name}");
-
-                if name.ends_with("_id") && !NOT_ITEM_IDS.contains(&name.as_str()) {
-                    match type_of_id(name) {
-                        Some(entity_type) => check_item(scope, entity_type, value, false, &field)?,
-                        None => invalid!(field => lang::get!("This item doesn't exist.")),
-                    }
-                } else if name != "ids" {
-                    check_input(scope, value, &format!("{field}."))?;
-                }
-            }
-        }
-        _ => {}
+fn ensure_changeable(scope: &Scope, item: Option<EntityKey>, field: &str) -> laravel::Result<()> {
+    if !item.is_some_and(|key| scope.may_change(key)) {
+        invalid!(field.to_owned() => lang::get!("This is used by another client too. Ask an admin to change it."));
     }
 
     Ok(())
 }
 
-fn check_item(scope: &Scope, entity_type: EntityType, id: &Value, acts_on: bool, field: &str) -> laravel::Result<()> {
-    let id = match id {
-        Value::Null => return Ok(()),
-        Value::String(text) if text.is_empty() => return Ok(()),
-        Value::String(text) => text.parse().ok(),
-        value => value.as_u64(),
-    };
-    let is_allowed = id.is_some_and(|id| {
-        let key = entity_type.key(id);
-        if acts_on {
-            scope.may_change(key)
-        } else {
-            scope.sees(key)
-        }
-    });
+/// Looks at every item that input names: by a foreign key or a list of them, as `{entity_type, id}`,
+/// or as `entity_type` with `ids`. What is acted on (lists, `ids` and `entities`) has to be
+/// changeable, what is pointed at visible or offered by name.
+struct Check<'a> {
+    scope: &'a Scope<'a>,
+    /// The item that the route names, as it is now. Its own columns may keep pointing where they do.
+    own: Option<&'a Value>,
+}
 
-    if !is_allowed {
-        invalid!(field.to_owned() => lang::get!("This item doesn't exist."));
+impl Check<'_> {
+    fn input(&self, input: &Value, path: &str) -> laravel::Result<()> {
+        match input {
+            Value::Array(values) => {
+                for (index, value) in values.iter().enumerate() {
+                    self.input(value, &format!("{path}{index}."))?;
+                }
+            }
+            Value::Object(fields) => self.fields(fields, path)?,
+            _ => {}
+        }
+
+        Ok(())
     }
 
-    Ok(())
+    fn fields(&self, fields: &Map<String, Value>, path: &str) -> laravel::Result<()> {
+        let entity_type = fields.get("entity_type").and_then(entity_type_of);
+        let acts_on = path.starts_with("entities.") || path.starts_with("ids.");
+
+        if let (Some(entity_type), Some(id)) = (entity_type, fields.get("id")) {
+            self.item(entity_type, id, acts_on, &format!("{path}id"))?;
+        }
+
+        for (name, value) in fields {
+            let field = format!("{path}{name}");
+            let is_unchanged = path.is_empty() && self.own.is_some_and(|row| id_of(&row[name]) == id_of(value));
+
+            if name == "ids" {
+                let Some(entity_type) = entity_type else {
+                    invalid!(field => lang::get!("This item doesn't exist."));
+                };
+                for (index, id) in as_list(value).iter().enumerate() {
+                    self.item(entity_type, id, true, &format!("{field}.{index}"))?;
+                }
+            } else if let Some(name) = name.strip_suffix("_ids") {
+                let Some(entity_type) = type_of_id(&format!("{name}_id")) else {
+                    invalid!(field => lang::get!("This item doesn't exist."));
+                };
+                for (index, id) in as_list(value).iter().enumerate() {
+                    self.item(entity_type, id, true, &format!("{field}.{index}"))?;
+                }
+            } else if name.ends_with("_id") && !NOT_ITEM_IDS.contains(&name.as_str()) {
+                match type_of_id(name) {
+                    _ if is_unchanged => {}
+                    Some(entity_type) => self.item(entity_type, value, false, &field)?,
+                    None => invalid!(field => lang::get!("This item doesn't exist.")),
+                }
+            } else {
+                self.input(value, &format!("{field}."))?;
+            }
+        }
+
+        Ok(())
+    }
+
+    fn item(&self, entity_type: EntityType, id: &Value, acts_on: bool, field: &str) -> laravel::Result<()> {
+        if matches!(id, Value::Null) || id.as_str() == Some("") {
+            return Ok(());
+        }
+        let key = id_of(id).map(|id| entity_type.key(id));
+        let is_named = key.is_some_and(|key| {
+            if acts_on {
+                self.scope.sees(key)
+            } else {
+                self.scope.may_point_at(key)
+            }
+        });
+
+        if !is_named {
+            invalid!(field.to_owned() => lang::get!("This item doesn't exist."));
+        }
+        if acts_on {
+            ensure_changeable(self.scope, key, field)?;
+        }
+
+        Ok(())
+    }
+}
+
+fn id_of(value: &Value) -> Option<u64> {
+    match value {
+        Value::String(text) => text.parse().ok(),
+        value => value.as_u64(),
+    }
+}
+
+fn as_list(value: &Value) -> Vec<Value> {
+    match value {
+        Value::Array(values) => values.clone(),
+        value => vec![value.clone()],
+    }
 }
 
 fn entity_type_of(value: &Value) -> Option<EntityType> {
