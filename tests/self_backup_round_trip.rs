@@ -42,6 +42,10 @@ fn older_database() -> Application {
     database_named("layer8_round_trip_older")
 }
 
+fn held_database() -> Application {
+    database_named("layer8_round_trip_held")
+}
+
 fn database_named(name: &str) -> Application {
     app::testing::without_rollback()
         .with_env("DATABASE_URL", round_trip_url(name))
@@ -340,6 +344,48 @@ async fn a_backup_of_an_older_layer8_is_restored(app: Application) -> laravel::R
             .assert_output_contains("Nyalakan lagi");
         assert_eq!(User::query().count().await?, 1, "{older}");
     }
+
+    for copy in previous_copies().difference(&earlier_copies) {
+        fs::remove_file(copy)?;
+    }
+
+    Ok(())
+}
+
+/// Windows doesn't put a file in place of one that another program holds open, as SQLite does. The
+/// database then stays as it was, with nothing left next to it.
+#[cfg(windows)]
+#[laravel::test(app = held_database)]
+async fn a_restore_that_can_not_swap_the_file_leaves_nothing_behind(app: Application) -> laravel::Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    const SHARE_READ_AND_WRITE: u32 = 0x1 | 0x2;
+
+    let database = Database::current().await.expect("the database is known");
+    if database.engine != Engine::Sqlite {
+        return Ok(());
+    }
+
+    app.command("migrate:fresh --force").await.assert_successful();
+    let folder = TempDir::new()?;
+    let _programs = programs(folder.path());
+    let earlier_copies = previous_copies();
+    let backup = folder.path().join("layer8.sqlite.gz");
+    database.dump(&backup).await.map_err(laravel::Error::msg)?;
+    let path: String = db::query!("SELECT file FROM pragma_database_list WHERE name = 'main'")
+        .scalar()
+        .await?
+        .unwrap_or_default();
+    let _held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(SHARE_READ_AND_WRITE)
+        .open(&path)?;
+
+    app.command_args(["db:restore", &backup.display().to_string()])
+        .await
+        .assert_exit_code(1)
+        .assert_error_output_contains("tetap seperti semula");
+    assert!(!Path::new(&format!("{path}-restoring")).exists());
 
     for copy in previous_copies().difference(&earlier_copies) {
         fs::remove_file(copy)?;

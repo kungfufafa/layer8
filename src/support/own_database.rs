@@ -576,24 +576,33 @@ async fn replace_sqlite(restored: &Path) -> Result<(), String> {
 
     let path = PathBuf::from(path);
     let next = sibling(&path, "restoring");
-    fs::copy(restored, &next).map_err(|error| error.to_string())?;
-
     let connection = db::default_connection().map_err(|error| error.to_string())?;
-    connection.close().await;
-    // A journal of the old database would be read into the new one...
-    let replaced = ["wal", "shm"]
-        .iter()
-        .map(|suffix| fs::remove_file(sibling(&path, suffix)))
-        .find(|removed| {
-            removed
-                .as_ref()
-                .is_err_and(|error| error.kind() != io::ErrorKind::NotFound)
-        })
-        .unwrap_or(Ok(()))
-        .and_then(|()| fs::rename(&next, &path));
-    connection.disconnect();
+    let mut replaced = fs::copy(restored, &next).map(drop);
+
+    if replaced.is_ok() {
+        connection.close().await;
+        replaced = swap_sqlite(&next, &path);
+        connection.disconnect();
+    }
+
+    if replaced.is_err() {
+        fs::remove_file(&next).ok();
+    }
 
     replaced.map_err(|error| error.to_string())
+}
+
+/// Windows refuses this while another program, such as a web that still runs, holds the database open.
+fn swap_sqlite(next: &Path, path: &Path) -> io::Result<()> {
+    // A journal of the old database would be read into the new one...
+    for suffix in ["wal", "shm"] {
+        match fs::remove_file(sibling(path, suffix)) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+    }
+
+    fs::rename(next, path)
 }
 
 /// The migrations in a SQLite file that SQLite itself finds sound.
