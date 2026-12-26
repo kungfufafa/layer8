@@ -1,0 +1,17 @@
+*
+!Cargo.toml
+!Cargo.lock
+!build.rs
+!src/
+!database/
+!package.json
+!package-lock.json
+!.npmrc
+!vite.config.ts
+!tsconfig.json
+!components.json
+!resources/
+!public/
+!lang/
+public/build
+public/hot
