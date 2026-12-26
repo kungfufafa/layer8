@@ -439,6 +439,9 @@ impl Graph {
             }
         }
         problems.extend(stale);
+        for problem in &mut problems {
+            problem.is_unchangeable = !self.may_change(problem.entity);
+        }
 
         problems
     }

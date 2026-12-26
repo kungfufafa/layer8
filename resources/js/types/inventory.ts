@@ -236,6 +236,7 @@ export interface Problem {
     values: Record<string, Value>;
     /** Only true because of something of another client, which isn't named. */
     has_hidden_cause?: boolean;
+    is_unchangeable?: boolean;
 }
 
 /** What is wrong with a place for backups, which isn't an item of the inventory. Only admins see these. */

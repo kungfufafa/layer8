@@ -56,6 +56,9 @@ pub struct Problem {
     /// Only true because of something that the person reading it doesn't see.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub has_hidden_cause: bool,
+    /// The person reading it sees the item but may not change it, nor mark it as checked.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub is_unchangeable: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Enum, Schema)]
@@ -226,6 +229,7 @@ impl Findings<'_> {
             host: None,
             values: Map::new(),
             has_hidden_cause: false,
+            is_unchangeable: false,
         });
 
         Finding(self.problems.last_mut())

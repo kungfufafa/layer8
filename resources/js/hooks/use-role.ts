@@ -1,4 +1,5 @@
 import { usePage } from '@inertiajs/react';
+import { useMemo } from 'react';
 
 /**
  * What the person who is logged in may do, to hide what would be refused. The server decides again for
@@ -24,4 +25,12 @@ export function useRole() {
             return !closed.some((page) => path === page || path.startsWith(`${page}/`));
         },
     };
+}
+
+/** What a hint may ask the person to do: change the inventory, or open the syncs. */
+export function useAbilities() {
+    const { canEdit, canOpen } = useRole();
+    const canSync = canOpen('/syncs');
+
+    return useMemo(() => ({ canEdit, canSync }), [canEdit, canSync]);
 }

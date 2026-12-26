@@ -12,6 +12,8 @@ struct Vouch {
     at: Timestamp,
     /// The account or server that read it, or `None` for a monitor that found it up.
     source: Option<String>,
+    /// What was read: the entity itself, or the app or server that an environment was read along with.
+    read: EntityKey,
 }
 
 impl Findings<'_> {
@@ -55,11 +57,13 @@ impl Findings<'_> {
                     "is_changed",
                     confirmation.is_none() && !is_checked && changed.and_then(date) == Some(since),
                 );
-            match confirmation.map(|confirmation| &confirmation.source) {
-                Some(Some(source)) if !graph.hides_name(source) => finding.with("source", source.as_str()),
-                Some(Some(_)) => finding,
-                Some(None) => finding.with("is_monitored", true),
-                None => finding,
+            // Someone with limits hears of a source only when it read something that they see...
+            match confirmation.filter(|confirmation| graph.row(confirmation.read).is_some()) {
+                Some(Vouch {
+                    source: Some(source), ..
+                }) if !graph.hides_name(source) => finding.with("source", source.as_str()),
+                Some(Vouch { source: None, .. }) => finding.with("is_monitored", true),
+                _ => finding,
             };
         }
 
@@ -193,7 +197,14 @@ impl Graph {
         let mut confirmations: HashMap<EntityKey, Vouch> = HashMap::new();
         let mut confirm = |entity: EntityKey, at: Timestamp, source: Option<String>| {
             if confirmations.get(&entity).is_none_or(|latest| at > latest.at) {
-                confirmations.insert(entity, Vouch { at, source });
+                confirmations.insert(
+                    entity,
+                    Vouch {
+                        at,
+                        source,
+                        read: entity,
+                    },
+                );
             }
         };
 
@@ -229,7 +240,7 @@ impl Graph {
         }
 
         // The environment that a source puts an app or a server in is read along with it...
-        let environments: Vec<(EntityKey, Timestamp, Option<String>)> = confirmations
+        let environments: Vec<(EntityKey, Vouch)> = confirmations
             .iter()
             .filter_map(|(entity, vouch)| {
                 let environment_id = match entity.entity_type {
@@ -241,14 +252,20 @@ impl Graph {
                 }?;
                 Some((
                     EntityType::Environment.key(environment_id),
-                    vouch.at,
-                    vouch.source.clone(),
+                    Vouch {
+                        at: vouch.at,
+                        source: vouch.source.clone(),
+                        read: *entity,
+                    },
                 ))
             })
             .collect();
-        for (environment, at, source) in environments {
-            if confirmations.get(&environment).is_none_or(|latest| at > latest.at) {
-                confirmations.insert(environment, Vouch { at, source });
+        for (environment, vouch) in environments {
+            if confirmations
+                .get(&environment)
+                .is_none_or(|latest| vouch.at > latest.at)
+            {
+                confirmations.insert(environment, vouch);
             }
         }
 

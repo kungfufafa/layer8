@@ -1,6 +1,7 @@
 import { IconAlertOctagon, IconAlertTriangle, IconInfoCircle } from '@tabler/icons-react';
 
 import { ProblemAction } from '@/components/inventory/problem-action';
+import { useAbilities } from '@/hooks/use-role';
 import { describeProblem } from '@/lib/problems';
 import type { Problem, Severity } from '@/types/inventory';
 
@@ -18,10 +19,12 @@ export function SeverityIcon({ severity }: { severity: Severity }) {
 }
 
 export function ProblemList({ problems }: { problems: Problem[] }) {
+    const abilities = useAbilities();
+
     return (
         <ul className="flex flex-col gap-2">
             {problems.map((problem, index) => {
-                const { title, hint } = describeProblem(problem);
+                const { title, hint } = describeProblem(problem, abilities);
 
                 return (
                     <li key={index} className="flex gap-2">
