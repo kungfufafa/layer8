@@ -386,6 +386,7 @@
     "The server behind Cloudflare doesn't answer (:status).": "Server di belakang Cloudflare tidak menjawab (:status).",
     "The server doesn't let :username in yet. Run the command above on the server as :username, then try again.": "Server belum mengizinkan user :username. Jalankan perintah di atas di server sebagai :username, lalu coba lagi.",
     "The server identified itself differently than before.": "Kunci servernya berbeda dari sebelumnya.",
+    "There's no new key of this server to accept.": "Tidak ada kunci baru dari server ini yang perlu diterima.",
     "The settings were saved.": "Pengaturan disimpan.",
     "The tunnel is disconnected.": "Tunnel-nya terputus.",
     "The tunnel lost some of its connections. It still works.": "Sebagian sambungan tunnel-nya terputus. Tunnel-nya masih jalan.",

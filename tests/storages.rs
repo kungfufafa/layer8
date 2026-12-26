@@ -505,6 +505,30 @@ async fn a_key_that_changed_before_the_update_can_be_accepted_too(app: Applicati
     Ok(())
 }
 
+/// A server that nobody saw show another key yet isn't let in with whatever key it shows now.
+#[laravel::test]
+async fn a_server_key_is_only_accepted_while_the_server_shows_another(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let connecting = working_place("{}");
+    let mut storage = added(&app, &admin, nas()).await?;
+    drop(connecting);
+    let known = format!("{}{PINNED}\n", storage.decrypted()?);
+    update!(storage {
+        config: crypt::encrypt_string(&known)?
+    })
+    .await?;
+
+    let _reinstalled = reinstalled_server();
+    app.post(format!("/backup-destinations/{}/host-key", storage.id))
+        .acting_as(&admin)
+        .await
+        .assert_invalid_messages(&[("destination", "Tidak ada kunci baru")]);
+    storage.refresh().await?;
+    assert_eq!(storage.decrypted()?, known);
+
+    Ok(())
+}
+
 #[laravel::test]
 async fn a_new_server_key_is_not_accepted_where_nothing_answers(app: Application) -> laravel::Result<()> {
     let admin = User::factory().create().await?;
@@ -513,7 +537,8 @@ async fn a_new_server_key_is_not_accepted_where_nothing_answers(app: Application
     drop(connecting);
     let known = format!("{}{PINNED}\n", storage.decrypted()?);
     update!(storage {
-        config: crypt::encrypt_string(&known)?
+        config: crypt::encrypt_string(&known)?,
+        failure: Some("Kunci servernya berbeda dari sebelumnya.".to_owned())
     })
     .await?;
 

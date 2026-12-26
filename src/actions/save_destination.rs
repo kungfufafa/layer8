@@ -116,14 +116,19 @@ fn keeping_host(current: Option<&BackupDestination>, mut new: NewDestination) ->
     new
 }
 
-/// Lets a server that was reinstalled or replaced identify itself anew: forgets how it did before, tries it at
-/// once, and remembers how it does now. Nothing changes unless that works.
+/// Lets a server that was reinstalled or replaced identify itself anew, once a check saw it show another key:
+/// forgets how it did before, tries it at once, and remembers how it does now. Nothing changes unless that works.
 pub async fn accept_host_key(destination: &mut BackupDestination) -> laravel::Result<()> {
     after_checks(check_lock(destination)?, || accept(destination)).await
 }
 
 async fn accept(destination: &mut BackupDestination) -> laravel::Result<()> {
     destination.refresh().await?;
+
+    if !destination.has_new_host_key() {
+        invalid!(destination => lang::get!("There's no new key of this server to accept."));
+    }
+
     let forgotten = rclone::without_settings(&destination.decrypted()?, &["host_keys"]);
     let (config, usage) = match checked(&forgotten, &destination.folder).await? {
         Ok(checked) => checked,
