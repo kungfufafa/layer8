@@ -3,8 +3,9 @@ use std::path::{Path, PathBuf};
 
 use app::models::{BackupDestination, Change, ChangeAction, DestinationKind, LinkedAccount, SshKey, SubjectType, User};
 use app::support::credentials::{self, encrypted_columns};
+use app::support::own_database::{Database, Engine};
 use laravel::crypt::{Cipher, Encrypter};
-use laravel::db::Json;
+use laravel::db::{self, AssertSqlSafe, Json};
 use laravel::model::create;
 use laravel::testing::prelude::*;
 use regex::Regex;
@@ -85,6 +86,49 @@ async fn secrets_that_no_key_opens_are_named_and_kept(app: Application) -> larav
     let secret = with(NEW_KEY).decrypt_string(user.two_factor_secret.as_deref().unwrap_or_default());
     assert!(secret.is_ok(), "what a key opens is encrypted again anyway");
     assert_eq!(credentials::unreadable().await?.credentials.len(), 1);
+
+    Ok(())
+}
+
+/// A login that the running Layer8 renews between the read of the rows and the write of one of them stays renewed.
+/// A trigger renews the second login here once the first is encrypted again.
+#[laravel::test(app = rotated)]
+async fn a_login_renewed_meanwhile_stays_renewed(app: Application) -> laravel::Result<()> {
+    let first = create!(LinkedAccount::factory() {
+        token: with(OLD_KEY).encrypt_string("first")?
+    })
+    .await?;
+    let second = create!(LinkedAccount::factory() {
+        token: with(OLD_KEY).encrypt_string("second")?
+    })
+    .await?;
+    let renewed = with(NEW_KEY).encrypt_string("renewed")?;
+    let renew = format!("UPDATE linked_accounts SET token = '{renewed}' WHERE id = {}", second.id);
+    let trigger = match Database::current().await.map_err(laravel::Error::msg)?.engine {
+        Engine::Sqlite => vec![format!(
+            "CREATE TRIGGER renew AFTER UPDATE OF token ON linked_accounts WHEN NEW.id = {} BEGIN {renew}; END",
+            first.id
+        )],
+        Engine::Postgres => vec![
+            format!("CREATE OR REPLACE FUNCTION renew() RETURNS trigger LANGUAGE plpgsql AS $ BEGIN {renew}; RETURN NULL; END $"),
+            format!(
+                "CREATE TRIGGER renew AFTER UPDATE OF token ON linked_accounts FOR EACH ROW WHEN (NEW.id = {}) EXECUTE FUNCTION renew()",
+                first.id
+            ),
+        ],
+        // A trigger of MySQL may not change the table that it fires on.
+        Engine::Mysql | Engine::Mariadb => return Ok(()),
+    };
+    for statement in trigger {
+        db::default_connection()?.query(AssertSqlSafe(statement)).statement().await?;
+    }
+
+    app.command("credentials:reencrypt").await.assert_successful();
+
+    let only_new = with(NEW_KEY);
+    let token = |account: LinkedAccount| only_new.decrypt_string(&account.token);
+    assert_eq!(token(LinkedAccount::find_or_fail(first.id).await?)?, "first");
+    assert_eq!(token(LinkedAccount::find_or_fail(second.id).await?)?, "renewed");
 
     Ok(())
 }

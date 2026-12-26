@@ -38,6 +38,13 @@ pub struct Unopened {
     pub history: usize,
 }
 
+/// What became of a secret that was to be encrypted again.
+enum Outcome {
+    Kept,
+    Changed,
+    Unreadable,
+}
+
 #[derive(Debug, Default)]
 pub struct Reencryption {
     /// Logins and keys.
@@ -76,24 +83,11 @@ pub async fn reencrypt() -> laravel::Result<Reencryption> {
                 after = rows.last().map_or(after, |row| row.0);
 
                 for (id, value, label) in rows {
-                    if keys.current.decrypt_string(&value).is_ok() {
-                        continue;
-                    }
-
-                    let Ok(secret) = keys.all.decrypt_string(&value) else {
-                        reencryption.unreadable.add(&encrypted, id, label);
-                        continue;
-                    };
-                    let value = keys.current.encrypt_string(&secret)?;
-                    db::table(encrypted.table)
-                        .filter(col("id").eq(id))
-                        .update(Values::new().set(encrypted.column, value))
-                        .await?;
-
-                    if encrypted.is_history() {
-                        reencryption.changed_history += 1;
-                    } else {
-                        reencryption.changed += 1;
+                    match encrypted.reencrypt(&keys, id, value).await? {
+                        Outcome::Kept => {}
+                        Outcome::Unreadable => reencryption.unreadable.add(&encrypted, id, label),
+                        Outcome::Changed if encrypted.is_history() => reencryption.changed_history += 1,
+                        Outcome::Changed => reencryption.changed += 1,
                     }
                 }
             }
@@ -179,6 +173,35 @@ impl EncryptedColumn {
             .await?;
 
         Ok((!rows.is_empty()).then_some(rows))
+    }
+
+    /// Encrypts a secret again only where its row still holds the value that was read, and otherwise reads the
+    /// row again, so that a login that the running Layer8 renewed meanwhile isn't overwritten with the old one.
+    async fn reencrypt(&self, keys: &Keys, id: u64, mut value: String) -> laravel::Result<Outcome> {
+        let row = db::table(self.table).filter(col("id").eq(id));
+
+        loop {
+            if keys.current.decrypt_string(&value).is_ok() {
+                return Ok(Outcome::Kept);
+            }
+            let Ok(secret) = keys.all.decrypt_string(&value) else {
+                return Ok(Outcome::Unreadable);
+            };
+            let updated = row
+                .clone()
+                .filter(col(self.column).eq(value))
+                .update(Values::new().set(self.column, keys.current.encrypt_string(&secret)?))
+                .await?;
+
+            if updated > 0 {
+                return Ok(Outcome::Changed);
+            }
+            // Locked, because MySQL would read the row as this transaction first saw it.
+            let Some(renewed) = row.clone().lock_for_update().value(self.column).await? else {
+                return Ok(Outcome::Kept);
+            };
+            value = renewed;
+        }
     }
 
     fn is_history(&self) -> bool {
