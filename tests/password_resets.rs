@@ -35,6 +35,16 @@ async fn log_in(app: &Application, user: &User, password: &str) -> TestResponse 
         .await
 }
 
+/// Turns two-factor login on, and returns the recovery codes.
+async fn turn_on_two_factor(user: &User) -> laravel::Result<Vec<String>> {
+    start_two_factor(user).await?;
+    let pending = User::find_or_fail(user.id).await?;
+    let secret = crypt::decrypt_string(pending.two_factor_secret.as_deref().unwrap_or_default())?;
+    let step = u64::try_from(laravel::now().timestamp().as_second() / 30).unwrap_or_default();
+
+    confirm_two_factor(&pending, &totp::code(&secret, step)?).await
+}
+
 #[laravel::test]
 async fn an_admin_makes_a_link_that_lets_someone_choose_a_new_password(app: Application) -> laravel::Result<()> {
     let admin = User::factory().create().await?;
@@ -177,11 +187,7 @@ async fn a_reset_logs_out_every_session_and_remembered_login(app: Application) -
 #[laravel::test]
 async fn two_factor_login_stays_on_after_a_reset(app: Application) -> laravel::Result<()> {
     let sari = User::factory().viewer().create().await?;
-    start_two_factor(&sari).await?;
-    let pending = User::find_or_fail(sari.id).await?;
-    let secret = crypt::decrypt_string(pending.two_factor_secret.as_deref().unwrap_or_default())?;
-    let step = u64::try_from(laravel::now().timestamp().as_second() / 30).unwrap_or_default();
-    confirm_two_factor(&pending, &totp::code(&secret, step)?).await?;
+    turn_on_two_factor(&sari).await?;
 
     choose(&app, &link_for(&sari).await?, "kata sandi baru")
         .await
@@ -191,6 +197,46 @@ async fn two_factor_login_stays_on_after_a_reset(app: Application) -> laravel::R
         .await
         .assert_redirect_to("/two-factor-challenge");
     assert!(User::find_or_fail(sari.id).await?.has_two_factor());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_reset_ends_a_login_that_still_waits_for_its_code(app: Application) -> laravel::Result<()> {
+    let sari = User::factory().viewer().create().await?;
+    let codes = turn_on_two_factor(&sari).await?;
+    let waiting = log_in(&app, &sari, "password").await;
+    waiting.assert_redirect_to("/two-factor-challenge");
+
+    choose(&app, &link_for(&sari).await?, "kata sandi baru")
+        .await
+        .assert_redirect_to("/login");
+
+    app.post("/two-factor-challenge")
+        .with_cookies_from(&waiting)
+        .json(json!({ "recovery_code": codes[0] }))
+        .await
+        .assert_redirect_to("/login");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_link_stops_working_once_its_owner_changes_the_password(app: Application) -> laravel::Result<()> {
+    let sari = User::factory().viewer().create().await?;
+    let path = link_for(&sari).await?;
+
+    app.put("/password")
+        .acting_as(&sari)
+        .json(json!({
+            "current_password": "password",
+            "password": "kata sandi baru",
+            "password_confirmation": "kata sandi baru",
+        }))
+        .await
+        .assert_valid(&[]);
+
+    app.get(&path).await.assert_inertia().equals("email", json!(null));
 
     Ok(())
 }
@@ -250,6 +296,31 @@ async fn the_link_is_only_shown_without_email(app: Application) -> laravel::Resu
         .assert_valid(&[]);
 
     mail.assert_queued_times::<PasswordResetLink>(0).assert_nothing_sent();
+
+    Ok(())
+}
+
+fn app_with_unreachable_mail() -> Application {
+    app::testing::configure()
+        .with_envs([("MAIL_MAILER", "smtp"), ("MAIL_HOST", "127.0.0.1"), ("MAIL_PORT", "1")])
+        .create()
+}
+
+#[laravel::test(app = app_with_unreachable_mail)]
+async fn the_link_is_still_shown_when_the_email_fails(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let sari = User::factory().viewer().create().await?;
+
+    let made = app
+        .post(format!("/users/{}/password-reset", sari.id))
+        .acting_as(&admin)
+        .await;
+    let page = app.get("/users").acting_as(&admin).with_cookies_from(&made).await;
+    page.assert_inertia().flash("reset_link.is_emailed", false);
+
+    choose(&app, &path_in(&page.text()), "kata sandi baru")
+        .await
+        .assert_redirect_to("/login");
 
     Ok(())
 }
