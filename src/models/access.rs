@@ -93,8 +93,9 @@ impl Access {
         self.role == Role::Admin || self.storages.contains_key(&id)
     }
 
+    /// A viewer only ever looks, whatever was given to them.
     pub fn may_manage_storage(&self, id: u64) -> bool {
-        self.role == Role::Admin || self.storages.get(&id) == Some(&StorageAbility::Manage)
+        self.role == Role::Admin || self.role == Role::Editor && self.storages.get(&id) == Some(&StorageAbility::Manage)
     }
 }
 

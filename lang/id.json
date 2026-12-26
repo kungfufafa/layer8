@@ -102,6 +102,7 @@
     "It also checks what isn't written out here: :conditions": "Aturan ini juga memeriksa hal lain yang tidak dijabarkan di sini: :conditions",
     "A link for :name was made.": "Link untuk :name sudah dibuat.",
     "A provider can't rename a record or change its type. Add a new one, then delete this one.": "Subdomain dan jenis record tidak bisa diganti langsung di penyedia DNS. Tambahkan yang baru, lalu hapus yang ini.",
+    "A viewer may only look at a storage.": "Peran Hanya melihat hanya bisa diberi akses Lihat.",
     "All rights reserved.": "Hak cipta dilindungi.",
     "An A record points at an IPv4 address.": "Record A harus diarahkan ke alamat IPv4.",
     "An AAAA record points at an IPv6 address.": "Record AAAA harus diarahkan ke alamat IPv6.",

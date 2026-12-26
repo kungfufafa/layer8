@@ -65,13 +65,27 @@ pub async fn set_access(user: &User, access: &AccessInput, field: &str) -> larav
     };
     let storages: BTreeMap<u64, StorageAbility> =
         access.storages.iter().map(|grant| (grant.id, grant.ability)).collect();
+    if user.role == Role::Viewer
+        && let Some(index) = access
+            .storages
+            .iter()
+            .position(|grant| grant.ability == StorageAbility::Manage)
+    {
+        let prefix = field.strip_suffix("sees_all_clients").unwrap_or_default();
+        invalid!(format!("{prefix}storages.{index}.ability") => lang::get!("A viewer may only look at a storage."));
+    }
     let (clients, projects) = match sees_all_clients {
         true => (Vec::new(), Vec::new()),
         false => (access.client_ids.clone(), access.project_ids.clone()),
     };
 
     db::transaction(async |_| {
-        let mut user = User::find_or_fail(user.id).await?;
+        // Two admins who save at once leave one of their choices, never a mix of both...
+        let mut user = User::query()
+            .filter(User::id.eq(user.id))
+            .lock_for_update()
+            .first_or_fail()
+            .await?;
         update!(user { sees_all_clients }).await?;
         user.clients().sync(&clients).await?;
         user.projects().sync(&projects).await?;
