@@ -428,6 +428,26 @@ async fn a_check_gives_up_within_half_a_minute(app: Application) -> laravel::Res
 }
 
 #[laravel::test]
+async fn only_the_checks_own_file_skips_the_trash(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let processes = working_place("{}");
+    added(&app, &admin, nas()).await?;
+
+    for step in checking(&processes) {
+        let skips_trash = step.env("RCLONE_DRIVE_USE_TRASH") == Some(OsStr::new("false"))
+            && step.env("RCLONE_ONEDRIVE_HARD_DELETE") == Some(OsStr::new("true"));
+        assert_eq!(
+            skips_trash,
+            step.command().starts_with("rclone deletefile "),
+            "{}",
+            step.command()
+        );
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_storage_is_checked_once_at_a_time(app: Application) -> laravel::Result<()> {
     let admin = User::factory().create().await?;
     let working = working_place("{}");

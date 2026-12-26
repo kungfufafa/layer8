@@ -44,6 +44,12 @@ const CHECK_OPTIONS: [(&str, &str); 4] = [
     ("RCLONE_LOW_LEVEL_RETRIES", "1"),
 ];
 
+/// Deletes the file of a check for good, rather than leaving one in the trash of a Drive or a OneDrive every hour.
+const SKIP_TRASH: [(&str, &str); 2] = [
+    ("RCLONE_DRIVE_USE_TRASH", "false"),
+    ("RCLONE_ONEDRIVE_HARD_DELETE", "true"),
+];
+
 /// Passes what a command prints to `rclone`, and writes down how the command ended.
 const RECEIVE: &str = r#"
 rclone=$1 target=$2 notes=$3; shift 3
@@ -151,7 +157,7 @@ impl Storage {
 
         run(write).await?;
         let read = run(self.step(["cat", &target], deadline)).await?;
-        run(self.step(["deletefile", &target], deadline)).await?;
+        run(self.step(["deletefile", &target], deadline).envs(SKIP_TRASH)).await?;
 
         if read.output() == CHECK_FILE {
             Ok(())
