@@ -140,7 +140,7 @@ export default function Index({ problems, storage_problems, interruptions }: Pro
                 empty={
                     <Empty>
                         <IconCircleCheck className="size-6 text-tag-green-foreground" />
-                        <p>Tidak ada masalah di sini.</p>
+                        <p>{storages.length > 0 ? 'Tidak ada masalah lain di sini.' : 'Tidak ada masalah di sini.'}</p>
                     </Empty>
                 }
             />

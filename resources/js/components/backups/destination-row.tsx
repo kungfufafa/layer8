@@ -48,6 +48,11 @@ export function DestinationRow({ destination, destinations, plans, callbacks }: 
     const login = logins[kind];
     const users = plans.filter((plan) => plan.backup_destination_id === id).map((plan) => plan.name);
     const isReady = checked_at !== null && failure === null;
+    const details = [
+        accesses[access],
+        checked_at && `Dicek ${formatDateTime(checked_at)}`,
+        checked_at && usageOf(destination),
+    ].filter((detail) => typeof detail === 'string');
     const close = () => setAction(null);
     const logIn = () => router.get(`/backup-destinations/${id}/authorization`);
     const check = () =>
@@ -77,14 +82,14 @@ export function DestinationRow({ destination, destinations, plans, callbacks }: 
                 <p className="truncate text-xs text-muted-foreground">
                     {[name !== label && label, addressOf(destination)].filter(Boolean).join(' · ')}
                 </p>
-                <p className="text-xs wrap-break-word text-muted-foreground">
-                    {[
-                        accesses[access],
-                        checked_at && `Dicek ${formatDateTime(checked_at)}`,
-                        checked_at && usageOf(destination),
-                    ]
-                        .filter(Boolean)
-                        .join(' · ')}
+                <p className="text-xs text-muted-foreground">
+                    {details.map((detail, index) => (
+                        // A detail moves to the next line whole, rather than splitting a size from its unit...
+                        <span key={detail} className="inline-block max-w-full wrap-break-word">
+                            {detail}
+                            {index < details.length - 1 && <span className="px-1">·</span>}
+                        </span>
+                    ))}
                 </p>
             </div>
             <div className="ml-auto flex items-center gap-3">

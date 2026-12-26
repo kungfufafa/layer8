@@ -83,9 +83,9 @@ export function healthOf({ checked_at, failure }: Destination) {
 export function usageOf(destination: Destination) {
     const { checked_at, usage_read_at } = destination;
     const space = spaceOf(destination);
-    const isOlder = usage_read_at !== null && checked_at !== null && Date.parse(usage_read_at) < Date.parse(checked_at);
+    const readAt = usage_read_at && formatDateTime(usage_read_at);
 
-    return isOlder ? `${space} (per ${formatDateTime(usage_read_at)})` : space;
+    return readAt && checked_at && readAt !== formatDateTime(checked_at) ? `${space} (per ${readAt})` : space;
 }
 
 function spaceOf({ used_bytes, free_bytes, total_bytes }: Destination) {
