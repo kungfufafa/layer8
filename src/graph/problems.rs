@@ -772,7 +772,10 @@ impl Findings<'_> {
                 let Some(machine) = self.graph.machine_under(&hosts) else {
                     continue;
                 };
-                let instances = usize::max(hosts.len(), workload.fewest_instances().unwrap_or(1) as usize);
+                let instances = usize::max(
+                    self.graph.count_apart(&hosts),
+                    workload.fewest_instances().unwrap_or(1) as usize,
+                );
 
                 if instances > 1 {
                     self.add(Severity::Warning, ProblemCode::SpofHost, workload)

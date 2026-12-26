@@ -1,7 +1,7 @@
 //! Finds what stops or is lost together, because it shares one machine or one way in.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use serde_json::Value;
 
@@ -11,6 +11,8 @@ use crate::models::{
     Lifecycle, RelationType, Workload,
 };
 use crate::sources::Destination;
+
+const SSH_PORT: u16 = 22;
 
 /// Words that only say where on a server something is, in Indonesian and English.
 const FILLER_WORDS: [&str; 26] = [
@@ -55,9 +57,9 @@ const SAME_SERVER_WORDS: [&str; 9] = [
     "this",
 ];
 
-/// Parts of a path where another machine is often mounted.
-const MOUNT_PARTS: [&str; 10] = [
-    "mnt", "media", "nas", "nfs", "net", "volumes", "s3", "remote", "smb", "cifs",
+/// Parts of a path where another machine is often mounted, such as the last letters in Windows.
+const MOUNT_PARTS: [&str; 13] = [
+    "mnt", "media", "nas", "nfs", "net", "volumes", "s3", "remote", "smb", "cifs", "x", "y", "z",
 ];
 
 impl Graph {
@@ -88,6 +90,17 @@ impl Graph {
         }
 
         chain
+    }
+
+    /// How many of these servers don't also have another one of them running on them.
+    pub(super) fn count_apart(&self, servers: &[&ComputeNode]) -> usize {
+        let is_below = |server: &&&ComputeNode| {
+            servers
+                .iter()
+                .any(|other| other.id != server.id && self.chain_of(other).iter().any(|below| below.id == server.id))
+        };
+
+        servers.iter().filter(|server| !is_below(server)).count()
     }
 
     /// The servers that something runs on itself, without the ones that are turned off.
@@ -134,38 +147,54 @@ impl Graph {
             .filter(|hop| self.stands_alone(hop))
             .map(EntityKey::from)
             .collect();
-        let mut lost: BTreeMap<u64, BTreeSet<u64>> = BTreeMap::new();
+        // The hops that every way to a workload goes through...
+        let mut needed: HashMap<EntityKey, HashSet<u64>> = HashMap::new();
 
-        for path in paths.iter().filter(|path| !path.has(StepNote::RouteUnknown)) {
-            let reached: Vec<&EntityKey> = path.reached.iter().filter(|key| critical.contains(key)).collect();
-            let hops: Vec<&EntityKey> = path.reached.iter().filter(|key| alone.contains(key)).collect();
+        for path in paths {
+            let reached: Vec<EntityKey> = path
+                .reached
+                .iter()
+                .copied()
+                .filter(|key| critical.contains(key))
+                .collect();
 
-            if reached.is_empty() || hops.is_empty() || self.has_unknown_way(path) {
+            if reached.is_empty() {
                 continue;
             }
 
-            for hop in hops.iter().filter_map(|key| self.find::<Hop>(key.id)) {
-                if self.has_unknown_twin(hop, path) {
-                    continue;
-                }
+            let is_known = !path.has(StepNote::RouteUnknown) && !self.has_unknown_way(path);
+            let hops = path.reached.iter().filter(|key| is_known && alone.contains(key));
+            let without: Vec<_> = hops
+                .filter_map(|key| self.find::<Hop>(key.id))
+                .filter(|hop| !self.has_unknown_twin(hop, path))
+                .map(|hop| (hop.id, self.reached_around(hop, path)))
+                .collect();
 
-                let mut without: HashSet<EntityKey> = self.listeners_of(hop).collect();
-                without.insert(hop.into());
-                let still = self.reached_without(EntityType::Subdomain.key(path.subdomain_id), &path.host, &without);
-                let gone = reached.iter().filter(|workload| !still.contains(workload));
+            for workload in reached {
+                let on_this_way: HashSet<u64> = without
+                    .iter()
+                    .filter(|(_, still)| !still.contains(&workload))
+                    .map(|(hop, _)| *hop)
+                    .collect();
 
-                lost.entry(hop.id).or_default().extend(gone.map(|workload| workload.id));
+                needed
+                    .entry(workload)
+                    .and_modify(|hops| hops.retain(|hop| on_this_way.contains(hop)))
+                    .or_insert(on_this_way);
+            }
+        }
+
+        let mut lost: BTreeMap<u64, Vec<&Workload>> = BTreeMap::new();
+
+        for workload in &self.workloads {
+            for hop in needed.get(&workload.into()).into_iter().flatten() {
+                lost.entry(*hop).or_default().push(workload);
             }
         }
 
         lost.into_iter()
+            .filter(|(_, workloads)| !self.stop_together(workloads))
             .filter_map(|(hop, workloads)| {
-                let workloads: Vec<&Workload> = workloads.into_iter().filter_map(|id| self.find(id)).collect();
-
-                if workloads.is_empty() || self.stop_together(&workloads) {
-                    return None;
-                }
-
                 let mut apps: Vec<&App> = workloads.iter().filter_map(|workload| self.app_of(workload)).collect();
                 apps.sort_by(|a, b| (&a.service_name, a.id).cmp(&(&b.service_name, b.id)));
                 apps.dedup_by_key(|app| app.id);
@@ -175,21 +204,25 @@ impl Graph {
             .collect()
     }
 
+    /// What the requests of a path still get to without a hop.
+    fn reached_around(&self, hop: &Hop, path: &Path) -> BTreeSet<EntityKey> {
+        let listeners = self.active_listeners_of(hop.into()).into_iter().map(EntityKey::from);
+        let without: HashSet<EntityKey> = listeners.chain([hop.into()]).collect();
+
+        self.reached_without(EntityType::Subdomain.key(path.subdomain_id), &path.host, &without)
+    }
+
     /// Whether every request through a hop would have to go through another one if it stopped, because it
-    /// runs on one machine. A router does that by itself when nothing else is known.
+    /// runs on one machine. A firewall is one by itself when nothing else is known.
     fn stands_alone(&self, hop: &Hop) -> bool {
         let hosts = self.live_hosts_of(hop);
         let is_machine = if hosts.is_empty() {
-            hop.category == HopCategory::Forwarding
+            matches!(hop.kind.as_str(), "nat" | "firewall")
         } else {
             self.machine_under(&hosts).is_some()
         };
 
-        hop.lifecycle == Lifecycle::Active
-            && !hop.is_edge()
-            && !hop.is_tunnel()
-            && hop.load_balancer_id().is_none()
-            && is_machine
+        hop.lifecycle == Lifecycle::Active && !hop.is_edge() && !hop.is_tunnel() && is_machine
     }
 
     /// Whether requests of a path may get somewhere else too: an address record that leads to no hop
@@ -226,13 +259,6 @@ impl Graph {
                         && self.active_rules_at((*other).into()).next().is_none()
                 })
         })
-    }
-
-    fn listeners_of(&self, hop: &Hop) -> impl Iterator<Item = EntityKey> {
-        self.listeners
-            .iter()
-            .filter(move |listener| listener.hop_id == hop.id)
-            .map(EntityKey::from)
     }
 
     /// Whether workloads stop together anyway, or it isn't known where they all run.
@@ -283,7 +309,9 @@ impl Graph {
             servers.extend(hosts);
         }
 
+        // What a cluster starts elsewhere has its disks elsewhere too...
         self.machine_under(&servers)
+            .filter(|machine| own.iter().any(|server| server.id == machine.id) || !self.is_restarted_elsewhere(machine))
     }
 
     fn live_hosts_of_store(&self, store: &DataStore) -> Vec<&ComputeNode> {
@@ -317,18 +345,55 @@ impl Graph {
 
     /// The server that a backup destination with these settings is on, by its address or by a hostname of it.
     fn server_with(&self, settings: &Value) -> Option<&ComputeNode> {
-        let host = match (settings["host"].as_str(), settings["endpoint"].as_str()) {
-            (Some(host), _) => host.trim().to_lowercase(),
+        let port = settings["port"].as_u64().and_then(|port| u16::try_from(port).ok());
+        let (host, port) = match (settings["host"].as_str(), settings["endpoint"].as_str()) {
+            (Some(host), _) => (host.trim().to_lowercase(), port),
             (None, Some(endpoint)) => match Destination::of(endpoint) {
-                Destination::Web { host, .. } | Destination::Other { host, .. } => host,
+                Destination::Web { host, port, .. } => (host, Some(port)),
+                Destination::Other { host, port } => (host, port),
                 Destination::Socket(_) | Destination::Itself => return None,
             },
             (None, None) => return None,
         };
+        let address = match self.subdomain_named(&host) {
+            Some(subdomain) => self.path(subdomain).address?,
+            None => host,
+        };
 
-        self.server_at(&host)
-            .or_else(|| self.server_at_the_end_of(&self.path(self.subdomain_named(&host)?)))
-            .filter(|server| server.lifecycle != Lifecycle::Decommissioned)
+        self.only_server_at(&address, port)
+    }
+
+    /// The server that certainly answers at an address. A router can lead every port to another one.
+    fn only_server_at(&self, address: &str, port: Option<u16>) -> Option<&ComputeNode> {
+        let is_live = |server: &&ComputeNode| server.lifecycle != Lifecycle::Decommissioned;
+        let has_address = |server: &&ComputeNode| self.has_address(server, address);
+        let servers: Vec<_> = self.compute_nodes.iter().filter(is_live).filter(has_address).collect();
+        let is_entered_there = |server: &&&ComputeNode| {
+            self.connection(server)
+                .is_some_and(|connection| connection.host == address && connection.port == port.unwrap_or(SSH_PORT))
+        };
+
+        if let Some(server) = servers.iter().find(is_entered_there) {
+            return Some(server);
+        }
+
+        let [server] = servers[..] else {
+            return None;
+        };
+        let is_elsewhere = self.connection(server).is_some_and(|connection| {
+            let own = &connection.specs.addresses;
+
+            !own.is_empty() && own.iter().all(|own| own != address)
+        });
+        let is_of_router = self
+            .ips
+            .iter()
+            .filter(|ip| ip.address == address)
+            .flat_map(|ip| self.active_listeners_of(ip.into()))
+            .filter_map(|listener| self.find::<Hop>(listener.hop_id))
+            .any(|hop| hop.category == HopCategory::Forwarding);
+
+        (!is_elsewhere && !is_of_router).then_some(server)
     }
 
     /// The servers that a person wrote a backup is kept on, as long as nothing else is in the text. A path
@@ -353,7 +418,10 @@ impl Graph {
                 .collect::<Vec<_>>()
                 .join(" ");
 
-            if take_out(&mut text, &name) {
+            // One that is called "server" isn't meant by "backup server"...
+            let is_word = FILLER_WORDS.contains(&name.as_str()) || SAME_SERVER_WORDS.contains(&name.as_str());
+
+            if !is_word && take_out(&mut text, &name) {
                 named.push(server);
             }
         }
@@ -365,9 +433,13 @@ impl Graph {
             let (host, path) = split_place(word);
 
             if !host.is_empty() {
-                let address = host.rsplit_once(':').map_or(host, |(address, _)| address);
+                let (address, port) = match host.rsplit_once(':') {
+                    Some((address, port)) => (address, port.parse().ok()),
+                    None => (host, None),
+                };
+                let server = self.only_server_at(host, None);
 
-                if let Some(server) = self.server_at(host).or_else(|| self.server_at(address)) {
+                if let Some(server) = server.or_else(|| self.only_server_at(address, port)) {
                     named.push(server);
                 } else if SAME_SERVER_WORDS.contains(&host) {
                     is_own = true;

@@ -3,10 +3,11 @@ use app::graph::{Coverage, Graph, ProblemCode, Severity};
 use app::models::{
     App, Certificate, ComputeCategory, ComputeNode, DataResource, DataStore, Deployment, DnsRecord, Domain,
     Environment, EnvironmentClass, Exposure, FieldMeta, FieldState, Hop, HopCategory, HopListener, HopRule, HostType,
-    Ip, Lifecycle, Network, Person, Project, Provider, Relation, RelationType, Subdomain, Subscription, Team, TlsMode,
-    User, Workload,
+    Ip, Lifecycle, Network, Person, Project, Provider, Relation, RelationType, ServerConnection, Subdomain,
+    Subscription, Team, TlsMode, User, Workload,
 };
 use app::seeders;
+use app::sources::Specs;
 use laravel::db;
 use laravel::model::{create, update};
 use laravel::testing::prelude::*;
@@ -1299,6 +1300,25 @@ async fn the_only_way_to_apps_that_dont_stop_together_is_reported(_app: Applicat
     second_record.delete().await?;
     assert!(is_reported().await?);
 
+    // So may another hostname of one of the apps...
+    host_at("pay-alt.example.com", "198.51.100.10").await?;
+    let alternative = create!(HopRule {
+        listener: &other_https,
+        match_host: "pay-alt.example.com",
+        target_workload: &pay,
+        target_port: 8080u16
+    })
+    .await?;
+    assert!(!is_reported().await?);
+    alternative.delete().await?;
+    assert!(is_reported().await?);
+
+    // One that a cloud runs is more than one machine...
+    update!(firewall { kind: "load_balancer" }).await?;
+    assert!(!is_reported().await?);
+    update!(firewall { kind: "firewall" }).await?;
+    assert!(is_reported().await?);
+
     FieldMeta::mark(&firewall, "general", "standby", FieldState::NotApplicable).await?;
     assert!(!is_reported().await?);
 
@@ -1384,6 +1404,13 @@ async fn instances_that_stop_together_are_reported(_app: Application) -> laravel
     // A cluster starts a server elsewhere when the machine below it stops...
     update!(workload { instance_count: 1 }).await?;
     assert_eq!(severity().await?, one_at("vm-1"));
+    let on_hypervisor = relate(&workload, RelationType::RunsOn, &hypervisor).await?;
+    assert_eq!(
+        severity().await?,
+        one_at("pve"),
+        "the server on it is the same instance"
+    );
+    on_hypervisor.delete().await?;
     let mut hypervisor = hypervisor;
     update!(hypervisor {
         category: ComputeCategory::Cluster
@@ -1424,6 +1451,8 @@ async fn a_backup_next_to_its_database_is_reported(_app: Application) -> laravel
         ("VM Arsip", false),
         ("vps-klinik-2", false),
         ("Google Drive", false),
+        (r"Z:\Backup", false),
+        ("server backup", false),
     ] {
         update!(store { backup_target: target }).await?;
 
@@ -1443,6 +1472,16 @@ async fn a_backup_next_to_its_database_is_reported(_app: Application) -> laravel
     relate(&other, RelationType::RunsOn, &hypervisor).await?;
     assert!(has(ProblemCode::BackupSameServer, "mysql-klinik").await?);
 
+    // The disks of a cluster that starts them elsewhere aren't in that machine...
+    let cluster = create!(ComputeNode {
+        name: "pve-cluster",
+        category: ComputeCategory::Cluster
+    })
+    .await?;
+    let in_cluster = relate(&hypervisor, RelationType::RunsOn, &cluster).await?;
+    assert!(!has(ProblemCode::BackupSameServer, "mysql-klinik").await?);
+    in_cluster.delete().await?;
+
     // Nobody misses what is only tried out...
     let resource = create!(DataResource {
         store: &store,
@@ -1454,6 +1493,67 @@ async fn a_backup_next_to_its_database_is_reported(_app: Application) -> laravel
     let deployment = create!(Deployment::factory() { environment: &staging }).await?;
     relate(&deployment, RelationType::BindsTo, &resource).await?;
     assert!(!has(ProblemCode::BackupSameServer, "mysql-klinik").await?);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_backup_behind_the_same_router_may_be_elsewhere(_app: Application) -> laravel::Result<()> {
+    let server = machine("server").await?;
+    let specs = Specs {
+        addresses: vec!["192.168.1.20".to_owned()],
+        ..Specs::default()
+    };
+    let mut connection = create!(ServerConnection {
+        compute_node_id: server.id,
+        host: "203.0.113.10",
+        port: 2201u16,
+        username: "root",
+        host_key: "",
+        specs: &specs
+    })
+    .await?;
+    let mut store = create!(DataStore { name: "mysql" }).await?;
+    relate(&store, RelationType::RunsOn, &server).await?;
+
+    for (target, is_reported) in [
+        ("sftp://203.0.113.10:2201/backup", true),
+        ("sftp://203.0.113.10:2202/backup", false),
+        ("root@203.0.113.10:/backup", false),
+        // The name of the server is a word that says nothing here...
+        ("backup server", false),
+        ("server yang sama", true),
+    ] {
+        update!(store { backup_target: target }).await?;
+        assert_eq!(
+            has(ProblemCode::BackupSameServer, "mysql").await?,
+            is_reported,
+            "{target}"
+        );
+    }
+
+    // Without what the server says itself, only a router that is recorded tells...
+    update!(connection {
+        specs: Specs::default()
+    })
+    .await?;
+    update!(store {
+        backup_target: "root@203.0.113.10:/backup"
+    })
+    .await?;
+    assert!(has(ProblemCode::BackupSameServer, "mysql").await?);
+    let ip = create!(Ip {
+        address: "203.0.113.10"
+    })
+    .await?;
+    let router = create!(Hop {
+        name: "mikrotik",
+        category: HopCategory::Forwarding,
+        kind: "nat"
+    })
+    .await?;
+    create!(HopListener { hop: &router, ip: &ip }).await?;
+    assert!(!has(ProblemCode::BackupSameServer, "mysql").await?);
 
     Ok(())
 }

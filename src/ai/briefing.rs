@@ -295,7 +295,7 @@ pub fn explain_problem(code: ProblemCode) -> Option<&'static str> {
              can't read already does that, propose not_applicable for public_access."
         }
         SpofHop => {
-            "It's the only way to several critical apps. When it's a pair of machines, record both with runs_on. When \
+            "It's the only way to critical apps that wouldn't stop together otherwise. When it's a pair of machines, record both with runs_on. When \
              one is enough for them, propose not_applicable for standby."
         }
         SpofHost => {
