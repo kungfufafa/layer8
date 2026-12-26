@@ -8,10 +8,10 @@ use std::process::Command;
 
 use app::models::{BackupDestination, BackupStatus, ComputeCategory, ComputeNode, DestinationKind, SelfBackup, User};
 use app::support::own_database::{Database, Engine};
+use laravel::db::AssertSqlSafe;
 use laravel::model::create;
 use laravel::process::{self, FakeResult, Invocation, ProcessFake};
 use laravel::testing::prelude::*;
-use laravel::db::AssertSqlSafe;
 use laravel::{crypt, db};
 use serde_json::Value;
 use tempfile::TempDir;
@@ -250,11 +250,18 @@ async fn layer8_comes_back_from_its_own_backup(app: Application) -> laravel::Res
     assert_eq!(backup.path.as_deref(), Some(format!("layer8/{name}").as_str()));
     assert!(backup.finished_at.is_none(), "when it ended isn't in the copy");
     assert!(
-        SelfBackup::query().get().await?.iter().all(|backup| backup.is_inherited),
+        SelfBackup::query()
+            .get()
+            .await?
+            .iter()
+            .all(|backup| backup.is_inherited),
         "what was made before the restore belongs to the Layer8 that made it"
     );
 
-    let renamed = folder.path().join(format!("renamed.{}", Database::current().expect("the database is known").engine.extension()));
+    let renamed = folder.path().join(format!(
+        "renamed.{}",
+        Database::current().expect("the database is known").engine.extension()
+    ));
     fs::copy(folder.path().join("layer8").join(name), &renamed)?;
     app.command_args(["db:restore", &renamed.display().to_string(), "--force"])
         .await

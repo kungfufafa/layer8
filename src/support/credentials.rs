@@ -129,7 +129,11 @@ impl EncryptedColumn {
         // A database of an older Layer8, such as one that was just restored, lacks the newer columns...
         let connection = db::default_connection()?;
 
-        if !connection.schema().has_columns(self.table, [self.column, self.label]).await? {
+        if !connection
+            .schema()
+            .has_columns(self.table, [self.column, self.label])
+            .await?
+        {
             return Ok(Vec::new());
         }
 

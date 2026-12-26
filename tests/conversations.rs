@@ -1,9 +1,10 @@
 use app::actions::relate;
 use app::ai::agents::Assistant;
 use app::models::{
-    AiConnection, AiProvider, BackupDestination, BackupStatus, BillingCycle, ComputeCategory, ComputeNode, Conversation,
-    ConversationMessage, DestinationKind, Domain, EntityKey, EntityType, Frequency, HostType, LinkedAccount, Project,
-    Provider, RelationType, SelfBackup, SelfBackupPlan, ServiceKind, Source, Subscription, User, ZoneCheck, ZoneRecords,
+    AiConnection, AiProvider, BackupDestination, BackupStatus, BillingCycle, ComputeCategory, ComputeNode,
+    Conversation, ConversationMessage, DestinationKind, Domain, EntityKey, EntityType, Frequency, HostType,
+    LinkedAccount, Project, Provider, RelationType, SelfBackup, SelfBackupPlan, ServiceKind, Source, Subscription,
+    User, ZoneCheck, ZoneRecords,
 };
 use app::sources::{Observation, ZoneRecord};
 use laravel::ai::{Agent, Reply};

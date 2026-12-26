@@ -459,11 +459,15 @@ async fn still_running() -> laravel::Result<Vec<&'static str>> {
             .any(|heartbeat| heartbeat.process == process && heartbeat.is_recent())
     };
 
-    Ok([(Process::Web, "web"), (Process::Worker, "queue"), (Process::Scheduler, "scheduler")]
-        .into_iter()
-        .filter(|(process, _)| is_running(*process))
-        .map(|(_, name)| name)
-        .collect())
+    Ok([
+        (Process::Web, "web"),
+        (Process::Worker, "queue"),
+        (Process::Scheduler, "scheduler"),
+    ]
+    .into_iter()
+    .filter(|(process, _)| is_running(*process))
+    .map(|(_, name)| name)
+    .collect())
 }
 
 async fn count_users() -> laravel::Result<u64> {

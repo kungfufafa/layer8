@@ -133,7 +133,9 @@ impl Engine {
         let program = lines.find(|line| line.starts_with("-- MySQL dump") || line.starts_with("-- MariaDB dump"))?;
         // The program of the one dumps the server of the other too, and older ones of MariaDB call their dumps
         // MySQL's...
-        let server = lines.find(|line| line.starts_with("-- Server version")).unwrap_or(program);
+        let server = lines
+            .find(|line| line.starts_with("-- Server version"))
+            .unwrap_or(program);
 
         Some(if server.contains("MariaDB") {
             Self::Mariadb
@@ -600,7 +602,10 @@ async fn read_sqlite_migrations(connection: &Connection) -> laravel::Result<Opti
 
     let rows = connection.query("SELECT migration FROM migrations").select().await?;
 
-    rows.iter().map(|row| row.try_get("migration")).collect::<laravel::Result<_>>().map(Some)
+    rows.iter()
+        .map(|row| row.try_get("migration"))
+        .collect::<laravel::Result<_>>()
+        .map(Some)
 }
 
 /// The migrations in the rows that a dump writes into the table `migrations`.
@@ -618,7 +623,11 @@ fn dumped_migrations(path: &Path) -> io::Result<Vec<String>> {
         } else if line.starts_with(b"COPY ") {
             is_copying = MIGRATIONS_TABLE.is_match(&text());
         } else if line.starts_with(b"INSERT INTO ") && MIGRATIONS_TABLE.is_match(&text()) {
-            names.extend(INSERTED_MIGRATION.captures_iter(&text()).map(|found| found[1].to_owned()));
+            names.extend(
+                INSERTED_MIGRATION
+                    .captures_iter(&text())
+                    .map(|found| found[1].to_owned()),
+            );
         }
     }
 

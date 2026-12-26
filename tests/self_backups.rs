@@ -10,11 +10,11 @@ use app::support::credentials;
 use app::support::own_database::{Database, Dump, Engine};
 use flate2::Compression;
 use flate2::write::GzEncoder;
+use laravel::config::database::ConnectionConfig;
 use laravel::crypt::{self, Cipher, Encrypter};
+use laravel::db::{self, AssertSqlSafe};
 use laravel::http::client::{self, HttpFake};
 use laravel::model::{create, update};
-use laravel::config::database::ConnectionConfig;
-use laravel::db::{self, AssertSqlSafe};
 use laravel::process::{self, Invocation, ProcessFake};
 use laravel::testing::prelude::*;
 use laravel::time::Timestamp;
@@ -191,13 +191,18 @@ async fn sqlite_backup(migrations: &[&str]) -> laravel::Result<Vec<u8>> {
     connection.query(table).statement().await?;
     for name in migrations {
         connection
-            .query(AssertSqlSafe(format!("INSERT INTO migrations (migration, batch) VALUES ('{name}', 1)")))
+            .query(AssertSqlSafe(format!(
+                "INSERT INTO migrations (migration, batch) VALUES ('{name}', 1)"
+            )))
             .statement()
             .await?;
     }
     let copy = folder.path().join("backup.sqlite");
     connection
-        .query(AssertSqlSafe(format!("VACUUM INTO '{}'", copy.display().to_string().replace('\\', "/"))))
+        .query(AssertSqlSafe(format!(
+            "VACUUM INTO '{}'",
+            copy.display().to_string().replace('\\', "/")
+        )))
         .statement()
         .await?;
     connection.close().await;
@@ -343,8 +348,14 @@ async fn a_schedule_starts_the_first_backup_with_the_fingerprint_of_the_key(app:
     assert_eq!(backup.key_fingerprint, credentials::current_fingerprint()?);
     assert_eq!(backup.status, BackupStatus::Succeeded);
     let path = backup.path.as_deref().unwrap_or_default();
-    let (start, end) = (format!("-{}-", backup.key_fingerprint), format!(".{}", engine().extension()));
-    assert!(path.starts_with("layer8/layer8-") && path.contains(&start) && path.ends_with(&end), "{path}");
+    let (start, end) = (
+        format!("-{}-", backup.key_fingerprint),
+        format!(".{}", engine().extension()),
+    );
+    assert!(
+        path.starts_with("layer8/layer8-") && path.contains(&start) && path.ends_with(&end),
+        "{path}"
+    );
     assert_eq!(backup.size, Some(120));
 
     app.delete("/self-backup-plan")
@@ -406,10 +417,7 @@ async fn a_backup_that_was_killed_blocks_nothing_once_it_ran_too_long(app: Appli
         .assert_inertia()
         .equals("self_backup.is_running", false);
     start_due_self_backup().await?;
-    app.post("/self-backups")
-        .acting_as(&admin)
-        .await
-        .assert_valid(&[]);
+    app.post("/self-backups").acting_as(&admin).await.assert_valid(&[]);
     app.command("db:backup").await.assert_successful();
 
     let killed = SelfBackup::find_or_fail(killed.id).await?;
@@ -589,7 +597,8 @@ async fn only_what_this_layer8_made_is_deleted_and_never_the_newest_three(app: A
 
     app.command("db:backup").await.assert_successful();
 
-    let deletion = |backup: &SelfBackup| format!("rclone deletefile Lokal:{}", backup.path.as_deref().unwrap_or_default());
+    let deletion =
+        |backup: &SelfBackup| format!("rclone deletefile Lokal:{}", backup.path.as_deref().unwrap_or_default());
     programs
         .assert_ran(&deletion(&own[0]))
         .assert_ran(&deletion(&own[1]))
@@ -702,7 +711,11 @@ async fn a_restore_takes_only_a_backup_of_this_layer8_or_an_older_one(app: Appli
     let engine = engine();
     let refusals = [
         ("another", backup_of(engine, &[]).await?, "bukan backup database Layer8"),
-        ("starter", backup_of(engine, &LAYER8[..1]).await?, "bukan backup database Layer8"),
+        (
+            "starter",
+            backup_of(engine, &LAYER8[..1]).await?,
+            "bukan backup database Layer8",
+        ),
         (
             "laravel",
             backup_of(engine, &["2014_10_12_000000_create_users_table"]).await?,
@@ -772,7 +785,8 @@ async fn the_programs_of_mysql_are_asked_whose_they_are(_app: Application) -> la
     let file = folder.path().join("layer8.sql.gz");
     let dump = "-- MariaDB dump 10.19-11.8.2-MariaDB, for debian-linux-gnu (x86_64)\n--\n-- Host: db    Database: layer8\n\
                 -- Server version\t8.4.0\n\n-- Dump completed on 2026-12-26\n";
-    let has = |process: &Invocation, argument: &str| process.arguments().iter().any(|given| given.to_str() == Some(argument));
+    let has =
+        |process: &Invocation, argument: &str| process.arguments().iter().any(|given| given.to_str() == Some(argument));
     let versions = [
         ("from 11.8.2-MariaDB, client 10.19 for debian-linux-gnu (x86_64)", true),
         (" Ver 8.4.0 for Linux on x86_64 (MySQL Community Server - GPL)", false),
