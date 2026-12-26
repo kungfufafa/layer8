@@ -7,6 +7,7 @@ x-layer8: &layer8
     restart: unless-stopped
     environment:
         APP_KEY: ${APP_KEY:?isi APP_KEY di .env, caranya ada di README bagian Docker}
+        APP_PREVIOUS_KEYS: ${APP_PREVIOUS_KEYS:-}
         APP_URL: ${APP_URL:?isi APP_URL di .env, misalnya https://layer8.example.com}
         DATABASE_URL: postgres://layer8:${DB_PASSWORD:?isi DB_PASSWORD di .env}@db/layer8
         LOG_LEVEL: ${LOG_LEVEL:-info,rustls_platform_verifier=off}
