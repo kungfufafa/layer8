@@ -1,8 +1,7 @@
 use std::collections::HashMap;
+use std::net::IpAddr;
 
 use laravel::db::{self, Transaction, col, values};
-
-use crate::models::address_scope;
 
 /// A private address is only unique in its network, or without one at the client of its project, so that two
 /// clients can both use 10.0.0.5. Every other address stays unique everywhere. A NULL is never equal to
@@ -79,4 +78,28 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     }
 
     Ok(())
+}
+
+/// The rule as it was when this migration was written, so that a later change of the one in the models doesn't
+/// change what the upgrade does.
+fn address_scope(address: &str, network_id: Option<u64>, client_id: Option<u64>) -> (u64, u64) {
+    match network_id {
+        _ if is_public(address) => (0, 0),
+        Some(network) => (network, 0),
+        None => (0, client_id.unwrap_or(0)),
+    }
+}
+
+fn is_public(address: &str) -> bool {
+    match address.parse().map(|address: IpAddr| address.to_canonical()) {
+        Ok(IpAddr::V4(address)) => {
+            let is_shared = matches!(address.octets(), [100, 64..128, ..]);
+
+            !(address.is_private() || address.is_loopback() || address.is_link_local() || is_shared)
+        }
+        Ok(IpAddr::V6(address)) => {
+            !(address.is_unique_local() || address.is_loopback() || address.is_unicast_link_local())
+        }
+        Err(_) => false,
+    }
 }
