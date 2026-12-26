@@ -1,6 +1,7 @@
 use laravel::db::{self, Values, col};
 use laravel::lang;
 use laravel::model::Model;
+use laravel::time::Timestamp;
 use laravel::validation::invalid;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -35,7 +36,9 @@ impl Snapshot {
 
         for &entity in entities {
             if let Some(row) = graph.row(entity) {
-                snapshot.entities.push((entity.entity_type, row.clone()));
+                let mut row = row.clone();
+                row["created_at"] = serde_json::to_value(graph.made_at(entity))?;
+                snapshot.entities.push((entity.entity_type, row));
             }
 
             for child in entity.entity_type.children() {
@@ -56,7 +59,11 @@ impl Snapshot {
 
         for relation in &graph.relations {
             if entities.contains(&relation.from_key()) || entities.contains(&relation.to_key()) {
-                snapshot.relations.push(serde_json::to_value(relation)?);
+                let mut row = serde_json::to_value(relation)?;
+                row["created_at"] = serde_json::to_value(relation.created_at)?;
+                row["account_id"] = relation.account_id.into();
+                row["connection_id"] = relation.connection_id.into();
+                snapshot.relations.push(row);
             }
         }
 
@@ -215,12 +222,28 @@ macro_rules! insert_entity {
 
 for_each_entity!(insert_entity);
 
+/// What pages and diffs leave out of a row, which a snapshot keeps beside it: when the row was made, and
+/// the account or server connection that made a link. Snapshots of the earlier version have none of it.
+#[derive(Deserialize)]
+struct Unseen {
+    created_at: Option<Timestamp>,
+    account_id: Option<u64>,
+    connection_id: Option<u64>,
+}
+
 /// Inserts a row as it was, including its ID, and tells whether nothing was in the way.
 async fn insert<M: Model + DeserializeOwned>(row: Value) -> laravel::Result<bool> {
+    let unseen: Unseen = serde_json::from_value(row.clone())?;
     let model: M = serde_json::from_value(row)?;
-    let values = M::META.columns.iter().fold(Values::new(), |values, column| {
-        values.set(column.name, (column.value)(&model))
-    });
+    let values = M::META
+        .columns
+        .iter()
+        .fold(Values::new(), |values, column| match column.name {
+            "created_at" => values.set(column.name, unseen.created_at),
+            "account_id" => values.set(column.name, unseen.account_id),
+            "connection_id" => values.set(column.name, unseen.connection_id),
+            name => values.set(name, (column.value)(&model)),
+        });
 
     Ok(db::table(M::META.table).insert_or_ignore(values).await? > 0)
 }
