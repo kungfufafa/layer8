@@ -84,6 +84,57 @@ async fn a_hop_rule_needs_somewhere_to_send_requests(app: Application) -> larave
 }
 
 #[laravel::test]
+async fn a_rule_that_a_sync_read_without_a_target_is_saved_as_it_is(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let router = create!(Hop {
+        name: "router",
+        category: HopCategory::Forwarding
+    })
+    .await?;
+    let listener = create!(HopListener {
+        hop: &router,
+        port: 443u16
+    })
+    .await?;
+    let read = create!(HopRule {
+        listener: &listener,
+        target_port: 443u16,
+        attributes: json!({ "service": "tcp://10.0.0.5:443" })
+    })
+    .await?;
+    let entered = create!(HopRule {
+        listener: &listener,
+        match_host: "old.example.com",
+        target_port: 443u16
+    })
+    .await?;
+    let noted = |rule: &HopRule| {
+        json!({
+            "listener_id": listener.id,
+            "match_host": rule.match_host,
+            "target_port": 443,
+            "details": { "lifecycle": "active", "notes": "Dicek 26 Des" },
+        })
+    };
+
+    app.put(format!("/hop-rules/{}", entered.id))
+        .acting_as(&user)
+        .json(noted(&entered))
+        .await
+        .assert_invalid(&["target_hop_id"]);
+
+    app.put(format!("/hop-rules/{}", read.id))
+        .acting_as(&user)
+        .json(noted(&read))
+        .await
+        .assert_valid(&[]);
+    app.assert_database_has("hop_rules", json!({ "id": read.id, "notes": "Dicek 26 Des" }))
+        .await;
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_server_cannot_run_on_itself_through_others(app: Application) -> laravel::Result<()> {
     let user = User::factory().create().await?;
     let vm = server("vm-1").await?;
@@ -175,6 +226,8 @@ async fn a_restore_cannot_close_a_loop(_app: Application) -> laravel::Result<()>
     Ok(())
 }
 
+/// Making the row while relating takes a shared lock first on MySQL and MariaDB, where two people relating at
+/// once then wait for each other.
 #[laravel::test]
 async fn the_same_range_only_clashes_where_one_address_could_mean_both(_app: Application) -> laravel::Result<()> {
     let [first, second] = [Client::factory().create().await?, Client::factory().create().await?];
