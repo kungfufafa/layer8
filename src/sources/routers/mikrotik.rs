@@ -5,7 +5,8 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::{
-    Addresses, Aliases, Fields, IpFamily, ObservedFirewallRule, ObservedGateway, Rule, place_of, ports_of, text_of,
+    Addresses, Aliases, Fields, IpFamily, ObservedFirewallRule, ObservedGateway, Rule, is_limited, place_of, ports_of,
+    text_of,
 };
 use crate::sources::own_server::OwnServer;
 use crate::sources::server::without_prefix;
@@ -38,6 +39,8 @@ struct NatRule {
     chain: String,
     action: String,
     protocol: String,
+    src_address: String,
+    src_address_list: String,
     dst_address: Option<String>,
     dst_address_list: Option<String>,
     dst_address_type: Option<String>,
@@ -278,10 +281,21 @@ impl NatRule {
         // A list of addresses can hold anything, and mostly holds the public ones...
         let is_vague = self.dst_address_list.is_some() || self.dst_address_type.is_some();
         let destination = self.dst_address.as_deref().filter(|_| !is_vague);
+        // Both have to hold, so the one that lets fewer in says who it's for...
+        let (address, list) = (
+            place_of(&self.src_address, &Aliases::new()),
+            place_of(&self.src_address_list, &Aliases::new()),
+        );
+        let source = if is_limited(&address) || list.is_empty() {
+            address
+        } else {
+            list
+        };
 
         Rule {
             addresses: addresses.applying(is_from, destination.map(|address| address.trim_end_matches("/32"))),
             protocol: &self.protocol,
+            source,
             ports: &self.dst_port,
             target: &self.to_addresses,
             target_ports: &self.to_ports,

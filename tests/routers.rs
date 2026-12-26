@@ -1347,6 +1347,18 @@ async fn a_database_is_only_open_when_a_router_lets_anyone_in(_app: Application)
         ("without a filter", json!({}), vec![], true),
         ("passed on from an office", office.clone(), vec![], false),
         (
+            "passed on from everywhere",
+            json!({ "src-address": "0.0.0.0/0" }),
+            vec![],
+            true,
+        ),
+        (
+            "passed on from a list but for one address",
+            json!({ "src-address": "!198.51.100.7", "src-address-list": "kantor" }),
+            vec![],
+            false,
+        ),
+        (
             "passed on from a list",
             json!({ "src-address-list": "kantor" }),
             vec![],
@@ -1399,6 +1411,21 @@ async fn a_database_is_only_open_when_a_router_lets_anyone_in(_app: Application)
             "another server blocked",
             json!({}),
             vec![block(json!({ "dst-address": "192.168.1.30" }))],
+            true,
+        ),
+        (
+            "a list of servers blocked",
+            json!({}),
+            vec![block(json!({ "dst-address-list": "server" }))],
+            false,
+        ),
+        (
+            "let in for some and blocked for a list of servers",
+            json!({}),
+            vec![
+                accept(json!({ "protocol": "tcp", "dst-port": "5432", "dst-address-list": "server" })),
+                block(json!({ "src-address-list": "blokir" })),
+            ],
             true,
         ),
     ] {
@@ -1466,11 +1493,22 @@ async fn an_opnsense_can_pass_a_database_on_for_some(_app: Application) -> larav
         rule("5432", "any", "0"),
         rule("3306", "kantor_net", "0"),
         rule("6379", "kantor_net", "1"),
+        rule("27017", "kantor_luar", "0"),
     ];
-    let answers = client::fake().with(
-        "192.168.1.1/api/firewall/d_nat/search_rule?*",
-        json!({ "total": 3, "rowCount": 3, "current": 1, "rows": rows }),
-    );
+    // The router doesn't tell what is in a list that it keeps up to date from elsewhere...
+    let aliases = [
+        json!({ "uuid": "3", "enabled": "1", "name": "kantor_net", "type": "network", "content": "198.51.100.0/24", "description": "" }),
+        json!({ "uuid": "4", "enabled": "1", "name": "kantor_luar", "type": "external", "content": "", "description": "" }),
+    ];
+    let answers = client::fake()
+        .with(
+            "192.168.1.1/api/firewall/d_nat/search_rule?*",
+            json!({ "total": 4, "rowCount": 4, "current": 1, "rows": rows }),
+        )
+        .with(
+            "192.168.1.1/api/firewall/alias/search_item?*",
+            json!({ "total": 2, "rowCount": 2, "current": 1, "rows": aliases }),
+        );
     let _http = opnsense_besides(answers);
     sync().await?;
 

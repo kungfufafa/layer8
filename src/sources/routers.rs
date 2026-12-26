@@ -5,8 +5,9 @@ pub(super) mod mikrotik;
 pub(super) mod opnsense;
 pub(super) mod pfsense;
 
-use std::collections::{BTreeSet, HashMap};
-use std::net::Ipv4Addr;
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::net::{IpAddr, Ipv4Addr};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -115,6 +116,8 @@ struct Rule<'a> {
     addresses: Option<Vec<String>>,
     /// Such as `tcp`, or `tcp/udp`.
     protocol: &'a str,
+    /// Who it's for, written like the source of a firewall rule.
+    source: String,
     /// Such as `80,443` or `8000-8010`, or nothing for every port.
     ports: &'a str,
     target: &'a str,
@@ -175,7 +178,7 @@ impl ObservedGateway {
             name: name.trim().to_lowercase(),
             ..Self::default()
         };
-        let mut seen = BTreeSet::new();
+        let mut seen = BTreeMap::new();
 
         for rule in rules {
             let Some(public) = &rule.addresses else {
@@ -186,12 +189,19 @@ impl ObservedGateway {
                 continue;
             };
 
-            // The first rule for a port wins...
-            gateway.forwards.extend(
-                forwards
-                    .into_iter()
-                    .filter(|forward| seen.insert((forward.address.clone(), forward.is_udp(), forward.port))),
-            );
+            for forward in forwards {
+                match seen.entry((forward.address.clone(), forward.is_udp(), forward.port)) {
+                    Entry::Vacant(entry) => {
+                        entry.insert(gateway.forwards.len());
+                        gateway.forwards.push(forward);
+                    }
+                    // The first rule for a port wins, and a later one still passes on what the first one leaves out...
+                    Entry::Occupied(entry) if !is_limited(&forward.source) => {
+                        gateway.forwards[*entry.get()].source.clear();
+                    }
+                    Entry::Occupied(_) => {}
+                }
+            }
         }
 
         let used = gateway.forwards.iter().filter_map(|forward| forward.address.clone());
@@ -202,8 +212,65 @@ impl ObservedGateway {
     }
 
     /// Whether requests from anywhere get to the server behind a port, rather than from some addresses only.
-    pub fn lets_anyone_in(&self, _forward: &ObservedForward) -> bool {
-        true
+    /// The firewall decides after the port was passed on, so about the server and the port that it gets to.
+    pub fn lets_anyone_in(&self, forward: &ObservedForward) -> bool {
+        if is_limited(&forward.source) {
+            return false;
+        }
+        let Some(firewall) = &self.firewall else {
+            return true;
+        };
+        let mut decided = None;
+        let mut lets_some_in = false;
+
+        for rule in firewall {
+            let is_for_some = is_limited(&rule.source);
+
+            match rule.is_about(forward) {
+                Some(false) => continue,
+                // What can't be read counts against the port being open...
+                None if rule.allows && !is_for_some => continue,
+                _ => {}
+            }
+
+            if is_for_some {
+                // One that blocks some says nothing about the rest...
+                lets_some_in |= rule.allows;
+            } else if rule.yields {
+                decided = Some(rule.allows);
+            } else {
+                return rule.allows;
+            }
+        }
+
+        // Whoever lets some in on purpose keeps the rest out, also on a router that lets in what no rule is about...
+        decided.unwrap_or(!lets_some_in)
+    }
+}
+
+impl ObservedFirewallRule {
+    /// Whether it's about the requests that a port is passed on with, or `None` when that can't be read.
+    fn is_about(&self, forward: &ObservedForward) -> Option<bool> {
+        let protocol = if forward.is_udp() { "udp" } else { "tcp" };
+        let is_protocol = self.protocol.is_empty() || self.protocol.split('/').any(|named| named == protocol);
+        // Another condition can leave these requests out, as `connection-nat-state=!dstnat` does...
+        let is_partial = self.is_for_router || self.family == Some(IpFamily::Ipv6) || !self.conditions.is_empty();
+
+        if is_partial || !is_protocol {
+            return Some(false);
+        }
+
+        let is_port = match forward.target_port {
+            _ if self.ports.is_empty() => Some(true),
+            Some(port) => has_port(&self.ports, port),
+            None => None,
+        };
+
+        match (is_port, is_in(&self.destination, &forward.target)) {
+            (Some(false), _) | (_, Some(false)) => Some(false),
+            (Some(true), Some(true)) => Some(true),
+            _ => None,
+        }
     }
 }
 
@@ -322,7 +389,7 @@ impl Rule<'_> {
                     port,
                     target: target.to_string(),
                     target_port,
-                    source: String::new(),
+                    source: self.source.clone(),
                     note: self.note.trim().to_owned(),
                 }));
             }
@@ -371,6 +438,24 @@ fn ports_of(written: &str, aliases: &Aliases) -> String {
     parts.collect::<Vec<_>>().join(",")
 }
 
+/// Whether a port is among ports such as `80,443` or `5000-6000`, or `None` when they name something else,
+/// such as a list that couldn't be read.
+fn has_port(ports: &str, port: u16) -> Option<bool> {
+    let mut is_known = true;
+
+    for part in ports.split(',').map(str::trim).filter(|part| !part.is_empty()) {
+        let (first, last) = part.split_once('-').unwrap_or((part, part));
+
+        match (number(first), number(last)) {
+            (Some(first), Some(last)) if (first..=last).contains(&port) => return Some(true),
+            (Some(_), Some(_)) => {}
+            _ => is_known = false,
+        }
+    }
+
+    is_known.then_some(false)
+}
+
 fn number(port: &str) -> Option<u16> {
     let port = port.trim();
     let named = PORT_NAMES.iter().find(|(name, _)| *name == port);
@@ -401,6 +486,36 @@ fn covers(range: &str, address: &str) -> bool {
     number(network).is_some_and(|network| network & mask == address & mask)
 }
 
+/// Whether an address is in a place such as `192.168.1.0/24,192.168.2.5`, or `!192.168.1.30` for everywhere
+/// else. Returns `None` when the place names something else, such as a list that couldn't be read.
+fn is_in(place: &str, address: &str) -> Option<bool> {
+    if let Some(others) = place.strip_prefix('!') {
+        return is_in(others, address).map(|is_in| !is_in);
+    }
+    if place.is_empty() {
+        return Some(true);
+    }
+
+    let mut is_known = true;
+    for part in place.split(',').map(str::trim).filter(|part| !part.is_empty()) {
+        let (range, bits) = part.split_once('/').unwrap_or((part, "32"));
+        let is_address = bits.parse::<u8>().is_ok() && range.split('-').all(|end| end.trim().parse::<IpAddr>().is_ok());
+
+        if !is_address {
+            is_known = false;
+        } else if covers(part, address) {
+            return Some(true);
+        }
+    }
+
+    is_known.then_some(false)
+}
+
+/// Whether a source, written like the one of a firewall rule, is only some places rather than nearly anywhere.
+fn is_limited(source: &str) -> bool {
+    !source.is_empty() && !source.starts_with('!') && !source.split(',').any(|part| part.trim() == "0.0.0.0/0")
+}
+
 /// A property of a rule as text, which is empty when it isn't there.
 fn text_of(fields: &Fields, key: &str) -> String {
     match fields.get(key) {
@@ -429,14 +544,15 @@ fn place_of(written: &str, aliases: &Aliases) -> String {
     }
 }
 
-/// Fills in what a list stands for, which can hold other lists again.
+/// Fills in what a list stands for, which can hold other lists again. A list that the router doesn't tell the
+/// content of keeps its name, rather than seem to stand for anywhere.
 fn filled_in(name: &str, aliases: &Aliases) -> String {
     let mut text = name.to_owned();
 
     for _ in 0..3 {
         let parts = text.split(',').map(|part| match aliases.get(part) {
-            Some(content) => content.join(","),
-            None => part.to_owned(),
+            Some(content) if !content.is_empty() => content.join(","),
+            _ => part.to_owned(),
         });
         text = parts.collect::<Vec<_>>().join(",");
     }
