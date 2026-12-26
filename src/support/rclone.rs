@@ -61,6 +61,14 @@ pub struct Storage {
     root: String,
 }
 
+/// How much space a place has, as far as it tells. Many places don't tell all of it, or nothing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct Usage {
+    pub used: Option<u64>,
+    pub free: Option<u64>,
+    pub total: Option<u64>,
+}
+
 #[derive(Deserialize)]
 struct Stat {
     #[serde(rename = "Size")]
@@ -92,6 +100,13 @@ impl Storage {
         } else {
             Err(lang::get!("What was kept there came back differently."))
         }
+    }
+
+    /// Checks that backups can be kept there, and asks how much space is left.
+    pub async fn inspect(&self) -> Result<Usage, String> {
+        self.check().await?;
+
+        Ok(self.usage().await)
     }
 
     /// Keeps what a command prints, and returns its size. Nothing is kept under this path unless the
@@ -160,6 +175,16 @@ impl Storage {
     /// The settings as `rclone` left them, because it renews logins and remembers servers there.
     pub fn config(&self) -> laravel::Result<String> {
         Ok(fs::read_to_string(self.config.path())?)
+    }
+
+    /// A place that can't tell its space leaves all of it unknown, which isn't the same as none.
+    async fn usage(&self) -> Usage {
+        let about = run(self.rclone(["about", "--json", &self.root]).timeout(2.minutes())).await;
+
+        about
+            .ok()
+            .and_then(|about| serde_json::from_slice(about.output_bytes()).ok())
+            .unwrap_or_default()
     }
 
     fn path(&self, path: &str) -> String {

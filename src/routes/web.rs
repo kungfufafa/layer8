@@ -40,6 +40,10 @@ pub fn routes(route: &mut Router) {
             backup_destinations::authorization::CALLBACK,
             backup_destinations::authorization::store,
         );
+        route.post(
+            "/backup-destinations/{backup_destination}/check",
+            backup_destinations::check::store,
+        );
         resource!(rclone_installation).single();
         resource!(notification_channels);
         resource!(notification_channels::pause).single();

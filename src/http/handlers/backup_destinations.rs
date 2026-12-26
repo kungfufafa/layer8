@@ -1,13 +1,14 @@
 pub mod authorization;
+pub mod check;
 
 use laravel::lang;
 use laravel::prelude::*;
 use laravel::validation::invalid;
 use serde_json::{Value, json};
 
-use crate::actions::{NewDestination, delete_destination, rename_destination, save_destination};
+use crate::actions::{NewDestination, delete_destination, relabel_destination, save_destination};
 use crate::http::inventory::toast;
-use crate::models::{BackupDestination, DestinationKind, SshKey};
+use crate::models::{Access, BackupDestination, DestinationKind, SshKey};
 use crate::support::rclone;
 
 /// What Layer8 calls the place in the settings that it writes itself.
@@ -21,6 +22,7 @@ pub struct DestinationInput {
     #[validate(max_length(100), label = "name")]
     name: String,
     kind: DestinationKind,
+    access: Option<Access>,
     #[validate(max_length(500), regex(r"\A[^\r\n]*\z"), label = "folder")]
     folder: Option<String>,
     #[validate(max_length(255), regex(r"\A[^\r\n]*\z"), required_if(kind, "s3"), label = "address")]
@@ -81,7 +83,15 @@ pub async fn update(
         && input.folder() == backup_destination.folder;
 
     if is_same && !input.has_secret() {
-        rename_destination(&mut backup_destination, &input.name).await?;
+        let access = input.access();
+        // Another access is only given once the place has agreed to it at the next login...
+        let needs_login = input.kind.needs_login() && access != backup_destination.access;
+        let kept = if needs_login { backup_destination.access } else { access };
+        relabel_destination(&mut backup_destination, &input.name, kept).await?;
+
+        if needs_login {
+            return authorization::redirect(&backup_destination, access, &session);
+        }
 
         return toast(&lang::get!(":name was updated.", name = backup_destination.name));
     }
@@ -104,8 +114,8 @@ pub async fn destroy(backup_destination: BackupDestination) -> laravel::Result<R
 }
 
 fn saved(destination: &BackupDestination, session: &Session, message: String) -> laravel::Result<Redirect> {
-    if destination.kind == DestinationKind::Drive {
-        authorization::redirect(destination, session)
+    if destination.kind.needs_login() {
+        authorization::redirect(destination, destination.access, session)
     } else {
         toast(&message)
     }
@@ -129,6 +139,7 @@ impl DestinationInput {
         Ok(NewDestination {
             name: self.name.clone(),
             kind: self.kind,
+            access: self.access(),
             settings: self.settings(),
             config: self.config().await?,
             folder: self.folder(),
@@ -172,6 +183,10 @@ impl DestinationInput {
         .any(|secret| secret.is_some())
     }
 
+    fn access(&self) -> Access {
+        self.access.unwrap_or_default()
+    }
+
     fn folder(&self) -> String {
         self.folder
             .as_deref()
@@ -204,7 +219,7 @@ impl DestinationInput {
                     REMOTE,
                     &[
                         ("type", "drive"),
-                        ("scope", "drive.file"),
+                        ("scope", authorization::drive_scope(self.access())),
                         ("client_id", self.client_id.as_deref().unwrap_or_default()),
                         ("client_secret", secret),
                     ],

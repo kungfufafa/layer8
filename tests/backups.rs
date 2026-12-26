@@ -63,6 +63,9 @@ fn rclone(files: &Files, process: &Invocation) -> FakeResult {
         }
         ["lsjson", "--stat", target] => process::result().output(json!({ "Size": files[target].len() }).to_string()),
         ["delete", _, "--include", "*.partial", "--min-age", "1d"] => process::result(),
+        ["about", "--json", _] => process::result()
+            .exit_code(1)
+            .error_output("ERROR : doesn't support about"),
         ["deletefile", target] => files.remove(target).map_or_else(missing, |_| process::result()),
         _ => panic!("unexpected: {}", process.command()),
     }

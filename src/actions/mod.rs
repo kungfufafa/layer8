@@ -5,6 +5,7 @@ mod back_up;
 mod backup_plans;
 mod check_mail;
 mod check_monitors;
+mod check_storages;
 mod check_zones;
 mod connect_server;
 mod create_first_user;
@@ -35,6 +36,7 @@ pub use back_up::{back_up, fail_backup, fail_test, start_backup, start_due_backu
 pub use backup_plans::{Schedule, add_backup_plan, describe_plan, remove_backup_plan};
 pub use check_mail::check_mail;
 pub use check_monitors::{check_monitors, forget_old_checks};
+pub use check_storages::check_storages;
 pub use check_zones::{check_zones, check_zones_at};
 pub use connect_server::{NewConnection, connect_server};
 pub use create_first_user::create_first_user;
@@ -52,7 +54,7 @@ pub use relate::relate;
 pub use renew_domain::{Renewal, renew_domain, set_domain_expiry};
 pub use restore_entity::restore_entity;
 pub use save_destination::{
-    NewDestination, authorize_destination, delete_destination, rename_destination, save_destination,
+    NewDestination, authorize_destination, check_destination, delete_destination, relabel_destination, save_destination,
 };
 pub use send_alerts::send_alerts;
 pub use sync_accounts::{refresh_inventory, sync_accounts};

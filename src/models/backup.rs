@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::sources::Place;
-use crate::support::rclone::Storage;
+use crate::support::rclone::{Storage, Usage};
 
 /// How long after a failure a backup is tried again, unless the next one is due sooner.
 const RETRY_AFTER_HOURS: i64 = 1;
@@ -23,6 +23,8 @@ pub struct BackupDestination {
     pub id: u64,
     pub name: String,
     pub kind: DestinationKind,
+    #[default]
+    pub access: Access,
     /// What may be shown of the settings in `config`.
     #[default]
     pub settings: Value,
@@ -31,9 +33,26 @@ pub struct BackupDestination {
     pub config: String,
     #[default]
     pub folder: String,
-    /// When something could last be kept there, or `None` when that was never tried.
+    /// When it was last checked, or `None` while it waits for someone to log in there.
     pub checked_at: Option<Timestamp>,
+    /// Why the latest check or login failed.
     pub failure: Option<String>,
+    /// When the checks that fail one after another began to.
+    pub failing_since: Option<Timestamp>,
+    /// What the place told about its space the last time it worked, or `None` for what it doesn't tell.
+    pub used_bytes: Option<u64>,
+    pub free_bytes: Option<u64>,
+    pub total_bytes: Option<u64>,
+}
+
+/// What Layer8 may do at a place besides keeping backups. Only Google Drive also holds it to that.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum Access {
+    #[default]
+    BackupsOnly,
+    /// Anything that is kept there may be looked through.
+    AllFiles,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
@@ -45,6 +64,13 @@ pub enum DestinationKind {
     Ftp,
     /// Anything else that `rclone` knows, with settings in its own format.
     Other,
+}
+
+impl DestinationKind {
+    /// Whether someone logs in there through the browser, which is also how its access is changed.
+    pub fn needs_login(self) -> bool {
+        self == Self::Drive
+    }
 }
 
 /// Which databases are backed up, where they run, and when it happens.
@@ -126,6 +152,40 @@ pub struct BackupFile {
 impl BackupDestination {
     pub fn decrypted(&self) -> laravel::Result<String> {
         crypt::decrypt_string(&self.config)
+    }
+
+    /// Whether people may look through everything that is kept there, rather than only Layer8's own folder.
+    pub fn may_browse(&self) -> bool {
+        self.access == Access::AllFiles
+    }
+
+    /// Writes down how a check went. What the place didn't tell about its space stays unknown.
+    pub async fn remember_check(&mut self, checked: Result<Usage, String>) -> laravel::Result<()> {
+        let now = laravel::now().timestamp();
+
+        match checked {
+            Ok(usage) => {
+                update!(self {
+                    checked_at: now,
+                    failure: None,
+                    failing_since: None,
+                    used_bytes: usage.used,
+                    free_bytes: usage.free,
+                    total_bytes: usage.total,
+                })
+                .await
+            }
+            Err(failure) => {
+                let failing_since = self.failing_since.unwrap_or(now);
+
+                update!(self {
+                    checked_at: now,
+                    failure,
+                    failing_since,
+                })
+                .await
+            }
+        }
     }
 
     /// Keeps the settings as `rclone` left them, because it renews logins and remembers servers there.

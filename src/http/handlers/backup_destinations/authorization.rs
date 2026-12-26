@@ -8,19 +8,20 @@ use serde_json::json;
 use crate::actions::authorize_destination;
 use crate::http::handlers::backups;
 use crate::http::inventory::notify;
-use crate::models::BackupDestination;
+use crate::models::{Access, BackupDestination};
 use crate::support::rclone;
 
 pub const CALLBACK: &str = "/auth/google/callback";
 
-/// Lets Layer8 only see the files that it made itself.
-const SCOPE: &str = "https://www.googleapis.com/auth/drive.file";
-
 const PENDING: &str = "authorizing_destination";
+
+const PENDING_ACCESS: &str = "authorizing_access";
 
 /// Sends someone to Google, to let Layer8 keep files at their Drive.
 pub async fn create(backup_destination: BackupDestination, session: Session) -> laravel::Result<Redirect> {
-    redirect(&backup_destination, &session)
+    let access = backup_destination.access;
+
+    redirect(&backup_destination, access, &session)
 }
 
 /// Where Google sends them back to.
@@ -29,6 +30,7 @@ pub async fn store(session: Session) -> laravel::Result<Redirect> {
         return Ok(redirect!(backups::index));
     };
     let mut destination = BackupDestination::find_or_fail(id).await?;
+    let access = session.pull::<Access>(PENDING_ACCESS).unwrap_or(destination.access);
     let login = social::provider(Provider::GOOGLE)
         .client(credentials(&destination)?)
         .user()
@@ -36,8 +38,8 @@ pub async fn store(session: Session) -> laravel::Result<Redirect> {
 
     match login {
         Ok(user) => {
-            let config = with_token(&destination.decrypted()?, &user.token);
-            authorize_destination(&mut destination, &config).await?;
+            let config = with_login(&destination.decrypted()?, &user.token, access);
+            authorize_destination(&mut destination, access, &config).await?;
         }
         Err(social::Error::Denied) => {}
         Err(social::Error::Provider(error)) => {
@@ -55,12 +57,15 @@ pub async fn store(session: Session) -> laravel::Result<Redirect> {
     Ok(redirect!(backups::index))
 }
 
-pub fn redirect(destination: &BackupDestination, session: &Session) -> laravel::Result<Redirect> {
+/// Sends someone to log in for the access that the place should have from then on.
+pub fn redirect(destination: &BackupDestination, access: Access, session: &Session) -> laravel::Result<Redirect> {
     session.put(PENDING, destination.id);
+    session.put(PENDING_ACCESS, access);
+    let scope = format!("https://www.googleapis.com/auth/{}", drive_scope(access));
 
     social::provider(Provider::GOOGLE)
         .client(credentials(destination)?)
-        .scopes([SCOPE])
+        .scopes([scope])
         // Without these, Google only lets anyone in for an hour...
         .with([("access_type", "offline"), ("prompt", "consent")])
         .redirect()
@@ -77,15 +82,27 @@ fn credentials(destination: &BackupDestination) -> laravel::Result<Credentials> 
     })
 }
 
-/// Adds a login to settings, in the way that `rclone` keeps it.
-fn with_token(config: &str, token: &Token) -> String {
+/// What Layer8 may see at a Drive: only the files that it made itself, or all of them.
+pub fn drive_scope(access: Access) -> &'static str {
+    match access {
+        Access::BackupsOnly => "drive.file",
+        Access::AllFiles => "drive",
+    }
+}
+
+/// Adds a login to settings, in the way that `rclone` keeps it, with the access that it was given for.
+fn with_login(config: &str, token: &Token, access: Access) -> String {
     let token = json!({
         "access_token": token.access,
         "token_type": "Bearer",
         "refresh_token": token.refresh,
         "expiry": token.expires_at,
     });
-    let settings: Vec<&str> = config.lines().filter(|line| !line.starts_with("token = ")).collect();
+    let settings: Vec<&str> = config
+        .lines()
+        .filter(|line| !line.starts_with("token = ") && !line.starts_with("scope = "))
+        .collect();
+    let scope = drive_scope(access);
 
-    format!("{}\ntoken = {token}\n", settings.join("\n").trim_end())
+    format!("{}\nscope = {scope}\ntoken = {token}\n", settings.join("\n").trim_end())
 }
