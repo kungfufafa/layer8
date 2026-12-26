@@ -14,12 +14,12 @@ Layer8 menyimpan dan membaca file lewat [rclone](https://rclone.org). Layer8 men
 
 Salinan ketiga dipasang dengan salah satu cara ini:
 
-- Tombol **Pasang rclone** di halaman Backup, yang muncul untuk admin kalau rclone belum ada. Pemasangannya berjalan sebagai job di queue, jadi `queue:work` harus jalan. Halaman Backup mengikutinya sampai selesai atau gagal, lalu menampilkan sebabnya kalau gagal.
+- Tombol **Pasang rclone** di halaman Backup, yang muncul untuk admin kalau rclone belum ada. Pemasangannya berjalan sebagai job di queue, jadi `queue:work` harus jalan. Halaman Backup mengikutinya sampai selesai atau gagal, lalu menampilkan sebabnya kalau gagal. Selama job-nya belum diambil worker, halaman itu menyebut bahwa pemasangannya menunggu queue. Kalau worker mati di tengah pemasangan, worker berikutnya menandainya berhenti, dan pemasangan bisa langsung dicoba lagi.
 - Perintah `laravel rclone:install`, atau `./layer8 rclone:install` dengan binary Layer8 di server.
 
 Image Docker Layer8 sudah berisi rclone di `PATH`, jadi tidak perlu dipasang lagi.
 
-Keduanya mengunduh rclone v1.76.1 dari `downloads.rclone.org` untuk Linux, macOS, atau Windows, di prosesor amd64 atau arm64. Hasil unduhan dicocokkan dulu dengan SHA-256 yang tercatat di kode Layer8. Kalau tidak sama, tidak ada yang dipasang. File baru ditulis di sebelahnya lalu dipindahkan sekaligus, jadi kalau terputus di tengah jalan, salinan lama tetap utuh. Menjalankannya lagi tidak mengunduh ulang kalau versinya sudah sama.
+Keduanya mengunduh rclone v1.76.1 dari `downloads.rclone.org` untuk Linux, macOS, atau Windows, di prosesor amd64 atau arm64. Hasil unduhan dicocokkan dulu dengan SHA-256 yang tercatat di kode Layer8. Kalau tidak sama, tidak ada yang dipasang. File baru ditulis di sebelahnya lalu dipindahkan sekaligus, jadi kalau terputus di tengah jalan, salinan lama tetap utuh. Menjalankannya lagi tidak mengunduh ulang kalau versinya sudah sama. Di Windows, rclone yang sedang berjalan, misalnya untuk backup, tidak bisa diganti. Pesannya menyebut itu dan izin folder sebagai dua kemungkinan sebabnya.
 
 Kalau `RCLONE_PATH` diisi tapi tidak ada rclone yang bisa dijalankan di sana, pemasangan berhenti sebelum mengunduh dan menyebut apa yang perlu diubah: arahkan `RCLONE_PATH` ke rclone yang bisa dijalankan, atau hapus supaya Layer8 memakai salinannya sendiri.
 
@@ -41,7 +41,7 @@ Hanya Google Drive yang membatasi izinnya di sisi penyedia. Di tempat lain, logi
 
 OneDrive punya izin `Files.ReadWrite.AppFolder` yang hanya membuka satu folder aplikasi. Layer8 tidak memakainya. Dokumentasi Microsoft sendiri tidak sepakat apakah izin itu berlaku untuk akun kerja dan sekolah, dan izin itu masih berlabel preview. rclone juga tidak punya mode folder aplikasi: ia memakai satu drive utuh lewat ID-nya. Karena itu, mode **Hanya backup** di OneDrive tidak bisa dijamin oleh Microsoft, dan form-nya mengatakan begitu.
 
-Mengubah mode, client ID, client secret, atau folder Google Drive dan OneDrive meminta login ulang. Kalau hanya mode yang diganti, client secret tidak perlu diisi lagi. Sampai login baru berhasil, semua pengaturan, mode, dan login lama tetap dipakai, termasuk kalau client secret diisi ulang. Membatalkan login di tengah jalan tidak memutus backup. Hanya nama yang langsung berubah.
+Mengubah mode, client ID, client secret, atau folder Google Drive dan OneDrive meminta login ulang. Kalau hanya mode yang diganti, client secret tidak perlu diisi lagi. Sampai login baru berhasil, semua pengaturan, mode, dan login lama tetap dipakai, termasuk kalau client secret diisi ulang. Membatalkan login di tengah jalan tidak memutus backup. Hanya nama yang langsung berubah. Penyimpanan yang belum pernah berhasil login tidak punya login lama untuk dijaga, jadi mode barunya langsung disimpan dan dipakai saat login berikutnya, juga kalau login itu dimulai belakangan dari barisnya.
 
 ## Mendaftarkan aplikasi Google
 
@@ -82,15 +82,17 @@ Tiap jam, Layer8 memeriksa tiap penyimpanan yang pernah berhasil dicek. Pemeriks
 
 Tiap pemeriksaan:
 
-1. Menyimpan, membaca, lalu menghapus satu file kecil, `.layer8-check`, di folder Layer8. Ini cara yang sama seperti saat penyimpanan pertama kali dihubungkan.
+1. Menyimpan, membaca, lalu menghapus satu file kecil, `.layer8-check`, di folder Layer8. Ini cara yang sama seperti saat penyimpanan pertama kali dihubungkan. Di Google Drive dan OneDrive, file itu dihapus permanen, tidak masuk sampah, juga dengan mode **Hanya backup**, karena file itu buatan Layer8 sendiri. Menurut rclone 1.76.1, hapus permanen di OneDrive berlaku untuk akun kerja, sekolah, dan pribadi. Hanya file ini yang begitu: backup lama yang dihapus tetap masuk sampah seperti biasa.
 2. Menanyakan ruang yang terpakai, yang tersisa, dan totalnya lewat `rclone about`. Google Drive, OneDrive, dan SFTP biasanya menjawab. R2, S3, dan FTP tidak, jadi sisa ruangnya tertulis **tidak diketahui**, bukan 0. Sisa ruang di bawah nol, misalnya Drive yang melewati kuotanya, dihitung penuh. Kalau `rclone about` gagal padahal langkah pertama berhasil, sisa ruang terakhir yang diketahui tetap dipakai, dengan waktu bacanya.
 3. Menyimpan hasilnya dan waktunya. Login yang diperbarui rclone juga ikut disimpan, tapi hanya kalau pengaturannya belum diganti sejak pemeriksaan dimulai, misalnya oleh login baru. Kalau sudah diganti, hasilnya dibuang dan pengaturan yang baru dicek sekali lagi.
 
 Satu pemeriksaan paling lama 30 detik. Tiap langkah menunggu koneksi paling lama 10 detik dan tidak diulang, jadi penyimpanan yang tidak menjawab tidak menahan backup lain di queue. Backup memakai batasnya sendiri yang lebih longgar.
 
-Kunci server SFTP diingat hanya saat penyimpanan pertama kali dihubungkan. Pemeriksaan berikutnya hanya menerima kunci itu. Server yang mengenalkan diri dengan kunci lain, termasuk kunci jenis lain, gagal dicek dengan pesan bahwa servernya berbeda dari sebelumnya, dan tidak ada yang disimpan.
+Kunci server SFTP diingat hanya saat penyimpanan pertama kali dihubungkan. Pemeriksaan berikutnya hanya menerima kunci itu, begitu juga menyimpan ulang pengaturan untuk host dan port yang sama. Server yang mengenalkan diri dengan kunci lain, termasuk kunci jenis lain, gagal dicek dengan pesan **Kunci servernya berbeda dari sebelumnya.**, dan tidak ada yang disimpan.
 
-Admin juga bisa menekan **Cek sekarang** di menu penyimpanan. Satu penyimpanan hanya dicek satu kali dalam satu waktu. Kalau pemeriksaan tiap jam sedang berjalan, **Cek sekarang** menunggu hasilnya. Di halaman Backup, tiap penyimpanan menunjukkan modenya, waktu cek terakhir, dan sisa ruangnya. Penyimpanan yang cek terakhirnya gagal bertanda **Gagal dicek**, dengan alasan dan sejak kapan.
+Kalau servernya memang dipasang ulang atau diganti, admin menekan **Terima kunci baru** di baris penyimpanan itu, lalu mengonfirmasinya. Layer8 melupakan kunci lama, langsung mengecek, dan mengingat kunci yang dikenalkan server saat itu. Ini berlaku untuk login dengan password maupun dengan kunci SSH Layer8. Kalau pengecekan itu gagal, kunci lama tetap dipakai. Kalau tidak ada yang tahu soal perubahan servernya, jangan diterima: bisa jadi server lain yang menjawab.
+
+Admin juga bisa menekan **Cek sekarang** di menu penyimpanan. Satu penyimpanan hanya dicek satu kali dalam satu waktu. Kalau pemeriksaan tiap jam sedang berjalan, **Cek sekarang** menunggu hasilnya. Menyimpan pengaturan, menyelesaikan login, dan **Terima kunci baru** juga menunggu pemeriksaan itu selesai, paling lama satu menit. Di halaman Backup, tiap penyimpanan menunjukkan modenya, waktu cek terakhir, dan sisa ruangnya. Penyimpanan yang cek terakhirnya gagal bertanda **Gagal dicek**, dengan alasan dan sejak kapan.
 
 Dua masalah bisa muncul:
 
@@ -106,4 +108,5 @@ Notifikasi untuk satu masalah hanya dikirim sekali, dan baru dikirim lagi kalau 
 - Migrasi menambahkan mode izin, kesehatan, dan pemakaian ruang ke tabel `backup_destinations`, serta jenis `onedrive`. Penyimpanan yang sudah ada memakai mode **Hanya backup**, sesuai izin `drive.file` yang memang sudah dipakai Google Drive.
 - Migrasi juga menambahkan `usage_read_at`, waktu sisa ruang terakhir dibaca. Penyimpanan yang sudah punya data ruang memakai waktu cek terakhirnya.
 - Pemeriksaan pertama berjalan di jam berikutnya. Penyimpanan yang 90% atau lebih sudah terpakai diberitahukan sekali setelah pemeriksaan itu, jadi dalam jam pertama setelah pembaruan. Ini disengaja. Masalah "tidak bisa dihubungi" baru muncul setelah gagal selama 3 jam.
+- Penyimpanan SFTP yang sebelum pembaruan sudah gagal karena kuncinya berbeda juga mendapat **Terima kunci baru**.
 - Variabel lingkungan baru: `RCLONE_PATH`, opsional. `MICROSOFT_TENANT` dari Laravel for Rust ikut dipakai untuk OneDrive, dan defaultnya `common`. Docker Compose meneruskan keduanya dari `.env`.
