@@ -43,7 +43,6 @@ pub struct CheckStorage {
     pub destination: BackupDestination,
 }
 
-// A place that answers slowly shouldn't be tried again while it's still being tried...
 #[job(unique_for = 1.hours(), timeout = 30.minutes())]
 impl CheckStorage {
     fn unique_id(&self) -> u64 {

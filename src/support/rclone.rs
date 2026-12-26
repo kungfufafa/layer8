@@ -61,7 +61,7 @@ pub struct Storage {
     root: String,
 }
 
-/// How much space a place has, as far as it tells. Many places don't tell all of it, or nothing.
+/// How much space a place has, as far as it tells. What it doesn't tell is unknown, which isn't none.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 pub struct Usage {
     pub used: Option<u64>,
@@ -177,7 +177,6 @@ impl Storage {
         Ok(fs::read_to_string(self.config.path())?)
     }
 
-    /// A place that can't tell its space leaves all of it unknown, which isn't the same as none.
     async fn usage(&self) -> Usage {
         let about = run(self.rclone(["about", "--json", &self.root]).timeout(2.minutes())).await;
 

@@ -160,7 +160,7 @@ impl BackupDestination {
         self.access == Access::AllFiles
     }
 
-    /// Writes down how a check went. What the place didn't tell about its space stays unknown.
+    /// Writes down how a check went. A failed check keeps the space that the last one that worked told.
     pub async fn remember_check(&mut self, checked: Result<Usage, String>) -> laravel::Result<()> {
         let now = laravel::now().timestamp();
 
