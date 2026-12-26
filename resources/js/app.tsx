@@ -8,7 +8,7 @@ import { TooltipProvider } from '@/components/ui/tooltip';
 import { AppLayout } from '@/layouts/app-layout';
 import { savedToast } from '@/lib/proposals';
 
-const pagesWithoutLayout = ['Login', 'Setup', 'Error'];
+const pagesWithoutLayout = ['Login', 'TwoFactorChallenge', 'PasswordReset/Edit', 'Setup', 'Error'];
 
 void createInertiaApp({
     serverHead: true,

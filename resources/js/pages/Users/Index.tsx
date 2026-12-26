@@ -299,7 +299,7 @@ function ResetLinkDialog({ link, user, onClose }: { link: ResetLink; user?: User
                     <DialogTitle>Link ganti password{user && ` untuk ${user.name}`}</DialogTitle>
                     <DialogDescription>
                         {link.is_emailed
-                            ? `Link ini juga sudah dikirim ke ${user?.email ?? 'emailnya'}.`
+                            ? `Link ini juga dikirim lewat email ke ${user?.email ?? 'orangnya'}.`
                             : 'Email belum diatur di Layer8, jadi kirimkan link ini sendiri ke orangnya.'}{' '}
                         Link ini hanya muncul sekarang, berlaku {link.minutes} menit, dan hanya bisa dipakai sekali.
                     </DialogDescription>
