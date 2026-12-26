@@ -67,8 +67,9 @@ jobs:
                       dump: mariadb-dump
                     - database: SQLite
                       url: 'sqlite::memory:'
-                      # Without an image, no server starts...
+                      # Without an image no server starts, but GitHub refuses a service without a port...
                       image: ''
+                      ports: '5432:5432'
         services:
             database:
                 image: ${{ matrix.image }}
