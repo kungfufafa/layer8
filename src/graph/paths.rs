@@ -50,6 +50,11 @@ pub struct Step {
     pub detail: Option<String>,
     pub entity: Option<EntityKey>,
     pub note: Option<StepNote>,
+    /// The items whose labels the label and the detail are, so that a part says them in its own words.
+    #[serde(skip)]
+    pub label_of: Option<EntityKey>,
+    #[serde(skip)]
+    pub detail_of: Option<EntityKey>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Enum)]
@@ -125,6 +130,8 @@ impl Path {
             detail,
             entity: Some(entity),
             note: None,
+            label_of: None,
+            detail_of: None,
         });
     }
 
@@ -136,7 +143,16 @@ impl Path {
             detail: None,
             entity: None,
             note: Some(note),
+            label_of: None,
+            detail_of: None,
         });
+    }
+
+    fn naming(&mut self, label: Option<EntityKey>, detail: Option<EntityKey>) {
+        if let Some(step) = self.steps.last_mut() {
+            step.label_of = label;
+            step.detail_of = detail;
+        }
     }
 
     fn finish(&mut self) {
@@ -196,6 +212,7 @@ impl Graph {
                 self.label(workload.into()),
                 workload_detail(workload),
             );
+            path.naming(Some(workload.into()), None);
 
             if let Some(step) = path.steps.last_mut() {
                 step.status = StepStatus::Unknown;
@@ -558,6 +575,7 @@ impl Graph {
                     self.label(workload.into()),
                     Some(self.name_of_kind("runtime", &workload.runtime_kind)),
                 );
+                path.naming(Some(workload.into()), None);
 
                 return Lead::End;
             }
@@ -650,8 +668,14 @@ impl Graph {
             return path.stuck(StepKind::Ip, StepStatus::Problem, note, address);
         };
 
-        let network = ip.network_id.map(|id| self.label(EntityType::Network.key(id)));
-        path.found(StepKind::Ip, ip.into(), ip.address.clone(), network);
+        let network = ip.network_id.map(|id| EntityType::Network.key(id));
+        path.found(
+            StepKind::Ip,
+            ip.into(),
+            ip.address.clone(),
+            network.map(|key| self.label(key)),
+        );
+        path.naming(None, network);
 
         let mut listeners = self.entrances_at(ip.into(), &path.host);
 
@@ -686,10 +710,12 @@ impl Graph {
         let mut next = Some((hop_id, listeners));
 
         while let Some((hop_id, listeners)) = next.take() {
-            let label = self.label(EntityType::Hop.key(hop_id));
+            let hop_key = EntityType::Hop.key(hop_id);
+            let label = self.label(hop_key);
 
             if !seen.insert(hop_id) {
-                return path.stuck(StepKind::Hop, StepStatus::Problem, StepNote::HopLoop, label);
+                path.stuck(StepKind::Hop, StepStatus::Problem, StepNote::HopLoop, label);
+                return path.naming(Some(hop_key), None);
             }
 
             let rule = self.first_rule(&listeners, &path.host);
@@ -702,12 +728,8 @@ impl Graph {
                 .map(|port| format!(":{port}"));
             let service = rule.and_then(HopRule::service).map(str::to_owned);
 
-            path.found(
-                StepKind::Hop,
-                EntityType::Hop.key(hop_id),
-                label.clone(),
-                port.or(service),
-            );
+            path.found(StepKind::Hop, hop_key, label.clone(), port.or(service));
+            path.naming(Some(hop_key), None);
             path.listeners.extend(listener.map(|listener| listener.id));
 
             let hop = self.find::<Hop>(hop_id);
@@ -725,18 +747,20 @@ impl Graph {
                     StepNote::NoMatchingRule
                 };
 
-                return path.stuck(StepKind::Hop, StepStatus::Unknown, note, label);
+                path.stuck(StepKind::Hop, StepStatus::Unknown, note, label);
+                return path.naming(Some(hop_key), None);
             };
 
             if let Some(workload) = rule.target_workload_id.and_then(|id| self.find::<Workload>(id)) {
                 path.workload_id = Some(workload.id);
-
-                return path.found(
+                path.found(
                     StepKind::Workload,
                     workload.into(),
                     self.label(workload.into()),
                     workload_detail(workload),
                 );
+
+                return path.naming(Some(workload.into()), None);
             }
 
             let Some(target) = rule.target_hop_id.and_then(|id| self.find::<Hop>(id)) else {
@@ -747,7 +771,8 @@ impl Graph {
                     return self.follow_forward(service, path);
                 }
 
-                return path.stuck(StepKind::Hop, StepStatus::Unknown, StepNote::RuleWithoutTarget, label);
+                path.stuck(StepKind::Hop, StepStatus::Unknown, StepNote::RuleWithoutTarget, label);
+                return path.naming(Some(hop_key), None);
             };
 
             let mut listeners = self.active_listeners_of(target.into());
@@ -906,12 +931,13 @@ impl Graph {
         let servers = self.servers_of(workload);
 
         if servers.is_empty() {
-            return path.stuck(
+            path.stuck(
                 StepKind::Server,
                 StepStatus::Unknown,
                 StepNote::ServerUnknown,
                 self.label(workload),
             );
+            return path.naming(Some(workload), None);
         }
 
         for server in servers {

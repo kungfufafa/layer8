@@ -587,7 +587,7 @@ impl Graph {
                         detail: None,
                         ..step
                     },
-                    false => step,
+                    false => self.told_step(step),
                 };
                 is_in_hidden_stretch = false;
                 steps.push(step);
@@ -603,6 +603,8 @@ impl Graph {
                     detail: None,
                     entity: None,
                     note: None,
+                    label_of: None,
+                    detail_of: None,
                 }),
             }
             is_in_hidden_stretch = true;
@@ -615,6 +617,21 @@ impl Graph {
         path.reached.retain(sees);
 
         path
+    }
+
+    /// A step that names items by their labels, in the words of the part: the label as it calls the
+    /// item, and the detail only when it sees what that names.
+    fn told_step(&self, step: Step) -> Step {
+        let detail = match step.detail_of {
+            Some(key) => self.row(key).map(|_| self.label(key)),
+            None => step.detail,
+        };
+
+        Step {
+            label: step.label_of.map_or(step.label, |key| self.label(key)),
+            detail,
+            ..step
+        }
     }
 
     /// The comparison of the whole graph, with only what the person of a part sees.
