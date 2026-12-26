@@ -164,10 +164,7 @@ fn dump_of(engine: Engine, migrations: &[&str]) -> Vec<u8> {
     match engine {
         Engine::Sqlite => unreachable!("a backup of SQLite is a copy of its file"),
         Engine::Postgres => {
-            let rows: String = numbered
-                .iter()
-                .map(|(id, name)| format!("{id}\t{name}\t1\n"))
-                .collect();
+            let rows: String = numbered.iter().map(|(id, name)| format!("{id}\t{name}\t1\n")).collect();
             let table = if migrations.is_empty() {
                 "CREATE TABLE public.oc_users (uid text);\n".to_owned()
             } else {
@@ -201,7 +198,10 @@ fn dump_of(engine: Engine, migrations: &[&str]) -> Vec<u8> {
                 .map(|rows| {
                     let values: Vec<String> = rows.iter().map(|(id, name)| format!("({id},'{name}',1)")).collect();
 
-                    format!("INSERT INTO `migrations` VALUES{after_values}{};\n", values.join(between_rows))
+                    format!(
+                        "INSERT INTO `migrations` VALUES{after_values}{};\n",
+                        values.join(between_rows)
+                    )
                 })
                 .collect();
             let table = if migrations.is_empty() {
