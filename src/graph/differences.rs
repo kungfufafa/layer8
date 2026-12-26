@@ -266,6 +266,8 @@ impl Graph {
             };
             let mut comparing = ComparingServer::new(self, server, None, DifferenceOrigin::Server(connection.id));
             comparing.compare(&connection.discovery, &self.addresses_of(server, connection));
+            // The server itself is what a connection reads first...
+            comparing.recognized.insert(server.into());
 
             comparison.differences.extend(comparing.differences);
             comparison.reports.extend(comparing.reports);
@@ -648,8 +650,11 @@ impl<'a> Comparing<'a> {
     }
 
     fn compare_address(&mut self, address: &str) {
-        if !self.graph.ips.iter().any(|ip| ip.address == address) {
-            self.missing(EntityType::Ip, address, Value::Null, Fix::AddIp(address.to_owned()));
+        match self.graph.ips.iter().find(|ip| ip.address == address) {
+            Some(ip) => {
+                self.recognized.insert(ip.into());
+            }
+            None => self.missing(EntityType::Ip, address, Value::Null, Fix::AddIp(address.to_owned())),
         }
     }
 
@@ -1079,8 +1084,11 @@ impl<'a> ComparingServer<'a> {
     fn compare(&mut self, discovery: &ServerDiscovery, listener_ips: &[String]) {
         if !discovery.proxies.is_empty() {
             for address in listener_ips {
-                if !self.graph.ips.iter().any(|ip| ip.address == *address) {
-                    self.missing(EntityType::Ip, None, address, Value::Null, Fix::AddIp(address.clone()));
+                match self.graph.ips.iter().find(|ip| ip.address == *address) {
+                    Some(ip) => {
+                        self.recognized.insert(ip.into());
+                    }
+                    None => self.missing(EntityType::Ip, None, address, Value::Null, Fix::AddIp(address.clone())),
                 }
             }
         }

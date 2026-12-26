@@ -61,6 +61,7 @@ pub mod topology;
 pub mod two_factor;
 pub mod two_factor_challenge;
 pub mod users;
+pub mod verifications;
 pub mod workloads;
 pub mod zone_checks;
 pub mod zone_edits;

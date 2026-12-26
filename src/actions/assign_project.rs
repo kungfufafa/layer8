@@ -2,14 +2,14 @@ use laravel::db;
 use laravel::lang;
 
 use crate::actions::relate;
-use crate::graph::Graph;
+use crate::graph::{Graph, diff};
 use crate::models::{Change, ChangeAction, EntityKey, Project, Relation, RelationType};
 
 /// Moves entities to a project, replacing the projects they were in, and returns the project's name.
 pub async fn assign_project(project: &Project, entities: &[EntityKey]) -> laravel::Result<String> {
     db::transaction(async |_| {
-        let graph = Graph::load().await?;
-        let project_name = graph.label(project.into());
+        let before = Graph::load().await?;
+        let project_name = before.label(project.into());
 
         for &entity in entities {
             Relation::query()
@@ -18,13 +18,23 @@ pub async fn assign_project(project: &Project, entities: &[EntityKey]) -> larave
                 .delete()
                 .await?;
             relate(entity, RelationType::BelongsToProject, project).await?;
+        }
+
+        let after = Graph::load().await?;
+
+        for &entity in entities {
+            let diff = diff(&before, &after, entity);
+
+            if diff.is_empty() {
+                continue;
+            }
 
             let summary = lang::get!(
                 ":name was moved to :project.",
-                name = graph.label(entity),
+                name = before.label(entity),
                 project = project_name
             );
-            Change::record(entity, ChangeAction::AssignProject, summary).await?;
+            Change::record_diff(entity, ChangeAction::AssignProject, summary, diff).await?;
         }
 
         Ok(project_name)

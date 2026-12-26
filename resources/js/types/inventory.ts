@@ -83,6 +83,9 @@ export interface Item {
     facts: Facts | null;
     /** When a provider last reported this exactly as it's recorded. */
     confirmed: { source: string; at: string } | null;
+    /** Who made sure last that this is still recorded right. */
+    checked: { by: string; at: string } | null;
+    relations: { id: number; rel_type: RelationType; to: EntityKey; last_verified: string | null }[];
 }
 
 export interface Facts {
@@ -312,15 +315,43 @@ export interface LinkedAccount {
     unread: EdgePart[];
 }
 
-export type ChangeAction = 'create' | 'update' | 'delete' | 'restore' | 'assign_project' | 'apply_template';
+export type ChangeAction =
+    | 'create'
+    | 'update'
+    | 'publish'
+    | 'delete'
+    | 'restore'
+    | 'assign_project'
+    | 'apply_template'
+    | 'revert'
+    | 'verify'
+    | 'grant'
+    | 'revoke'
+    | 'upload'
+    | 'copy';
+
+/** Something outside the inventory that a change can be about. */
+export type SubjectType = 'storage' | 'user' | 'relation';
+
+export interface FieldChange {
+    field: string;
+    /** It looked like a secret, so neither value was kept. */
+    hidden?: boolean;
+    before: unknown;
+    after: unknown;
+}
 
 export interface Change {
     id: number;
-    entity_type: EntityType;
+    entity_type: EntityType | null;
     entity_id: number | null;
+    subject_type: SubjectType | null;
+    subject_id: number | null;
+    subject_name: string;
     action: ChangeAction;
     summary: string;
     changed_by: string;
     changed_at: string;
+    diff: FieldChange[] | null;
     restored_at: string | null;
 }

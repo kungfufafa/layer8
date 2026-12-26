@@ -1,6 +1,7 @@
 use laravel::model::{BelongsTo, Faker, HasMany, IntoCreate, create, factory, model};
 use laravel::numeric::Decimal;
 use laravel::prelude::*;
+use laravel::time::Timestamp;
 use laravel::time::civil::Date;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -37,6 +38,8 @@ pub struct Provider {
     pub subscriptions: HasMany<Subscription>,
     #[has_many]
     pub compute_nodes: HasMany<ComputeNode>,
+    #[serde(skip)]
+    pub created_at: Option<Timestamp>,
 }
 
 slug_from!(Provider: name);
@@ -80,6 +83,8 @@ pub struct Subscription {
 
     #[belongs_to]
     pub provider: BelongsTo<Option<Provider>>,
+    #[serde(skip)]
+    pub created_at: Option<Timestamp>,
 }
 
 slug_from!(Subscription: plan_name);

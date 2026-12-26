@@ -1,11 +1,11 @@
 use std::sync::{Arc, Mutex};
 
-use app::actions::{check_zones, refresh_inventory, relate};
+use app::actions::{RecordEdit, check_zones, publish_record, refresh_inventory, relate};
 use app::graph::{DifferenceKind, Graph, IssueKind, ProblemCode, ZoneIssue};
 use app::models::{
-    Change, ChangeAction, ComputeCategory, ComputeNode, DeadEnds, DnsRecord, Domain, EntityType, GraphSetting,
-    IgnoredDifference, Lifecycle, LinkedAccount, Monitor, MonitorStatus, Provider, RelationType, Source, Subdomain,
-    User, ZoneCheck, ZoneEdit, ZoneRecords,
+    Change, ChangeAction, ComputeCategory, ComputeNode, DeadEnds, DnsRecord, Domain, EntityKey, EntityType,
+    GraphSetting, IgnoredDifference, Lifecycle, LinkedAccount, Monitor, MonitorStatus, Provider, RelationType, Source,
+    Subdomain, User, ZoneCheck, ZoneEdit, ZoneRecords,
 };
 use app::sources::{Observation, ObservedDomain, ObservedRouting, ZoneRecord};
 use base64::prelude::{BASE64_STANDARD, Engine};
@@ -1152,6 +1152,59 @@ async fn what_cpanel_made_leaves_the_inventory_unless_a_person_touched_it(app: A
     assert_eq!(DnsRecord::find_or_fail(record.id).await?.target, "2001:db8::10");
     assert_eq!(differences().await?, []);
     assert_eq!(deletions().await?.len(), removed.len());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn what_a_person_published_stays_although_cpanel_makes_its_like(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let zone = live(&[
+        ("example.com", "NS", "ns1.example.net"),
+        ("example.com", "A", "192.0.2.10"),
+        ("ipv6.example.com", "AAAA", "2001:db8::10"),
+    ]);
+    let _http = cpanel(&zone, 1);
+    link_cpanel(&app, &user).await;
+    let domain = Domain::query()
+        .filter(Domain::name.eq("example.com"))
+        .first_or_fail()
+        .await?;
+    // An earlier version took in what cPanel made, and wrote down where from only in the summary...
+    let ipv6 = create!(Subdomain {
+        hostname: "ipv6.example.com",
+        domain_id: Some(domain.id)
+    })
+    .await?;
+    let record = create!(DnsRecord {
+        subdomain: &ipv6,
+        record_type: "AAAA",
+        target: "2001:db8::10"
+    })
+    .await?;
+    for (entity, name) in [
+        (EntityKey::from(&ipv6), "ipv6.example.com"),
+        (EntityKey::from(&record), "ipv6.example.com AAAA"),
+    ] {
+        create!(Change {
+            entity_type: entity.entity_type,
+            entity_id: entity.id,
+            action: ChangeAction::Create,
+            summary: lang::get!(":name was added from :source.", name = name, source = "Hosting"),
+            changed_at: laravel::now().timestamp(),
+        })
+        .await?;
+    }
+
+    // A person then settled a difference at cPanel, which changed nothing here...
+    let mut record = record;
+    update!(record { target: "2001:db8::11" }).await?;
+    publish_record(&record, RecordEdit::Changed { from: "2001:db8::10" }).await?;
+    assert!(contents(&zone).contains(&"ipv6.example.com AAAA 2001:db8::11".to_owned()));
+    refresh_inventory().await?;
+
+    assert_eq!(DnsRecord::find_or_fail(record.id).await?.target, "2001:db8::11");
+    assert_eq!(hostnames().await?, ["example.com", "ipv6.example.com"]);
 
     Ok(())
 }

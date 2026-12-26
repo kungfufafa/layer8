@@ -10,7 +10,7 @@ use crate::http::handlers::{
     notification_channels, password, password_resets, people, policies, problems, project_assignments, projects,
     providers, published_differences, rclone_installation, renewals, self_backup_plan, self_backups,
     server_connections, settings, setup, subdomains, subscriptions, syncs, teams, telegram_chats, telegram_messages,
-    templates, topology, two_factor, two_factor_challenge, users, workloads, zone_checks, zone_edits,
+    templates, topology, two_factor, two_factor_challenge, users, verifications, workloads, zone_checks, zone_edits,
 };
 use crate::http::middleware::{reject_secrets, remember_author};
 
@@ -129,6 +129,7 @@ pub fn routes(route: &mut Router) {
             resource!(ignored_differences);
             resource!(changes);
             resource!(changes::restoration).single();
+            resource!(verifications);
             resource!(templates);
             resource!(templates::applications);
             resource!(settings).single();

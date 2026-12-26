@@ -324,6 +324,24 @@ const describers: Record<string, Describe> = {
         title: `${label}: lokasinya belum diketahui`,
         hint: 'Isi lokasi sendiri, provider, atau region-nya.',
     }),
+    data_stale: (label, { days, is_changed, is_checked, is_monitored, source }) => ({
+        title: source
+            ? `${label}: terakhir dibaca dari ${source} ${days} hari lalu`
+            : is_monitored
+              ? `${label}: terakhir terpantau ${days} hari lalu`
+              : is_checked
+                ? `${label}: terakhir dicek ${days} hari lalu`
+                : is_changed
+                  ? `${label}: terakhir diubah ${days} hari lalu`
+                  : `${label}: belum dicek selama ${days} hari`,
+        hint: source
+            ? `Cek koneksi ${source} di Sinkronisasi, atau pastikan datanya masih benar lalu tekan Sudah dicek.`
+            : 'Pastikan datanya masih benar, lalu tekan Sudah dicek.',
+    }),
+    links_stale: (label, { count, max_days }) => ({
+        title: `${label}: ${count} hubungan belum dicek lebih dari ${max_days} hari`,
+        hint: 'Di tab Terkait, pastikan hubungannya masih benar, lalu tekan Semua hubungan sudah dicek.',
+    }),
     project_missing: (label) => ({ title: `${label}: belum masuk project`, hint: 'Pilih project-nya.' }),
 };
 
@@ -394,6 +412,7 @@ const seeStatus = ({ entity }: Problem) => ({ label: 'Lihat status', href: `/mon
 const seeMail = ({ entity }: Problem) => ({ label: 'Lihat rute email', href: `/mail-checks?domain=${entity.id}` });
 const tidyDns = ({ entity }: Problem) => ({ label: 'Rapikan DNS', href: `/zone-checks?domain=${entity.id}` });
 const seePath = ({ entity }: Problem) => ({ label: 'Lihat jalur', href: hrefOf(entity) });
+const seeLinks = ({ entity }: Problem) => ({ label: 'Buka', href: `${hrefOf(entity)}&tab=related` });
 const seeBackups = () => ({ label: 'Buka Backup', href: '/backups' });
 const add = (type: EntityType, query: string) => ({
     label: `Tambah ${entities[type].label}`,
@@ -411,6 +430,7 @@ const nextSteps: Record<string, (problem: Problem) => NextStep> = {
     dns_conflict: tidyDns,
     dns_leftover: tidyDns,
     dns_missing: ({ entity }) => add('dns_record', `subdomain_id=${entity.id}`),
+    links_stale: seeLinks,
     mail_detour: seeMail,
     mail_server_slow: seeMail,
     mail_split: tidyDns,

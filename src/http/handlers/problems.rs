@@ -5,7 +5,7 @@ use crate::graph::{Graph, admin_problems};
 use crate::models::{Role, User};
 
 pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
-    let graph = Graph::load().await?;
+    let graph = Graph::load_with_ages().await?;
     let problems = graph.problems(&graph.paths());
     let admin_problems = match user.role {
         Role::Admin => admin_problems(&graph).await?,
