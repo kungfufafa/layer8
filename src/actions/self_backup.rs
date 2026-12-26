@@ -235,7 +235,7 @@ pub async fn restore_self(file: &Path, force: bool) -> laravel::Result<Result<Re
         Ok(dump) => dump,
         Err(failure) => return Ok(Err(failure)),
     };
-    let database = match Database::current() {
+    let database = match Database::current().await {
         Ok(database) if database.engine != dump.engine => {
             return Ok(Err(lang::get!(
                 "This backup is of :backup, but Layer8 uses :current.",
@@ -306,7 +306,7 @@ fn storage_of(destination: &BackupDestination) -> Result<Storage, String> {
 }
 
 async fn copy(backup: &SelfBackup, storage: &Storage) -> Result<(String, u64), String> {
-    let database = Database::current()?;
+    let database = Database::current().await?;
     let folder = TempDir::new().map_err(|error| error.to_string())?;
     let name = file_name(backup, database.engine);
     let file = folder.path().join(&name);

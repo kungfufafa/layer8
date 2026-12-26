@@ -260,7 +260,11 @@ async fn layer8_comes_back_from_its_own_backup(app: Application) -> laravel::Res
 
     let renamed = folder.path().join(format!(
         "renamed.{}",
-        Database::current().expect("the database is known").engine.extension()
+        Database::current()
+            .await
+            .expect("the database is known")
+            .engine
+            .extension()
     ));
     fs::copy(folder.path().join("layer8").join(name), &renamed)?;
     app.command_args(["db:restore", &renamed.display().to_string(), "--force"])
@@ -273,7 +277,7 @@ async fn layer8_comes_back_from_its_own_backup(app: Application) -> laravel::Res
     let broken = folder.path().join("broken.sql");
     fs::write(
         &broken,
-        broken_backup(Database::current().expect("the database is known").engine),
+        broken_backup(Database::current().await.expect("the database is known").engine),
     )?;
     app.command_args(["db:restore", &broken.display().to_string(), "--force"])
         .await
@@ -296,7 +300,7 @@ async fn layer8_comes_back_from_its_own_backup(app: Application) -> laravel::Res
 async fn a_backup_of_an_older_layer8_is_restored(app: Application) -> laravel::Result<()> {
     let folder = TempDir::new()?;
     let _programs = programs(folder.path());
-    let database = Database::current().expect("the database is known");
+    let database = Database::current().await.expect("the database is known");
     let earlier_copies = previous_copies();
 
     for older in ["before backing up Layer8", "before logging in in two steps"] {

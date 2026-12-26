@@ -52,7 +52,7 @@ Untuk melihat yang tersimpan, yang terbaru di atas:
 layer8 db:backups --storage=R2
 ```
 
-Layer8 memakai program database-nya sendiri: `pg_dump` dan `psql` untuk PostgreSQL, `mysqldump` dan `mysql` untuk MySQL, serta `mariadb-dump` dan `mariadb` untuk MariaDB. SQLite tidak butuh apa-apa. Image Docker sudah berisi semuanya. Dengan systemd, pasang program yang versinya sama dengan server database atau lebih baru.
+Layer8 memakai program database-nya sendiri: `pg_dump` dan `psql` untuk PostgreSQL, `mysqldump` dan `mysql` untuk MySQL, serta `mariadb-dump` dan `mariadb` untuk MariaDB. MariaDB dikenali dari jawaban servernya, juga kalau `DATABASE_URL` diawali `mysql://`. SQLite tidak butuh apa-apa. Image Docker sudah berisi semuanya. Dengan systemd, pasang program yang versinya sama dengan server database atau lebih baru.
 
 ## Memulihkan di server baru
 

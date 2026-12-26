@@ -111,6 +111,11 @@ jobs:
               env:
                   DATABASE_URL: mariadb://root:password@127.0.0.1:3307/laravel
 
+            - name: Back up and restore MariaDB through a mysql:// address
+              run: cargo test --test self_backup_round_trip
+              env:
+                  DATABASE_URL: mysql://root:password@127.0.0.1:3307/laravel
+
             - name: Test on SQLite
               run: cargo test
               env:

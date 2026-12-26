@@ -51,8 +51,8 @@ fn at(time: &str) -> Timestamp {
     time.parse().expect("the time is valid")
 }
 
-fn engine() -> Engine {
-    Database::current().expect("the database is known").engine
+async fn engine() -> Engine {
+    Database::current().await.expect("the database is known").engine
 }
 
 async fn storage(name: &str) -> laravel::Result<BackupDestination> {
@@ -350,7 +350,7 @@ async fn a_schedule_starts_the_first_backup_with_the_fingerprint_of_the_key(app:
     let path = backup.path.as_deref().unwrap_or_default();
     let (start, end) = (
         format!("-{}-", backup.key_fingerprint),
-        format!(".{}", engine().extension()),
+        format!(".{}", engine().await.extension()),
     );
     assert!(
         path.starts_with("layer8/layer8-") && path.contains(&start) && path.ends_with(&end),
@@ -648,7 +648,7 @@ async fn a_restore_checks_the_backup_before_it_touches_anything(app: Application
     let _programs = process::fake().prevent_stray_processes();
     let user = User::factory().create().await?;
     let folder = TempDir::new()?;
-    let engine = engine();
+    let engine = engine().await;
     let complete = backup_of(engine, &LAYER8).await?;
     let other = if engine == Engine::Sqlite {
         Engine::Postgres
@@ -708,7 +708,7 @@ async fn a_restore_takes_only_a_backup_of_this_layer8_or_an_older_one(app: Appli
     let _programs = process::fake().prevent_stray_processes();
     let user = User::factory().create().await?;
     let folder = TempDir::new()?;
-    let engine = engine();
+    let engine = engine().await;
     let refusals = [
         ("another", backup_of(engine, &[]).await?, "bukan backup database Layer8"),
         (
@@ -746,8 +746,9 @@ async fn a_restore_takes_only_a_backup_of_this_layer8_or_an_older_one(app: Appli
 async fn a_restore_waits_until_web_queue_and_scheduler_have_stopped(app: Application) -> laravel::Result<()> {
     let _programs = process::fake().prevent_stray_processes();
     let folder = TempDir::new()?;
-    let file = folder.path().join(format!("layer8.{}", engine().extension()));
-    fs::write(&file, packed(&backup_of(engine(), &LAYER8).await?))?;
+    let engine = engine().await;
+    let file = folder.path().join(format!("layer8.{}", engine.extension()));
+    fs::write(&file, packed(&backup_of(engine, &LAYER8).await?))?;
     let file = file.display().to_string();
     app.travel_to(at("2026-12-26T03:00:00Z"));
     for (process, beat_at) in [

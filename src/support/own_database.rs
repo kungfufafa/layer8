@@ -164,8 +164,28 @@ impl Engine {
 }
 
 impl Database {
-    /// The database that Layer8 writes to.
-    pub fn current() -> Result<Self, String> {
+    /// The database that Layer8 writes to, as its server says. A `mysql://` address leads to MariaDB too,
+    /// whose dumps say so.
+    pub async fn current() -> Result<Self, String> {
+        let mut database = Self::configured()?;
+
+        if matches!(database.engine, Engine::Mysql | Engine::Mariadb) {
+            let version: String = db::query!("SELECT VERSION()")
+                .scalar()
+                .await
+                .map_err(|error| error.to_string())?
+                .unwrap_or_default();
+            database.engine = if version.contains("MariaDB") {
+                Engine::Mariadb
+            } else {
+                Engine::Mysql
+            };
+        }
+
+        Ok(database)
+    }
+
+    fn configured() -> Result<Self, String> {
         let config = &laravel::config().database;
         let unknown = || lang::get!("Layer8's database can only be backed up when DATABASE_URL says where it is.");
         let connection = config.connections.get(&config.default).ok_or_else(unknown)?;
