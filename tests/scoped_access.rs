@@ -4,10 +4,11 @@ use app::actions::relate;
 use app::ai::agents::Assistant;
 use app::graph::Graph;
 use app::models::{
-    Access, App, BackupDestination, Certificate, Change, ChangeAction, Client, ComputeCategory, ComputeNode,
-    DataResource, DataStore, Deployment, DestinationKind, DnsRecord, Domain, EntityKey, EntityType, Environment,
-    ExternalService, Hop, HopCategory, HopListener, HopRule, Ip, Limits, Network, Policy, Project, RelationType, Role,
-    StorageAbility, StoragePermission, Subdomain, User, Workload,
+    Access, App, Backup, BackupDestination, BackupPlan, BackupStatus, Certificate, Change, ChangeAction, Client,
+    ComputeCategory, ComputeNode, DataResource, DataStore, Deployment, DestinationKind, DnsRecord, Domain, Engine,
+    EntityKey, EntityType, Environment, ExternalService, Frequency, Hop, HopCategory, HopListener, HopRule, Ip, Limits,
+    MailCheck, Monitor, MonitorStatus, Network, Outage, Policy, Project, Provider, RelationType, Role,
+    ServerConnection, StorageAbility, StoragePermission, Subdomain, Team, User, Workload, ZoneCheck,
 };
 use app::seeders;
 use laravel::db::{self, col, values};
@@ -18,12 +19,15 @@ use regex::Regex;
 use serde_json::Value;
 
 /// Client A, which the person with limits may see. Client B is everything that the inventory seeder
-/// makes, and shares its hypervisor with A.
+/// makes, and shares its hypervisor with A. A points at some of B: a record at B's address, and a
+/// workload on B's server.
 struct Alfa {
     client: Client,
     project: Project,
     server: ComputeNode,
     hypervisor: ComputeNode,
+    record: DnsRecord,
+    workload: Workload,
 }
 
 async fn two_clients() -> laravel::Result<Alfa> {
@@ -134,6 +138,29 @@ async fn two_clients() -> laravel::Result<Alfa> {
     relate(&service, RelationType::BelongsToProject, &project).await?;
     relate(&policy, RelationType::BelongsToProject, &project).await?;
     relate(&workload, RelationType::RunsOn, &server).await?;
+    let pointing = create!(Subdomain {
+        hostname: "app.alfa.example",
+        domain: &domain
+    })
+    .await?;
+    let record = create!(DnsRecord {
+        subdomain: &pointing,
+        record_type: "A",
+        target: "192.0.2.10"
+    })
+    .await?;
+    let staging = ComputeNode::query()
+        .filter(ComputeNode::name.eq("vps-staging"))
+        .first_or_fail()
+        .await?;
+    relate(&workload, RelationType::RunsOn, &staging).await?;
+    let registrar = Provider::query()
+        .filter(Provider::name.eq("Contoh Registrar"))
+        .first_or_fail()
+        .await?;
+    relate(&domain, RelationType::RegisteredAt, &registrar).await?;
+    let platform = Team::query().filter(Team::name.eq("Platform")).first_or_fail().await?;
+    relate(&deployment, RelationType::OwnedBy, &platform).await?;
 
     let hypervisor = ComputeNode::query()
         .filter(ComputeNode::name.eq("hypervisor-1"))
@@ -145,13 +172,99 @@ async fn two_clients() -> laravel::Result<Alfa> {
         .first_or_fail()
         .await?;
     Change::record(&runs_on_it, ChangeAction::Update, "vm-app-1 was updated.").await?;
+    Change::record(
+        &hypervisor,
+        ChangeAction::AssignProject,
+        "hypervisor-1 was moved to Klien Contoh / Portal.",
+    )
+    .await?;
+    rows_of_b_behind_every_page(&runs_on_it).await?;
 
     Ok(Alfa {
         client,
         project,
         server,
         hypervisor,
+        record,
+        workload,
     })
+}
+
+/// What B has besides items, each named with `rahasia-b`: a storage with a backup that failed, checks
+/// and outages, the reading of its DNS and mail, and a login to its server.
+async fn rows_of_b_behind_every_page(server: &ComputeNode) -> laravel::Result<()> {
+    let store = DataStore::query()
+        .filter(DataStore::name.eq("postgres-main"))
+        .first_or_fail()
+        .await?;
+    let storage = storage("Gudang rahasia-b").await?;
+    let plan = create!(BackupPlan {
+        data_store_id: store.id,
+        compute_node_id: server.id,
+        backup_destination_id: storage.id,
+        engine: Engine::Postgres,
+        frequency: Frequency::Daily,
+        hour: 2,
+        timezone: "Asia/Jakarta",
+        keep_days: 7,
+    })
+    .await?;
+    create!(Backup {
+        backup_plan_id: plan.id,
+        backup_destination_id: storage.id,
+        status: BackupStatus::Failed,
+        failure: "rahasia-b bucket penuh",
+        started_at: laravel::now().timestamp(),
+        finished_at: laravel::now().timestamp(),
+    })
+    .await?;
+
+    let host = Subdomain::query()
+        .filter(Subdomain::hostname.eq("www.example.com"))
+        .first_or_fail()
+        .await?;
+    let watched = create!(Monitor {
+        subdomain_id: host.id,
+        status: MonitorStatus::Down,
+        failure: "rahasia-b tidak menjawab",
+    })
+    .await?;
+    create!(Monitor {
+        name: "Pantau rahasia-b",
+        address: "https://rahasia-b.test/health",
+    })
+    .await?;
+    create!(Outage {
+        monitor_id: watched.id,
+        reason: "rahasia-b mati",
+        started_at: laravel::now().timestamp(),
+    })
+    .await?;
+
+    let domain = Domain::query()
+        .filter(Domain::name.eq("example.com"))
+        .first_or_fail()
+        .await?;
+    create!(MailCheck {
+        domain_id: domain.id,
+        checked_at: laravel::now().timestamp(),
+    })
+    .await?;
+    create!(ZoneCheck {
+        domain_id: domain.id,
+        checked_at: laravel::now().timestamp(),
+    })
+    .await?;
+    create!(ServerConnection {
+        compute_node_id: server.id,
+        host: "192.0.2.99",
+        port: 22,
+        username: "rahasia-b",
+        host_key: "",
+    })
+    .await?;
+
+    Ok(())
 }
 
 async fn limited_to(client: &Client, role: Role) -> laravel::Result<User> {
@@ -189,23 +302,30 @@ struct Secrets {
 }
 
 impl Secrets {
+    /// A provider that serves other clients too, and what is only offered by name, show nothing but
+    /// their names.
     async fn hidden_from(client: &Client) -> laravel::Result<Self> {
         let graph = Graph::load().await?;
         let scope = graph.scope(&limits_of(client));
-        // A shared provider's link to its panel at example.com doesn't give away the domain example.com...
+        let is_named_only = |key: EntityKey| key.entity_type == EntityType::Provider || !scope.sees(key);
         let seen: String = graph
             .keys()
-            .filter(|key| scope.sees(*key))
-            .map(|key| format!("{} {}", json!(graph.row(key)), graph.label(key)))
+            .filter(|key| scope.may_point_at(*key))
+            .map(|key| match is_named_only(key) {
+                true => graph.label(key),
+                false => format!("{} {}", json!(graph.row(key)), graph.label(key)),
+            })
             .collect();
-        let hidden: Vec<EntityKey> = graph.keys().filter(|key| !scope.sees(*key)).collect();
-        let words = hidden
-            .iter()
-            .flat_map(|key| words_of(&graph, *key))
+        let words = graph
+            .keys()
+            .filter(|key| is_named_only(*key))
+            .flat_map(|key| words_of(&graph, key))
+            .chain(["rahasia-b".to_owned(), "192.0.2.99".to_owned()])
             .filter(|word| word.len() >= 4 && !seen.contains(word.as_str()))
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
+        let hidden: Vec<EntityKey> = graph.keys().filter(|key| !scope.may_point_at(*key)).collect();
         let keys = hidden
             .iter()
             .flat_map(|key| {
@@ -245,6 +365,11 @@ fn words_of(graph: &Graph, key: EntityKey) -> Vec<String> {
         "match_host",
         "cidr",
         "plan_name",
+        "manage_url",
+        "ns_hint",
+        "account_label",
+        "access_how",
+        "notes",
     ];
 
     columns
@@ -381,10 +506,15 @@ async fn nothing_of_another_client_can_be_changed_through_any_route(app: Applica
             "links": [{ "rel_type": "belongs_to_project", "targets": [{ "entity_type": "project", "id": portal.id }] }],
         },
     });
+    // ...and the lists alone, as a bulk edit sends them with a note, so that no other field gets the
+    // request refused.
+    let mut lists = json!({ "notes": "x" });
     for parent in EntityType::all() {
         for child in parent.children() {
             if let Some(key) = hidden_of(parent) {
                 body[child.foreign_key] = json!(key.id);
+                body[format!("{}s", child.foreign_key)] = json!([key.id]);
+                lists[format!("{}s", child.foreign_key)] = json!([key.id]);
             }
         }
     }
@@ -418,9 +548,17 @@ async fn nothing_of_another_client_can_be_changed_through_any_route(app: Applica
             })
             .into_owned();
 
-        for target in [in_route, own_route] {
+        // A list of ids that doesn't say what kind of item they are...
+        let bare = json!({ "ids": [hidden_of(EntityType::Domain).map(|key| key.id)], "notes": "x" });
+
+        for (target, body) in [
+            (&in_route, &body),
+            (&own_route, &body),
+            (&own_route, &bare),
+            (&in_route, &lists),
+        ] {
             let status = app
-                .request(method.clone(), &target)
+                .request(method.clone(), target)
                 .acting_as(&editor)
                 .json(body.clone())
                 .await
@@ -437,12 +575,18 @@ async fn nothing_of_another_client_can_be_changed_through_any_route(app: Applica
     Ok(())
 }
 
-/// Everything in the inventory and its history, to tell whether a request changed any of it.
+/// Everything in the inventory and its history, and what is kept about it, to tell whether a request
+/// changed any of it.
 async fn snapshot() -> laravel::Result<(Vec<Value>, u64)> {
     let graph = Graph::load().await?;
     let rows = EntityType::all()
         .flat_map(|entity_type| graph.rows(entity_type).to_vec())
         .chain(graph.relations.iter().map(|relation| json!(relation)))
+        .chain(graph.backup_plans.iter().map(|plan| json!(plan)))
+        .chain(graph.monitors.iter().map(|monitor| json!(monitor)))
+        .chain(graph.connections.iter().map(|connection| json!(connection)))
+        .chain(graph.mail_checks.iter().map(|check| json!(check)))
+        .chain(graph.zone_checks.iter().map(|check| json!(check)))
         .collect();
 
     Ok((rows, Change::query().count().await?))
@@ -766,6 +910,615 @@ async fn removing_someone_or_a_storage_removes_what_was_given(_app: Application)
         .pluck("client_id")
         .await?;
     assert!(grants.is_empty());
+
+    Ok(())
+}
+
+fn access_of(client: &Client, role: Role) -> Access {
+    Access {
+        role,
+        limits: Some(limits_of(client)),
+        storages: Default::default(),
+    }
+}
+
+/// The props of an Inertia page.
+fn props_of(response: &laravel::testing::TestResponse) -> Value {
+    let text = page_text(response);
+    let start = text
+        .find(r#"data-page="app""#)
+        .and_then(|at| text[at..].find('>').map(|end| at + end + 1));
+    let page = start.and_then(|start| text[start..].find("</script>").map(|end| &text[start..start + end]));
+
+    page.and_then(|page| serde_json::from_str::<Value>(page).ok())
+        .map(|page| page["props"].clone())
+        .unwrap_or_default()
+}
+
+fn labels(list: &Value) -> Vec<&str> {
+    list.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| item["label"].as_str())
+        .collect()
+}
+
+fn item<'a>(props: &'a Value, label: &str) -> &'a Value {
+    let items = props["items"].as_array().expect("a list of items");
+
+    items
+        .iter()
+        .find(|item| item["label"] == label)
+        .unwrap_or_else(|| panic!("{label} is listed"))
+}
+
+fn domain_in(project: &Project, name: &str) -> Value {
+    json!({
+        "name": name,
+        "renewal": {},
+        "details": {
+            "lifecycle": "active",
+            "links": [{ "rel_type": "belongs_to_project", "targets": [{ "entity_type": "project", "id": project.id }] }],
+        },
+    })
+}
+
+#[laravel::test]
+async fn the_history_tells_what_is_about_their_items_also_after_a_deletion(app: Application) -> laravel::Result<()> {
+    let alfa = two_clients().await?;
+    let admin = User::factory().create().await?;
+    let editor = limited_to(&alfa.client, Role::Editor).await?;
+    let viewer = limited_to(&alfa.client, Role::Viewer).await?;
+    let b_domain = Domain::query()
+        .filter(Domain::name.eq("example.net"))
+        .first_or_fail()
+        .await?;
+
+    app.post("/domains")
+        .acting_as(&editor)
+        .json(domain_in(&alfa.project, "alfa-hapus.example"))
+        .await
+        .assert_redirect();
+    let own = Domain::query()
+        .filter(Domain::name.eq("alfa-hapus.example"))
+        .first_or_fail()
+        .await?;
+    app.delete(format!("/domains/{}", own.id))
+        .acting_as(&editor)
+        .await
+        .assert_redirect();
+    app.delete(format!("/domains/{}?force=true", b_domain.id))
+        .acting_as(&admin)
+        .await
+        .assert_redirect();
+
+    let changes = props_of(&app.get("/changes").acting_as(&viewer).await)["changes"].to_string();
+    assert_eq!(changes.matches("alfa-hapus.example").count(), 2, "{changes}");
+    assert!(changes.contains("hypervisor-1"));
+    for other in ["Portal", "Klien Contoh", "vm-app-1", "example.net"] {
+        assert!(!changes.contains(other), "the history names {other}: {changes}");
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn someone_with_limits_takes_back_only_a_deletion_of_theirs(app: Application) -> laravel::Result<()> {
+    let alfa = two_clients().await?;
+    let admin = User::factory().create().await?;
+    let editor = limited_to(&alfa.client, Role::Editor).await?;
+
+    app.delete(format!("/compute-nodes/{}?force=true", alfa.server.id))
+        .acting_as(&editor)
+        .await
+        .assert_redirect();
+    let own = Change::query().latest(Change::id).first_or_fail().await?;
+    app.post(format!("/changes/{}/restoration", own.id))
+        .acting_as(&editor)
+        .await
+        .assert_redirect();
+    assert!(ComputeNode::find(alfa.server.id).await?.is_some());
+    assert!(
+        Graph::load()
+            .await?
+            .scope(&limits_of(&alfa.client))
+            .may_change((&alfa.server).into())
+    );
+
+    let other = ComputeNode::query()
+        .filter(ComputeNode::name.eq("vps-staging"))
+        .first_or_fail()
+        .await?;
+    app.delete(format!("/compute-nodes/{}?force=true", other.id))
+        .acting_as(&admin)
+        .await
+        .assert_redirect();
+    let theirs = Change::query().latest(Change::id).first_or_fail().await?;
+    app.post(format!("/changes/{}/restoration", theirs.id))
+        .acting_as(&editor)
+        .await
+        .assert_not_found();
+    assert!(ComputeNode::find(other.id).await?.is_none());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn their_record_works_at_an_address_they_dont_see_and_shows_nothing_behind_it(
+    app: Application,
+) -> laravel::Result<()> {
+    let alfa = two_clients().await?;
+    let editor = limited_to(&alfa.client, Role::Editor).await?;
+    let record = |target: &str| {
+        json!({
+            "subdomain_id": alfa.record.subdomain_id,
+            "record_type": "A",
+            "target": target,
+            "details": { "lifecycle": "active" },
+        })
+    };
+
+    // B's proxy, and an address that nothing has, answer alike...
+    for target in ["10.0.0.11", "198.51.100.200"] {
+        app.put(format!("/dns-records/{}", alfa.record.id))
+            .acting_as(&editor)
+            .json(record(target))
+            .await
+            .assert_redirect();
+        assert_eq!(DnsRecord::find_or_fail(alfa.record.id).await?.target, target);
+    }
+    app.post("/dns-records")
+        .acting_as(&editor)
+        .json(record("203.0.113.8"))
+        .await
+        .assert_redirect();
+
+    let graph = Graph::load().await?;
+    let scope = graph.scope(&limits_of(&alfa.client));
+    let behind = graph.keys().filter(|key| {
+        [
+            "10.0.0.11",
+            "203.0.113.8",
+            "proxy-production",
+            "proxy-staging",
+            "vm-app-1",
+        ]
+        .contains(&graph.label(*key).as_str())
+    });
+    for key in behind {
+        assert!(!scope.sees(key), "{} came into view", graph.label(key));
+    }
+
+    app.delete(format!("/dns-records/{}", alfa.record.id))
+        .acting_as(&editor)
+        .await
+        .assert_redirect();
+    assert!(DnsRecord::find(alfa.record.id).await?.is_none());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_path_through_another_clients_items_tells_its_true_status(_app: Application) -> laravel::Result<()> {
+    let alfa = two_clients().await?;
+    let whole = Graph::load().await?;
+    let part = Graph::load_for(&access_of(&alfa.client, Role::Viewer)).await?;
+    let truth = whole.paths();
+
+    for path in part.paths() {
+        let true_path = truth
+            .iter()
+            .find(|other| other.subdomain_id == path.subdomain_id)
+            .expect("the same path");
+        let sees = |key: EntityKey| part.row(key).is_some();
+
+        assert_eq!(path.status, true_path.status, "{}", path.host);
+        assert!(path.steps.iter().all(|step| step.entity.is_none_or(sees)));
+        assert!(path.steps.len() <= true_path.steps.len());
+    }
+
+    let through = part
+        .paths()
+        .into_iter()
+        .find(|path| path.host == "app.alfa.example")
+        .expect("a path");
+    let hidden: Vec<_> = truth
+        .iter()
+        .find(|path| path.host == "app.alfa.example")
+        .map(|path| {
+            path.steps
+                .iter()
+                .filter(|step| step.entity.is_some_and(|key| part.row(key).is_none()))
+                .count()
+        })
+        .into_iter()
+        .collect();
+    assert!(hidden[0] >= 2, "the path passes several of B's items");
+    let neutral = through
+        .steps
+        .iter()
+        .filter(|step| step.entity.is_none() && step.note.is_none());
+    assert_eq!(neutral.count(), 1, "{:?}", through.steps);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn why_a_backup_failed_is_told_only_to_whoever_has_its_storage(app: Application) -> laravel::Result<()> {
+    let alfa = two_clients().await?;
+    let limited = limited_to(&alfa.client, Role::Editor).await?;
+    let everyone = person(Role::Editor).await?;
+    let storage = storage("Arsip alfa").await?;
+    let store = DataStore::query()
+        .filter(DataStore::name.eq("alfa-db"))
+        .first_or_fail()
+        .await?;
+    let plan = create!(BackupPlan {
+        data_store_id: store.id,
+        compute_node_id: alfa.server.id,
+        backup_destination_id: storage.id,
+        engine: Engine::Postgres,
+        frequency: Frequency::Daily,
+        hour: 2,
+        timezone: "Asia/Jakarta",
+        keep_days: 7,
+    })
+    .await?;
+    create!(Backup {
+        backup_plan_id: plan.id,
+        backup_destination_id: storage.id,
+        status: BackupStatus::Failed,
+        failure: "kunci-alfa salah",
+        started_at: laravel::now().timestamp(),
+        finished_at: laravel::now().timestamp(),
+    })
+    .await?;
+
+    for user in [&limited, &everyone] {
+        for page in ["/backups", "/problems", "/data-stores"] {
+            let text = page_text(&app.get(page).acting_as(user).await);
+            assert!(!text.contains("kunci-alfa"), "{page} tells {} why", user.email);
+        }
+    }
+    assert!(page_text(&app.get("/backups").acting_as(&limited).await).contains("alfa-db"));
+
+    create!(StoragePermission {
+        user_id: limited.id,
+        backup_destination_id: storage.id,
+        ability: StorageAbility::View,
+    })
+    .await?;
+    assert!(page_text(&app.get("/backups").acting_as(&limited).await).contains("kunci-alfa"));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn providers_and_people_of_other_clients_are_only_named(app: Application) -> laravel::Result<()> {
+    let alfa = two_clients().await?;
+    let viewer = limited_to(&alfa.client, Role::Viewer).await?;
+    let editor = limited_to(&alfa.client, Role::Editor).await?;
+    let props = |page: &str| {
+        let request = app.get(page).acting_as(&viewer);
+        async move { props_of(&request.await) }
+    };
+
+    let providers = props("/providers").await;
+    assert_eq!(labels(&providers["items"]), ["Contoh Registrar"]);
+    let registrar = item(&providers, "Contoh Registrar").to_string();
+    assert!(!registrar.contains("panel.example.com") && !registrar.contains("ns.example.com"));
+    assert!(labels(&providers["directory"]).contains(&"Contoh Cloud"));
+
+    let people = props("/people").await;
+    assert!(labels(&people["items"]).is_empty());
+    assert!(labels(&people["directory"]).contains(&"Operator Contoh"));
+    assert_eq!(labels(&props("/teams").await["items"]), ["Platform"]);
+
+    let isp = Provider::query()
+        .filter(Provider::name.eq("Contoh ISP"))
+        .first_or_fail()
+        .await?;
+    let mut domain = domain_in(&alfa.project, "alfa-baru.example");
+    domain["details"]["links"]
+        .as_array_mut()
+        .expect("links")
+        .push(json!({ "rel_type": "registered_at", "targets": [{ "entity_type": "provider", "id": isp.id }] }));
+    app.post("/domains")
+        .acting_as(&editor)
+        .json(domain)
+        .await
+        .assert_redirect();
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn their_item_shows_where_its_parent_or_host_is_another_clients(app: Application) -> laravel::Result<()> {
+    let alfa = two_clients().await?;
+    let viewer = limited_to(&alfa.client, Role::Viewer).await?;
+    let editor = limited_to(&alfa.client, Role::Editor).await?;
+    let b_domain = Domain::query()
+        .filter(Domain::name.eq("example.com"))
+        .first_or_fail()
+        .await?;
+    let subdomain = create!(Subdomain {
+        hostname: "klien-alfa.example.com",
+        domain: &b_domain
+    })
+    .await?;
+    relate(&subdomain, RelationType::BelongsToProject, &alfa.project).await?;
+
+    let props = props_of(&app.get("/subdomains").acting_as(&viewer).await);
+    assert_eq!(item(&props, "klien-alfa.example.com")["changeable"], json!(true));
+    assert!(
+        !Graph::load()
+            .await?
+            .scope(&limits_of(&alfa.client))
+            .sees((&b_domain).into())
+    );
+    app.put(format!("/subdomains/{}", subdomain.id))
+        .acting_as(&editor)
+        .json(json!({
+            "hostname": "klien-alfa.example.com",
+            "details": {
+                "lifecycle": "active",
+                "notes": "punya Alfa",
+                "links": [{ "rel_type": "belongs_to_project", "targets": [{ "entity_type": "project", "id": alfa.project.id }] }],
+            },
+        }))
+        .await
+        .assert_redirect();
+
+    let props = props_of(&app.get("/workloads").acting_as(&viewer).await);
+    let workload = item(&props, "www.alfa.example (Production) web");
+    assert_eq!(workload["hidden_links"]["runs_on"], json!(1));
+    app.put(format!("/workloads/{}", alfa.workload.id))
+        .acting_as(&editor)
+        .json(json!({
+            "deployment_id": alfa.workload.deployment_id,
+            "role": "web",
+            "details": {
+                "lifecycle": "active",
+                "links": [{ "rel_type": "runs_on", "targets": [{ "entity_type": "compute_node", "id": alfa.server.id }] }],
+            },
+        }))
+        .await
+        .assert_redirect();
+    let graph = Graph::load().await?;
+    assert_eq!(
+        graph.related(&alfa.workload, RelationType::RunsOn).count(),
+        2,
+        "the hidden server is kept"
+    );
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn their_checks_and_monitors_reach_only_their_items(app: Application) -> laravel::Result<()> {
+    let http = laravel::http::client::fake();
+    let alfa = two_clients().await?;
+    let editor = limited_to(&alfa.client, Role::Editor).await?;
+
+    app.post("/mail-checks").acting_as(&editor).await.assert_redirect();
+    app.post("/zone-checks").acting_as(&editor).await.assert_redirect();
+    http.assert_sent(|request| request.url().contains("alfa.example"));
+    http.assert_not_sent(|request| {
+        ["example.com", "example.net", "example.org"]
+            .iter()
+            .any(|name| request.url().contains(name))
+    });
+
+    app.post("/monitors")
+        .acting_as(&editor)
+        .json(json!({ "name": "Alfa sehat", "address": "https://www.alfa.example/health" }))
+        .await
+        .assert_redirect();
+    let monitor = Monitor::query()
+        .filter(Monitor::name.eq("Alfa sehat"))
+        .first_or_fail()
+        .await?;
+    let www = Subdomain::query()
+        .filter(Subdomain::hostname.eq("www.alfa.example"))
+        .first_or_fail()
+        .await?;
+    assert_eq!(monitor.entity(), Some(EntityKey::from(&www)));
+    app.post("/monitors")
+        .acting_as(&editor)
+        .json(json!({ "name": "Lain", "address": "https://www.example.com" }))
+        .await
+        .assert_invalid(&["address"]);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn what_they_see_but_may_not_change_tells_them_to_ask_an_admin(app: Application) -> laravel::Result<()> {
+    let alfa = two_clients().await?;
+    let editor = limited_to(&alfa.client, Role::Editor).await?;
+    let production = Environment::query()
+        .filter(Environment::name.eq("Production"))
+        .first_or_fail()
+        .await?;
+
+    let servers = props_of(&app.get("/compute-nodes").acting_as(&editor).await);
+    assert_eq!(item(&servers, "hypervisor-1")["changeable"], json!(false));
+    assert_eq!(item(&servers, "alfa-vm")["changeable"], json!(true));
+
+    for target in [
+        format!("/compute-nodes/{}", alfa.hypervisor.id),
+        format!("/environments/{}", production.id),
+    ] {
+        app.delete(&target).acting_as(&editor).await.assert_invalid(&["item"]);
+    }
+    assert!(ComputeNode::find(alfa.hypervisor.id).await?.is_some());
+    assert!(Environment::find(production.id).await?.is_some());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn no_page_links_someone_with_limits_to_one_closed_to_them(app: Application) -> laravel::Result<()> {
+    let _http = laravel::http::client::fake().prevent_stray_requests();
+    let alfa = two_clients().await?;
+    let closed = Regex::new(
+        r#""(/syncs|/applied-differences|/ignored-differences|/kept-records|/evaluations|/findings|/settings)([/?#][^"]*)?""#,
+    )?;
+    let graph = Graph::load().await?;
+    let scope = graph.scope(&limits_of(&alfa.client));
+    let placeholder = Regex::new(r"\{(\w+)\}")?;
+
+    for user in [
+        limited_to(&alfa.client, Role::Viewer).await?,
+        limited_to(&alfa.client, Role::Editor).await?,
+    ] {
+        for (method, uri) in routes(&app) {
+            let page = placeholder
+                .replace_all(&uri, |captures: &regex::Captures| {
+                    graph
+                        .keys()
+                        .find(|key| key.entity_type.name() == &captures[1] && scope.sees(*key))
+                        .map_or("1".to_owned(), |key| key.id.to_string())
+                })
+                .into_owned();
+            if method != Method::GET {
+                continue;
+            }
+            let response = app.get(&page).acting_as(&user).await;
+            if response.status() != 200 {
+                continue;
+            }
+            let mut props = props_of(&response);
+            props["user"]["closed"] = Value::Null;
+
+            assert!(
+                !closed.is_match(&props.to_string()),
+                "{page} links {:?} to a page closed to them",
+                user.role
+            );
+        }
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_viewer_is_never_given_a_storage_to_manage(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let viewer = person(Role::Viewer).await?;
+    let storage = storage("Arsip kantor").await?;
+
+    app.put(format!("/users/{}/access", viewer.id))
+        .acting_as(&admin)
+        .json(json!({ "sees_all_clients": true, "storages": [{ "id": storage.id, "ability": "manage" }] }))
+        .await
+        .assert_invalid(&["storages.0.ability"]);
+    create!(StoragePermission {
+        user_id: viewer.id,
+        backup_destination_id: storage.id,
+        ability: StorageAbility::Manage,
+    })
+    .await?;
+
+    assert!(app::models::may_view_storage(&viewer, &storage).await?);
+    assert!(!app::models::may_manage_storage(&viewer, &storage).await?);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn every_route_of_a_storage_asks_whether_it_was_given(app: Application) -> laravel::Result<()> {
+    let alfa = two_clients().await?;
+    let storage = BackupDestination::query()
+        .filter(BackupDestination::name.eq("Gudang rahasia-b"))
+        .first_or_fail()
+        .await?;
+    let placeholder = Regex::new(r"\{(\w+)\}")?;
+    let routes: Vec<_> = routes(&app)
+        .into_iter()
+        .filter(|(_, uri)| uri.contains("{backup_destination}"))
+        .collect();
+    assert!(!routes.is_empty());
+
+    for user in [
+        person(Role::Editor).await?,
+        limited_to(&alfa.client, Role::Editor).await?,
+    ] {
+        for (method, uri) in &routes {
+            let target = placeholder
+                .replace_all(uri, |captures: &regex::Captures| match &captures[1] {
+                    "backup_destination" => storage.id.to_string(),
+                    _ => "1".to_owned(),
+                })
+                .into_owned();
+            let status = app
+                .request(method.clone(), &target)
+                .acting_as(&user)
+                .json(json!({}))
+                .await
+                .status();
+
+            assert!(
+                [403, 404].contains(&status.as_u16()),
+                "{method} {uri} answers {status} to someone who wasn't given the storage"
+            );
+        }
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn two_admins_saving_someones_access_at_once_end_with_one_of_the_saves(app: Application) -> laravel::Result<()> {
+    let alfa = two_clients().await?;
+    let contoh = Client::query()
+        .filter(Client::name.eq("Klien Contoh"))
+        .first_or_fail()
+        .await?;
+    let (first, second) = (User::factory().create().await?, User::factory().create().await?);
+    let viewer = person(Role::Viewer).await?;
+    let save = |admin: &User, client: &Client| {
+        app.put(format!("/users/{}/access", viewer.id))
+            .acting_as(admin)
+            .json(json!({ "sees_all_clients": false, "client_ids": [client.id] }))
+    };
+
+    let (one, other) = tokio::join!(save(&first, &alfa.client), save(&second, &contoh));
+    one.assert_redirect();
+    other.assert_redirect();
+
+    let saved = User::find_or_fail(viewer.id).await?;
+    let clients = Access::of(&saved).await?.limits.map(|limits| limits.clients);
+    assert!(
+        [BTreeSet::from([alfa.client.id]), BTreeSet::from([contoh.id])]
+            .iter()
+            .any(|saved| clients.as_ref() == Some(saved)),
+        "{clients:?}"
+    );
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_problem_that_another_clients_item_causes_is_kept_without_naming_it(
+    _app: Application,
+) -> laravel::Result<()> {
+    let alfa = two_clients().await?;
+    let whole = Graph::load().await?;
+    let part = Graph::load_for(&access_of(&alfa.client, Role::Viewer)).await?;
+    let problems = part.problems(&part.paths());
+    let told: BTreeSet<_> = problems.iter().map(|problem| (problem.code, problem.entity)).collect();
+
+    for problem in whole.problems(&whole.paths()) {
+        if part.row(problem.entity).is_some() {
+            assert!(told.contains(&(problem.code, problem.entity)), "{problem:?} isn't told");
+        }
+    }
+    assert!(problems.iter().any(|problem| problem.has_hidden_cause));
+    let found = Secrets::hidden_from(&alfa.client)
+        .await?
+        .found_in(&json!(problems).to_string());
+    assert!(found.is_empty(), "{found:?}");
 
     Ok(())
 }
