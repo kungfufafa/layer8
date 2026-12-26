@@ -9,7 +9,7 @@ use laravel::{lang, task};
 use serde_json::{Value, json};
 
 use crate::actions::start_backup;
-use crate::graph::Graph;
+use crate::graph::{Graph, SelfBackupState};
 use crate::http::handlers::backup_destinations::authorization;
 use crate::http::inventory::toast;
 use crate::models::{
@@ -93,11 +93,13 @@ async fn self_backup(graph: &Graph) -> laravel::Result<Value> {
         .limit(SELF_SHOWN)
         .get()
         .await?;
+    let state = SelfBackupState::load().await?;
+    let is_overdue = state.is_overdue(graph);
 
     Ok(json!({
-        "plan": graph.self_backup_plan,
+        "plan": state.plan,
         "backups": backups,
-        "is_overdue": graph.is_self_backup_overdue(),
+        "is_overdue": is_overdue,
         "key_fingerprint": credentials::current_fingerprint()?,
     }))
 }

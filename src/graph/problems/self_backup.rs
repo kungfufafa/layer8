@@ -2,7 +2,7 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use crate::graph::{Graph, ProblemCode, Severity};
-use crate::models::{BackupStatus, SelfBackup};
+use crate::models::{BackupStatus, SelfBackup, SelfBackupPlan};
 
 /// A problem with the backups of Layer8 itself, which is about nothing in the inventory, so only admins
 /// see it.
@@ -13,16 +13,32 @@ pub struct SelfBackupProblem {
     pub values: Map<String, Value>,
 }
 
-impl Graph {
-    /// What is wrong with the backups of Layer8 itself, in the codes of clients' backups.
-    pub fn self_backup_problems(&self) -> Vec<SelfBackupProblem> {
+/// Where the backups of Layer8 itself stand, which are no part of the inventory.
+pub struct SelfBackupState {
+    pub plan: Option<SelfBackupPlan>,
+    latest: Option<SelfBackup>,
+    /// The latest one that is over.
+    finished: Option<SelfBackup>,
+}
+
+impl SelfBackupState {
+    pub async fn load() -> laravel::Result<Self> {
+        Ok(Self {
+            plan: SelfBackupPlan::current().await?,
+            latest: SelfBackup::latest().await?,
+            finished: SelfBackup::latest_finished().await?,
+        })
+    }
+
+    /// What is wrong with them, in the codes of clients' backups.
+    pub fn problems(&self, graph: &Graph) -> Vec<SelfBackupProblem> {
         let mut problems = Vec::new();
 
-        if self.self_backup_plan.is_none() {
+        if self.plan.is_none() {
             return problems;
         }
 
-        let finished = self.finished_self_backup.as_ref();
+        let finished = self.finished.as_ref();
 
         if let Some(failure) = finished.and_then(|backup| backup.failure.as_deref()) {
             problems.push(SelfBackupProblem {
@@ -32,8 +48,8 @@ impl Graph {
             });
         }
 
-        if self.is_self_backup_overdue() {
-            let running = self.running_self_backup();
+        if self.is_overdue(graph) {
+            let running = self.running();
 
             problems.push(SelfBackupProblem {
                 code: ProblemCode::BackupOverdue,
@@ -51,24 +67,24 @@ impl Graph {
         problems
     }
 
-    pub fn is_self_backup_overdue(&self) -> bool {
-        let Some(plan) = &self.self_backup_plan else {
+    pub fn is_overdue(&self, graph: &Graph) -> bool {
+        let Some(plan) = &self.plan else {
             return false;
         };
 
-        if let Some(running) = self.running_self_backup() {
+        if let Some(running) = self.running() {
             return running.should_be_finished();
         }
 
-        self.finished_self_backup
+        self.finished
             .as_ref()
-            .zip(self.scheduled_since())
+            .zip(graph.scheduled_since())
             .and_then(|(finished, since)| plan.is_overdue(finished, since).ok())
             .unwrap_or(false)
     }
 
-    fn running_self_backup(&self) -> Option<&SelfBackup> {
-        self.latest_self_backup
+    fn running(&self) -> Option<&SelfBackup> {
+        self.latest
             .as_ref()
             .filter(|backup| backup.status == BackupStatus::Running)
     }

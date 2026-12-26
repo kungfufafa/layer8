@@ -6,7 +6,7 @@ use laravel::time::Timestamp;
 use laravel::{cache, lang};
 use serde_json::{Map, Value};
 
-use crate::graph::{Graph, Interruption, Part, ProblemCode, Target};
+use crate::graph::{Graph, Interruption, Part, ProblemCode, SelfBackupState, Target};
 use crate::models::{
     Alert, AlertKind, Announcement, Monitor, MonitorStatus, NotificationChannel, Outage, Process, Subscription,
     SyncFailure, format_time,
@@ -210,7 +210,7 @@ async fn warn_about_certificates(channels: &[NotificationChannel], targets: &[Ta
 /// Tells once about every problem that lasts, and again only after it was over and came back.
 async fn warn_about_problems(channels: &[NotificationChannel], graph: &Graph) -> laravel::Result<()> {
     // Every channel has its own time zone, but these times only have to show about how old something is...
-    let conditions = conditions(graph, &channels[0].timezone)?;
+    let conditions = conditions(graph, &SelfBackupState::load().await?, &channels[0].timezone)?;
     let told = Announcement::query().get().await?;
     let is_told = |condition: &Condition| told.iter().any(|row| condition.is(&row.subject, &row.stage));
     // Right after a break nothing is late yet, which doesn't mean that it was solved...
@@ -355,7 +355,7 @@ impl Condition {
 
 /// What the problem list shows of the problems that people are told about, and what keeps Layer8 from
 /// staying up to date.
-fn conditions(graph: &Graph, timezone: &str) -> laravel::Result<Vec<Condition>> {
+fn conditions(graph: &Graph, self_backups: &SelfBackupState, timezone: &str) -> laravel::Result<Vec<Condition>> {
     let mut conditions: Vec<Condition> = Vec::new();
     let describe = |time: Timestamp| -> laravel::Result<String> { Ok(format_time(&time.in_tz(timezone)?)) };
 
@@ -393,7 +393,7 @@ fn conditions(graph: &Graph, timezone: &str) -> laravel::Result<Vec<Condition>> 
                 (ConditionKind::Expiry, format!("{subject}:{date}"), stage, detail)
             }
             ProblemCode::BackupFailed | ProblemCode::BackupOverdue => {
-                let (kind, stage, detail) = describe_backup(problem.code, &problem.values, &describe)?;
+                let (kind, stage, detail) = describe_backup(problem.code, &problem.values, describe)?;
 
                 (kind, subject, stage, detail)
             }
@@ -430,8 +430,8 @@ fn conditions(graph: &Graph, timezone: &str) -> laravel::Result<Vec<Condition>> 
         }
     }
 
-    for problem in graph.self_backup_problems() {
-        let (kind, stage, detail) = describe_backup(problem.code, &problem.values, &describe)?;
+    for problem in self_backups.problems(graph) {
+        let (kind, stage, detail) = describe_backup(problem.code, &problem.values, describe)?;
 
         conditions.push(Condition {
             kind,

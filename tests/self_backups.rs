@@ -2,7 +2,7 @@ use std::fs;
 use std::io::Write;
 
 use app::actions::send_alerts;
-use app::graph::{Graph, ProblemCode};
+use app::graph::{Graph, ProblemCode, SelfBackupState};
 use app::models::{
     BackupDestination, BackupStatus, DestinationKind, Frequency, Heartbeat, Process, SelfBackup, SelfBackupPlan, User,
 };
@@ -173,8 +173,9 @@ async fn told(app: &Application) -> laravel::Result<Vec<String>> {
 async fn problems() -> laravel::Result<Vec<ProblemCode>> {
     let graph = Graph::load().await?;
 
-    Ok(graph
-        .self_backup_problems()
+    Ok(SelfBackupState::load()
+        .await?
+        .problems(&graph)
         .iter()
         .map(|problem| problem.code)
         .collect())
@@ -369,7 +370,7 @@ async fn a_backup_of_layer8_that_is_late_is_overdue(app: Application) -> laravel
     })
     .await?;
     let graph = Graph::load().await?;
-    let problems = graph.self_backup_problems();
+    let problems = SelfBackupState::load().await?.problems(&graph);
     assert_eq!(
         problems.iter().map(|problem| problem.code).collect::<Vec<_>>(),
         [ProblemCode::BackupOverdue]

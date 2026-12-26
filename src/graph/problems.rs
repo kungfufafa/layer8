@@ -24,7 +24,7 @@ use crate::support::mail_services::MailService;
 
 mod self_backup;
 
-pub use self_backup::SelfBackupProblem;
+pub use self_backup::{SelfBackupProblem, SelfBackupState};
 
 /// An expiry that is this many days away is an error rather than a warning.
 const CRITICAL_DAYS: i64 = 7;
