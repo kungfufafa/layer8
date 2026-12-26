@@ -11,7 +11,7 @@ use tempfile::TempDir;
 
 use crate::jobs::BackUpLayer8;
 use crate::models::{BackupDestination, BackupStatus, Heartbeat, Process, SelfBackup, SelfBackupPlan, User};
-use crate::support::credentials::{self, Unreadable};
+use crate::support::credentials::{self, Unopened};
 use crate::support::own_database::{Database, Dump, Engine};
 use crate::support::rclone::Storage;
 
@@ -47,7 +47,7 @@ pub struct Restored {
     /// Of the key that the secrets in the backup need, when its name says so.
     pub key_fingerprint: Option<String>,
     pub users: u64,
-    pub unreadable: Vec<Unreadable>,
+    pub unreadable: Unopened,
 }
 
 /// Starts a backup in the queue, unless one is running already.

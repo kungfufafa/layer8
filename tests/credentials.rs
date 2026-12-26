@@ -1,12 +1,14 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use app::models::{LinkedAccount, SshKey, User};
+use app::models::{BackupDestination, Change, ChangeAction, DestinationKind, LinkedAccount, SshKey, SubjectType, User};
 use app::support::credentials::{self, encrypted_columns};
 use laravel::crypt::{Cipher, Encrypter};
+use laravel::db::Json;
 use laravel::model::create;
 use laravel::testing::prelude::*;
 use regex::Regex;
+use serde_json::Value;
 
 const OLD_KEY: &str = "base64:AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=";
 const NEW_KEY: &str = "base64:AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=";
@@ -82,7 +84,65 @@ async fn secrets_that_no_key_opens_are_named_and_kept(app: Application) -> larav
     let user = User::find_or_fail(user.id).await?;
     let secret = with(NEW_KEY).decrypt_string(user.two_factor_secret.as_deref().unwrap_or_default());
     assert!(secret.is_ok(), "what a key opens is encrypted again anyway");
-    assert_eq!(credentials::unreadable().await?.len(), 1);
+    assert_eq!(credentials::unreadable().await?.credentials.len(), 1);
+
+    Ok(())
+}
+
+/// A change in the history that hid a value, as a sync of a storage writes it.
+async fn hidden_change(storage: &BackupDestination, key: &str, hidden: &Value) -> laravel::Result<Change> {
+    create!(Change {
+        subject_type: SubjectType::Storage,
+        subject_id: storage.id,
+        subject_name: storage.name.clone(),
+        action: ChangeAction::Update,
+        summary: "Password diganti",
+        diff: Json(serde_json::from_value(json!([{ "field": "password", "hidden": true }]))?),
+        secret_diff: with(key).encrypt(hidden)?,
+        source: "NAS kantor",
+    })
+    .await
+}
+
+/// The history can be long and keeps no logins or keys, so it's encrypted again a part at a time, counted apart,
+/// and keeps all else that it says.
+#[laravel::test(app = rotated)]
+async fn the_history_is_encrypted_again_apart_from_logins_and_keys(app: Application) -> laravel::Result<()> {
+    let storage = create!(BackupDestination {
+        name: "NAS kantor",
+        kind: DestinationKind::Sftp,
+        config: with(NEW_KEY).encrypt_string("[nas]\ntype = sftp\n")?,
+    })
+    .await?;
+    let hidden = json!([{ "field": "password", "before": "lama", "after": "baru" }]);
+    // More than are read at once...
+    for _ in 0..501 {
+        hidden_change(&storage, OLD_KEY, &hidden).await?;
+    }
+    let history = || async { Change::query().order_by(Change::id).get().await };
+    let kept = json!(history().await?);
+
+    app.command("credentials:reencrypt")
+        .await
+        .assert_successful()
+        .assert_error_output_contains("0 rahasia")
+        .assert_error_output_contains("501 perubahan");
+
+    let changes = history().await?;
+    assert_eq!(json!(changes), kept);
+    for change in &changes {
+        let opened: Value = with(NEW_KEY).decrypt(change.secret_diff.as_deref().unwrap_or_default())?;
+        assert_eq!(opened, hidden);
+    }
+
+    hidden_change(&storage, LOST_KEY, &hidden).await?;
+    app.command("credentials:reencrypt")
+        .await
+        .assert_exit_code(1)
+        .assert_error_output_contains("1 perubahan")
+        .assert_output_missing("change_history");
+    let unopened = credentials::unreadable().await?;
+    assert_eq!((unopened.credentials.len(), unopened.history), (0, 1));
 
     Ok(())
 }

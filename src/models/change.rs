@@ -234,11 +234,7 @@ impl Change {
         source: Option<String>,
     ) -> laravel::Result<Self> {
         let hidden: Vec<FieldChange> = diff.iter().filter_map(FieldChange::with_hidden_values).collect();
-        let secret_diff = if hidden.is_empty() {
-            None
-        } else {
-            Some(crypt::encrypt(&hidden)?)
-        };
+        let secret_diff = (!hidden.is_empty()).then(|| crypt::encrypt(&hidden)).transpose()?;
 
         create!(Self {
             entity_type: entity.entity_type,

@@ -121,7 +121,7 @@ sudo systemctl start layer8-web layer8-queue layer8-scheduler
 
 ### Kalau ada kunci yang tidak terbuka
 
-Kalau `APP_KEY` berbeda dari kunci saat backup dibuat, `db:restore` menyebut berapa login dan kunci yang tidak terbuka, dan sidik jari kunci yang dibutuhkan. Isi `APP_PREVIOUS_KEYS` di `.env` dengan kunci lama itu, nyalakan ulang seperti di [atas](#memulihkan-layer8), lalu jalankan `layer8 credentials:reencrypt` seperti di bawah. Kalau kunci lamanya hilang, isi ulang token dan kuncinya di Layer8, dan matikan login dua langkah dengan `layer8 user:reset-two-factor`.
+Kalau `APP_KEY` berbeda dari kunci saat backup dibuat, `db:restore` menyebut berapa login dan kunci yang tidak terbuka, berapa perubahan di riwayat yang nilai tersembunyinya tidak terbuka, dan sidik jari kunci yang dibutuhkan. Isi `APP_PREVIOUS_KEYS` di `.env` dengan kunci lama itu, nyalakan ulang seperti di [atas](#memulihkan-layer8), lalu jalankan `layer8 credentials:reencrypt` seperti di bawah. Kalau kunci lamanya hilang, isi ulang token dan kuncinya di Layer8, dan matikan login dua langkah dengan `layer8 user:reset-two-factor`.
 
 ## Berlatih memulihkan di server kedua
 
@@ -166,6 +166,6 @@ Ganti `APP_KEY` kalau kunci itu mungkin bocor. Layer8 tetap membuka nilai lama d
    layer8 credentials:reencrypt
    ```
 
-   Semuanya diubah dalam satu transaksi, dan aman dijalankan lagi. Perintah ini menyebut berapa nilai yang diubah, dan nilai mana yang tidak terbuka oleh kunci mana pun.
+   Semuanya diubah dalam satu transaksi, dan aman dijalankan lagi. Perintah ini menyebut berapa nilai yang diubah, dan nilai mana yang tidak terbuka oleh kunci mana pun. Riwayat perubahan dihitung terpisah dari login dan kunci.
 
 5. Kalau tidak ada yang tersisa, hapus kunci lama dari `APP_PREVIOUS_KEYS`, lalu nyalakan ulang lagi. Simpan kunci lama di password manager selama backup yang dibuat dengannya masih ada, sesuai jumlah hari di jadwal backup. Backup sesudahnya memakai sidik jari kunci yang baru.

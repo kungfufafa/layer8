@@ -52,10 +52,23 @@ async fn restore_database(
         ));
     }
 
+    if !restored.unreadable.credentials.is_empty() {
+        console.warn(lang::get!(
+            "APP_KEY doesn't open :count logins and keys in it.",
+            count = restored.unreadable.credentials.len()
+        ));
+    }
+
+    if restored.unreadable.history > 0 {
+        console.warn(lang::get!(
+            "APP_KEY doesn't open what :count changes in the history hid.",
+            count = restored.unreadable.history
+        ));
+    }
+
     if !restored.unreadable.is_empty() {
         console.warn(lang::get!(
-            "APP_KEY doesn't open :count logins and keys in it. Put the APP_KEY that the backup was made with in APP_PREVIOUS_KEYS, then run credentials:reencrypt.",
-            count = restored.unreadable.len()
+            "Put the APP_KEY that the backup was made with in APP_PREVIOUS_KEYS, then run credentials:reencrypt."
         ));
 
         if let Some(fingerprint) = &restored.key_fingerprint {

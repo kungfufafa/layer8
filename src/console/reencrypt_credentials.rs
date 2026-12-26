@@ -14,13 +14,29 @@ async fn reencrypt_credentials(console: &mut Console) -> laravel::Result<u8> {
         count = reencryption.changed
     ));
 
-    if reencryption.unreadable.is_empty() {
-        return Ok(0);
+    if reencryption.changed_history > 0 {
+        console.info(lang::get!(
+            "What :count changes in the history hid was encrypted again too.",
+            count = reencryption.changed_history
+        ));
+    }
+
+    let unopened = &reencryption.unreadable;
+
+    if unopened.history > 0 {
+        console.error(lang::get!(
+            "No key opens what :count changes in the history hid, so it stays as it is.",
+            count = unopened.history
+        ));
+    }
+
+    if unopened.credentials.is_empty() {
+        return Ok(u8::from(unopened.history > 0));
     }
 
     console.error(lang::get!(
         "No key opens these :count secrets, so they stay as they are:",
-        count = reencryption.unreadable.len()
+        count = unopened.credentials.len()
     ));
     console.table(
         [
@@ -29,7 +45,7 @@ async fn reencrypt_credentials(console: &mut Console) -> laravel::Result<u8> {
             "ID".to_owned(),
             lang::get!("Name"),
         ],
-        reencryption.unreadable.iter().map(|unreadable| {
+        unopened.credentials.iter().map(|unreadable| {
             [
                 unreadable.table.to_owned(),
                 unreadable.column.to_owned(),

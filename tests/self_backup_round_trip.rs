@@ -6,9 +6,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use app::models::{BackupDestination, BackupStatus, ComputeCategory, ComputeNode, DestinationKind, SelfBackup, User};
+use app::models::{
+    BackupDestination, BackupStatus, Change, ChangeAction, ComputeCategory, ComputeNode, DestinationKind, SelfBackup,
+    SubjectType, User,
+};
 use app::support::own_database::{Database, Engine};
-use laravel::db::AssertSqlSafe;
+use laravel::crypt::{Cipher, Encrypter};
+use laravel::db::{AssertSqlSafe, Json};
 use laravel::model::create;
 use laravel::process::{self, FakeResult, Invocation, ProcessFake};
 use laravel::testing::prelude::*;
@@ -17,6 +21,9 @@ use serde_json::Value;
 use tempfile::TempDir;
 
 const CONFIG: &str = "[lokal]\ntype = local\n";
+
+/// A key that the backup doesn't have.
+const LOST_KEY: &str = "base64:AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM=";
 
 const LAYER8_MIGRATION: &str = "2026_12_26_130001_create_self_backups_table";
 
@@ -219,6 +226,7 @@ async fn rows() -> laravel::Result<Value> {
         "users": User::query().order_by(User::id).get().await?,
         "servers": ComputeNode::query().order_by(ComputeNode::id).get().await?,
         "storages": BackupDestination::query().order_by(BackupDestination::id).get().await?,
+        "history": Change::query().order_by(Change::id).get().await?,
     }))
 }
 
@@ -240,6 +248,17 @@ async fn layer8_comes_back_from_its_own_backup(app: Application) -> laravel::Res
         name: "Lokal",
         kind: DestinationKind::Other,
         config: crypt::encrypt_string(CONFIG)?,
+    })
+    .await?;
+    create!(Change {
+        subject_type: SubjectType::Storage,
+        subject_id: storage.id,
+        subject_name: "Lokal",
+        action: ChangeAction::Update,
+        summary: "Password diganti",
+        diff: Json(serde_json::from_value(json!([{ "field": "password", "hidden": true }]))?),
+        secret_diff: Encrypter::new(LOST_KEY, Cipher::Aes256Cbc)?.encrypt_string("[]")?,
+        source: "Lokal",
     })
     .await?;
     let kept = rows().await?;
@@ -269,7 +288,9 @@ async fn layer8_comes_back_from_its_own_backup(app: Application) -> laravel::Res
 
     app.command(&format!("db:restore {name} --storage=Lokal --force"))
         .await
-        .assert_successful();
+        .assert_successful()
+        .assert_error_output_contains("1 perubahan di riwayat")
+        .assert_error_output_missing("login dan kunci");
 
     assert_eq!(rows().await?, kept);
     assert!(!db::default_connection()?.schema().has_table("leftovers").await?);

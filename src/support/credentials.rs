@@ -6,7 +6,10 @@ use laravel::db::{self, Values, col};
 use laravel::model::Model;
 use sha2::Sha256;
 
-use crate::models::{AiConnection, BackupDestination, LinkedAccount, NotificationChannel, SshKey, User};
+use crate::models::{AiConnection, BackupDestination, Change, LinkedAccount, NotificationChannel, SshKey, User};
+
+/// How many rows are read at once, because the change history can be long.
+const CHUNK: u64 = 500;
 
 /// A column that keeps a secret encrypted with `APP_KEY`.
 pub struct EncryptedColumn {
@@ -27,18 +30,30 @@ pub struct Unreadable {
     pub label: String,
 }
 
+/// What none of the keys opens: logins and keys by name, and changes in the history by their number, because
+/// the history can be long and holds no login.
+#[derive(Debug, Default)]
+pub struct Unopened {
+    pub credentials: Vec<Unreadable>,
+    pub history: usize,
+}
+
 #[derive(Debug, Default)]
 pub struct Reencryption {
+    /// Logins and keys.
     pub changed: usize,
-    pub unreadable: Vec<Unreadable>,
+    /// Changes in the history whose hidden values were encrypted again.
+    pub changed_history: usize,
+    pub unreadable: Unopened,
 }
 
 /// Every column that keeps a secret encrypted with `APP_KEY`. A test fails when anything else is
 /// encrypted, because a secret that isn't here is lost once its key is forgotten.
-pub fn encrypted_columns() -> [EncryptedColumn; 6] {
+pub fn encrypted_columns() -> [EncryptedColumn; 7] {
     [
         EncryptedColumn::of::<AiConnection>("api_key", "name"),
         EncryptedColumn::of::<BackupDestination>("config", "name"),
+        EncryptedColumn::of::<Change>("secret_diff", "summary"),
         EncryptedColumn::of::<LinkedAccount>("token", "name"),
         EncryptedColumn::of::<NotificationChannel>("token", "name"),
         EncryptedColumn::of::<SshKey>("private_key", "name"),
@@ -55,21 +70,32 @@ pub async fn reencrypt() -> laravel::Result<Reencryption> {
         let mut reencryption = Reencryption::default();
 
         for encrypted in encrypted_columns() {
-            for (id, value, label) in encrypted.rows().await? {
-                if keys.current.decrypt_string(&value).is_ok() {
-                    continue;
-                }
+            let mut after = 0;
 
-                let Ok(secret) = keys.all.decrypt_string(&value) else {
-                    reencryption.unreadable.push(encrypted.unreadable(id, label));
-                    continue;
-                };
-                let value = keys.current.encrypt_string(&secret)?;
-                db::table(encrypted.table)
-                    .filter(col("id").eq(id))
-                    .update(Values::new().set(encrypted.column, value))
-                    .await?;
-                reencryption.changed += 1;
+            while let Some(rows) = encrypted.rows_after(after).await? {
+                after = rows.last().map_or(after, |row| row.0);
+
+                for (id, value, label) in rows {
+                    if keys.current.decrypt_string(&value).is_ok() {
+                        continue;
+                    }
+
+                    let Ok(secret) = keys.all.decrypt_string(&value) else {
+                        reencryption.unreadable.add(&encrypted, id, label);
+                        continue;
+                    };
+                    let value = keys.current.encrypt_string(&secret)?;
+                    db::table(encrypted.table)
+                        .filter(col("id").eq(id))
+                        .update(Values::new().set(encrypted.column, value))
+                        .await?;
+
+                    if encrypted.is_history() {
+                        reencryption.changed_history += 1;
+                    } else {
+                        reencryption.changed += 1;
+                    }
+                }
             }
         }
 
@@ -79,19 +105,25 @@ pub async fn reencrypt() -> laravel::Result<Reencryption> {
 }
 
 /// The secrets that none of the keys opens, such as after a backup was restored without its key.
-pub async fn unreadable() -> laravel::Result<Vec<Unreadable>> {
+pub async fn unreadable() -> laravel::Result<Unopened> {
     let keys = Keys::of_app()?;
-    let mut unreadable = Vec::new();
+    let mut unopened = Unopened::default();
 
     for encrypted in encrypted_columns() {
-        for (id, value, label) in encrypted.rows().await? {
-            if keys.all.decrypt_string(&value).is_err() {
-                unreadable.push(encrypted.unreadable(id, label));
+        let mut after = 0;
+
+        while let Some(rows) = encrypted.rows_after(after).await? {
+            after = rows.last().map_or(after, |row| row.0);
+
+            for (id, value, label) in rows {
+                if keys.all.decrypt_string(&value).is_err() {
+                    unopened.add(&encrypted, id, label);
+                }
             }
         }
     }
 
-    Ok(unreadable)
+    Ok(unopened)
 }
 
 /// Tells keys apart without helping anyone to guess one, because it's the start of a keyed hash of a
@@ -125,7 +157,8 @@ impl EncryptedColumn {
         }
     }
 
-    async fn rows(&self) -> laravel::Result<Vec<(u64, String, String)>> {
+    /// The next rows after `after` that keep a secret, or `None` after the last.
+    async fn rows_after(&self, after: u64) -> laravel::Result<Option<Vec<(u64, String, String)>>> {
         // A database of an older Layer8, such as one that was just restored, lacks the newer columns...
         let connection = db::default_connection()?;
 
@@ -134,15 +167,22 @@ impl EncryptedColumn {
             .has_columns(self.table, [self.column, self.label])
             .await?
         {
-            return Ok(Vec::new());
+            return Ok(None);
         }
 
-        db::table(self.table)
+        let rows: Vec<(u64, String, String)> = db::table(self.table)
             .select(["id", self.column, self.label])
-            .filter(col(self.column).is_not_null())
+            .filter(col(self.column).is_not_null() & col("id").gt(after))
             .order_by("id")
+            .limit(CHUNK)
             .get()
-            .await
+            .await?;
+
+        Ok((!rows.is_empty()).then_some(rows))
+    }
+
+    fn is_history(&self) -> bool {
+        self.table == Change::META.table
     }
 
     fn unreadable(&self, id: u64, label: String) -> Unreadable {
@@ -151,6 +191,20 @@ impl EncryptedColumn {
             column: self.column,
             id,
             label,
+        }
+    }
+}
+
+impl Unopened {
+    pub fn is_empty(&self) -> bool {
+        self.credentials.is_empty() && self.history == 0
+    }
+
+    fn add(&mut self, encrypted: &EncryptedColumn, id: u64, label: String) {
+        if encrypted.is_history() {
+            self.history += 1;
+        } else {
+            self.credentials.push(encrypted.unreadable(id, label));
         }
     }
 }
