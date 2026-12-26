@@ -47,6 +47,24 @@ fn held_database() -> Application {
     database_named("layer8_round_trip_held")
 }
 
+fn missing_database() -> Application {
+    database_named("layer8_round_trip_missing")
+}
+
+/// A database server that doesn't run, because nothing listens at port 9 of this computer.
+fn silent_server() -> Application {
+    let url = match (server_engine(), std::env::var("DATABASE_URL")) {
+        (Some(_), Ok(url)) => {
+            let scheme = url.split_once("://").map_or("", |(scheme, _)| scheme);
+
+            format!("{scheme}://layer8@127.0.0.1:9/layer8")
+        }
+        _ => round_trip_url("layer8_round_trip_silent"),
+    };
+
+    app::testing::without_rollback().with_env("DATABASE_URL", url).create()
+}
+
 fn database_named(name: &str) -> Application {
     app::testing::without_rollback()
         .with_env("DATABASE_URL", round_trip_url(name))
@@ -69,6 +87,13 @@ fn round_trip_url(name: &str) -> String {
             format!("sqlite://{}?mode=rwc", file.display().to_string().replace('\\', "/"))
         }
     }
+}
+
+/// The engine of the database server that the tests run on, unless they run on SQLite.
+fn server_engine() -> Option<Engine> {
+    let database = Database::at(&std::env::var("DATABASE_URL").ok()?)?;
+
+    (database.engine != Engine::Sqlite).then_some(database.engine)
 }
 
 /// Lets the programs of the database run, and keeps what `rclone` would keep in a folder.
@@ -391,6 +416,42 @@ async fn a_restore_that_can_not_swap_the_file_leaves_nothing_behind(app: Applica
     for copy in previous_copies().difference(&earlier_copies) {
         fs::remove_file(copy)?;
     }
+
+    Ok(())
+}
+
+/// A new server may lack its empty database still, or its database server may not run yet. A restore says
+/// which of the two it is.
+#[laravel::test(app = missing_database)]
+async fn a_restore_says_that_the_database_does_not_exist_yet(app: Application) -> laravel::Result<()> {
+    let Some(engine) = server_engine() else {
+        return Ok(());
+    };
+    let folder = TempDir::new()?;
+    let backup = folder.path().join("layer8.sql.gz");
+    fs::write(&backup, broken_backup(engine))?;
+
+    app.command_args(["db:restore", &backup.display().to_string()])
+        .await
+        .assert_exit_code(1)
+        .assert_error_output_contains("Database layer8_round_trip_missing belum ada di servernya");
+
+    Ok(())
+}
+
+#[laravel::test(app = silent_server)]
+async fn a_restore_says_that_the_database_server_does_not_answer(app: Application) -> laravel::Result<()> {
+    let Some(engine) = server_engine() else {
+        return Ok(());
+    };
+    let folder = TempDir::new()?;
+    let backup = folder.path().join("layer8.sql.gz");
+    fs::write(&backup, broken_backup(engine))?;
+
+    app.command_args(["db:restore", &backup.display().to_string()])
+        .await
+        .assert_exit_code(1)
+        .assert_error_output_contains("Server database di 127.0.0.1:9 tidak menjawab");
 
     Ok(())
 }

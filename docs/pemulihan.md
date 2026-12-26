@@ -60,6 +60,8 @@ Layer8 memakai program database-nya sendiri: `pg_dump` dan `psql` untuk PostgreS
 
 1. Pasang Layer8 seperti di [README](../README.md#memasang-di-server), dengan jenis database yang sama, tetapi isi `APP_KEY` dengan kunci yang lama. Jangan nyalakan web, queue, dan scheduler dulu.
 
+   Database-nya harus sudah ada sebelum `db:restore`, walau masih kosong. Dengan Docker, container `db` membuatnya sendiri. Dengan systemd, buat seperti di [README](../README.md#memasang-di-komputer-sendiri), misalnya `createdb layer8` atau `CREATE DATABASE layer8`, karena biasanya `layer8-web` yang membuatnya saat pertama menyala. SQLite membuat berkasnya sendiri.
+
 2. Ambil backup terbaru dari folder `layer8` di penyimpanannya, misalnya dengan mengunduhnya dari Google Drive atau dengan `rclone copy`. Pilih yang sidik jari kuncinya cocok dengan `APP_KEY` Anda.
 
 3. Pulihkan. Dengan Docker, nyalakan database-nya saja, pulihkan, lalu nyalakan sisanya. Berkasnya harus bisa dibaca semua pengguna, karena Layer8 di dalam container tidak berjalan sebagai Anda:
@@ -83,7 +85,7 @@ Layer8 memakai program database-nya sendiri: `pg_dump` dan `psql` untuk PostgreS
 
 4. Layer8 menyebut berapa akun yang kembali. Saat web menyala, tabelnya disesuaikan kalau Layer8 lebih baru dari backup-nya, dan data master tidak diisi lagi.
 
-Sebelum mengganti apa pun, `db:restore` memeriksa berkasnya: harus utuh, berisi database Layer8, dari jenis database yang sama, dan dari Layer8 yang sama atau lebih lama. Berkas yang rusak, terpotong, atau dari aplikasi lain ditolak tanpa menyentuh database. Backup dari Layer8 yang lebih baru juga ditolak: perbarui Layer8 dulu, lalu pulihkan lagi. `db:restore` juga menolak jalan selama web, queue, atau scheduler masih memberi tanda hidup dalam lima menit terakhir, karena yang mereka tulis selama itu bisa hilang atau tercampur. Hentikan dulu, lalu tunggu lima menit. Kalau ketiganya pasti sudah berhenti tetapi `db:restore` tetap menolak, misalnya karena jam server baru dimundurkan, tambahkan `--ignore-heartbeats`. Kalau gagal di tengah jalan, SQLite dan PostgreSQL tetap seperti semula, sedangkan MySQL dan MariaDB dikembalikan dari salinan yang dibuat tepat sebelumnya.
+Kalau database-nya belum ada atau server database-nya tidak menjawab, `db:restore` menyebut yang mana. Sebelum mengganti apa pun, `db:restore` memeriksa berkasnya: harus utuh, berisi database Layer8, dari jenis database yang sama, dan dari Layer8 yang sama atau lebih lama. Berkas yang rusak, terpotong, atau dari aplikasi lain ditolak tanpa menyentuh database. Backup dari Layer8 yang lebih baru juga ditolak: perbarui Layer8 dulu, lalu pulihkan lagi. `db:restore` juga menolak jalan selama web, queue, atau scheduler masih memberi tanda hidup dalam lima menit terakhir, karena yang mereka tulis selama itu bisa hilang atau tercampur. Hentikan dulu, lalu tunggu lima menit. Kalau ketiganya pasti sudah berhenti tetapi `db:restore` tetap menolak, misalnya karena jam server baru dimundurkan, tambahkan `--ignore-heartbeats`. Kalau gagal di tengah jalan, SQLite dan PostgreSQL tetap seperti semula, sedangkan MySQL dan MariaDB dikembalikan dari salinan yang dibuat tepat sebelumnya.
 
 ### Kalau database-nya sudah berisi akun
 

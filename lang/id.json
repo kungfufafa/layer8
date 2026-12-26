@@ -175,6 +175,7 @@
     "Layer8 needs at least one admin.": "Layer8 harus punya setidaknya satu admin.",
     "Layer8's database already has :count users. Add --force to replace it.": "Database Layer8 ini sudah berisi :count pengguna. Tambahkan --force untuk menggantinya.",
     "Layer8's database can only be backed up when DATABASE_URL says where it is.": "Database Layer8 hanya bisa di-backup kalau alamatnya ada di DATABASE_URL.",
+    "Layer8's database can't be opened: :reason": "Database Layer8 tidak bisa dibuka: :reason",
     "Layer8's database is kept at :storage as :path.": "Database Layer8 tersimpan di :storage sebagai :path.",
     "Layer8's database was restored, with :count users.": "Database Layer8 sudah dipulihkan, berisi :count pengguna.",
     "Layer8's own database": "Database Layer8 sendiri",
@@ -356,9 +357,11 @@
     "The connection to this AI was removed.": "Koneksi ke AI ini sudah dihapus.",
     "The connection was cut off.": "Koneksinya diputus.",
     "The connection was refused.": "Koneksinya ditolak.",
+    "The database :database doesn't exist on its server yet. Create it empty, then try again.": "Database :database belum ada di servernya. Buat dulu database kosong dengan nama itu, lalu coba lagi.",
     "The database as it was before is kept at :path.": "Database yang lama disimpan di :path.",
     "The database couldn't be copied before it was replaced, so it stays as it is: :reason": "Database tidak bisa disalin sebelum diganti, jadi dibiarkan apa adanya: :reason",
     "The database doesn't accept connections.": "Databasenya tidak menerima koneksi.",
+    "The database server at :address doesn't answer (:reason). Start it, or correct DATABASE_URL, then try again.": "Server database di :address tidak menjawab (:reason). Nyalakan dulu, atau perbaiki DATABASE_URL, lalu coba lagi.",
     "The DNS of :count domains couldn't be read. What was found before is still shown.": {
         "other": "DNS :count domain tidak bisa dibaca. Yang ditampilkan masih hasil sebelumnya."
     },

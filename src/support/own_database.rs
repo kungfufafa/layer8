@@ -9,7 +9,7 @@ use flate2::Compression;
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
 use laravel::config::database::{ConnectionConfig, Host, Source};
-use laravel::db::Connection;
+use laravel::db::{Connection, DatabaseError};
 use laravel::process::{OutputKind, Process};
 use laravel::stream::StreamExt;
 use laravel::{db, lang};
@@ -168,13 +168,9 @@ impl Database {
     /// whose dumps say so.
     pub async fn current() -> Result<Self, String> {
         let mut database = Self::configured()?;
+        let version = database.version().await?;
 
         if matches!(database.engine, Engine::Mysql | Engine::Mariadb) {
-            let version: String = db::query!("SELECT VERSION()")
-                .scalar()
-                .await
-                .map_err(|error| error.to_string())?
-                .unwrap_or_default();
             database.engine = if version.contains("MariaDB") {
                 Engine::Mariadb
             } else {
@@ -183,6 +179,46 @@ impl Database {
         }
 
         Ok(database)
+    }
+
+    /// What the server says of itself, or else whether it lacks the database or doesn't answer, as a new server
+    /// may.
+    async fn version(&self) -> Result<String, String> {
+        let asked = match self.engine {
+            Engine::Sqlite => db::query!("SELECT sqlite_version()"),
+            _ => db::query!("SELECT VERSION()"),
+        };
+
+        match asked.scalar::<String>().await {
+            Ok(version) => Ok(version.unwrap_or_default()),
+            Err(error) => Err(self.unreachable(&error)),
+        }
+    }
+
+    fn unreachable(&self, error: &laravel::Error) -> String {
+        let Some(failure) = error.downcast_ref::<DatabaseError>() else {
+            return error.to_string();
+        };
+        let is_missing = failure.as_server_error().is_some_and(|server| match self.engine {
+            Engine::Postgres => server.code.as_deref() == Some("3D000"),
+            Engine::Mysql | Engine::Mariadb => server.mysql_errno == Some(1049),
+            Engine::Sqlite => false,
+        });
+
+        match (self.engine, failure.as_server_error()) {
+            _ if is_missing => lang::get!(
+                "The database :database doesn't exist on its server yet. Create it empty, then try again.",
+                database = self.login.database.clone()
+            ),
+            (Engine::Sqlite, _) | (_, Some(_)) => {
+                lang::get!("Layer8's database can't be opened: :reason", reason = failure.to_string())
+            }
+            (_, None) => lang::get!(
+                "The database server at :address doesn't answer (:reason). Start it, or correct DATABASE_URL, then try again.",
+                address = self.login.address(),
+                reason = failure.to_string()
+            ),
+        }
     }
 
     fn configured() -> Result<Self, String> {
@@ -344,6 +380,12 @@ impl Database {
 }
 
 impl Login {
+    fn address(&self) -> String {
+        let host = self.host.as_deref().unwrap_or("localhost");
+
+        self.port.map_or_else(|| host.to_owned(), |port| format!("{host}:{port}"))
+    }
+
     fn postgres_env(&self) -> Vec<(String, String)> {
         let mut env = vec![
             ("PGUSER".to_owned(), self.username.clone()),
