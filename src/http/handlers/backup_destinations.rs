@@ -47,13 +47,7 @@ pub struct DestinationInput {
     #[validate(max_length(1000), regex(r"\A[^\r\n]*\z"), label = "password")]
     password: Option<String>,
     uses_tls: Option<bool>,
-    #[validate(
-        max_length(255),
-        regex(r"\A[^\r\n]*\z"),
-        required_if(kind, "drive"),
-        required_if(kind, "onedrive"),
-        label = "client ID"
-    )]
+    #[validate(max_length(255), regex(r"\A[^\r\n]*\z"), label = "client ID")]
     client_id: Option<String>,
     #[validate(max_length(255), regex(r"\A[^\r\n]*\z"), label = "client secret")]
     client_secret: Option<String>,
@@ -214,6 +208,7 @@ impl DestinationInput {
     async fn config(&self) -> laravel::Result<String> {
         match self.kind {
             DestinationKind::Drive => {
+                let client_id = required(&self.client_id, "client_id", "client ID")?;
                 let secret = required(&self.client_secret, "client_secret", "client secret")?;
 
                 Ok(rclone::section(
@@ -221,12 +216,13 @@ impl DestinationInput {
                     &[
                         ("type", "drive"),
                         ("scope", authorization::drive_scope(self.access())),
-                        ("client_id", self.client_id.as_deref().unwrap_or_default()),
+                        ("client_id", client_id),
                         ("client_secret", secret),
                     ],
                 ))
             }
             DestinationKind::Onedrive => {
+                let client_id = required(&self.client_id, "client_id", "client ID")?;
                 let secret = required(&self.client_secret, "client_secret", "client secret")?;
                 let tenant = &laravel::config().social.microsoft_tenant;
                 // An organization that only lets its own accounts in also renews their logins itself...
@@ -239,7 +235,7 @@ impl DestinationInput {
                     REMOTE,
                     &[
                         ("type", "onedrive"),
-                        ("client_id", self.client_id.as_deref().unwrap_or_default()),
+                        ("client_id", client_id),
                         ("client_secret", secret),
                         ("access_scopes", authorization::onedrive_scopes(self.access())),
                         ("token_url", &token_url),
