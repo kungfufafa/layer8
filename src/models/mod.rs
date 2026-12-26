@@ -29,12 +29,12 @@ mod team;
 mod user;
 mod zone;
 
-pub use access::{Access, Limits, StorageAbility, StoragePermission, may_manage_storage, may_view_storage};
+pub use access::{Clearance, Limits, StorageAbility, StoragePermission, may_manage_storage, may_view_storage};
 pub use ai_connection::{AiConnection, AiProvider};
 pub use alert::{Alert, AlertKind, Announcement, format_time};
 pub use app::{App, AppFactory, Deployment, DeploymentFactory, Workload};
 pub use backup::{
-    BACKUP_TIMEOUT_HOURS, Backup, BackupDestination, BackupFile, BackupFiles, BackupPlan, BackupStatus,
+    Access, BACKUP_TIMEOUT_HOURS, Backup, BackupDestination, BackupFile, BackupFiles, BackupPlan, BackupStatus,
     DestinationKind, Engine, Frequency,
 };
 pub use catalog::{GraphKind, GraphSetting, StackTemplate};

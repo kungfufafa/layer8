@@ -14,7 +14,7 @@ use laravel::validation::invalid;
 use serde_json::{Map, Value, json};
 
 use crate::graph::{Graph, Scope, with_graph_as_found};
-use crate::models::{Access, Change, EntityKey, EntityType, Monitor, StorageAbility, User};
+use crate::models::{Change, Clearance, EntityKey, EntityType, Monitor, StorageAbility, User};
 
 /// What only makes sense for the whole installation, or acts on all of it.
 pub const CLOSED: [&str; 7] = [
@@ -56,7 +56,7 @@ fn within_access(
         let Some(user) = auth.user().await? else {
             return Ok((request, None));
         };
-        let access = Access::of(&user).await?;
+        let access = Clearance::of(&user).await?;
         access.remember();
         let Some(limits) = &access.limits else {
             return Ok((request, None));
@@ -304,7 +304,7 @@ pub async fn authorize_storage(
     let id = request
         .current_route()
         .and_then(|route| route.param("backup_destination")?.parse::<u64>().ok());
-    let access = Access::of(&user).await?;
+    let access = Clearance::of(&user).await?;
     let is_allowed = id.is_some_and(|id| match ability {
         StorageAbility::View => access.may_view_storage(id),
         StorageAbility::Manage => access.may_manage_storage(id),

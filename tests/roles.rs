@@ -3,7 +3,7 @@ use std::future::IntoFuture;
 use app::actions::sync_accounts;
 use app::ai::agents::Assistant;
 use app::graph::Graph;
-use app::models::{Access, DnsRecord, EntityType, LinkedAccount, Role, Source, Subdomain, User};
+use app::models::{Clearance, DnsRecord, EntityType, LinkedAccount, Role, Source, Subdomain, User};
 use laravel::ai::Agent;
 use laravel::http::Method;
 use laravel::http::client::{self, HttpFake, Request};
@@ -96,6 +96,10 @@ const ROUTES: &[(&str, Who)] = &[
     ("DELETE /backup-destinations/{backup_destination}", Admins),
     ("GET /backup-destinations/{backup_destination}/authorization", Admins),
     ("GET /auth/google/callback", Admins),
+    ("GET /auth/microsoft/callback", Admins),
+    ("POST /backup-destinations/{backup_destination}/check", Admins),
+    ("POST /backup-destinations/{backup_destination}/host-key", Admins),
+    ("POST /rclone-installation", Admins),
     ("POST /backup-plans", Admins),
     ("PUT|PATCH /backup-plans/{backup_plan}", Admins),
     ("DELETE /backup-plans/{backup_plan}", Admins),
@@ -469,7 +473,7 @@ async fn setup_and_the_console_choose_a_role(app: Application) -> laravel::Resul
 #[laravel::test]
 async fn the_ai_does_no_more_for_someone_than_they_may(_app: Application) -> laravel::Result<()> {
     for (role, may_change) in [(Role::Admin, true), (Role::Editor, true), (Role::Viewer, false)] {
-        let access = Access {
+        let access = Clearance {
             role,
             limits: None,
             storages: Default::default(),

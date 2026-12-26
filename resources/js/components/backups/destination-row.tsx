@@ -1,5 +1,5 @@
 import { router } from '@inertiajs/react';
-import { IconDotsVertical, IconLogin2, IconPencil, IconTrash } from '@tabler/icons-react';
+import { IconDotsVertical, IconHeartbeat, IconKey, IconLogin2, IconPencil, IconTrash } from '@tabler/icons-react';
 import { useState } from 'react';
 
 import { DestinationForm } from '@/components/backups/destination-form';
@@ -22,24 +22,57 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Status } from '@/components/ui/status';
 import { useRole } from '@/hooks/use-role';
-import { addressOf, destinationKinds } from '@/lib/backups';
+import { accesses, addressOf, choiceOf, healthOf, logins, storageChoices, usageOf } from '@/lib/backups';
+import { formatDateTime } from '@/lib/inventory';
 import type { Destination, Plan } from '@/types/backups';
 
 interface Props {
     destination: Destination;
     destinations: Destination[];
+    /** The server showed another key than when it was first connected. */
+    hasNewHostKey: boolean;
     plans: Plan[];
-    googleCallback: string;
+    callbacks: Callbacks;
 }
 
-export function DestinationRow({ destination, destinations, plans, googleCallback }: Props) {
-    const [action, setAction] = useState<'edit' | 'remove' | null>(null);
-    const { id, name, kind, checked_at, failure } = destination;
-    const { icon: Icon, label } = destinationKinds[kind];
+/** Where Google and Microsoft send people back to after they log in. */
+export interface Callbacks {
+    google: string;
+    microsoft: string;
+}
+
+export function DestinationRow({ destination, destinations, hasNewHostKey, plans, callbacks }: Props) {
+    const [action, setAction] = useState<'edit' | 'remove' | 'accept' | null>(null);
+    const [isChecking, setIsChecking] = useState(false);
+    const { id, name, kind, access, checked_at, failure, failing_since } = destination;
+    const { icon: Icon, label } = storageChoices[choiceOf(destination)];
+    const health = healthOf(destination);
+    const login = logins[kind];
     const users = plans.filter((plan) => plan.backup_destination_id === id).map((plan) => plan.name);
     const isReady = checked_at !== null && failure === null;
+    const details = [
+        accesses[access],
+        checked_at && `Dicek ${formatDateTime(checked_at)}`,
+        checked_at && usageOf(destination),
+    ].filter((detail) => typeof detail === 'string');
     const close = () => setAction(null);
     const logIn = () => router.get(`/backup-destinations/${id}/authorization`);
+    const checkAt = (url: string) =>
+        router.post(
+            url,
+            {},
+            {
+                preserveScroll: true,
+                only: ['destinations', 'new_host_keys'],
+                onStart: () => setIsChecking(true),
+                onFinish: () => setIsChecking(false),
+            },
+        );
+    const check = () => checkAt(`/backup-destinations/${id}/check`);
+    const acceptHostKey = () => {
+        close();
+        checkAt(`/backup-destinations/${id}/host-key`);
+    };
     const { isAdmin } = useRole();
 
     return (
@@ -47,18 +80,37 @@ export function DestinationRow({ destination, destinations, plans, googleCallbac
             <Icon className="size-5 shrink-0 text-foreground-secondary" />
             <div className="min-w-0 flex-1 basis-48">
                 <p className="truncate font-medium">{name}</p>
-                {failure && <p className="text-xs wrap-anywhere text-destructive">{failure}</p>}
+                {failure && (
+                    <p className="text-xs wrap-anywhere text-destructive">
+                        {failing_since && `Sejak ${formatDateTime(failing_since)}: `}
+                        {failure}
+                    </p>
+                )}
                 <p className="truncate text-xs text-muted-foreground">
                     {[name !== label && label, addressOf(destination)].filter(Boolean).join(' · ')}
                 </p>
+                <p className="text-xs text-muted-foreground">
+                    {details.map((detail, index) => (
+                        // A detail moves to the next line whole, rather than splitting a size from its unit...
+                        <span key={detail} className="inline-block max-w-full wrap-break-word">
+                            {detail}
+                            {index < details.length - 1 && <span className="px-1">·</span>}
+                        </span>
+                    ))}
+                </p>
             </div>
             <div className="ml-auto flex items-center gap-3">
-                {isAdmin && kind === 'drive' && !isReady && (
-                    <Button variant="outline" size="sm" className="max-md:hidden" onClick={logIn}>
-                        <IconLogin2 /> Masuk ke Google
+                {isAdmin && hasNewHostKey && (
+                    <Button variant="outline" size="sm" className="max-md:hidden" onClick={() => setAction('accept')}>
+                        <IconKey /> Terima kunci baru
                     </Button>
                 )}
-                <Status color={isReady ? 'green' : 'red'}>{isReady ? 'Siap' : 'Belum bisa dipakai'}</Status>
+                {isAdmin && login && !isReady && (
+                    <Button variant="outline" size="sm" className="max-md:hidden" onClick={logIn}>
+                        <IconLogin2 /> Masuk ke {login}
+                    </Button>
+                )}
+                <Status color={isChecking ? 'gray' : health.color}>{isChecking ? 'Mengecek...' : health.label}</Status>
                 {isAdmin && (
                     <DropdownMenu>
                         <DropdownMenuTrigger
@@ -70,9 +122,19 @@ export function DestinationRow({ destination, destinations, plans, googleCallbac
                             <DropdownMenuItem onClick={() => setAction('edit')}>
                                 <IconPencil /> Ubah
                             </DropdownMenuItem>
-                            {kind === 'drive' && (
+                            {checked_at && (
+                                <DropdownMenuItem disabled={isChecking} onClick={check}>
+                                    <IconHeartbeat /> Cek sekarang
+                                </DropdownMenuItem>
+                            )}
+                            {hasNewHostKey && (
+                                <DropdownMenuItem disabled={isChecking} onClick={() => setAction('accept')}>
+                                    <IconKey /> Terima kunci baru
+                                </DropdownMenuItem>
+                            )}
+                            {login && (
                                 <DropdownMenuItem onClick={logIn}>
-                                    <IconLogin2 /> {isReady ? 'Masuk lagi ke Google' : 'Masuk ke Google'}
+                                    <IconLogin2 /> {isReady ? `Masuk lagi ke ${login}` : `Masuk ke ${login}`}
                                 </DropdownMenuItem>
                             )}
                             <DropdownMenuItem variant="destructive" onClick={() => setAction('remove')}>
@@ -86,9 +148,26 @@ export function DestinationRow({ destination, destinations, plans, googleCallbac
                 <DestinationForm
                     destination={destination}
                     destinations={destinations}
-                    googleCallback={googleCallback}
+                    callbacks={callbacks}
                     onClose={close}
                 />
+            )}
+            {action === 'accept' && (
+                <AlertDialog open onOpenChange={(isOpen) => !isOpen && close()}>
+                    <AlertDialogContent>
+                        <AlertDialogHeader>
+                            <AlertDialogTitle>Terima kunci baru {name}?</AlertDialogTitle>
+                            <AlertDialogDescription>
+                                Terima hanya kalau servernya memang dipasang ulang atau diganti, bukan kalau tidak ada
+                                yang tahu soal perubahan itu.
+                            </AlertDialogDescription>
+                        </AlertDialogHeader>
+                        <AlertDialogFooter>
+                            <AlertDialogCancel>Batal</AlertDialogCancel>
+                            <AlertDialogAction onClick={acceptHostKey}>Terima kunci baru</AlertDialogAction>
+                        </AlertDialogFooter>
+                    </AlertDialogContent>
+                </AlertDialog>
             )}
             {action === 'remove' && (
                 <AlertDialog open onOpenChange={(isOpen) => !isOpen && close()}>

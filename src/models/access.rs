@@ -29,7 +29,7 @@ pub struct StoragePermission {
 
 /// What one person may see and use, worked out once for every request.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Access {
+pub struct Clearance {
     pub role: Role,
     /// Left out for someone who sees every client.
     pub limits: Option<Limits>,
@@ -44,7 +44,7 @@ pub struct Limits {
     pub projects: BTreeSet<u64>,
 }
 
-impl Access {
+impl Clearance {
     pub async fn of(user: &User) -> laravel::Result<Self> {
         if user.role == Role::Admin {
             return Ok(Self {
@@ -100,11 +100,11 @@ impl Access {
 }
 
 pub async fn may_view_storage(user: &User, storage: &BackupDestination) -> laravel::Result<bool> {
-    Ok(Access::of(user).await?.may_view_storage(storage.id))
+    Ok(Clearance::of(user).await?.may_view_storage(storage.id))
 }
 
 pub async fn may_manage_storage(user: &User, storage: &BackupDestination) -> laravel::Result<bool> {
-    Ok(Access::of(user).await?.may_manage_storage(storage.id))
+    Ok(Clearance::of(user).await?.may_manage_storage(storage.id))
 }
 
 async fn granted(table: &str, column: &str, user_id: u64) -> laravel::Result<BTreeSet<u64>> {

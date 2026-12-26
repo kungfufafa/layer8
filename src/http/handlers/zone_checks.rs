@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use crate::actions::{check_zones, check_zones_of};
 use crate::graph::Graph;
 use crate::http::inventory::toast;
-use crate::models::{Access, Domain, Lifecycle, ZoneEdit};
+use crate::models::{Clearance, Domain, Lifecycle, ZoneEdit};
 
 /// How many edits of a domain are shown.
 const SHOWN_EDITS: u64 = 20;
@@ -67,7 +67,7 @@ pub async fn index(Query(query): Query<ZoneQuery>) -> laravel::Result<Page> {
 }
 
 pub async fn store() -> laravel::Result<Redirect> {
-    let failures = match Access::current()?.sees_every_client() {
+    let failures = match Clearance::current()?.sees_every_client() {
         true => check_zones().await?,
         false => check_zones_of(Graph::visible().await?.domains_to_check()).await?,
     };

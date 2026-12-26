@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use crate::graph::{Graph, Target};
 use crate::http::inventory::toast;
-use crate::models::{Access, EntityKey, Monitor, NotificationChannel, Outage, start_of_hour};
+use crate::models::{Clearance, EntityKey, Monitor, NotificationChannel, Outage, start_of_hour};
 use crate::support::urls;
 
 const HOURS: i64 = 24;
@@ -102,7 +102,7 @@ pub async fn index() -> laravel::Result<Page> {
 
 pub async fn store(Valid(input): Valid<NewMonitorInput>) -> laravel::Result<Redirect> {
     let address = address(&input.address)?;
-    let subdomain_id = match Access::current()?.sees_every_client() {
+    let subdomain_id = match Clearance::current()?.sees_every_client() {
         true => None,
         false => Some(own_subdomain(&address).await?),
     };
@@ -122,7 +122,7 @@ pub async fn store(Valid(input): Valid<NewMonitorInput>) -> laravel::Result<Redi
 pub async fn update(mut monitor: Monitor, Valid(input): Valid<MonitorInput>) -> laravel::Result<Redirect> {
     let address = input.address.as_deref().map(address).transpose()?;
     if let Some(address) = &address
-        && !Access::current()?.sees_every_client()
+        && !Clearance::current()?.sees_every_client()
     {
         own_subdomain(address).await?;
     }

@@ -9,7 +9,7 @@ use serde::Serialize;
 use serde_json::json;
 
 use crate::graph::Graph;
-use crate::models::{Access, Change, ChangeAction, EntityType, Role, SubjectType, User};
+use crate::models::{Change, ChangeAction, Clearance, EntityType, Role, SubjectType, User};
 
 const PER_PAGE: u64 = 50;
 /// No change is older or newer than these days, and not every database compares with days far beyond them.
@@ -49,7 +49,7 @@ pub async fn index(
 ) -> laravel::Result<Page> {
     let may_edit = user.role != Role::Viewer;
     let graph = Graph::visible().await?;
-    let seen = graph.seen_changes(&Access::current()?).await?;
+    let seen = graph.seen_changes(&Clearance::current()?).await?;
     let changes = history(&filters, seen.clone())?
         .paginate(PER_PAGE)
         .await?

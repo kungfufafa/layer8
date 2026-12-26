@@ -9,7 +9,7 @@ use serde_json::json;
 use super::ensure_own;
 use crate::ai::Refusal;
 use crate::ai::agents::Assistant;
-use crate::models::{Access, AiConnection, Conversation, EntityKey, User};
+use crate::models::{AiConnection, Clearance, Conversation, EntityKey, User};
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -37,7 +37,7 @@ pub async fn store(
     let connection = AiConnection::find_or_fail(input.ai_connection_id).await?;
     let access = connection.access()?;
     let text = input.text.trim().to_owned();
-    let assistant = Assistant::new(input.page, input.item, input.timezone, Access::current()?).await?;
+    let assistant = Assistant::new(input.page, input.item, input.timezone, Clearance::current()?).await?;
     conversation.settle(&text).await?;
 
     Ok(EventStream::channel(async move |sender| {

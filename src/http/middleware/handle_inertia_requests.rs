@@ -3,7 +3,7 @@ use laravel::prelude::*;
 use serde_json::json;
 
 use super::access::CLOSED;
-use crate::models::{Access, User};
+use crate::models::{Clearance, User};
 
 pub struct HandleInertiaRequests;
 
@@ -12,7 +12,7 @@ impl inertia::Middleware for HandleInertiaRequests {
         let user = request.user::<User>().await?;
         // This runs before `authorize_access`, so the access of the request isn't known yet...
         let sees_every_client = match &user {
-            Some(user) => Access::of(user).await?.sees_every_client(),
+            Some(user) => Clearance::of(user).await?.sees_every_client(),
             None => false,
         };
 

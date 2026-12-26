@@ -15,7 +15,7 @@ use serde_json::json;
 use crate::actions::{AccessInput, change_role, remove_user, set_access};
 use crate::graph::Graph;
 use crate::http::inventory::toast;
-use crate::models::{Access, BackupDestination, Role, User};
+use crate::models::{BackupDestination, Clearance, Role, User};
 
 /// Someone new, who logs in with this password until they change it.
 #[laravel::input]
@@ -45,7 +45,7 @@ pub async fn index(Authenticated(me): Authenticated<User>) -> laravel::Result<Pa
     let projects: BTreeMap<u64, Vec<u64>> = grants("project_user", "project_id").await?;
     let mut people = Vec::new();
     for user in &users {
-        let access = Access::of(user).await?;
+        let access = Clearance::of(user).await?;
         people.push(json!({
             "id": user.id,
             "name": user.name,

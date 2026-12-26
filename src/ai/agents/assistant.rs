@@ -5,7 +5,7 @@ use laravel::time::Timestamp;
 
 use crate::ai::{lookups, tools};
 use crate::graph::{Draft, Graph};
-use crate::models::{Access, EntityKey, Role};
+use crate::models::{Clearance, EntityKey, Role};
 
 const INSTRUCTIONS: &str = "\
 You are the assistant inside Layer8, where someone keeps the inventory of their infrastructure: \
@@ -126,7 +126,7 @@ pub struct Assistant {
     pub item: Option<EntityKey>,
     pub timezone: String,
     /// What the person may do and see, which the AI doesn't go beyond.
-    pub access: Access,
+    pub access: Clearance,
 }
 
 #[ai::agent(max_steps = 24)]
@@ -169,7 +169,12 @@ impl Agent for Assistant {
 }
 
 impl Assistant {
-    pub async fn new(page: String, item: Option<EntityKey>, timezone: String, access: Access) -> laravel::Result<Self> {
+    pub async fn new(
+        page: String,
+        item: Option<EntityKey>,
+        timezone: String,
+        access: Clearance,
+    ) -> laravel::Result<Self> {
         Ok(Self {
             graph: Mutex::new(Arc::new(Graph::load_for(&access).await?)),
             drafts: Mutex::default(),

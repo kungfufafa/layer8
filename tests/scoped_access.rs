@@ -4,7 +4,7 @@ use app::actions::{mark_checked, record_edit, relate};
 use app::ai::agents::Assistant;
 use app::graph::Graph;
 use app::models::{
-    Access, App, Backup, BackupDestination, BackupPlan, BackupStatus, Certificate, Change, ChangeAction, Client,
+    App, Backup, BackupDestination, BackupPlan, BackupStatus, Certificate, Change, ChangeAction, Clearance, Client,
     ComputeCategory, ComputeNode, DataResource, DataStore, Deployment, DestinationKind, DnsRecord, Domain, Engine,
     EntityKey, EntityType, Environment, ExternalService, Frequency, GraphSetting, Hop, HopCategory, HopListener,
     HopRule, Ip, Limits, MailCheck, Monitor, MonitorStatus, Network, Outage, Person, Policy, PolicyAttachment, Project,
@@ -198,7 +198,7 @@ async fn rows_of_b_behind_every_page(server: &ComputeNode) -> laravel::Result<()
         .filter(DataStore::name.eq("postgres-main"))
         .first_or_fail()
         .await?;
-    let storage = storage("Gudang rahasia-b").await?;
+    let storage = checked(storage("Gudang rahasia-b").await?, "rahasia-b").await?;
     let plan = create!(BackupPlan {
         data_store_id: store.id,
         compute_node_id: server.id,
@@ -722,7 +722,7 @@ async fn a_shared_server_is_seen_but_not_what_another_client_runs_on_it(_app: Ap
     assert!(!scope.sees(proxy.into()));
     assert!(scope.may_change((&alfa.server).into()));
 
-    let part = Graph::load_for(&Access {
+    let part = Graph::load_for(&Clearance {
         role: Role::Viewer,
         limits: Some(limits_of(&alfa.client)),
         storages: Default::default(),
@@ -777,7 +777,7 @@ async fn everyone_who_existed_before_keeps_seeing_every_client(_app: Application
         .await?;
 
     assert!(sari.sees_all_clients);
-    assert!(Access::of(&sari).await?.sees_every_client());
+    assert!(Clearance::of(&sari).await?.sees_every_client());
 
     Ok(())
 }
@@ -840,7 +840,7 @@ async fn a_new_person_who_isnt_an_admin_gets_a_choice_of_clients(app: Applicatio
         .filter(User::email.eq("sari@example.com"))
         .first_or_fail()
         .await?;
-    let access = Access::of(&sari).await?;
+    let access = Clearance::of(&sari).await?;
 
     assert_eq!(
         access.limits.map(|limits| limits.clients),
@@ -931,7 +931,7 @@ async fn what_someone_with_limits_saves_has_to_stay_within_their_clients(app: Ap
 async fn problems_are_worked_out_on_the_whole_graph(_app: Application) -> laravel::Result<()> {
     let alfa = two_clients().await?;
     let whole = Graph::load().await?;
-    let part = Graph::load_for(&Access {
+    let part = Graph::load_for(&Clearance {
         role: Role::Viewer,
         limits: Some(limits_of(&alfa.client)),
         storages: Default::default(),
@@ -954,7 +954,7 @@ async fn problems_are_worked_out_on_the_whole_graph(_app: Application) -> larave
 #[laravel::test]
 async fn the_ai_of_someone_with_limits_only_knows_their_clients(_app: Application) -> laravel::Result<()> {
     let alfa = two_clients().await?;
-    let access = Access {
+    let access = Clearance {
         role: Role::Editor,
         limits: Some(limits_of(&alfa.client)),
         storages: Default::default(),
@@ -1044,8 +1044,8 @@ async fn removing_someone_or_a_storage_removes_what_was_given(_app: Application)
     Ok(())
 }
 
-fn access_of(client: &Client, role: Role) -> Access {
-    Access {
+fn access_of(client: &Client, role: Role) -> Clearance {
+    Clearance {
         role,
         limits: Some(limits_of(client)),
         storages: Default::default(),
@@ -1274,11 +1274,11 @@ async fn a_path_through_another_clients_items_tells_its_true_status(_app: Applic
 }
 
 #[laravel::test]
-async fn why_a_backup_failed_is_told_only_to_whoever_has_its_storage(app: Application) -> laravel::Result<()> {
+async fn how_a_storage_and_its_backups_are_is_told_only_to_whoever_has_it(app: Application) -> laravel::Result<()> {
     let alfa = two_clients().await?;
     let limited = limited_to(&alfa.client, Role::Editor).await?;
     let everyone = person(Role::Editor).await?;
-    let storage = storage("Arsip alfa").await?;
+    let storage = checked(storage("Arsip alfa").await?, "akun-alfa").await?;
     let store = DataStore::query()
         .filter(DataStore::name.eq("alfa-db"))
         .first_or_fail()
@@ -1307,7 +1307,9 @@ async fn why_a_backup_failed_is_told_only_to_whoever_has_its_storage(app: Applic
     for user in [&limited, &everyone] {
         for page in ["/backups", "/problems", "/data-stores"] {
             let text = page_text(&app.get(page).acting_as(user).await);
-            assert!(!text.contains("kunci-alfa"), "{page} tells {} why", user.email);
+            for secret in ["kunci-alfa", "akun-alfa", "4200000000"] {
+                assert!(!text.contains(secret), "{page} tells {} {secret}", user.email);
+            }
         }
     }
     assert!(page_text(&app.get("/backups").acting_as(&limited).await).contains("alfa-db"));
@@ -1318,9 +1320,30 @@ async fn why_a_backup_failed_is_told_only_to_whoever_has_its_storage(app: Applic
         ability: StorageAbility::View,
     })
     .await?;
-    assert!(page_text(&app.get("/backups").acting_as(&limited).await).contains("kunci-alfa"));
+    let text = page_text(&app.get("/backups").acting_as(&limited).await);
+    assert!(
+        ["kunci-alfa", "akun-alfa", "4200000000"]
+            .iter()
+            .all(|told| text.contains(told))
+    );
 
     Ok(())
+}
+
+/// A storage as its latest check left it: failing with what names its account, and with its space.
+async fn checked(mut storage: BackupDestination, account: &str) -> laravel::Result<BackupDestination> {
+    let now = laravel::now().timestamp();
+    update!(storage {
+        settings: json!({ "host": format!("{account}.example") }),
+        checked_at: now,
+        failure: format!("{account} ditolak"),
+        failing_since: now,
+        free_bytes: 4_200_000_000u64,
+        usage_read_at: now,
+    })
+    .await?;
+
+    Ok(storage)
 }
 
 #[laravel::test]
@@ -1533,6 +1556,31 @@ async fn no_page_links_someone_with_limits_to_one_closed_to_them(app: Applicatio
 }
 
 #[laravel::test]
+async fn only_whoever_has_a_storage_may_look_through_it(_app: Application) -> laravel::Result<()> {
+    let mut storage = storage("Arsip kantor").await?;
+    update!(storage {
+        access: app::models::Access::AllFiles,
+        checked_at: laravel::now().timestamp(),
+    })
+    .await?;
+    let editor = person(Role::Editor).await?;
+    let may_browse =
+        async |user: &User| -> laravel::Result<bool> { Ok(storage.may_be_browsed_by(&Clearance::of(user).await?)) };
+
+    assert!(may_browse(&User::factory().create().await?).await?);
+    assert!(!may_browse(&editor).await?);
+    create!(StoragePermission {
+        user_id: editor.id,
+        backup_destination_id: storage.id,
+        ability: StorageAbility::View,
+    })
+    .await?;
+    assert!(may_browse(&editor).await?);
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_viewer_is_never_given_a_storage_to_manage(app: Application) -> laravel::Result<()> {
     let admin = User::factory().create().await?;
     let viewer = person(Role::Viewer).await?;
@@ -1618,7 +1666,7 @@ async fn two_admins_saving_someones_access_at_once_end_with_one_of_the_saves(app
     other.assert_redirect();
 
     let saved = User::find_or_fail(viewer.id).await?;
-    let clients = Access::of(&saved).await?.limits.map(|limits| limits.clients);
+    let clients = Clearance::of(&saved).await?.limits.map(|limits| limits.clients);
     assert!(
         [BTreeSet::from([alfa.client.id]), BTreeSet::from([contoh.id])]
             .iter()
@@ -2196,13 +2244,13 @@ async fn an_admin_made_an_editor_sees_no_client_until_one_is_chosen(app: Applica
     }
 
     let demoted = User::find_or_fail(other.id).await?;
-    let limits = Access::of(&demoted).await?.limits.map(|limits| limits.clients);
+    let limits = Clearance::of(&demoted).await?.limits.map(|limits| limits.clients);
     assert_eq!(limits, Some(BTreeSet::new()));
     let clients = props_of(&app.get("/clients").acting_as(&demoted).await);
     assert!(labels(&clients["items"]).is_empty());
 
     let viewer = User::find_or_fail(limited.id).await?;
-    let limits = Access::of(&viewer).await?.limits.map(|limits| limits.clients);
+    let limits = Clearance::of(&viewer).await?.limits.map(|limits| limits.clients);
     assert_eq!(limits, Some(BTreeSet::from([alfa.client.id])));
 
     Ok(())

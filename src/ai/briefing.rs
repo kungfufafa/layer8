@@ -5,7 +5,7 @@ use laravel::prelude::*;
 use laravel::time::Timestamp;
 use serde_json::{Map, Value, json};
 
-use crate::graph::{Difference, FieldKind, Graph, Path, Problem, ProblemCode, ZoneReview};
+use crate::graph::{Difference, FieldKind, Graph, Path, Problem, ProblemCode, StorageProblem, ZoneReview};
 use crate::models::{ComputeNode, Domain, EntityKey, EntityType, Finding, Hop, Lifecycle};
 use crate::sources::ZoneRecord;
 
@@ -235,6 +235,16 @@ pub fn describe_problem(problem: &Problem) -> Value {
     })
 }
 
+/// What is wrong with a place for backups, which isn't an item of the inventory.
+pub fn describe_storage_problem(problem: &StorageProblem) -> Value {
+    json!({
+        "code": problem.code,
+        "severity": problem.severity,
+        "storage": problem.label,
+        "about": problem.values,
+    })
+}
+
 /// What is wrong with the DNS of a domain, and what every record in it is for.
 pub fn describe_zone(domain: &Domain, review: &ZoneReview) -> Value {
     let line = |record: &ZoneRecord| format!("{} {} {}", record.name, record.record_type, record.content);
@@ -282,7 +292,8 @@ pub fn explain_problem(code: ProblemCode) -> Option<&'static str> {
         DnsLeftover, DnsMissing, DomainNsMismatch, HopUnused, HttpAfterTls, ListenConflict, ListenerConflict,
         MailDetour, MailSplit, PaidWithoutSubscription, PathIncomplete, PortMismatch, ProdWorkloadUnused,
         ProfileListen, ProfileRunsOn, ProjectMissing, SpfBroken, SpfIncomplete, SpfMissing, SpofHop, SpofHost,
-        SubscriptionCoversNothing, SubscriptionSplitMissing, TlsTerminationUnknown,
+        StorageNearlyFull, StorageUnreachable, SubscriptionCoversNothing, SubscriptionSplitMissing,
+        TlsTerminationUnknown,
     };
 
     Some(match code {
@@ -305,6 +316,14 @@ pub fn explain_problem(code: ProblemCode) -> Option<&'static str> {
         BackupSameServer => {
             "The backup is kept on the machine that the database is on too, so both are lost together. When a copy \
              is kept elsewhere too, name that place in backup_target."
+        }
+        StorageUnreachable => {
+            "Every check of this place for backups failed for hours, so backups there fail too. reason tells why. An \
+             admin fixes the login or the place on /backups, and checks it again there."
+        }
+        StorageNearlyFull => {
+            "This place for backups uses most of its space, as it told at its latest check. Free some space there, \
+             or keep the backups at another place on /backups."
         }
         PathIncomplete => {
             "The way of this host ends too early. no_listener: nothing is recorded at the address. When a company \

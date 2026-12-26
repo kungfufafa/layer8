@@ -5,8 +5,9 @@ use laravel::{crypt, db, lang};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::models::Clearance;
 use crate::sources::Place;
-use crate::support::rclone::Storage;
+use crate::support::rclone::{Storage, Usage};
 
 /// How long after a failure a backup is tried again, unless the next one is due sooner.
 const RETRY_AFTER_HOURS: i64 = 1;
@@ -23,6 +24,8 @@ pub struct BackupDestination {
     pub id: u64,
     pub name: String,
     pub kind: DestinationKind,
+    #[default]
+    pub access: Access,
     /// What may be shown of the settings in `config`.
     #[default]
     pub settings: Value,
@@ -31,20 +34,47 @@ pub struct BackupDestination {
     pub config: String,
     #[default]
     pub folder: String,
-    /// When something could last be kept there, or `None` when that was never tried.
+    /// When it was last checked, or `None` while it waits for someone to log in there.
     pub checked_at: Option<Timestamp>,
+    /// Why the latest check or login failed.
     pub failure: Option<String>,
+    /// When the checks that fail one after another began to.
+    pub failing_since: Option<Timestamp>,
+    /// What the place told about its space the last time it worked, or `None` for what it doesn't tell.
+    pub used_bytes: Option<u64>,
+    pub free_bytes: Option<u64>,
+    pub total_bytes: Option<u64>,
+    /// When the space above was read, which can be before the latest check.
+    pub usage_read_at: Option<Timestamp>,
+}
+
+/// What Layer8 may do at a place besides keeping backups. Only Google Drive also holds it to that.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum Access {
+    #[default]
+    BackupsOnly,
+    /// Anything that is kept there may be looked through.
+    AllFiles,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
 #[serde(rename_all = "snake_case")]
 pub enum DestinationKind {
     Drive,
+    Onedrive,
     S3,
     Sftp,
     Ftp,
     /// Anything else that `rclone` knows, with settings in its own format.
     Other,
+}
+
+impl DestinationKind {
+    /// Whether someone logs in there through the browser, which is also how its access is changed.
+    pub fn needs_login(self) -> bool {
+        matches!(self, Self::Drive | Self::Onedrive)
+    }
 }
 
 /// Which databases are backed up, where they run, and when it happens.
@@ -128,7 +158,78 @@ impl BackupDestination {
         crypt::decrypt_string(&self.config)
     }
 
-    /// Keeps the settings as `rclone` left them, because it renews logins and remembers servers there.
+    /// Whether people may look through everything that is kept there, rather than only Layer8's own folder. Only
+    /// once the place has worked, which for Drive and OneDrive means once someone has logged in.
+    pub fn may_browse(&self) -> bool {
+        self.access == Access::AllFiles && self.checked_at.is_some()
+    }
+
+    /// Whether this person may look through everything that is kept there: an admin, or someone who was given
+    /// the place to look at or to manage.
+    pub fn may_be_browsed_by(&self, clearance: &Clearance) -> bool {
+        self.may_browse() && clearance.may_view_storage(self.id)
+    }
+
+    /// Whether the server showed another key than the one that it had when it was first connected, which an
+    /// admin may accept once they know why.
+    pub fn has_new_host_key(&self) -> bool {
+        let changed = lang::get!("The server identified itself differently than before.");
+
+        self.kind == DestinationKind::Sftp
+            && self
+                .failure
+                .as_deref()
+                .is_some_and(|failure| failure.starts_with(&changed))
+    }
+
+    /// Writes down how a check went, with the settings as `rclone` left them, because it renews logins there.
+    /// A check that couldn't read the space keeps what was read before, and when. Nothing is written when someone
+    /// else changed the settings since they were loaded, such as with a new login, and then this returns `false`.
+    pub async fn remember_check(
+        &mut self,
+        checked: Result<Option<Usage>, String>,
+        config: &str,
+    ) -> laravel::Result<bool> {
+        let now = laravel::now().timestamp();
+        let known = Usage {
+            used: self.used_bytes,
+            free: self.free_bytes,
+            total: self.total_bytes,
+        };
+        let (failure, failing_since, usage, usage_read_at) = match checked {
+            Ok(Some(usage)) => (None, None, usage, Some(now)),
+            Ok(None) => (None, None, known, self.usage_read_at),
+            Err(failure) => (
+                Some(failure),
+                Some(self.failing_since.unwrap_or(now)),
+                known,
+                self.usage_read_at,
+            ),
+        };
+        let encrypted = self.encrypted(config)?;
+        let written = update!(self.unchanged() {
+            config: &encrypted,
+            checked_at: now,
+            failure: failure,
+            failing_since: failing_since,
+            used_bytes: usage.used,
+            free_bytes: usage.free,
+            total_bytes: usage.total,
+            usage_read_at: usage_read_at,
+        })
+        .await?;
+
+        if written == 0 {
+            return Ok(false);
+        }
+
+        self.refresh().await?;
+
+        Ok(true)
+    }
+
+    /// Keeps the settings as `rclone` left them, because it renews logins and remembers servers there. Settings
+    /// that someone changed meanwhile are newer, and stay.
     pub async fn keep_config(&mut self, storage: &Storage) -> laravel::Result<()> {
         let config = storage.config()?;
 
@@ -136,10 +237,28 @@ impl BackupDestination {
             return Ok(());
         }
 
-        update!(self {
-            config: crypt::encrypt_string(&config)?
-        })
-        .await
+        let encrypted = self.encrypted(&config)?;
+
+        if update!(self.unchanged() { config: &encrypted }).await? > 0 {
+            self.config = encrypted;
+        }
+
+        Ok(())
+    }
+
+    /// The row, as long as its settings are still the ones that were loaded.
+    fn unchanged(&self) -> db::Builder<Self> {
+        Self::query()
+            .filter(Self::id.eq(self.id))
+            .filter(Self::config.eq(self.config.clone()))
+    }
+
+    fn encrypted(&self, config: &str) -> laravel::Result<String> {
+        if config == self.decrypted()? {
+            Ok(self.config.clone())
+        } else {
+            crypt::encrypt_string(config)
+        }
     }
 }
 

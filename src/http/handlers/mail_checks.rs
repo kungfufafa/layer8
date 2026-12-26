@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use crate::actions::{check_mail, check_mail_of};
 use crate::graph::Graph;
 use crate::http::inventory::toast;
-use crate::models::{Access, EntityKey, EntityType, Lifecycle};
+use crate::models::{Clearance, EntityKey, EntityType, Lifecycle};
 use crate::support::mail_services::MAIL_SERVICES;
 
 pub async fn index() -> laravel::Result<Page> {
@@ -39,7 +39,7 @@ pub async fn index() -> laravel::Result<Page> {
 }
 
 pub async fn store() -> laravel::Result<Redirect> {
-    let failures = match Access::current()?.sees_every_client() {
+    let failures = match Clearance::current()?.sees_every_client() {
         true => check_mail().await?,
         false => check_mail_of(Graph::visible().await?.domains_to_check()).await?,
     };

@@ -14,8 +14,8 @@ use crate::graph::{
     Comparison, EffectiveProjects, Graph, Listing, Path, Problem, ProblemCode, Step, StepStatus, key_of,
 };
 use crate::models::{
-    Access, Change, ChangeAction, Domain, EntityKey, EntityType, Lifecycle, Limits, Origin, Person, Project, Provider,
-    RelationType, Role, SubjectType, Team,
+    Change, ChangeAction, Clearance, Domain, EntityKey, EntityType, Lifecycle, Limits, Origin, Person, Project,
+    Provider, RelationType, Role, SubjectType, Team,
 };
 
 tokio::task_local! {
@@ -61,7 +61,7 @@ struct Known {
 impl Graph {
     /// The inventory as the person of this request may see it.
     pub async fn visible() -> laravel::Result<Self> {
-        let access = Access::current()?;
+        let access = Clearance::current()?;
 
         Ok(Self::seen_by(Self::as_found().await?, &access))
     }
@@ -69,11 +69,11 @@ impl Graph {
     /// The inventory as the person of this request may see it, with how long ago what people keep
     /// was last checked.
     pub async fn visible_with_ages() -> laravel::Result<Self> {
-        Self::load_for(&Access::current()?).await
+        Self::load_for(&Clearance::current()?).await
     }
 
     /// The inventory as someone may see it, with ages, for whoever asks outside of their request.
-    pub async fn load_for(access: &Access) -> laravel::Result<Self> {
+    pub async fn load_for(access: &Clearance) -> laravel::Result<Self> {
         Ok(Self::seen_by(Arc::new(Self::load_with_ages().await?), access))
     }
 
@@ -85,7 +85,7 @@ impl Graph {
         }
     }
 
-    fn seen_by(whole: Arc<Self>, access: &Access) -> Self {
+    fn seen_by(whole: Arc<Self>, access: &Clearance) -> Self {
         let mut graph = match &access.limits {
             Some(limits) => Self::part(whole, limits),
             None => Arc::unwrap_or_clone(whole),
@@ -258,7 +258,7 @@ impl Graph {
 
     /// Why a backup failed can name what is in its storage, which only whoever was given that storage
     /// may read.
-    fn hide_backup_failures(&mut self, access: &Access) {
+    fn hide_backup_failures(&mut self, access: &Clearance) {
         let backups = self
             .running_backups
             .iter_mut()
@@ -279,7 +279,7 @@ impl Graph {
     }
 
     /// Which changes the person of this graph reads, unless they read every one.
-    pub async fn seen_changes(&self, access: &Access) -> laravel::Result<Option<Condition>> {
+    pub async fn seen_changes(&self, access: &Clearance) -> laravel::Result<Option<Condition>> {
         let items = match &self.limited {
             Some(limited) => Some(changes_of(self.keys().collect(), limited.projects.clone()).await?),
             None => None,
@@ -646,7 +646,7 @@ impl Scope<'_> {
         Some((relation.from_key(), relation.to_key()))
     }
 
-    pub fn seen_changes(&self, access: &Access) -> impl Future<Output = laravel::Result<Option<Condition>>> + use<> {
+    pub fn seen_changes(&self, access: &Clearance) -> impl Future<Output = laravel::Result<Option<Condition>>> + use<> {
         let visible: Vec<EntityKey> = self.graph.keys().filter(|key| self.sees(*key)).collect();
         let (projects, access) = (self.projects.clone(), access.clone());
 
@@ -723,7 +723,7 @@ impl Scope<'_> {
 
 /// What someone reads of the history besides the items: a storage once it was given to them, and
 /// what happened to people only as an admin.
-fn seen_by(access: &Access, items: Option<Condition>) -> Option<Condition> {
+fn seen_by(access: &Clearance, items: Option<Condition>) -> Option<Condition> {
     if access.role == Role::Admin {
         return None;
     }
@@ -776,7 +776,7 @@ async fn changes_of(visible: Vec<EntityKey>, projects: BTreeSet<u64>) -> laravel
 /// change. The graph is the inventory after the save. A sync or a job saves outside of a request,
 /// for nobody in particular.
 pub fn ensure_within_access(graph: &Graph, keys: &[EntityKey]) -> laravel::Result<()> {
-    let Some(limits) = Access::current().ok().and_then(|access| access.limits) else {
+    let Some(limits) = Clearance::current().ok().and_then(|access| access.limits) else {
         return Ok(());
     };
     let scope = graph.scope(&limits);
@@ -803,7 +803,7 @@ async fn refused(
     keys: impl IntoIterator<Item = EntityKey>,
     allows: impl Fn(&Scope, EntityKey) -> bool,
 ) -> laravel::Result<HashSet<EntityKey>> {
-    let Some(limits) = Access::current().ok().and_then(|access| access.limits) else {
+    let Some(limits) = Clearance::current().ok().and_then(|access| access.limits) else {
         return Ok(HashSet::new());
     };
     let graph = Graph::as_found().await?;
