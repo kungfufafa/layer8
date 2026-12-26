@@ -1,4 +1,4 @@
-import { Deferred, Link, usePoll } from '@inertiajs/react';
+import { Link, usePoll } from '@inertiajs/react';
 import { IconDatabaseExport, IconPlus } from '@tabler/icons-react';
 import { useEffect, useState } from 'react';
 
@@ -64,9 +64,7 @@ export default function Index({
                     <Plans plans={plans} destinations={destinations} hasServers={has_servers} onOpen={setOpenId} />
                 </Section>
                 <Section title="Penyimpanan" description="Tempat menyimpan backup. Bisa lebih dari satu.">
-                    <Deferred data="rclone" fallback={null}>
-                        {rclone === null ? <RcloneMissing /> : null}
-                    </Deferred>
+                    {rclone === null && <RcloneMissing />}
                     <Destinations
                         destinations={destinations}
                         plans={plans}
