@@ -2,7 +2,7 @@ import { choiceOf, formatHour, frequencies, storageChoices } from '@/lib/backups
 import { Choice, FormField } from '@/components/form-field';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
-import type { Destination, Frequency, Schedule } from '@/types/backups';
+import type { Destination, Frequency, Schedule, SelfSchedule } from '@/types/backups';
 
 const hours = Object.fromEntries(Array.from({ length: 24 }, (_, hour) => [String(hour), formatHour(hour)]));
 
@@ -18,7 +18,8 @@ export function defaultSchedule(destinations: Destination[]): Schedule {
 }
 
 interface Props {
-    schedule: Schedule;
+    /** Without `tests_restores` for a schedule that can't try its backups out. */
+    schedule: SelfSchedule & { tests_restores?: boolean };
     destinations: Destination[];
     /** Messages by field, without the name of whatever the schedule is part of. */
     errors: Partial<Record<string, string>>;
@@ -86,20 +87,22 @@ export function ScheduleFields({ schedule, destinations, errors, onChange }: Pro
                     onChange={(event) => onChange({ keep_days: Number(event.target.value.replace(/\D/g, '')) })}
                 />
             </FormField>
-            <label className="flex items-start gap-2">
-                <Checkbox
-                    className="mt-0.5"
-                    checked={schedule.tests_restores}
-                    onCheckedChange={(tests_restores) => onChange({ tests_restores })}
-                />
-                <span>
-                    Coba restore tiap 30 hari
-                    <span className="block text-xs text-foreground-light">
-                        Dipulihkan ke database sementara di server yang sama, lalu dihapus lagi. Database aslinya tidak
-                        disentuh.
+            {schedule.tests_restores !== undefined && (
+                <label className="flex items-start gap-2">
+                    <Checkbox
+                        className="mt-0.5"
+                        checked={schedule.tests_restores}
+                        onCheckedChange={(tests_restores) => onChange({ tests_restores })}
+                    />
+                    <span>
+                        Coba restore tiap 30 hari
+                        <span className="block text-xs text-foreground-light">
+                            Dipulihkan ke database sementara di server yang sama, lalu dihapus lagi. Database aslinya
+                            tidak disentuh.
+                        </span>
                     </span>
-                </span>
-            </label>
+                </label>
+            )}
         </>
     );
 }

@@ -1,15 +1,21 @@
 use laravel::queue::{Queueable, job};
 
 use crate::actions::{
-    back_up, check_destination, evaluate, fail_backup, fail_evaluation, fail_test, finish_rclone_installation,
-    stop_rclone_installation, test_backup,
+    back_up, back_up_self, check_destination, evaluate, fail_backup, fail_evaluation, fail_self_backup, fail_test,
+    finish_rclone_installation, stop_rclone_installation, test_backup,
 };
-use crate::models::{BACKUP_TIMEOUT_HOURS, Backup, BackupDestination, Evaluation};
+use crate::models::{BACKUP_TIMEOUT_HOURS, Backup, BackupDestination, Evaluation, SelfBackup};
 
 /// Copies every database of a plan.
 #[derive(Queueable)]
 pub struct BackUp {
     pub backup: Backup,
+}
+
+/// Copies Layer8's own database to a storage.
+#[derive(Queueable)]
+pub struct BackUpLayer8 {
+    pub backup: SelfBackup,
 }
 
 /// Restores a backup into a temporary database, to know that it can be relied on.
@@ -26,6 +32,17 @@ impl BackUp {
 
     async fn failed(self, error: &laravel::Error) -> laravel::Result<()> {
         fail_backup(self.backup, error).await
+    }
+}
+
+#[job(timeout = BACKUP_TIMEOUT_HOURS.hours())]
+impl BackUpLayer8 {
+    async fn handle(self) -> laravel::Result<()> {
+        back_up_self(self.backup).await.map(drop)
+    }
+
+    async fn failed(self, error: &laravel::Error) -> laravel::Result<()> {
+        fail_self_backup(self.backup, error).await
     }
 }
 

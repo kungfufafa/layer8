@@ -1,10 +1,9 @@
 import { IconAlertTriangle, IconCategory, IconCircleCheck, IconLink } from '@tabler/icons-react';
 import { useMemo, useState } from 'react';
 
-import { StorageProblems } from '@/components/backups/storage-problems';
 import { ProblemAction } from '@/components/inventory/problem-action';
 import { EntityChip } from '@/components/inventory/entity-chip';
-import { SeverityIcon } from '@/components/inventory/problem-list';
+import { AdminProblems, SeverityIcon } from '@/components/inventory/problem-list';
 import { Interruptions } from '@/components/interruptions';
 import { Empty, Page, Toolbar } from '@/components/page';
 import { DataTable, type DataTableColumnDef, DataTableFilter, DataTableViewOptions } from '@/components/ui/data-table';
@@ -14,9 +13,9 @@ import { useAbilities } from '@/hooks/use-role';
 import { useScope } from '@/hooks/use-scope';
 import { entities } from '@/lib/entities';
 import { severities } from '@/lib/inventory';
-import { describeProblem, describeStorageProblem } from '@/lib/problems';
+import { describeAdminProblem, describeProblem } from '@/lib/problems';
 import type { Interruption } from '@/types/interruptions';
-import type { Problem, Severity, StorageProblem } from '@/types/inventory';
+import type { AdminProblem, Problem, Severity } from '@/types/inventory';
 
 const matches = (needle: string, texts: string[]) =>
     !needle || texts.some((value) => value.toLowerCase().includes(needle));
@@ -29,12 +28,12 @@ const severityOrder: Record<Severity, number> = {
 
 interface Props {
     problems: Problem[];
-    /** Empty for anyone but admins. */
-    storage_problems: StorageProblem[];
     interruptions: Interruption[];
+    /** Apart from the inventory, so in no scope. Empty for anyone but admins. */
+    admin_problems: AdminProblem[];
 }
 
-export default function Index({ problems, storage_problems, interruptions }: Props) {
+export default function Index({ problems, interruptions, admin_problems }: Props) {
     const { find } = useDirectory();
     const { scope, includes } = useScope();
     const abilities = useAbilities();
@@ -42,7 +41,8 @@ export default function Index({ problems, storage_problems, interruptions }: Pro
     const [text, setText] = useState('');
 
     const inScope = useMemo(() => problems.filter(({ entity }) => includes(entity)), [problems, includes]);
-    const [rows, storages] = useMemo(() => {
+    const apart = useMemo(() => (scope ? [] : admin_problems), [scope, admin_problems]);
+    const [rows, apartShown] = useMemo(() => {
         const needle = text.trim().toLowerCase();
         const isShown = (severity: Severity) => shown === 'all' || severity === shown;
         const rows = inScope.filter((problem) => {
@@ -52,17 +52,17 @@ export default function Index({ problems, storage_problems, interruptions }: Pro
 
             return isShown(problem.severity) && matches(needle, [title, hint, entityLabel, typeLabel]);
         });
-        // Storages aren't items of the inventory, so they stand above the table, but they count with it...
-        const storages = storage_problems.filter((problem) => {
-            const { title, hint } = describeStorageProblem(problem);
+        // What isn't in the inventory stands above the table, but it counts with it...
+        const apartShown = apart.filter((problem) => {
+            const { title, hint } = describeAdminProblem(problem);
 
             return isShown(problem.severity) && matches(needle, [title, hint]);
         });
 
-        return [rows, storages];
-    }, [inScope, storage_problems, shown, text, find, abilities]);
+        return [rows, apartShown];
+    }, [inScope, apart, shown, text, find, abilities]);
     const count = (severity: Severity) =>
-        [...inScope, ...storage_problems].filter((problem) => problem.severity === severity).length;
+        [...inScope, ...apart].filter((problem) => problem.severity === severity).length;
 
     const columns = useMemo<DataTableColumnDef<Problem>[]>(
         () => [
@@ -112,17 +112,17 @@ export default function Index({ problems, storage_problems, interruptions }: Pro
 
     return (
         <Page icon={IconAlertTriangle} title="Masalah">
-            {interruptions.length + storages.length > 0 && (
+            {interruptions.length + apartShown.length > 0 && (
                 <div className="max-h-1/2 shrink-0 divide-y overflow-y-auto border-b">
+                    {apartShown.length > 0 && <AdminProblems problems={apartShown} />}
                     {interruptions.length > 0 && <Interruptions interruptions={interruptions} />}
-                    {storages.length > 0 && <StorageProblems problems={storages} />}
                 </div>
             )}
             <DataTable
                 columns={columns}
                 data={rows}
                 toolbar={(table) => (
-                    <Toolbar label={scope ? scope.label : 'Semua'} count={rows.length + storages.length}>
+                    <Toolbar label={scope ? scope.label : 'Semua'} count={rows.length + apartShown.length}>
                         <div className="ml-auto flex flex-wrap items-center gap-1.5">
                             <DataTableFilter value={text} onChange={setText} />
                             <DataTableViewOptions table={table} />
@@ -143,7 +143,9 @@ export default function Index({ problems, storage_problems, interruptions }: Pro
                 empty={
                     <Empty>
                         <IconCircleCheck className="size-6 text-tag-green-foreground" />
-                        <p>{storages.length > 0 ? 'Tidak ada masalah lain di sini.' : 'Tidak ada masalah di sini.'}</p>
+                        <p>
+                            {apartShown.length > 0 ? 'Tidak ada masalah lain di sini.' : 'Tidak ada masalah di sini.'}
+                        </p>
                     </Empty>
                 }
             />

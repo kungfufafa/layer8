@@ -8,17 +8,21 @@ use laravel::{lang, task};
 use serde_json::{Value, json};
 
 use crate::actions::{rclone_installation, start_backup};
-use crate::graph::Graph;
+use crate::graph::{Graph, SelfBackupState};
 use crate::http::handlers::backup_destinations::authorization;
 use crate::http::inventory::toast;
 use crate::models::{
-    Backup, BackupDestination, BackupPlan, BackupStatus, Clearance, ComputeNode, DataStore, EntityKey, Role, SshKey,
+    Backup, BackupDestination, BackupPlan, BackupStatus, Clearance, ComputeNode, DataStore, EntityKey, Role,
+    SelfBackup, SshKey,
 };
 use crate::sources::{FoundStore, find_databases};
-use crate::support::rclone;
+use crate::support::{credentials, rclone};
 
 /// How many backups of a plan are listed.
 const SHOWN: usize = 30;
+
+/// How many backups of Layer8 itself are listed.
+const SELF_SHOWN: u64 = 10;
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -98,8 +102,29 @@ pub async fn index() -> laravel::Result<Page> {
             ssh_key => inertia::optional(SshKey::current),
             found => inertia::optional(found),
             "directory" => graph.directory(),
+            "self_backup" => if is_admin { Some(self_backup(&graph).await?) } else { None },
         },
     ))
+}
+
+/// The backups of Layer8 itself, which only admins see, like the storages that keep them.
+async fn self_backup(graph: &Graph) -> laravel::Result<Value> {
+    let backups = SelfBackup::query()
+        .latest(SelfBackup::started_at)
+        .limit(SELF_SHOWN)
+        .get()
+        .await?;
+    let state = SelfBackupState::load().await?;
+    let is_overdue = state.is_overdue(graph);
+    let is_running = backups.first().is_some_and(SelfBackup::is_running);
+
+    Ok(json!({
+        "plan": state.plan,
+        "backups": backups,
+        "is_running": is_running,
+        "is_overdue": is_overdue,
+        "key_fingerprint": credentials::current_fingerprint()?,
+    }))
 }
 
 /// Backs up right now, whatever the schedule says.
