@@ -7,7 +7,7 @@ use app::models::{
     Access, App, Backup, BackupDestination, BackupPlan, BackupStatus, Certificate, Change, ChangeAction, Client,
     ComputeCategory, ComputeNode, DataResource, DataStore, Deployment, DestinationKind, DnsRecord, Domain, Engine,
     EntityKey, EntityType, Environment, ExternalService, Frequency, GraphSetting, Hop, HopCategory, HopListener,
-    HopRule, Ip, Limits, MailCheck, Monitor, MonitorStatus, Network, Outage, Policy, PolicyAttachment, Project,
+    HopRule, Ip, Limits, MailCheck, Monitor, MonitorStatus, Network, Outage, Person, Policy, PolicyAttachment, Project,
     Provider, Relation, RelationType, Role, ServerConnection, StorageAbility, StoragePermission, Subdomain, Team, User,
     Workload, ZoneCheck,
 };
@@ -1891,6 +1891,123 @@ async fn only_what_they_see_goes_stale_for_them(app: Application) -> laravel::Re
     assert!(theirs.to_string().contains("data_stale"));
     let found = Secrets::hidden_from(&alfa.client).await?.found_in(&theirs.to_string());
     assert!(found.is_empty(), "{found:?}");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_person_or_team_that_another_client_uses_too_is_only_named(app: Application) -> laravel::Result<()> {
+    let alfa = two_clients().await?;
+    let admin = User::factory().create().await?;
+    let editor = limited_to(&alfa.client, Role::Editor).await?;
+    let viewer = limited_to(&alfa.client, Role::Viewer).await?;
+    let own = Deployment::find_or_fail(alfa.workload.deployment_id).await?;
+    let theirs = Deployment::query()
+        .filter(Deployment::id.ne(own.id))
+        .first_or_fail()
+        .await?;
+    let contact = create!(Person {
+        name: "Kontak Beta",
+        notes: "kode pintu 4471",
+        tags: "vip-beta",
+    })
+    .await?;
+    let team = create!(Team {
+        name: "Tim Beta",
+        notes: "jaga malam 0813",
+        tags: "regu-b",
+    })
+    .await?;
+    relate(&theirs, RelationType::AssignedTo, &contact).await?;
+    relate(&theirs, RelationType::OwnedBy, &team).await?;
+
+    app.put(format!("/deployments/{}", own.id))
+        .acting_as(&editor)
+        .json(json!({
+            "app_id": own.app_id,
+            "environment_id": own.environment_id,
+            "details": {
+                "lifecycle": "active",
+                "links": [
+                    { "rel_type": "assigned_to", "targets": [EntityKey::from(&contact)] },
+                    { "rel_type": "owned_by", "targets": [EntityKey::from(&team)] },
+                ],
+            },
+        }))
+        .await
+        .assert_valid(&[]);
+    app.put(format!("/people/{}", contact.id))
+        .acting_as(&admin)
+        .json(json!({ "name": "Kontak Beta", "active": true, "details": { "lifecycle": "active", "notes": "kode pintu 9902" } }))
+        .await
+        .assert_valid(&[]);
+
+    for user in [&viewer, &editor] {
+        for (page, name) in [("/people", "Kontak Beta"), ("/teams", "Tim Beta")] {
+            let props = props_of(&app.get(page).acting_as(user).await);
+            assert_eq!(item(&props, name)["changeable"], json!(false));
+            for secret in ["4471", "9902", "vip-beta", "0813", "regu-b"] {
+                assert!(
+                    !props.to_string().contains(secret),
+                    "{page} tells {:?} {secret}",
+                    user.role
+                );
+            }
+        }
+        let changes = props_of(&app.get("/changes").acting_as(user).await)["changes"].to_string();
+        assert!(changes.contains("Kontak Beta"));
+        assert!(!changes.contains("9902") && !changes.contains("4471"), "{changes}");
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn no_link_of_theirs_shows_more_of_what_it_points_at(_app: Application) -> laravel::Result<()> {
+    let alfa = two_clients().await?;
+    let secrets = Secrets::hidden_from(&alfa.client).await?;
+    let graph = Graph::load().await?;
+    let scope = graph.scope(&limits_of(&alfa.client));
+    let own: Vec<EntityKey> = graph.keys().filter(|key| scope.may_change(*key)).collect();
+    let others: Vec<EntityKey> = graph.keys().filter(|key| !scope.sees(*key)).collect();
+
+    // Every kind of link from one of their items to every item that they don't see...
+    for &rel_type in <RelationType as laravel::Enum>::VARIANTS {
+        for &other in &others {
+            if let Some(&from) = own
+                .iter()
+                .find(|from| rel_type.allows(from.entity_type, other.entity_type))
+            {
+                relate(from, rel_type, other).await?;
+            }
+        }
+    }
+    // ...and every parent that a column of theirs can name. There is one deployment of an app in one
+    // place, so theirs moves to a place of its own first.
+    db::table("deployments")
+        .filter(col("id").eq(alfa.workload.deployment_id))
+        .update(values! { location: "alfa" })
+        .await?;
+    for parent in EntityType::all() {
+        for child in parent.children() {
+            let from = own.iter().find(|key| key.entity_type == child.entity_type);
+            let other = others.iter().find(|key| key.entity_type == parent);
+            if let (Some(from), Some(other)) = (from, other) {
+                db::table(child.entity_type.table())
+                    .filter(col("id").eq(from.id))
+                    .update(db::Values::new().set(child.foreign_key, other.id))
+                    .await?;
+            }
+        }
+    }
+
+    let part = Graph::load_for(&access_of(&alfa.client, Role::Editor)).await?;
+    let rows: String = EntityType::all()
+        .map(|entity_type| json!(part.rows(entity_type)).to_string())
+        .collect();
+    let found = secrets.found_in(&rows);
+    assert!(found.is_empty(), "{found:?}");
+    assert!(others.iter().all(|other| !part.may_change(*other)));
 
     Ok(())
 }

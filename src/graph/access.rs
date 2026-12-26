@@ -14,8 +14,8 @@ use crate::graph::{
     Comparison, EffectiveProjects, Graph, Listing, Path, Problem, ProblemCode, Step, StepStatus, key_of,
 };
 use crate::models::{
-    Access, Change, ChangeAction, Domain, EntityKey, EntityType, Lifecycle, Limits, Origin, Project, Provider,
-    RelationType, Role, SubjectType,
+    Access, Change, ChangeAction, Domain, EntityKey, EntityType, Lifecycle, Limits, Origin, Person, Project, Provider,
+    RelationType, Role, SubjectType, Team,
 };
 
 tokio::task_local! {
@@ -177,7 +177,7 @@ impl Graph {
         part.connections
             .retain(|connection| scope.may_change(EntityType::ComputeNode.key(connection.compute_node_id)));
         part.ignored.clear();
-        part.tell_only_what_shared_providers_are(&scope);
+        part.tell_only_what_shared_ones_are(&scope);
         part.connect();
 
         let offered = whole
@@ -213,16 +213,17 @@ impl Graph {
         part
     }
 
-    /// A provider that serves other clients too, such as a registrar, is listed for what it is,
-    /// without the account and how to get in.
-    fn tell_only_what_shared_providers_are(&mut self, scope: &Scope) {
-        let is_shared = |provider: &Provider| {
-            let projects = scope.graph.direct_projects(provider);
+    /// A provider, team, or person that isn't of one of the allowed projects, such as a registrar, may
+    /// serve other clients too. It's listed for what it is, without the account, how to get in, or what
+    /// anyone wrote about it.
+    fn tell_only_what_shared_ones_are(&mut self, scope: &Scope) {
+        let is_shared = |key: EntityKey| is_shared(scope.graph, &scope.projects, key);
 
-            !projects.iter().any(|id| scope.projects.contains(id))
-        };
-
-        for provider in self.providers.iter_mut().filter(|provider| is_shared(provider)) {
+        for provider in self
+            .providers
+            .iter_mut()
+            .filter(|provider| is_shared((&**provider).into()))
+        {
             *provider = Provider {
                 account_label: None,
                 manage_url: None,
@@ -234,12 +235,25 @@ impl Graph {
                 ..provider.clone()
             };
         }
-        let rows: Vec<Value> = self
-            .providers
-            .iter()
-            .map(|provider| serde_json::to_value(provider).unwrap_or_default())
-            .collect();
-        self.rows.insert(EntityType::Provider, rows);
+        for team in self.teams.iter_mut().filter(|team| is_shared((&**team).into())) {
+            *team = Team {
+                tags: String::new(),
+                notes: String::new(),
+                attributes: Value::Null,
+                ..team.clone()
+            };
+        }
+        for person in self.people.iter_mut().filter(|person| is_shared((&**person).into())) {
+            *person = Person {
+                tags: String::new(),
+                notes: String::new(),
+                attributes: Value::Null,
+                ..person.clone()
+            };
+        }
+        self.rows.insert(EntityType::Provider, rows_of(&self.providers));
+        self.rows.insert(EntityType::Team, rows_of(&self.teams));
+        self.rows.insert(EntityType::Person, rows_of(&self.people));
     }
 
     /// Why a backup failed can name what is in its storage, which only whoever was given that storage
@@ -297,6 +311,13 @@ impl Graph {
             let name = item.map_or_else(|| lang::get!("Another client's item"), |key| self.label(key));
             change.summary = lang::get!("A link of :name was checked.", name = name);
             change.subject_name = lang::get!("Another client's item");
+        }
+        if item.is_some_and(|key| is_shared(&limited.whole, &limited.projects, key))
+            && let Some(Json(fields)) = &mut change.diff
+        {
+            for field in fields.iter_mut().filter(|field| is_untold(&field.field)) {
+                (field.hidden, field.before, field.after) = (true, Value::Null, Value::Null);
+            }
         }
         if let Some(source) = source_of(&change).filter(|source| hidden.contains(source)) {
             change.summary = change.summary.replace(&source, &lang::get!("Another client's item"));
@@ -519,6 +540,28 @@ impl Graph {
             .filter(move |edge| children.iter().any(|child| edge.is_from(child)))
             .map(|edge| edge.from)
     }
+}
+
+/// Whether a provider, team, or person is of none of these projects, so that it may serve other
+/// clients too.
+fn is_shared(whole: &Graph, projects: &BTreeSet<u64>, key: EntityKey) -> bool {
+    matches!(
+        key.entity_type,
+        EntityType::Provider | EntityType::Team | EntityType::Person
+    ) && !whole.direct_projects(key).iter().any(|id| projects.contains(id))
+}
+
+/// What a shared provider, team, or person isn't told with.
+fn is_untold(field: &str) -> bool {
+    ["account_label", "manage_url", "ns_hint", "access_how", "tags", "notes"].contains(&field)
+        || field.starts_with("attributes.")
+}
+
+fn rows_of<T: serde::Serialize>(models: &[T]) -> Vec<Value> {
+    models
+        .iter()
+        .map(|model| serde_json::to_value(model).unwrap_or_default())
+        .collect()
 }
 
 fn worse(status: StepStatus, other: StepStatus) -> StepStatus {
