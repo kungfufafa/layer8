@@ -2609,6 +2609,36 @@ async fn a_refusal_names_no_place_of_another_client(app: Application) -> laravel
             "alfa-guest → alfa-host → Item klien lain → alfa-base → alfa-guest",
         )]);
 
+    // An undo that would close it names their server that it brings back...
+    Relation::query()
+        .filter(Relation::rel_type.eq(RelationType::RunsOn))
+        .filter(Relation::from_type.eq(EntityType::ComputeNode))
+        .filter(Relation::from_id.is_in([servers[1].id, servers[3].id]))
+        .delete()
+        .await?;
+    relate(&servers[0], RelationType::RunsOn, &servers[1]).await?;
+    relate(&servers[3], RelationType::RunsOn, &servers[0]).await?;
+    app.delete(format!("/compute-nodes/{}?force=true", servers[0].id))
+        .acting_as(&editor)
+        .await
+        .assert_redirect();
+    let deletion = Change::query()
+        .filter(Change::snapshot.is_not_null())
+        .latest(Change::id)
+        .first_or_fail()
+        .await?;
+    relate(&servers[1], RelationType::RunsOn, &servers[2]).await?;
+    let undo = app
+        .post(format!("/changes/{}/restoration", deletion.id))
+        .acting_as(&editor)
+        .await;
+    let told = refused(&editor, undo).await;
+    assert!(
+        told.contains("alfa-base → alfa-guest → alfa-host → Item klien lain → alfa-base"),
+        "{told}"
+    );
+    assert!(ComputeNode::find(servers[0].id).await?.is_none());
+
     Ok(())
 }
 

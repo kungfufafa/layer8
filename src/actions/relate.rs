@@ -97,7 +97,7 @@ async fn link(
 
     db::transaction(async |_| {
         if rel_type == RelationType::RunsOn {
-            refuse_loop(from, to).await?;
+            refuse_loop(from, to, &[]).await?;
         }
 
         if rel_type.is_exclusive() {
@@ -124,8 +124,9 @@ async fn link(
     .await
 }
 
-/// Refuses a server running on something that already runs on it, at any depth.
-pub async fn refuse_loop(from: EntityKey, to: EntityKey) -> laravel::Result<()> {
+/// Refuses a server running on something that already runs on it, at any depth. What an undo brings
+/// `back` is theirs like the server being saved, also where the request didn't find it.
+pub async fn refuse_loop(from: EntityKey, to: EntityKey, back: &[EntityKey]) -> laravel::Result<()> {
     if from.entity_type != EntityType::ComputeNode || to.entity_type != EntityType::ComputeNode {
         return Ok(());
     }
@@ -142,11 +143,10 @@ pub async fn refuse_loop(from: EntityKey, to: EntityKey) -> laravel::Result<()> 
         .into_iter()
         .map(|server| (server.id, server.name))
         .collect();
-    // The server being saved is theirs, also when it's new and the request didn't find it...
     let hidden = unseen(
         way.iter()
-            .filter(|&&id| id != from.id)
-            .map(|&id| EntityType::ComputeNode.key(id)),
+            .map(|&id| EntityType::ComputeNode.key(id))
+            .filter(|key| *key != from && !back.contains(key)),
     )
     .await?;
     let name = |id: &u64| {

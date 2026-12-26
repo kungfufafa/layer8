@@ -159,6 +159,8 @@ impl Snapshot {
     }
 
     async fn bring_back(self) -> laravel::Result<()> {
+        let back: Vec<EntityKey> = self.keys().collect();
+
         for (entity_type, mut row) in self.entities {
             find_parents(entity_type, &mut row).await?;
 
@@ -183,7 +185,7 @@ impl Snapshot {
                 let relation: Relation = serde_json::from_value(row.clone())?;
 
                 if relation.rel_type == RelationType::RunsOn {
-                    refuse_loop(relation.from_key(), relation.to_key()).await?;
+                    refuse_loop(relation.from_key(), relation.to_key(), &back).await?;
                 }
 
                 insert::<Relation>(row).await?;
