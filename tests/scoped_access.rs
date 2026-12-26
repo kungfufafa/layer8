@@ -548,6 +548,7 @@ async fn nothing_of_another_client_can_be_changed_through_any_route(app: Applica
     let link = json!({ "relations": [link_to_b(&alfa).await?.id] });
 
     let before = snapshot().await?;
+    let mut undecided = Vec::new();
     let placeholder = Regex::new(r"\{(\w+)\}")?;
     let own_of = |name: &str| {
         EntityType::all()
@@ -572,6 +573,16 @@ async fn nothing_of_another_client_can_be_changed_through_any_route(app: Applica
 
         // A list of ids that doesn't say what kind of item they are...
         let bare = json!({ "ids": [hidden_of(EntityType::Domain).map(|key| key.id)], "notes": "x" });
+        let elsewhere: Vec<Value> = ITEMS_ELSEWHERE
+            .iter()
+            .filter(|(route, _, _)| is_one_of(&uri, &[route]))
+            .map(|(_, field, entity_type)| {
+                let mut body = json!({ "notes": "x" });
+                body[*field] = json!(hidden_of(*entity_type).map(|key| key.id));
+                body
+            })
+            .collect();
+        let mut statuses = Vec::new();
 
         for (target, body) in [
             (&in_route, &body),
@@ -580,13 +591,17 @@ async fn nothing_of_another_client_can_be_changed_through_any_route(app: Applica
             (&in_route, &lists),
             (&own_route, &shared),
             (&own_route, &link),
-        ] {
+        ]
+        .into_iter()
+        .chain(elsewhere.iter().map(|body| (&own_route, body)))
+        {
             let status = app
                 .request(method.clone(), target)
                 .acting_as(&editor)
                 .json(body.clone())
                 .await
                 .status();
+            statuses.push(status);
 
             assert_eq!(
                 snapshot().await?,
@@ -594,9 +609,79 @@ async fn nothing_of_another_client_can_be_changed_through_any_route(app: Applica
                 "{method} {target} changed something and answered {status}"
             );
         }
+        let is_decided = is_one_of(&uri, &USUAL_FIELDS) || !elsewhere.is_empty();
+        if !is_decided && statuses.iter().any(|status| status.as_u16() != 403) {
+            undecided.push(format!("{method} {uri}"));
+        }
     }
+    assert!(
+        undecided.is_empty(),
+        "open to someone with limits, decide in USUAL_FIELDS or ITEMS_ELSEWHERE how they name items: {undecided:#?}"
+    );
 
     Ok(())
+}
+
+/// The routes open to an editor with limits that name items only as the access check reads them:
+/// as `<kind>_id`, `<kind>_ids`, `ids`, `entities`, `items`, `relations`, or `entity_type` with `id`.
+/// The walk refuses a route that is open to them and neither here nor in `ITEMS_ELSEWHERE`, so that
+/// whoever adds one decides.
+const USUAL_FIELDS: [&str; 40] = [
+    "/setup",
+    "/logout",
+    "/password",
+    "/two-factor",
+    "/two-factor/recovery-codes",
+    "/conversations",
+    "/conversations/{conversation}/messages",
+    "/domains",
+    "/subdomains",
+    "/dns-records",
+    "/networks",
+    "/ips",
+    "/hops",
+    "/hop-listeners",
+    "/hop-rules",
+    "/certificates",
+    "/compute-nodes",
+    "/environments",
+    "/apps",
+    "/deployments",
+    "/workloads",
+    "/data-stores",
+    "/data-resources",
+    "/external-services",
+    "/policies",
+    "/clients",
+    "/projects",
+    "/providers",
+    "/subscriptions",
+    "/teams",
+    "/people",
+    "/project-assignments",
+    "/deletions",
+    "/changes/{change}/restoration",
+    "/verifications",
+    "/templates/{template}/applications",
+    "/mail-checks",
+    "/zone-checks",
+    "/monitors",
+    "/monitors/{monitor}/pause",
+];
+
+/// The fields that name an item in another way, by their route.
+const ITEMS_ELSEWHERE: [(&str, &str, EntityType); 0] = [];
+
+/// Whether the route is one of these, or one of their resources by its id, as the roles decide it.
+fn is_one_of(uri: &str, routes: &[&str]) -> bool {
+    routes.iter().any(|route| {
+        uri.strip_prefix(route).is_some_and(|rest| {
+            rest.is_empty()
+                || rest
+                    .strip_prefix("/{")
+                    .is_some_and(|id| id.ends_with('}') && !id.contains('/'))
+        })
+    })
 }
 
 /// Everything in the inventory and its history, and what is kept about it, to tell whether a request
@@ -2008,6 +2093,117 @@ async fn no_link_of_theirs_shows_more_of_what_it_points_at(_app: Application) ->
     let found = secrets.found_in(&rows);
     assert!(found.is_empty(), "{found:?}");
     assert!(others.iter().all(|other| !part.may_change(*other)));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_monitor_of_theirs_only_ever_watches_their_own_subdomains(app: Application) -> laravel::Result<()> {
+    let _http = laravel::http::client::fake();
+    let alfa = two_clients().await?;
+    let editor = limited_to(&alfa.client, Role::Editor).await?;
+    app.post("/monitors")
+        .acting_as(&editor)
+        .json(json!({ "name": "Alfa sehat", "address": "https://www.alfa.example/health" }))
+        .await
+        .assert_redirect();
+    let monitor = Monitor::query()
+        .filter(Monitor::name.eq("Alfa sehat"))
+        .first_or_fail()
+        .await?;
+    let url = format!("/monitors/{}", monitor.id);
+
+    app.put(&url)
+        .acting_as(&editor)
+        .json(json!({ "address": "https://www.example.com/admin" }))
+        .await
+        .assert_invalid(&["address"]);
+    assert_eq!(Monitor::find_or_fail(monitor.id).await?.address, monitor.address);
+
+    app.put(&url)
+        .acting_as(&editor)
+        .json(json!({ "address": "https://www.alfa.example/status" }))
+        .await
+        .assert_valid(&[]);
+    assert_ne!(Monitor::find_or_fail(monitor.id).await?.address, monitor.address);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_refused_deletion_counts_only_what_they_see(app: Application) -> laravel::Result<()> {
+    let alfa = two_clients().await?;
+    let editor = limited_to(&alfa.client, Role::Editor).await?;
+    let ip = Ip::query()
+        .filter(Ip::address.eq("198.51.100.77"))
+        .first_or_fail()
+        .await?;
+    let host = Subdomain::query()
+        .filter(Subdomain::hostname.eq("www.example.com"))
+        .first_or_fail()
+        .await?;
+    create!(DnsRecord {
+        subdomain: &host,
+        record_type: "A",
+        target: "198.51.100.77"
+    })
+    .await?;
+
+    app.delete(format!("/ips/{}", ip.id))
+        .acting_as(&editor)
+        .await
+        .assert_invalid_messages(&[("usage", "Masih dipakai: 1 DNS record, 1 listener, klien lain.")]);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_zone_that_their_subdomain_brings_along_is_theirs(app: Application) -> laravel::Result<()> {
+    let alfa = two_clients().await?;
+    let editor = limited_to(&alfa.client, Role::Editor).await?;
+
+    app.post("/subdomains")
+        .acting_as(&editor)
+        .json(json!({
+            "hostname": "toko.zona-baru-alfa.example",
+            "details": {
+                "lifecycle": "active",
+                "links": [{ "rel_type": "belongs_to_project", "targets": [{ "entity_type": "project", "id": alfa.project.id }] }],
+            },
+        }))
+        .await
+        .assert_valid(&[]);
+
+    let domains = props_of(&app.get("/domains").acting_as(&editor).await);
+    assert_eq!(item(&domains, "zona-baru-alfa.example")["changeable"], json!(true));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_admin_made_an_editor_sees_no_client_until_one_is_chosen(app: Application) -> laravel::Result<()> {
+    let alfa = two_clients().await?;
+    let admin = User::factory().create().await?;
+    let other = User::factory().create().await?;
+    let limited = limited_to(&alfa.client, Role::Editor).await?;
+
+    for (user, role) in [(&other, "editor"), (&limited, "viewer")] {
+        app.put(format!("/users/{}", user.id))
+            .acting_as(&admin)
+            .json(json!({ "role": role }))
+            .await
+            .assert_valid(&[]);
+    }
+
+    let demoted = User::find_or_fail(other.id).await?;
+    let limits = Access::of(&demoted).await?.limits.map(|limits| limits.clients);
+    assert_eq!(limits, Some(BTreeSet::new()));
+    let clients = props_of(&app.get("/clients").acting_as(&demoted).await);
+    assert!(labels(&clients["items"]).is_empty());
+
+    let viewer = User::find_or_fail(limited.id).await?;
+    let limits = Access::of(&viewer).await?.limits.map(|limits| limits.clients);
+    assert_eq!(limits, Some(BTreeSet::from([alfa.client.id])));
 
     Ok(())
 }

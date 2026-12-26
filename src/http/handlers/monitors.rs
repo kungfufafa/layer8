@@ -121,6 +121,11 @@ pub async fn store(Valid(input): Valid<NewMonitorInput>) -> laravel::Result<Redi
 
 pub async fn update(mut monitor: Monitor, Valid(input): Valid<MonitorInput>) -> laravel::Result<Redirect> {
     let address = input.address.as_deref().map(address).transpose()?;
+    if let Some(address) = &address
+        && !Access::current()?.sees_every_client()
+    {
+        own_subdomain(address).await?;
+    }
 
     if monitor.entity().is_none() {
         let (Some(name), true) = (input.name, address.is_some()) else {

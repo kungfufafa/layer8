@@ -175,10 +175,29 @@ export default function Index({ users, clients, storages }: { users: User[] } & 
 function UserRow({ user, ...choices }: { user: User } & Choices) {
     const [isRemoving, setIsRemoving] = useState(false);
     const [isLimiting, setIsLimiting] = useState(false);
+    const [isUndecided, setIsUndecided] = useState(false);
     const { id, name, email, role, is_me, has_two_factor } = user;
 
-    const changeRole = (role: string) =>
-        router.put(`/users/${id}`, { role }, { preserveScroll: true, onError: refuse });
+    // An admin saw every client by being one, so whoever stops being one sees none until it's chosen...
+    const changeRole = (next: string) =>
+        router.put(
+            `/users/${id}`,
+            { role: next },
+            {
+                preserveScroll: true,
+                onError: refuse,
+                onSuccess: () => {
+                    if (role === 'admin' && next !== 'admin') {
+                        setIsUndecided(true);
+                        setIsLimiting(true);
+                    }
+                },
+            },
+        );
+    const stopLimiting = () => {
+        setIsLimiting(false);
+        setIsUndecided(false);
+    };
 
     const resetTwoFactor = () => router.delete(`/users/${id}/two-factor`, { preserveScroll: true, onError: refuse });
 
@@ -244,7 +263,7 @@ function UserRow({ user, ...choices }: { user: User } & Choices) {
                     </DropdownMenuContent>
                 </DropdownMenu>
             </div>
-            {isLimiting && <AccessForm user={user} {...choices} onClose={() => setIsLimiting(false)} />}
+            {isLimiting && <AccessForm user={user} isUndecided={isUndecided} {...choices} onClose={stopLimiting} />}
             {isRemoving && (
                 <AlertDialog open onOpenChange={(isOpen) => !isOpen && setIsRemoving(false)}>
                     <AlertDialogContent>
@@ -371,9 +390,14 @@ function UserForm({ onClose, ...choices }: { onClose: () => void } & Choices) {
     );
 }
 
-function AccessForm({ user, onClose, ...choices }: { user: User; onClose: () => void } & Choices) {
+function AccessForm({
+    user,
+    isUndecided,
+    onClose,
+    ...choices
+}: { user: User; isUndecided: boolean; onClose: () => void } & Choices) {
     const { data, setData, put, processing, errors } = useForm<Access>({
-        sees_all_clients: user.sees_all_clients,
+        sees_all_clients: isUndecided ? null : user.sees_all_clients,
         client_ids: user.client_ids,
         project_ids: user.project_ids,
         storages: user.storages,
@@ -390,7 +414,9 @@ function AccessForm({ user, onClose, ...choices }: { user: User; onClose: () => 
                 <DialogHeader>
                     <DialogTitle>Akses {user.name}</DialogTitle>
                     <DialogDescription>
-                        Klien dan project yang boleh dilihat {user.name}, dan penyimpanan yang boleh dipakainya.
+                        {isUndecided
+                            ? `${user.name} bukan admin lagi. Sampai Anda memilih, ${user.name} tidak melihat klien mana pun.`
+                            : `Klien dan project yang boleh dilihat ${user.name}, dan penyimpanan yang boleh dipakainya.`}
                     </DialogDescription>
                 </DialogHeader>
                 <form noValidate onSubmit={save} className="flex min-w-0 flex-col gap-4">

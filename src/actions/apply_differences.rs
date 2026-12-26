@@ -363,7 +363,7 @@ async fn add_record(record: &ObservedRecord, account: &LinkedAccount) -> laravel
     let subdomain = match known {
         Some(subdomain) => subdomain,
         None => {
-            let domain_id = parent_domain(&record.hostname).await?.map(|domain| domain.id);
+            let domain_id = parent_domain(&record.hostname, &[]).await?.map(|domain| domain.id);
             let subdomain = create!(Subdomain {
                 hostname: &record.hostname,
                 domain_id

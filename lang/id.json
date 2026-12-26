@@ -127,6 +127,7 @@
     "An item can't be related to itself.": "Item tidak bisa dihubungkan ke dirinya sendiri.",
     "An item was moved to another project.": "Sebuah item dipindahkan ke project lain.",
     "Another client's item": "Item klien lain",
+    "another client": "klien lain",
     "Another program already receives the messages of this bot. Enter the chat ID yourself.": "Pesan untuk bot ini sudah diterima program lain, jadi chat-nya tidak bisa dicari otomatis. Isi chat ID-nya sendiri.",
     "At :source, :name now leads to :targets. Check again under Sync, and pick the right one.": "Di :source, :name sekarang mengarah ke :targets. Klik Cek sekarang di Sinkronisasi, lalu pilih yang benar.",
     "CIDR": "CIDR",

@@ -31,10 +31,17 @@ pub struct StorageGrant {
     pub ability: StorageAbility,
 }
 
-/// Changes what someone may do, unless nobody would be left to manage Layer8.
+/// Changes what someone may do, unless nobody would be left to manage Layer8. An admin sees every
+/// client by being one, so whoever stops being one sees none until an admin chooses.
 pub async fn change_role(user: &User, role: Role) -> laravel::Result<()> {
     keeping_an_admin(user, role == Role::Admin, async |mut user| {
-        update!(user { role }).await?;
+        let is_demoted = user.role == Role::Admin && role != Role::Admin;
+        let sees_all_clients = user.sees_all_clients && !is_demoted;
+        update!(user { role, sees_all_clients }).await?;
+        if is_demoted {
+            user.clients().sync(&Vec::<u64>::new()).await?;
+            user.projects().sync(&Vec::<u64>::new()).await?;
+        }
 
         Ok(())
     })

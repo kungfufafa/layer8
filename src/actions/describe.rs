@@ -55,6 +55,14 @@ impl Details {
 
         links.targets.first().map(LinkTarget::key)
     }
+
+    pub fn targets(&self, rel_type: RelationType) -> Vec<EntityKey> {
+        self.links
+            .iter()
+            .filter(|links| links.rel_type == rel_type)
+            .flat_map(|links| links.targets.iter().map(LinkTarget::key))
+            .collect()
+    }
 }
 
 impl LinkTarget {

@@ -5,7 +5,7 @@ use laravel::validation::{DatabaseRules, Rule, Rules};
 
 use crate::actions::{Details, parent_domain};
 use crate::http::inventory::{self, DeleteOptions};
-use crate::models::{EntityType, Subdomain};
+use crate::models::{EntityType, RelationType, Subdomain};
 use crate::rules::{HostName, UnderRegistrableDomain};
 
 #[laravel::input(fills = Subdomain)]
@@ -40,7 +40,9 @@ impl SubdomainInput {
     }
 
     async fn domain_id(&self) -> laravel::Result<Option<u64>> {
-        Ok(parent_domain(&self.hostname).await?.map(|domain| domain.id))
+        let projects = self.details.targets(RelationType::BelongsToProject);
+
+        Ok(parent_domain(&self.hostname, &projects).await?.map(|domain| domain.id))
     }
 }
 
