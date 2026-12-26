@@ -260,13 +260,12 @@ impl Database {
             }
             Engine::Mysql | Engine::Mariadb => {
                 let options = self.login.option_file(self.engine)?;
-                let arguments = [
-                    program.to_owned(),
-                    defaults(&options),
-                    "--batch".to_owned(),
-                    format!("--execute=source {path}"),
-                    self.login.database.clone(),
-                ];
+                let mut arguments = vec![program.to_owned(), defaults(&options), "--batch".to_owned()];
+                // MariaDB goes on past the errors of a file that it sources, and says it succeeded...
+                if self.engine == Engine::Mariadb {
+                    arguments.push("--abort-source-on-error".to_owned());
+                }
+                arguments.extend([format!("--execute=source {path}"), self.login.database.clone()]);
 
                 run(program, Process::new(arguments)).await
             }
