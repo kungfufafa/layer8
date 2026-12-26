@@ -76,8 +76,9 @@ pub struct Ip {
     pub created_at: Option<Timestamp>,
 }
 
-/// An address takes its place at once where that is free, and stays open where another one already is. Its
-/// projects are linked after it's written, so [`Ip::settle`] has the last word.
+/// An address takes its place as it's written. A public one and one in a network are refused where another one
+/// already is, since where they belong is known now. A private one without a network stays open there, since
+/// its projects are linked after it's written, so [`Ip::settle`] has the last word.
 impl Hooks for Ip {
     async fn creating(draft: &mut Draft<Self>) -> laravel::Result<()> {
         let address = draft.get(Ip::address).cloned().unwrap_or_default();
@@ -88,10 +89,7 @@ impl Hooks for Ip {
         }
         let place = address_scope(&address, network_id, None);
         draft.set(Ip::network_scope, place.0);
-        draft.set(
-            Ip::client_scope,
-            Box::pin(Ip::client_if_free(None, &address, place)).await?,
-        );
+        draft.set(Ip::client_scope, Box::pin(Ip::take(None, &address, place)).await?);
 
         Ok(())
     }
@@ -101,7 +99,7 @@ impl Hooks for Ip {
             let client = Box::pin(Ip::client_of(self.id, None)).await?;
             let place = address_scope(&self.address, self.network_id, client);
             self.network_scope = place.0;
-            self.client_scope = Box::pin(Ip::client_if_free(Some(self.id), &self.address, place)).await?;
+            self.client_scope = Box::pin(Ip::take(Some(self.id), &self.address, place)).await?;
         }
 
         Ok(())
@@ -306,8 +304,15 @@ impl Ip {
         others.exists().await
     }
 
-    async fn client_if_free(id: Option<u64>, address: &str, place: (u64, u64)) -> laravel::Result<Option<u64>> {
-        Ok((!Ip::is_taken(id, address, place).await?).then_some(place.1))
+    async fn take(id: Option<u64>, address: &str, place: (u64, u64)) -> laravel::Result<Option<u64>> {
+        if !Ip::is_taken(id, address, place).await? {
+            return Ok(Some(place.1));
+        }
+        if is_public(address) || place.0 != 0 {
+            invalid!(address => Ip::taken(address, place).await?);
+        }
+
+        Ok(None)
     }
 }
 

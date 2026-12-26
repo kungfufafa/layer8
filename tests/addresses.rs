@@ -122,19 +122,27 @@ async fn two_clients_can_use_the_same_private_address(app: Application) -> larav
         .await
         .assert_invalid(&["address"]);
 
-    update!(moved {
-        network_id: second.network.id
-    })
-    .await?;
-    assert_eq!(Ip::find_or_fail(moved.id).await?.client_scope, None);
-    assert_in_place().await?;
-    app.put(format!("/ips/{}", moved.id))
-        .acting_as(&user)
-        .json(ip("10.0.0.5", Some(&second.network)))
+    // A save that goes around the form meets the same rule, and only an address whose place is still unknown
+    // stays open...
+    assert!(
+        update!(moved {
+            network_id: second.network.id
+        })
         .await
-        .assert_invalid(&["address"]);
-
-    Ok(())
+        .is_err()
+    );
+    assert_eq!(Ip::find_or_fail(moved.id).await?.network_id, None);
+    assert!(
+        create!(Ip {
+            address: "203.0.113.5",
+            network: &second.network
+        })
+        .await
+        .is_err()
+    );
+    assert_eq!(create!(Ip { address: "10.0.0.5" }).await?.client_scope, None);
+    assert_eq!(Ip::query().filter(Ip::address.eq("203.0.113.5")).count().await?, 1);
+    assert_in_place().await
 }
 
 fn ip_at(address: &str, network: Option<&Network>, projects: &[&Project]) -> serde_json::Value {
@@ -619,6 +627,36 @@ async fn a_change_settles_only_the_addresses_it_can_move(_app: Application) -> l
 
     Change::record(&untouched, ChangeAction::Update, "changed").await?;
     assert_eq!(Ip::find_or_fail(untouched.id).await?.client_scope, Some(0));
+
+    Ok(())
+}
+
+fn app_of_its_own() -> Application {
+    app::testing::on_own_database("saves_at_once", env!("CARGO_TARGET_TMPDIR"))
+}
+
+/// Both find the place free while neither has committed, so the unique index is what keeps the second one out,
+/// and on SQLite the second one waits until the first is done.
+#[laravel::test(app = app_of_its_own)]
+async fn two_people_saving_the_same_address_at_once_record_it_once(app: Application) -> laravel::Result<()> {
+    app.command("migrate:fresh --force").await.assert_successful();
+    let saved = tokio::sync::Notify::new();
+
+    let first = db::transaction(async |_| {
+        let ip = create!(Ip { address: "203.0.113.7" }).await?;
+        saved.notify_one();
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        Ok(ip)
+    });
+    let second = async {
+        saved.notified().await;
+        db::transaction(async |_| create!(Ip { address: "203.0.113.7" }).await).await
+    };
+    let (first, second) = tokio::join!(first, second);
+
+    assert!(first.is_ok(), "{first:?}");
+    assert!(second.is_err(), "both were saved");
+    assert_eq!(Ip::query().filter(Ip::address.eq("203.0.113.7")).count().await?, 1);
 
     Ok(())
 }

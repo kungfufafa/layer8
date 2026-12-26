@@ -5,26 +5,12 @@ use laravel::db::{self, col, values};
 use laravel::model::create;
 use laravel::testing::prelude::*;
 
-/// A database of its own next to the one of the other tests, which an older schema can't be built in.
-fn on_own_database(name: &str) -> Application {
-    let url = std::env::var("DATABASE_URL").unwrap_or_default();
-    let database = match url.rsplit_once('/') {
-        Some((server, _)) if !url.starts_with("sqlite") => format!("{server}/layer8_upgrade_{name}"),
-        _ => {
-            let file = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("upgrade-{name}.sqlite"));
-            format!("sqlite://{}?mode=rwc", file.to_string_lossy().replace('\\', "/"))
-        }
-    };
-
-    app::testing::configure_on(&database).create()
-}
-
 fn app_for_addresses() -> Application {
-    on_own_database("addresses")
+    app::testing::on_own_database("upgrade_addresses", env!("CARGO_TARGET_TMPDIR"))
 }
 
 fn app_for_certificates() -> Application {
-    on_own_database("certificates")
+    app::testing::on_own_database("upgrade_certificates", env!("CARGO_TARGET_TMPDIR"))
 }
 
 async fn forget(migration: &str) -> laravel::Result<()> {
@@ -133,8 +119,8 @@ async fn addresses_from_before_keep_their_ids_and_links(app: Application) -> lar
         address: "203.0.113.5",
         network: &second
     })
-    .await?;
-    assert_eq!(scope_of(again.id).await?, Some((0, None)));
+    .await;
+    assert!(again.is_err(), "a public address is recorded once");
     let elsewhere = create!(Ip { address: "10.0.0.9" }).await?;
     relate(&elsewhere, RelationType::BelongsToProject, &theirs).await?;
     assert_eq!(scope_of(elsewhere.id).await?, Some((0, Some(theirs.client_id))));
