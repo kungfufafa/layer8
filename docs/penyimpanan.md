@@ -26,7 +26,7 @@ Keduanya mengunduh rclone v1.76.1 dari `downloads.rclone.org` untuk Linux, macOS
 Saat menghubungkan penyimpanan, admin memilih satu dari dua mode:
 
 - **Hanya backup**: Layer8 hanya memakai folder backup-nya. Ini pilihan awal, dan semua penyimpanan yang sudah ada sebelum fitur ini memakai mode ini.
-- **Semua file**: isi penyimpanan boleh dibuka dari Layer8.
+- **Semua file**: isi penyimpanan boleh dibuka dari Layer8, setelah penyimpanan itu berhasil dicek. Di Google Drive dan OneDrive, artinya setelah login berhasil.
 
 Hanya Google Drive yang membatasi izinnya di sisi penyedia. Di tempat lain, login atau kuncinya tetap membuka lebih banyak, dan Layer8 sendiri yang menjaga batasnya. Form penyimpanan menjelaskan ini untuk tiap jenis.
 
@@ -39,7 +39,7 @@ Hanya Google Drive yang membatasi izinnya di sisi penyedia. Di tempat lain, logi
 
 OneDrive punya izin `Files.ReadWrite.AppFolder` yang hanya membuka satu folder aplikasi. Layer8 tidak memakainya. Dokumentasi Microsoft sendiri tidak sepakat apakah izin itu berlaku untuk akun kerja dan sekolah, dan izin itu masih berlabel preview. rclone juga tidak punya mode folder aplikasi: ia memakai satu drive utuh lewat ID-nya. Karena itu, mode **Hanya backup** di OneDrive tidak bisa dijamin oleh Microsoft, dan form-nya mengatakan begitu.
 
-Mengganti mode Google Drive atau OneDrive meminta login ulang, karena izinnya ikut berubah. Kalau hanya mode yang diganti, client secret tidak perlu diisi lagi. Mode dan login lama tetap dipakai sampai login baru berhasil, jadi membatalkan login di tengah jalan tidak memutus backup.
+Mengubah mode, client ID, client secret, atau folder Google Drive dan OneDrive meminta login ulang. Kalau hanya mode yang diganti, client secret tidak perlu diisi lagi. Sampai login baru berhasil, semua pengaturan, mode, dan login lama tetap dipakai, termasuk kalau client secret diisi ulang. Membatalkan login di tengah jalan tidak memutus backup. Hanya nama yang langsung berubah.
 
 ## Mendaftarkan aplikasi Google
 
@@ -55,7 +55,7 @@ Google meminta tiap pemakai punya client ID sendiri. Gratis, dan cukup sekali.
 ## Mendaftarkan aplikasi Microsoft
 
 1. Buka [Microsoft Entra admin center](https://entra.microsoft.com/), lalu **App registrations** dan **New registration**.
-2. Di **Supported account types**, pilih **Accounts in any organizational directory and personal Microsoft accounts**. Layer8 dan rclone masuk lewat alamat `common` milik Microsoft, yang menerima akun kerja, sekolah, dan pribadi. Kalau aplikasinya hanya untuk satu organisasi, isi `MICROSOFT_TENANT` dengan tenant ID-nya. Layer8 lalu login dan memperbarui token lewat tenant itu.
+2. Di **Supported account types**, pilih **Any Entra ID Tenant + Personal Microsoft accounts**. Layer8 dan rclone masuk lewat alamat `common` milik Microsoft, yang menerima akun kerja, sekolah, dan pribadi. Kalau aplikasinya hanya untuk satu organisasi, isi `MICROSOFT_TENANT` dengan tenant ID-nya. Layer8 lalu login dan memperbarui token lewat tenant itu.
 3. Di **Redirect URI**, pilih **Web** dan isi `APP_URL/auth/microsoft/callback`, misalnya `https://layer8.example.com/auth/microsoft/callback`. Alamat persisnya juga tampil di form penyimpanan.
 4. Setelah terdaftar, salin **Application (client) ID**.
 5. Di **Certificates & secrets**, buat **New client secret**, lalu salin kolom **Value**, bukan **Secret ID**. Secret ini kedaluwarsa paling lama 24 bulan. Buat yang baru sebelum habis, lalu isikan di form penyimpanan itu.
@@ -81,22 +81,27 @@ Tiap jam, Layer8 memeriksa tiap penyimpanan yang pernah berhasil dicek. Pemeriks
 Tiap pemeriksaan:
 
 1. Menyimpan, membaca, lalu menghapus satu file kecil, `.layer8-check`, di folder Layer8. Ini cara yang sama seperti saat penyimpanan pertama kali dihubungkan.
-2. Menanyakan ruang yang terpakai, yang tersisa, dan totalnya lewat `rclone about`. Google Drive, OneDrive, dan SFTP biasanya menjawab. R2, S3, dan FTP tidak, jadi sisa ruangnya tertulis **tidak diketahui**, bukan 0.
-3. Menyimpan hasilnya dan waktunya. Login yang diperbarui rclone juga ikut disimpan.
+2. Menanyakan ruang yang terpakai, yang tersisa, dan totalnya lewat `rclone about`. Google Drive, OneDrive, dan SFTP biasanya menjawab. R2, S3, dan FTP tidak, jadi sisa ruangnya tertulis **tidak diketahui**, bukan 0. Sisa ruang di bawah nol, misalnya Drive yang melewati kuotanya, dihitung penuh. Kalau `rclone about` gagal padahal langkah pertama berhasil, sisa ruang terakhir yang diketahui tetap dipakai, dengan waktu bacanya.
+3. Menyimpan hasilnya dan waktunya. Login yang diperbarui rclone juga ikut disimpan, tapi hanya kalau pengaturannya belum diganti sejak pemeriksaan dimulai, misalnya oleh login baru. Kalau sudah diganti, hasilnya dibuang dan pengaturan yang baru dicek sekali lagi.
 
-Admin juga bisa menekan **Cek sekarang** di menu penyimpanan. Di halaman Backup, tiap penyimpanan menunjukkan modenya, waktu cek terakhir, dan sisa ruangnya. Penyimpanan yang cek terakhirnya gagal bertanda **Gagal dicek**, dengan alasan dan sejak kapan.
+Satu pemeriksaan paling lama 30 detik. Tiap langkah menunggu koneksi paling lama 10 detik dan tidak diulang, jadi penyimpanan yang tidak menjawab tidak menahan backup lain di queue. Backup memakai batasnya sendiri yang lebih longgar.
+
+Kunci server SFTP diingat hanya saat penyimpanan pertama kali dihubungkan. Pemeriksaan berikutnya hanya menerima kunci itu. Server yang mengenalkan diri dengan kunci lain, termasuk kunci jenis lain, gagal dicek dengan pesan bahwa servernya berbeda dari sebelumnya, dan tidak ada yang disimpan.
+
+Admin juga bisa menekan **Cek sekarang** di menu penyimpanan. Satu penyimpanan hanya dicek satu kali dalam satu waktu. Kalau pemeriksaan tiap jam sedang berjalan, **Cek sekarang** menunggu hasilnya. Di halaman Backup, tiap penyimpanan menunjukkan modenya, waktu cek terakhir, dan sisa ruangnya. Penyimpanan yang cek terakhirnya gagal bertanda **Gagal dicek**, dengan alasan dan sejak kapan.
 
 Dua masalah bisa muncul:
 
 - **Penyimpanan tidak bisa dihubungi**: pemeriksaannya gagal terus selama setidaknya 3 jam, jadi paling sedikit dua kali berturut-turut, biasanya empat. Satu kali gagal belum dianggap putus, dan scheduler yang berhenti tidak membuat masalah ini muncul.
-- **Penyimpanan hampir penuh**: 90% atau lebih sudah terpakai, menurut jawaban terakhir penyedianya. Penyimpanan yang tidak memberi tahu total ruangnya tidak pernah dianggap hampir penuh.
+- **Penyimpanan hampir penuh**: 90% atau lebih sudah terpakai, menurut jawaban terakhir penyedianya, dengan waktu jawabannya. Penyimpanan yang tidak memberi tahu total ruangnya tidak pernah dianggap hampir penuh. Penyimpanan yang tidak bisa dihubungi tetap hampir penuh menurut ruang terakhir yang diketahui, jadi saat kembali dengan isi yang sama, tidak ada notifikasi baru.
 
-Penyimpanan bukan bagian dari inventaris, jadi masalahnya tampil di bagian tersendiri di halaman **Masalah**. Di halaman itu dan saat bertanya ke AI, masalah penyimpanan hanya terlihat oleh admin. Evaluasi mingguan tidak memuatnya, karena hasil evaluasi terlihat oleh semua peran. Notifikasinya dikirim ke saluran notifikasi yang diatur admin.
+Penyimpanan bukan bagian dari inventaris, jadi masalahnya tampil di bagian tersendiri di halaman **Masalah**, tapi ikut dihitung dan disaring bersama masalah lain. Di halaman itu dan saat bertanya ke AI, masalah penyimpanan hanya terlihat oleh admin. Evaluasi mingguan tidak memuatnya, karena hasil evaluasi terlihat oleh semua peran. Notifikasinya dikirim ke saluran notifikasi yang diatur admin.
 
 Notifikasi untuk satu masalah hanya dikirim sekali, dan baru dikirim lagi kalau masalahnya sempat selesai lalu muncul kembali.
 
 ## Pembaruan dari versi sebelumnya
 
 - Migrasi menambahkan mode izin, kesehatan, dan pemakaian ruang ke tabel `backup_destinations`, serta jenis `onedrive`. Penyimpanan yang sudah ada memakai mode **Hanya backup**, sesuai izin `drive.file` yang memang sudah dipakai Google Drive.
-- Tidak ada masalah atau notifikasi baru tepat setelah pembaruan. Pemeriksaan pertama berjalan di jam berikutnya, dan masalah "tidak bisa dihubungi" baru muncul setelah gagal selama 3 jam.
+- Migrasi juga menambahkan `usage_read_at`, waktu sisa ruang terakhir dibaca. Penyimpanan yang sudah punya data ruang memakai waktu cek terakhirnya.
+- Pemeriksaan pertama berjalan di jam berikutnya. Penyimpanan yang 90% atau lebih sudah terpakai diberitahukan sekali setelah pemeriksaan itu, jadi dalam jam pertama setelah pembaruan. Ini disengaja. Masalah "tidak bisa dihubungi" baru muncul setelah gagal selama 3 jam.
 - Variabel lingkungan baru: `RCLONE_PATH`, opsional. `MICROSOFT_TENANT` dari Laravel for Rust ikut dipakai untuk OneDrive, dan defaultnya `common`. Docker Compose meneruskan keduanya dari `.env`.
