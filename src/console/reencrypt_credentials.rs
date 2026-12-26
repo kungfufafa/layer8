@@ -23,7 +23,12 @@ async fn reencrypt_credentials(console: &mut Console) -> laravel::Result<u8> {
         count = reencryption.unreadable.len()
     ));
     console.table(
-        [lang::get!("Table"), lang::get!("Column"), "ID".to_owned(), lang::get!("Name")],
+        [
+            lang::get!("Table"),
+            lang::get!("Column"),
+            "ID".to_owned(),
+            lang::get!("Name"),
+        ],
         reencryption.unreadable.iter().map(|unreadable| {
             [
                 unreadable.table.to_owned(),

@@ -1,14 +1,17 @@
+mod back_up_database;
 mod create_user;
 mod inspire;
+mod list_database_backups;
 mod reencrypt_credentials;
 mod reset_two_factor;
+mod restore_database;
 
 use laravel::prelude::*;
 use laravel::schedule::{self, Schedule, Weekday};
 
 use crate::actions::{
     check_mail, check_monitors, check_zones, forget_old_checks, refresh_inventory, send_alerts, start_due_backups,
-    start_weekly_evaluations,
+    start_due_self_backup, start_weekly_evaluations,
 };
 use crate::models::{Heartbeat, Process};
 
@@ -28,6 +31,11 @@ fn schedule(schedule: &mut Schedule) {
     schedule
         .call(start_due_backups)
         .name("start-due-backups")
+        .every_minute()
+        .without_overlapping_for(5.minutes());
+    schedule
+        .call(start_due_self_backup)
+        .name("start-due-self-backup")
         .every_minute()
         .without_overlapping_for(5.minutes());
     schedule

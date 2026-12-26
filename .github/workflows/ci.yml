@@ -75,6 +75,28 @@ jobs:
             - name: Lint
               run: cargo clippy --all-targets -- -D warnings
 
+            # The backups of Layer8 itself are restored with the programs of the same versions as the servers.
+            - name: Run the programs of each database from its own image
+              run: |
+                  mkdir -p "$RUNNER_TEMP/bin"
+                  wrap() {
+                      program=$1 image=$2
+                      shift 2
+                      printf '#!/bin/sh\nexec docker run --rm --network host -v /tmp:/tmp %s %s %s "$@"\n' \
+                          "$*" "$image" "$program" > "$RUNNER_TEMP/bin/$program"
+                      chmod +x "$RUNNER_TEMP/bin/$program"
+                  }
+                  login="-e PGUSER -e PGPASSWORD -e PGHOST -e PGPORT -e PGDATABASE -e PGSSLMODE"
+                  wrap pg_dump postgres:18-alpine $login
+                  wrap psql postgres:18-alpine $login
+                  wrap mysqldump mysql:8.4
+                  wrap mysql mysql:8.4
+                  wrap mariadb-dump mariadb:11.8
+                  wrap mariadb mariadb:11.8
+                  echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+                  PATH="$RUNNER_TEMP/bin:$PATH"
+                  pg_dump --version && mysqldump --version && mariadb-dump --version
+
             - name: Test on PostgreSQL
               run: cargo test
               env:

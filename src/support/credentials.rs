@@ -106,6 +106,10 @@ pub fn fingerprint(key: &[u8]) -> String {
         .collect()
 }
 
+pub fn current_fingerprint() -> laravel::Result<String> {
+    Ok(fingerprint(Keys::of_app()?.current.key()))
+}
+
 /// The fingerprint of `APP_KEY`, then those of `APP_PREVIOUS_KEYS`.
 pub fn fingerprints() -> laravel::Result<Vec<String>> {
     Ok(Keys::of_app()?.all.keys().map(fingerprint).collect())

@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write;
+use std::path::Path;
 use std::{fs, io};
 
 use laravel::lang;
@@ -63,6 +64,15 @@ struct Stat {
     size: u64,
 }
 
+/// A file in a folder.
+#[derive(Deserialize)]
+pub struct Entry {
+    #[serde(rename = "Name")]
+    pub name: String,
+    #[serde(rename = "Size")]
+    pub size: u64,
+}
+
 impl Storage {
     pub fn open(config: &str, folder: &str) -> laravel::Result<Self> {
         let name = remote_name(config).unwrap_or_default();
@@ -108,11 +118,7 @@ impl Storage {
         }
 
         run(self.rclone(["moveto", &partial, &target])).await?;
-        let stat = run(self.rclone(["lsjson", "--stat", &target])).await?;
-
-        serde_json::from_slice(stat.output_bytes())
-            .map(|Stat { size }| size)
-            .map_err(|error| error.to_string())
+        self.size(&target).await
     }
 
     /// Feeds a file to a command, and returns what the command prints.
@@ -125,6 +131,39 @@ impl Storage {
             (Err(failure), Err(_)) if was_interrupted(&notes) => Err(failure),
             (_, Err(failure)) => Err(failure),
             (result, Ok(())) => Ok(result?.output().into_owned()),
+        }
+    }
+
+    /// Copies a file here, and returns its size. Nothing is kept under this path unless all of it arrived.
+    pub async fn upload(&self, file: &Path, path: &str) -> Result<u64, String> {
+        let target = self.path(path);
+        let partial = format!("{target}.partial");
+        let source = file.display().to_string();
+
+        if let Err(failure) = run(self.rclone(["copyto", &source, &partial]).forever()).await {
+            // There may be nothing to delete, and the reason above matters more...
+            let _ = run(self.rclone(["deletefile", &partial])).await;
+            return Err(failure);
+        }
+
+        run(self.rclone(["moveto", &partial, &target])).await?;
+        self.size(&target).await
+    }
+
+    pub async fn download(&self, path: &str, file: &Path) -> Result<(), String> {
+        let target = file.display().to_string();
+
+        run(self.rclone(["copyto", &self.path(path), &target]).forever()).await?;
+
+        Ok(())
+    }
+
+    /// The files directly in a folder, which is empty when it doesn't exist.
+    pub async fn list(&self, folder: &str) -> Result<Vec<Entry>, String> {
+        match run(self.rclone(["lsjson", "--files-only", &self.path(folder)])).await {
+            Ok(listed) => serde_json::from_slice(listed.output_bytes()).map_err(|error| error.to_string()),
+            Err(failure) if is_missing(&failure) => Ok(Vec::new()),
+            Err(failure) => Err(failure),
         }
     }
 
@@ -155,6 +194,14 @@ impl Storage {
     /// The settings as `rclone` left them, because it renews logins and remembers servers there.
     pub fn config(&self) -> laravel::Result<String> {
         Ok(fs::read_to_string(self.config.path())?)
+    }
+
+    async fn size(&self, target: &str) -> Result<u64, String> {
+        let stat = run(self.rclone(["lsjson", "--stat", target])).await?;
+
+        serde_json::from_slice(stat.output_bytes())
+            .map(|Stat { size }| size)
+            .map_err(|error| error.to_string())
     }
 
     fn path(&self, path: &str) -> String {

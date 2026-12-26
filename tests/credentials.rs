@@ -106,7 +106,10 @@ fn every_encrypted_column_is_listed() -> laravel::Result<()> {
     let assigned = Regex::new(r"(\w+)\s*[:=]\s*[^:;=]*?(crypt::encrypt|Encrypted<)")?;
     let mut unlisted = Vec::new();
 
-    for path in rust_files(&root.join("src")).into_iter().chain(rust_files(&root.join("database"))) {
+    for path in rust_files(&root.join("src"))
+        .into_iter()
+        .chain(rust_files(&root.join("database")))
+    {
         let source = fs::read_to_string(&path)?;
         let mentions = |model: &str| Regex::new(&format!(r"\b{model}\b")).is_ok_and(|name| name.is_match(&source));
 

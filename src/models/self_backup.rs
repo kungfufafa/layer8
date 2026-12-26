@@ -1,0 +1,90 @@
+use laravel::model::{create, model};
+use laravel::prelude::*;
+use laravel::time::Timestamp;
+
+use crate::models::{BACKUP_TIMEOUT_HOURS, BackupStatus, Frequency, Timing};
+
+/// When Layer8 backs up its own database, and where to. There is one at most.
+#[model]
+pub struct SelfBackupPlan {
+    pub id: u64,
+    pub backup_destination_id: u64,
+    pub frequency: Frequency,
+    /// The hour of the day in `timezone`.
+    pub hour: i8,
+    pub timezone: String,
+    pub keep_days: i64,
+}
+
+/// One copy of Layer8's own database.
+#[model]
+pub struct SelfBackup {
+    pub id: u64,
+    pub backup_destination_id: u64,
+    pub status: BackupStatus,
+    /// Where it's kept, inside the folder of the destination.
+    pub path: Option<String>,
+    pub size: Option<u64>,
+    /// Of the `APP_KEY` that the secrets in it are encrypted with, which isn't in it.
+    pub key_fingerprint: String,
+    pub failure: Option<String>,
+    pub started_at: Timestamp,
+    pub finished_at: Option<Timestamp>,
+}
+
+impl SelfBackupPlan {
+    pub async fn current() -> laravel::Result<Option<Self>> {
+        Self::query().order_by(Self::id).first().await
+    }
+
+    pub fn is_due(&self, latest: Option<&SelfBackup>) -> laravel::Result<bool> {
+        self.timing()
+            .is_due(latest.map(|backup| (backup.status, backup.started_at)))
+    }
+
+    pub fn is_overdue(&self, finished: &SelfBackup, scheduled_since: Timestamp) -> laravel::Result<bool> {
+        self.timing().is_overdue(finished.started_at, scheduled_since)
+    }
+
+    pub fn schedule(&self) -> String {
+        self.timing().describe()
+    }
+
+    fn timing(&self) -> Timing<'_> {
+        Timing {
+            frequency: self.frequency,
+            hour: self.hour,
+            timezone: &self.timezone,
+        }
+    }
+}
+
+impl SelfBackup {
+    pub async fn latest() -> laravel::Result<Option<Self>> {
+        Self::query().latest(Self::started_at).first().await
+    }
+
+    /// The latest backup that is over.
+    pub async fn latest_finished() -> laravel::Result<Option<Self>> {
+        Self::query()
+            .filter(Self::status.ne(BackupStatus::Running))
+            .latest(Self::started_at)
+            .first()
+            .await
+    }
+
+    pub async fn start(backup_destination_id: u64, key_fingerprint: &str) -> laravel::Result<Self> {
+        create!(Self {
+            backup_destination_id,
+            status: BackupStatus::Running,
+            key_fingerprint,
+            started_at: laravel::now().timestamp(),
+        })
+        .await
+    }
+
+    /// Whether it has been running for longer than its job may, so nothing works on it anymore.
+    pub fn should_be_finished(&self) -> bool {
+        self.started_at < (laravel::now() - BACKUP_TIMEOUT_HOURS.hours()).timestamp()
+    }
+}

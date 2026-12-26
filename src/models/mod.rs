@@ -22,6 +22,7 @@ mod notification_channel;
 mod policy;
 mod provider;
 mod relation;
+mod self_backup;
 mod server_connection;
 mod team;
 mod user;
@@ -32,7 +33,7 @@ pub use alert::{Alert, AlertKind, Announcement, format_time};
 pub use app::{App, AppFactory, Deployment, DeploymentFactory, Workload};
 pub use backup::{
     BACKUP_TIMEOUT_HOURS, Backup, BackupDestination, BackupFile, BackupFiles, BackupPlan, BackupStatus,
-    DestinationKind, Engine, Frequency,
+    DestinationKind, Engine, Frequency, Timing,
 };
 pub use catalog::{GraphKind, GraphSetting, StackTemplate};
 pub use change::{Change, ChangeAction};
@@ -59,6 +60,7 @@ pub use notification_channel::NotificationChannel;
 pub use policy::{Policy, PolicyAttachment};
 pub use provider::{BillingCycle, Provider, ProviderFactory, ServiceKind, Subscription};
 pub use relation::{Relation, RelationType};
+pub use self_backup::{SelfBackup, SelfBackupPlan};
 pub use server_connection::{ServerConnection, SshKey};
 pub use team::{Person, Team};
 pub use user::{Role, User, UserFactory};

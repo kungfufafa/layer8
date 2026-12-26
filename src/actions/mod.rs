@@ -21,6 +21,7 @@ mod relate;
 mod renew_domain;
 mod restore_entity;
 mod save_destination;
+mod self_backup;
 mod send_alerts;
 mod snapshot;
 mod sync_accounts;
@@ -51,6 +52,10 @@ pub use renew_domain::{Renewal, renew_domain, set_domain_expiry};
 pub use restore_entity::restore_entity;
 pub use save_destination::{
     NewDestination, authorize_destination, delete_destination, rename_destination, save_destination,
+};
+pub use self_backup::{
+    Restored, SELF_BACKUP_FOLDER, SelfBackupFile, back_up_self, begin_self_backup, fail_self_backup, restore_self,
+    restore_self_from, self_backup_destination, self_backup_files, start_due_self_backup, start_self_backup,
 };
 pub use send_alerts::send_alerts;
 pub use sync_accounts::{refresh_inventory, sync_accounts};
