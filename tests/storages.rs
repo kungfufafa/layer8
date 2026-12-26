@@ -468,6 +468,23 @@ async fn microsoft_is_asked_for_the_access_that_is_chosen(app: Application) -> l
 }
 
 #[laravel::test]
+async fn a_login_storage_needs_its_client_id(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+
+    for mut input in [drive("backups_only"), onedrive("backups_only")] {
+        input["client_id"] = json!("");
+        app.post("/backup-destinations")
+            .json(input)
+            .acting_as(&admin)
+            .await
+            .assert_invalid(&["client_id"]);
+    }
+    assert_eq!(BackupDestination::query().count().await?, 0);
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_storage_is_only_unreachable_after_hours_of_failing(app: Application) -> laravel::Result<()> {
     let admin = User::factory().create().await?;
     app.travel_to(at("2026-12-26T01:00:00Z"));
