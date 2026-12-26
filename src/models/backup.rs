@@ -157,9 +157,10 @@ impl BackupDestination {
         crypt::decrypt_string(&self.config)
     }
 
-    /// Whether people may look through everything that is kept there, rather than only Layer8's own folder.
+    /// Whether people may look through everything that is kept there, rather than only Layer8's own folder. Only
+    /// once the place has worked, which for Drive and OneDrive means once someone has logged in.
     pub fn may_browse(&self) -> bool {
-        self.access == Access::AllFiles
+        self.access == Access::AllFiles && self.checked_at.is_some()
     }
 
     /// Writes down how a check went, with the settings as `rclone` left them, because it renews logins there.

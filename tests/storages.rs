@@ -475,6 +475,30 @@ async fn only_admins_check_a_storage(app: Application) -> laravel::Result<()> {
 }
 
 #[laravel::test]
+async fn a_drive_for_all_files_is_only_browsed_once_logged_in(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let _working = working_place("{}");
+    let started = app
+        .post("/backup-destinations")
+        .json(drive("all_files"))
+        .acting_as(&admin)
+        .await;
+    let mut storage = BackupDestination::query().first_or_fail().await?;
+    assert_eq!(storage.access, Access::AllFiles);
+    assert!(!storage.may_browse());
+
+    let _login = social::fake().with(Provider::GOOGLE, social::User::fake("google-123"));
+    app.get("/auth/google/callback")
+        .acting_as(&admin)
+        .with_cookies_from(&started)
+        .await;
+    storage.refresh().await?;
+    assert!(storage.may_browse());
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn google_drive_only_sees_more_once_google_agrees(app: Application) -> laravel::Result<()> {
     let admin = User::factory().create().await?;
     let _processes = working_place("{}");
