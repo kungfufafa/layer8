@@ -110,7 +110,7 @@ fn reject_partial_split(links: &Links) -> laravel::Result<()> {
     Ok(())
 }
 
-async fn link(entity: EntityKey, links: &Links) -> laravel::Result<()> {
+pub(crate) async fn link(entity: EntityKey, links: &Links) -> laravel::Result<()> {
     wait_for_other_hosts(entity, links.rel_type).await?;
 
     let relations = Relation::query()
@@ -156,7 +156,7 @@ async fn link(entity: EntityKey, links: &Links) -> laravel::Result<()> {
     Ok(())
 }
 
-async fn mark_not_applicable(entity: EntityKey, fields: &[String]) -> laravel::Result<()> {
+pub(crate) async fn mark_not_applicable(entity: EntityKey, fields: &[String]) -> laravel::Result<()> {
     let marks = FieldMeta::entity_type.eq(entity.entity_type)
         & FieldMeta::entity_id.eq(entity.id)
         & FieldMeta::state.eq(FieldState::NotApplicable);

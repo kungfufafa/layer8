@@ -14,11 +14,9 @@ pub async fn handle_example(event: Event<ExampleEvent>) {
 /// inside a sync...
 #[listener(at_dispatch)]
 pub async fn settle_addresses(event: Event<Created<Change>>) -> laravel::Result<()> {
-    let kind = event.model.entity_type;
-
     if matches!(
-        kind,
-        EntityType::Ip | EntityType::Network | EntityType::Project | EntityType::Client
+        event.model.entity_type,
+        Some(EntityType::Ip | EntityType::Network | EntityType::Project | EntityType::Client)
     ) {
         Box::pin(Ip::settle(&[])).await?;
     }

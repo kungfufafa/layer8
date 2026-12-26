@@ -16,13 +16,16 @@ mod evaluate_inventory;
 mod install_rclone;
 mod keep_watch;
 mod link_account;
+mod mark_checked;
 mod parent_domain;
 mod publish_record;
 mod read_servers;
+mod record_edit;
 mod relate;
 mod renew_domain;
 mod reset_password;
 mod restore_entity;
+mod revert_edit;
 mod save_destination;
 mod send_alerts;
 mod snapshot;
@@ -51,13 +54,16 @@ pub use install_rclone::{
 };
 pub use keep_watch::keep_watch;
 pub use link_account::{change_access, link_account};
+pub use mark_checked::mark_checked;
 pub use parent_domain::parent_domain;
 pub use publish_record::{RecordEdit, publish_difference, publish_record};
 pub use read_servers::read_servers;
-pub use relate::relate;
+pub use record_edit::record_edit;
+pub use relate::{Maker, relate, relate_from};
 pub use renew_domain::{Renewal, renew_domain, set_domain_expiry};
 pub use reset_password::{RESET_LINK_MINUTES, ResetLink, find_reset_link, make_reset_link, reset_password};
 pub use restore_entity::restore_entity;
+pub use revert_edit::revert_edit;
 pub use save_destination::{
     Checked, NewDestination, accept_host_key, after_checks, authorize_destination, check_destination, check_lock,
     delete_destination, relabel_destination, save_destination,

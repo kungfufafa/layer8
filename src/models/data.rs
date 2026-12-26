@@ -1,4 +1,5 @@
 use laravel::model::{BelongsTo, HasMany, model};
+use laravel::time::Timestamp;
 use laravel::time::civil::Date;
 use serde::Deserialize;
 use serde_json::Value;
@@ -31,6 +32,8 @@ pub struct DataStore {
 
     #[has_many(foreign_key = "store_id")]
     pub resources: HasMany<DataResource>,
+    #[serde(skip)]
+    pub created_at: Option<Timestamp>,
 }
 
 slug_from!(DataStore: name);
@@ -62,6 +65,8 @@ pub struct DataResource {
 
     #[belongs_to]
     pub store: BelongsTo<DataStore>,
+    #[serde(skip)]
+    pub created_at: Option<Timestamp>,
 }
 
 slug_from!(DataResource: name);
@@ -83,6 +88,8 @@ pub struct ExternalService {
     pub notes: String,
     #[default]
     pub attributes: Value,
+    #[serde(skip)]
+    pub created_at: Option<Timestamp>,
 }
 
 slug_from!(ExternalService: name);

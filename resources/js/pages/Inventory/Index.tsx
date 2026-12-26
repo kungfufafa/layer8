@@ -9,6 +9,7 @@ import { DeleteItems } from '@/components/inventory/delete-items';
 import { DiscardChanges } from '@/components/inventory/discard-changes';
 import { ItemForm } from '@/components/inventory/item-form';
 import { ItemPanel } from '@/components/inventory/item-panel';
+import { MarkChecked } from '@/components/inventory/mark-checked';
 import { SeverityIcon } from '@/components/inventory/problem-list';
 import { ServerConnectionForm } from '@/components/inventory/server-connection-form';
 import { Empty, Page, Toolbar } from '@/components/page';
@@ -326,6 +327,10 @@ function Inventory({ type, items, problems }: Props) {
                                         onAssigned={() => setSelected([])}
                                     />
                                 )}
+                                <MarkChecked
+                                    items={selectedRows.map(({ id }) => ({ entity_type: type, id }))}
+                                    onChecked={() => setSelected([])}
+                                />
                                 <Button
                                     variant="outline"
                                     size="sm"

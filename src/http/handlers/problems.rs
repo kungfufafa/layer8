@@ -5,7 +5,7 @@ use crate::graph::{Graph, storage_problems};
 use crate::models::{Role, User};
 
 pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
-    let graph = Graph::load().await?;
+    let graph = Graph::load_with_ages().await?;
     let problems = graph.problems(&graph.paths());
     // Until people may be given storages of their own, only admins hear about them...
     let storages = match user.role {

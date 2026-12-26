@@ -1,4 +1,5 @@
 use laravel::model::{BelongsTo, HasMany, model};
+use laravel::time::Timestamp;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -26,6 +27,8 @@ pub struct Policy {
 
     #[has_many]
     pub attachments: HasMany<PolicyAttachment>,
+    #[serde(skip)]
+    pub created_at: Option<Timestamp>,
 }
 
 slug_from!(Policy: name);

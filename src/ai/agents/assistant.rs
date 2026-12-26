@@ -170,7 +170,7 @@ impl Agent for Assistant {
 impl Assistant {
     pub async fn new(page: String, item: Option<EntityKey>, timezone: String, role: Role) -> laravel::Result<Self> {
         Ok(Self {
-            graph: Mutex::new(Arc::new(Graph::load().await?)),
+            graph: Mutex::new(Arc::new(Graph::load_with_ages().await?)),
             drafts: Mutex::default(),
             page,
             item,
@@ -184,7 +184,7 @@ impl Assistant {
     }
 
     pub async fn refresh(&self) -> laravel::Result<()> {
-        let graph = Arc::new(Graph::load().await?);
+        let graph = Arc::new(Graph::load_with_ages().await?);
         *self.graph.lock().unwrap_or_else(PoisonError::into_inner) = graph;
 
         Ok(())

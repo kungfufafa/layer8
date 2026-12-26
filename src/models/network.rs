@@ -4,6 +4,7 @@ use laravel::db::{self, col, values};
 use laravel::lang;
 use laravel::model::{BelongsTo, Changes, Draft, HasMany, Hooks, model};
 use laravel::prelude::*;
+use laravel::time::Timestamp;
 use laravel::validation::invalid;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -33,6 +34,8 @@ pub struct Network {
 
     #[has_many]
     pub ips: HasMany<Ip>,
+    #[serde(skip)]
+    pub created_at: Option<Timestamp>,
 }
 
 slug_from!(Network: name);
@@ -66,6 +69,8 @@ pub struct Ip {
     pub network: BelongsTo<Option<Network>>,
     #[has_many]
     pub listeners: HasMany<HopListener>,
+    #[serde(skip)]
+    pub created_at: Option<Timestamp>,
 }
 
 /// An address takes its place at once where that is free, and stays open where another one already is. Its

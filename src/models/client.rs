@@ -1,4 +1,5 @@
 use laravel::model::{BelongsTo, Changes, Draft, Faker, HasMany, Hooks, IntoCreate, create, factory, model};
+use laravel::time::Timestamp;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -24,6 +25,8 @@ pub struct Client {
 
     #[has_many]
     pub projects: HasMany<Project>,
+    #[serde(skip)]
+    pub created_at: Option<Timestamp>,
 }
 
 slug_from!(Client: name);
@@ -47,6 +50,8 @@ pub struct Project {
 
     #[belongs_to]
     pub client: BelongsTo<Client>,
+    #[serde(skip)]
+    pub created_at: Option<Timestamp>,
 }
 
 impl Hooks for Project {
