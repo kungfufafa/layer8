@@ -139,7 +139,7 @@ const describers: Record<string, Describe> = {
         hint: 'Pilih network yang benar, atau perbaiki CIDR-nya.',
     }),
     network_overlap: (label, { other, cidr }) => ({
-        title: `${label}: rentangnya sama dengan ${other}`,
+        title: `${label}: rentangnya bertabrakan dengan ${other}`,
         hint: `Alamat di ${cidr} jadi tidak jelas milik network yang mana. Perbaiki CIDR-nya, atau gabungkan keduanya.`,
     }),
     shared_data: (label) => ({

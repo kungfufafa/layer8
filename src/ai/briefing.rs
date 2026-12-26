@@ -318,8 +318,9 @@ pub fn explain_problem(code: ProblemCode) -> Option<&'static str> {
         ListenerConflict => "Two listeners have the same address and port, and at most one is right.",
         ListenConflict => "Two processes on one server can't listen at the same address and port.",
         NetworkOverlap => {
-            "Two networks have the same range, so an address can't tell which of them it's in. That only counts \
-             for a public range, or for private ranges of one client. Correct the cidr of one, or merge them."
+            "Two networks collide, so an address can't tell which of them it's in: public ranges that are the same \
+             or that two clients share a part of, or the same private range at one client or at none. Correct the \
+             cidr of one, or merge them."
         }
         DnsMissing => "There is an app with this name, but no DNS record. Add the record that public DNS has.",
         DnsDangling => {

@@ -291,6 +291,52 @@ async fn the_same_range_only_clashes_where_one_address_could_mean_both(_app: App
     Ok(())
 }
 
+#[laravel::test]
+async fn public_ranges_of_two_clients_and_private_ranges_of_nobody_clash(_app: Application) -> laravel::Result<()> {
+    let [first, second] = [Client::factory().create().await?, Client::factory().create().await?];
+    let [one, other] = [
+        create!(Project::factory() { client: &first }).await?,
+        create!(Project::factory() { client: &second }).await?,
+    ];
+
+    add_networks(&[
+        ("Hoster block", "198.51.100.0/24", None),
+        ("A block", "198.51.100.0/28", Some(&one)),
+        ("A slice", "198.51.100.0/29", Some(&one)),
+        ("Lab", "10.9.0.0/24", None),
+        ("Lab subnet", "10.9.0.128/25", None),
+    ])
+    .await?;
+    assert!(problems(ProblemCode::NetworkOverlap).await?.is_empty());
+
+    add_networks(&[
+        ("B block", "198.51.100.8/29", Some(&other)),
+        ("Lab again", "10.9.0.0/24", None),
+    ])
+    .await?;
+
+    let found = problems(ProblemCode::NetworkOverlap).await?;
+    let found: Vec<_> = found
+        .iter()
+        .map(|(label, values)| (label.as_str(), values["other"].as_str().unwrap_or_default()))
+        .collect();
+    assert_eq!(found, [("B block", "A block"), ("Lab again", "Lab")]);
+
+    Ok(())
+}
+
+async fn add_networks(networks: &[(&str, &str, Option<&Project>)]) -> laravel::Result<()> {
+    for &(name, cidr, project) in networks {
+        let network = create!(Network { name, cidr }).await?;
+
+        if let Some(project) = project {
+            relate(&network, RelationType::BelongsToProject, project).await?;
+        }
+    }
+
+    Ok(())
+}
+
 async fn workload_on(server: &ComputeNode) -> laravel::Result<Workload> {
     let app = create!(App {
         service_name: "api",
