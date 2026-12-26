@@ -1,9 +1,8 @@
-import { Link, router, useForm } from '@inertiajs/react';
+import { router, useForm } from '@inertiajs/react';
 import { IconClock, IconDatabase, IconDotsVertical, IconKey, IconPlayerPlay, IconTrash } from '@tabler/icons-react';
 import { type SubmitEvent, useState } from 'react';
 
 import { defaultSchedule, ScheduleFields } from '@/components/backups/schedule-fields';
-import { SeverityIcon } from '@/components/inventory/problem-list';
 import {
     AlertDialog,
     AlertDialogAction,
@@ -34,8 +33,7 @@ import {
 import { describeSchedule, planStatuses, selfStatusOf } from '@/lib/backups';
 import { formatDateTime, formatSize } from '@/lib/inventory';
 import { formatDuration } from '@/lib/monitors';
-import { describeSelfBackupProblem } from '@/lib/problems';
-import type { Destination, SelfBackup, SelfBackupProblem, SelfBackups, SelfSchedule } from '@/types/backups';
+import type { Destination, SelfBackup, SelfBackups, SelfSchedule } from '@/types/backups';
 
 const RECOVERY_GUIDE = 'https://github.com/kungfufafa/layer8/blob/main/docs/pemulihan.md';
 
@@ -263,37 +261,5 @@ function SelfPlanForm({ plan, destinations, onClose }: SelfPlanFormProps) {
                 </form>
             </DialogContent>
         </Dialog>
-    );
-}
-
-/** What is wrong with the backups of Layer8 itself, above the problems of the inventory. */
-export function SelfBackupProblems({ problems }: { problems: SelfBackupProblem[] }) {
-    return (
-        <ul aria-label="Masalah backup Layer8" className="divide-y">
-            {problems.map((problem) => {
-                const { title, hint } = describeSelfBackupProblem(problem);
-
-                return (
-                    <li key={problem.code} className="flex gap-2 px-3 py-2.5">
-                        <span className="pt-0.5">
-                            <SeverityIcon severity={problem.severity} />
-                        </span>
-                        <div className="min-w-0">
-                            <p className="wrap-anywhere">{title}</p>
-                            <p className="text-xs whitespace-pre-line wrap-anywhere text-muted-foreground">{hint}</p>
-                        </div>
-                        <Button
-                            variant="outline"
-                            size="sm"
-                            className="ml-auto shrink-0"
-                            nativeButton={false}
-                            render={<Link href="/backups" />}
-                        >
-                            Buka Backup
-                        </Button>
-                    </li>
-                );
-            })}
-        </ul>
     );
 }

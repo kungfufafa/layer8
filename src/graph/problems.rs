@@ -22,9 +22,11 @@ use crate::sources::{MailRecords, SpfFault, TunnelStatus, proves_ownership};
 use crate::support::cidr::Cidr;
 use crate::support::mail_services::MailService;
 
+mod admin;
 mod self_backup;
 
-pub use self_backup::{SelfBackupProblem, SelfBackupState};
+pub use admin::{AdminProblem, admin_problems};
+pub use self_backup::SelfBackupState;
 
 /// An expiry that is this many days away is an error rather than a warning.
 const CRITICAL_DAYS: i64 = 7;

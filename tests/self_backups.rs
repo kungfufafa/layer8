@@ -273,11 +273,15 @@ async fn only_admins_see_and_change_the_backups_of_layer8(app: Application) -> l
         .equals("self_backup.key_fingerprint", credentials::current_fingerprint()?)
         .equals("self_backup.plan.keep_days", 7)
         .has_count("self_backup.backups", 1);
-    app.get("/problems")
-        .acting_as(&admin)
-        .await
-        .assert_inertia()
-        .has_count("self_backup_problems", 1);
+    for page in ["/", "/problems"] {
+        app.get(page)
+            .acting_as(&admin)
+            .await
+            .assert_inertia()
+            .has_count("admin_problems", 1)
+            .equals("admin_problems.0.code", "backup_failed")
+            .equals("admin_problems.0.label", "Database Layer8 sendiri");
+    }
 
     for user in [&editor, &viewer] {
         app.get("/backups")
@@ -285,11 +289,13 @@ async fn only_admins_see_and_change_the_backups_of_layer8(app: Application) -> l
             .await
             .assert_inertia()
             .equals("self_backup", Value::Null);
-        app.get("/problems")
-            .acting_as(user)
-            .await
-            .assert_inertia()
-            .has_count("self_backup_problems", 0);
+        for page in ["/", "/problems"] {
+            app.get(page)
+                .acting_as(user)
+                .await
+                .assert_inertia()
+                .has_count("admin_problems", 0);
+        }
         app.put("/self-backup-plan")
             .json(schedule(storage.id, 3))
             .acting_as(user)

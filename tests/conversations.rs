@@ -1,9 +1,9 @@
 use app::actions::relate;
 use app::ai::agents::Assistant;
 use app::models::{
-    AiConnection, AiProvider, BillingCycle, ComputeCategory, ComputeNode, Conversation, ConversationMessage, Domain,
-    EntityKey, EntityType, HostType, LinkedAccount, Project, Provider, RelationType, ServiceKind, Source, Subscription,
-    User, ZoneCheck, ZoneRecords,
+    AiConnection, AiProvider, BackupDestination, BackupStatus, BillingCycle, ComputeCategory, ComputeNode, Conversation,
+    ConversationMessage, DestinationKind, Domain, EntityKey, EntityType, Frequency, HostType, LinkedAccount, Project,
+    Provider, RelationType, SelfBackup, SelfBackupPlan, ServiceKind, Source, Subscription, User, ZoneCheck, ZoneRecords,
 };
 use app::sources::{Observation, ZoneRecord};
 use laravel::ai::{Agent, Reply};
@@ -237,6 +237,57 @@ async fn everything_that_the_ai_looks_up_can_be_looked_back_at(app: Application)
     assert_eq!(parts.len(), 10);
     assert!(parts[..9].iter().all(|step| step["is_failed"] == false), "{parts:?}");
     assert_eq!(chat["turns"][0]["is_answered"], true);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn only_admins_hear_from_the_ai_about_the_backups_of_layer8(app: Application) -> laravel::Result<()> {
+    let storage = create!(BackupDestination {
+        name: "Lokal",
+        kind: DestinationKind::Other,
+        config: ""
+    })
+    .await?;
+    create!(SelfBackupPlan {
+        backup_destination_id: storage.id,
+        frequency: Frequency::Daily,
+        hour: 2,
+        timezone: "Asia/Jakarta",
+        keep_days: 7,
+    })
+    .await?;
+    create!(SelfBackup {
+        backup_destination_id: storage.id,
+        status: BackupStatus::Failed,
+        key_fingerprint: "0123456789ab",
+        failure: "The disk is full.",
+        started_at: laravel::now().timestamp(),
+        finished_at: laravel::now().timestamp(),
+    })
+    .await?;
+    let connection = linked().await?;
+
+    for (user, count) in [
+        (User::factory().create().await?, 1),
+        (User::factory().viewer().create().await?, 0),
+    ] {
+        let chatter = Chatter {
+            app: &app,
+            user,
+            connection: AiConnection::find_or_fail(connection.id).await?,
+        };
+        let _fake = Assistant::fake().script([
+            Reply::calls(vec![call("list_problems", json!({}))]),
+            Reply::text("Aman."),
+        ]);
+        let id = chatter.start("ada masalah?").await;
+        chatter.say(&id, "ada masalah?", None).await;
+
+        let results = results().await?;
+        let problems = results.last().expect("the problems were listed")["admin_problems"].clone();
+        assert_eq!(problems.as_array().map(Vec::len), Some(count), "{problems}");
+    }
 
     Ok(())
 }

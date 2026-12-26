@@ -1,10 +1,9 @@
 import { IconAlertTriangle, IconCategory, IconCircleCheck, IconLink } from '@tabler/icons-react';
 import { useMemo, useState } from 'react';
 
-import { SelfBackupProblems } from '@/components/backups/self-backup';
 import { ProblemAction } from '@/components/inventory/problem-action';
 import { EntityChip } from '@/components/inventory/entity-chip';
-import { SeverityIcon } from '@/components/inventory/problem-list';
+import { AdminProblems, SeverityIcon } from '@/components/inventory/problem-list';
 import { Interruptions } from '@/components/interruptions';
 import { Empty, Page, Toolbar } from '@/components/page';
 import { DataTable, type DataTableColumnDef, DataTableFilter, DataTableViewOptions } from '@/components/ui/data-table';
@@ -13,10 +12,9 @@ import { useDirectory } from '@/hooks/use-directory';
 import { useScope } from '@/hooks/use-scope';
 import { entities } from '@/lib/entities';
 import { severities } from '@/lib/inventory';
-import { describeProblem } from '@/lib/problems';
-import type { SelfBackupProblem } from '@/types/backups';
+import { describeAdminProblem, describeProblem } from '@/lib/problems';
 import type { Interruption } from '@/types/interruptions';
-import type { Problem, Severity } from '@/types/inventory';
+import type { AdminProblem, Problem, Severity } from '@/types/inventory';
 
 const severityOrder: Record<Severity, number> = {
     error: 0,
@@ -27,17 +25,26 @@ const severityOrder: Record<Severity, number> = {
 interface Props {
     problems: Problem[];
     interruptions: Interruption[];
-    /** Empty for anyone but admins. */
-    self_backup_problems: SelfBackupProblem[];
+    /** Apart from the inventory, so in no scope. Empty for anyone but admins. */
+    admin_problems: AdminProblem[];
 }
 
-export default function Index({ problems, interruptions, self_backup_problems }: Props) {
+export default function Index({ problems, interruptions, admin_problems }: Props) {
     const { find } = useDirectory();
     const { scope, includes } = useScope();
     const [shown, setShown] = useState<Severity | 'all'>('all');
     const [text, setText] = useState('');
 
     const inScope = useMemo(() => problems.filter(({ entity }) => includes(entity)), [problems, includes]);
+    const apart = scope ? [] : admin_problems;
+    const apartShown = apart.filter((problem) => {
+        const { title, hint } = describeAdminProblem(problem);
+
+        return (
+            (shown === 'all' || problem.severity === shown) &&
+            [title, hint].some((value) => value.toLowerCase().includes(text.trim().toLowerCase()))
+        );
+    });
     const rows = useMemo(() => {
         const needle = text.trim().toLowerCase();
 
@@ -57,7 +64,8 @@ export default function Index({ problems, interruptions, self_backup_problems }:
             return [title, hint, entityLabel, typeLabel].some((value) => value.toLowerCase().includes(needle));
         });
     }, [inScope, shown, text, find]);
-    const count = (severity: Severity) => inScope.filter((problem) => problem.severity === severity).length;
+    const count = (severity: Severity) =>
+        [...inScope, ...apart].filter((problem) => problem.severity === severity).length;
 
     const columns = useMemo<DataTableColumnDef<Problem>[]>(
         () => [
@@ -106,9 +114,9 @@ export default function Index({ problems, interruptions, self_backup_problems }:
 
     return (
         <Page icon={IconAlertTriangle} title="Masalah">
-            {(interruptions.length > 0 || self_backup_problems.length > 0) && (
+            {interruptions.length + apartShown.length > 0 && (
                 <div className="max-h-1/2 shrink-0 divide-y overflow-y-auto border-b">
-                    {self_backup_problems.length > 0 && <SelfBackupProblems problems={self_backup_problems} />}
+                    {apartShown.length > 0 && <AdminProblems problems={apartShown} />}
                     {interruptions.length > 0 && <Interruptions interruptions={interruptions} />}
                 </div>
             )}
@@ -116,7 +124,7 @@ export default function Index({ problems, interruptions, self_backup_problems }:
                 columns={columns}
                 data={rows}
                 toolbar={(table) => (
-                    <Toolbar label={scope ? scope.label : 'Semua'} count={rows.length}>
+                    <Toolbar label={scope ? scope.label : 'Semua'} count={rows.length + apartShown.length}>
                         <div className="ml-auto flex flex-wrap items-center gap-1.5">
                             <DataTableFilter value={text} onChange={setText} />
                             <DataTableViewOptions table={table} />

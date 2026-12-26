@@ -1,13 +1,20 @@
+use laravel::auth::Auth;
 use laravel::inertia::{self, Page, props};
 use serde_json::{Value, json};
 
-use crate::graph::{Graph, Target};
-use crate::models::{AiConnection, BackupDestination, EntityType, NotificationChannel};
+use crate::graph::{Graph, Target, admin_problems};
+use crate::models::{AiConnection, BackupDestination, EntityType, NotificationChannel, Role, User};
 
 /// The first page: what needs attention, how things are going, and what isn't set up yet.
-pub async fn index() -> laravel::Result<Page> {
+pub async fn index(auth: Auth<User>) -> laravel::Result<Page> {
     let graph = Graph::load().await?;
     let problems = graph.problems(&graph.paths());
+    let is_admin = auth.user().await?.is_some_and(|user| user.role == Role::Admin);
+    let admin_problems = if is_admin {
+        admin_problems(&graph).await?
+    } else {
+        Vec::new()
+    };
     let monitors: Vec<Value> = graph
         .targets()
         .iter()
@@ -30,6 +37,7 @@ pub async fn index() -> laravel::Result<Page> {
         "Home",
         props! {
             problems,
+            admin_problems,
             "interruptions" => graph.interruptions(),
             monitors,
             backed_up,

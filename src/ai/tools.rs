@@ -8,13 +8,14 @@ use serde_json::{Value, json};
 
 use crate::ai::agents::{Assistant, ProposedChange};
 use crate::ai::briefing::{
-    describe, describe_difference, describe_fields, describe_path, describe_problem, describe_zone, explain_problem,
+    describe, describe_admin_problem, describe_difference, describe_fields, describe_path, describe_problem,
+    describe_zone, explain_problem,
 };
 use crate::ai::proposal::{NewItem, Proposal};
-use crate::graph::{Coverage, Graph, Path, ProjectCost};
+use crate::graph::{Coverage, Graph, Path, ProjectCost, admin_problems};
 use crate::models::{
     Change, ComputeNode, DataStore, Domain, EntityKey, EntityType, Evaluation, EvaluationStatus, Finding, Monitor,
-    MonitorStatus, Outage, RelationType, Subscription,
+    MonitorStatus, Outage, RelationType, Role, Subscription,
 };
 
 /// How much of a long list an AI gets to read at once.
@@ -143,12 +144,17 @@ pub async fn list_hosts(
 }
 
 /// List what is wrong or risky right now: problems that Layer8 found, differences between the inventory
-/// and what providers and servers report, and the open findings of the latest evaluation.
+/// and what providers and servers report, and the open findings of the latest evaluation. For an admin,
+/// also what is wrong apart from the inventory, such as with Layer8's own backups.
 #[ai::tool]
 pub async fn list_problems(assistant: &Assistant) -> laravel::Result<Value> {
     let graph = &assistant.graph();
     let mut problems = graph.problems(&graph.paths());
     problems.sort_by_key(|problem| problem.severity);
+    let apart = match assistant.role {
+        Role::Admin => admin_problems(graph).await?,
+        Role::Editor | Role::Viewer => Vec::new(),
+    };
 
     let differences = graph.compare().differences;
     let open = differences.iter().filter(|difference| difference.ignored_id.is_none());
@@ -177,6 +183,7 @@ pub async fn list_problems(assistant: &Assistant) -> laravel::Result<Value> {
     Ok(json!({
         "what_problems_mean": meanings,
         "problems": shorten(problems.iter().map(describe_problem).collect()),
+        "admin_problems": apart.iter().map(describe_admin_problem).collect::<Vec<_>>(),
         "differences": shorten(open.map(describe_difference).collect()),
         "evaluated_at": evaluation.and_then(|evaluation| assistant.time(evaluation.started_at)),
         "findings": findings

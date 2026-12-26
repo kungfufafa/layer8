@@ -1,17 +1,9 @@
-use serde::Serialize;
+use laravel::lang;
 use serde_json::{Map, Value, json};
 
+use super::AdminProblem;
 use crate::graph::{Graph, ProblemCode, Severity};
 use crate::models::{BackupStatus, SelfBackup, SelfBackupPlan};
-
-/// A problem with the backups of Layer8 itself, which is about nothing in the inventory, so only admins
-/// see it.
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct SelfBackupProblem {
-    pub code: ProblemCode,
-    pub severity: Severity,
-    pub values: Map<String, Value>,
-}
 
 /// Where the backups of Layer8 itself stand, which are no part of the inventory.
 pub struct SelfBackupState {
@@ -31,7 +23,7 @@ impl SelfBackupState {
     }
 
     /// What is wrong with them, in the codes of clients' backups.
-    pub fn problems(&self, graph: &Graph) -> Vec<SelfBackupProblem> {
+    pub fn problems(&self, graph: &Graph) -> Vec<AdminProblem> {
         let mut problems = Vec::new();
 
         if self.plan.is_none() {
@@ -41,27 +33,25 @@ impl SelfBackupState {
         let finished = self.finished.as_ref();
 
         if let Some(failure) = finished.and_then(|backup| backup.failure.as_deref()) {
-            problems.push(SelfBackupProblem {
-                code: ProblemCode::BackupFailed,
-                severity: Severity::Error,
-                values: Map::from_iter([("reason".to_owned(), json!(failure))]),
-            });
+            problems.push(problem(
+                ProblemCode::BackupFailed,
+                Map::from_iter([("reason".to_owned(), json!(failure))]),
+            ));
         }
 
         if self.is_overdue(graph) {
             let running = self.running();
 
-            problems.push(SelfBackupProblem {
-                code: ProblemCode::BackupOverdue,
-                severity: Severity::Error,
-                values: Map::from_iter([
+            problems.push(problem(
+                ProblemCode::BackupOverdue,
+                Map::from_iter([
                     ("is_running".to_owned(), json!(running.is_some())),
                     (
                         "since".to_owned(),
                         json!(running.or(finished).map(|backup| backup.started_at)),
                     ),
                 ]),
-            });
+            ));
         }
 
         problems
@@ -87,5 +77,15 @@ impl SelfBackupState {
         self.latest
             .as_ref()
             .filter(|backup| backup.status == BackupStatus::Running)
+    }
+}
+
+fn problem(code: ProblemCode, values: Map<String, Value>) -> AdminProblem {
+    AdminProblem {
+        code,
+        severity: Severity::Error,
+        subject: "layer8:self_backup".to_owned(),
+        label: lang::get!("Layer8's own database"),
+        values,
     }
 }

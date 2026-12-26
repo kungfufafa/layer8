@@ -1,4 +1,4 @@
-import type { EntityKey, Problem, Severity, SyncFailure } from '@/types/inventory';
+import type { EntityKey, SyncFailure } from '@/types/inventory';
 
 export type DestinationKind = 'drive' | 's3' | 'sftp' | 'ftp' | 'other';
 export type Frequency = 'hourly' | 'daily' | 'weekly';
@@ -95,13 +95,6 @@ export interface SelfBackups {
     is_overdue: boolean;
     /** Of the APP_KEY that new backups need. */
     key_fingerprint: string;
-}
-
-/** A problem with the backups of Layer8 itself, which is about nothing in the inventory. */
-export interface SelfBackupProblem {
-    code: 'backup_failed' | 'backup_overdue';
-    severity: Severity;
-    values: Problem['values'];
 }
 
 export interface FoundStore {

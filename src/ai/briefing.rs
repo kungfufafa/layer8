@@ -5,7 +5,7 @@ use laravel::prelude::*;
 use laravel::time::Timestamp;
 use serde_json::{Map, Value, json};
 
-use crate::graph::{Difference, FieldKind, Graph, Path, Problem, ProblemCode, ZoneReview};
+use crate::graph::{AdminProblem, Difference, FieldKind, Graph, Path, Problem, ProblemCode, ZoneReview};
 use crate::models::{ComputeNode, Domain, EntityKey, EntityType, Finding, Hop, Lifecycle};
 use crate::sources::ZoneRecord;
 
@@ -231,6 +231,16 @@ pub fn describe_problem(problem: &Problem) -> Value {
         "item": problem.entity.to_string(),
         "name": problem.label,
         "host": problem.host,
+        "about": problem.values,
+    })
+}
+
+/// What is wrong with something that isn't an item of the inventory, such as Layer8's own backups.
+pub fn describe_admin_problem(problem: &AdminProblem) -> Value {
+    json!({
+        "code": problem.code,
+        "severity": problem.severity,
+        "name": problem.label,
         "about": problem.values,
     })
 }

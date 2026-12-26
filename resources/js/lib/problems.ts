@@ -2,8 +2,7 @@ import { describeValue, labelOfField } from '@/lib/differences';
 import { entities } from '@/lib/entities';
 import { formatDateTime, keyOf, stepNotes } from '@/lib/inventory';
 import { hrefOf } from '@/lib/navigation';
-import type { SelfBackupProblem } from '@/types/backups';
-import type { EntityType, Problem } from '@/types/inventory';
+import type { AdminProblem, EntityType, Problem } from '@/types/inventory';
 
 interface Text {
     title: string;
@@ -334,6 +333,11 @@ export function describeProblem({ code, entity, label, host, values }: Problem):
     return describers[code]?.(name, values, entity.entity_type) ?? { title: label, hint: code };
 }
 
+/** Words for a problem apart from the inventory, in those of the problems of its items. */
+export function describeAdminProblem({ code, label, values }: AdminProblem): Text {
+    return describers[code](label, values, 'data_store');
+}
+
 /** What to fill in or correct, for the problems that are about one field of an item. */
 const fieldsToFix: Record<string, string> = {
     compute_placement_unknown: 'site',
@@ -377,11 +381,6 @@ const seeStatus = ({ entity }: Problem) => ({ label: 'Lihat status', href: `/mon
 const seeMail = ({ entity }: Problem) => ({ label: 'Lihat rute email', href: `/mail-checks?domain=${entity.id}` });
 const tidyDns = ({ entity }: Problem) => ({ label: 'Rapikan DNS', href: `/zone-checks?domain=${entity.id}` });
 const seePath = ({ entity }: Problem) => ({ label: 'Lihat jalur', href: hrefOf(entity) });
-/** Words for a problem with the backups of Layer8 itself, in those of clients' backups. */
-export function describeSelfBackupProblem({ code, values }: SelfBackupProblem): Text {
-    return describers[code]('Database Layer8 sendiri', values, 'data_store');
-}
-
 const seeBackups = () => ({ label: 'Buka Backup', href: '/backups' });
 const add = (type: EntityType, query: string) => ({
     label: `Tambah ${entities[type].label}`,

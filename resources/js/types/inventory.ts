@@ -229,6 +229,16 @@ export interface Problem {
     values: Record<string, Value>;
 }
 
+/** What is wrong with something that isn't an item of the inventory, such as Layer8's own backups. Only admins get these. */
+export interface AdminProblem {
+    code: 'backup_failed' | 'backup_overdue';
+    severity: Severity;
+    /** What it's about, such as `layer8:self_backup`. */
+    subject: string;
+    label: string;
+    values: Record<string, Value>;
+}
+
 export interface Kind {
     id: number;
     category: string;
