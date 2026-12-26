@@ -19,6 +19,10 @@ const UNIQUE: [(EntityType, &[&str]); 4] = [
     (EntityType::Deployment, &["app_id", "environment_id", "location"]),
 ];
 
+/// The fields that say where an address belongs: its own, and the client of its project. Taking back any other
+/// one leaves every address where it is, even one that is open.
+const PLACES: [&str; 4] = ["address", "network_id", "links.belongs_to_project", "client_id"];
+
 /// Takes an edit back by putting back what its fields were before, the hidden ones from where they're
 /// kept encrypted. It's refused when one of them changed again since, points at something that is
 /// gone, or is what another entity has now.
@@ -52,23 +56,16 @@ pub async fn revert_edit(edit: Change) -> laravel::Result<Change> {
 
         reject_conflicts(&graph, &edit, entity, &fields).await?;
         reject_taken(&graph, entity, &fields).await?;
-        if entity.entity_type == EntityType::Ip {
-            Ip::open(entity.id).await?;
-        }
 
+        let moved = Ip::moved_by(entity).filter(|_| fields.iter().any(|field| PLACES.contains(&field.field.as_str())));
         let reverted = Box::pin(record_edit(
             entity,
             ChangeAction::Revert,
-            Box::pin(put_back(&graph, entity, &fields)),
+            Box::pin(Ip::moving(moved, "restoration", put_back(&graph, entity, &fields))),
             |_, name| lang::get!("The change to :name was rolled back.", name = name),
         ))
         .await?;
 
-        if let Some(reach) = Ip::moved_by(entity)
-            && let Some((address, place)) = Box::pin(Ip::place(reach)).await?
-        {
-            invalid!(restoration => Box::pin(Ip::taken(&address, place)).await?);
-        }
         update!(edit {
             restored_at: laravel::now().timestamp()
         })

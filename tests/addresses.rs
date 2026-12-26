@@ -646,6 +646,126 @@ async fn a_rollback_of_the_client_of_a_project_takes_its_addresses_along(app: Ap
     assert_in_place().await
 }
 
+#[laravel::test]
+async fn a_rollback_of_an_address_and_its_project_onto_a_taken_place_says_which_one_is_there(
+    app: Application,
+) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let (first, second) = (place("A").await?, place("B").await?);
+
+    for (old, new, taken) in [
+        ("10.0.0.5", "10.0.0.9", "10.0.0.5 sudah dipakai tanpa network di A."),
+        ("203.0.113.5", "203.0.113.9", "203.0.113.5 sudah tercatat."),
+    ] {
+        app.post("/ips")
+            .acting_as(&user)
+            .json(ip_in(old, &first.project))
+            .await
+            .assert_valid(&[]);
+        let address = the(old).await?;
+        app.put(format!("/ips/{}", address.id))
+            .acting_as(&user)
+            .json(ip_in(new, &second.project))
+            .await
+            .assert_valid(&[]);
+        let edit = Change::query().latest(Change::id).first_or_fail().await?;
+        app.post("/ips")
+            .acting_as(&user)
+            .json(ip_in(old, &first.project))
+            .await
+            .assert_valid(&[]);
+
+        app.post(format!("/changes/{}/restoration", edit.id))
+            .acting_as(&user)
+            .await
+            .assert_invalid_messages(&[("restoration", taken)]);
+        assert_eq!(Ip::find_or_fail(address.id).await?.address, new);
+    }
+
+    assert_in_place().await
+}
+
+#[laravel::test]
+async fn a_rollback_of_an_address_and_its_project_onto_a_free_place_works(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let (first, second) = (place("A").await?, place("B").await?);
+    app.post("/ips")
+        .acting_as(&user)
+        .json(ip_at("10.0.0.5", Some(&first.network), &[&first.project]))
+        .await
+        .assert_valid(&[]);
+    let address = the("10.0.0.5").await?;
+    app.put(format!("/ips/{}", address.id))
+        .acting_as(&user)
+        .json(ip_at("10.0.0.9", Some(&second.network), &[&second.project]))
+        .await
+        .assert_valid(&[]);
+    let edit = Change::query().latest(Change::id).first_or_fail().await?;
+    app.post("/ips")
+        .acting_as(&user)
+        .json(ip("10.0.0.5", Some(&second.network)))
+        .await
+        .assert_valid(&[]);
+
+    app.post(format!("/changes/{}/restoration", edit.id))
+        .acting_as(&user)
+        .await
+        .assert_valid(&[]);
+    let back = Ip::find_or_fail(address.id).await?;
+    assert_eq!(
+        (back.address.as_str(), back.network_id),
+        ("10.0.0.5", Some(first.network.id))
+    );
+    assert_in_place().await
+}
+
+#[laravel::test]
+async fn a_rollback_that_is_not_about_addresses_leaves_an_open_one_open(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let first = place("A").await?;
+    let other = create!(Project::factory() {
+        client_id: first.project.client_id
+    })
+    .await?;
+    for input in [
+        ip_in("10.0.0.9", &first.project),
+        ip_at("10.0.0.9", Some(&first.network), &[&other]),
+    ] {
+        app.post("/ips").acting_as(&user).json(input).await.assert_valid(&[]);
+    }
+    let twin = the("10.0.0.9").await?;
+
+    app.put(format!("/projects/{}", other.id))
+        .acting_as(&user)
+        .json(json!({ "client_id": other.client_id, "name": "portal-baru", "details": { "lifecycle": "active" } }))
+        .await
+        .assert_valid(&[]);
+    let renamed = Change::query().latest(Change::id).first_or_fail().await?;
+    app.put(format!("/ips/{}", twin.id))
+        .acting_as(&user)
+        .json(json!({
+            "address": "10.0.0.9",
+            "network_id": first.network.id,
+            "details": { "lifecycle": "active", "notes": "dicek 27 Des" },
+        }))
+        .await
+        .assert_valid(&[]);
+    let noted = Change::query().latest(Change::id).first_or_fail().await?;
+    delete_entity(&first.network, true).await?;
+    assert_eq!(Ip::find_or_fail(twin.id).await?.client_scope, None);
+
+    for change in [renamed, noted] {
+        app.post(format!("/changes/{}/restoration", change.id))
+            .acting_as(&user)
+            .await
+            .assert_valid(&[]);
+    }
+    assert_eq!(Project::find_or_fail(other.id).await?.name, other.name);
+    let twin = Ip::find_or_fail(twin.id).await?;
+    assert_eq!((twin.notes.as_str(), twin.client_scope), ("", None));
+    assert_in_place().await
+}
+
 /// A sync records a change of each address it adds, so settling every address for each change made it cost the
 /// changes times the addresses. One that a change can't move isn't even read...
 #[laravel::test]
