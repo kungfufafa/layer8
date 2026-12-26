@@ -229,6 +229,14 @@ async fn a_restore_cannot_close_a_loop(_app: Application) -> laravel::Result<()>
 /// Making the row while relating takes a shared lock first on MySQL and MariaDB, where two people relating at
 /// once then wait for each other.
 #[laravel::test]
+async fn the_lock_for_servers_on_servers_is_there_before_anyone_relates(app: Application) -> laravel::Result<()> {
+    app.assert_database_has("graph_settings", json!({ "key": "runs_on_lock" }))
+        .await;
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn the_same_range_only_clashes_where_one_address_could_mean_both(_app: Application) -> laravel::Result<()> {
     let [first, second] = [Client::factory().create().await?, Client::factory().create().await?];
     let [one, other, own] = [

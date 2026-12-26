@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use laravel::db::{self, col, values};
+use laravel::db::{self, col};
 use laravel::lang;
 use laravel::model::create;
 use laravel::validation::invalid;
@@ -83,9 +83,6 @@ pub async fn refuse_loop(from: EntityKey, to: EntityKey) -> laravel::Result<()> 
 /// Makes everyone who adds a host wait for the others until their transactions end, so that two people
 /// can't close a loop together where each of them only sees their own half...
 async fn wait_for_other_hosts() -> laravel::Result<()> {
-    db::table("graph_settings")
-        .insert_or_ignore(values! { key: "runs_on_lock", value: "" })
-        .await?;
     db::table("graph_settings")
         .filter(col("key").eq("runs_on_lock"))
         .lock_for_update()
