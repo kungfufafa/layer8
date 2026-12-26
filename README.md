@@ -241,12 +241,14 @@ Tiga hal ini cukup untuk menghidupkan Layer8 lagi di server lain. Simpan salinan
 
 | Yang disimpan | Kenapa | Cara menyalin |
 | --- | --- | --- |
-| `APP_KEY` | Semua token, kunci SSH, pengaturan rclone, dan login dua langkah dienkripsi dengannya | Salin dari `.env` ke password manager, sekali saja |
-| Database | Seluruh inventaris, akun, riwayat, dan pengaturan | Docker: `docker compose exec -T db pg_dump -U layer8 -Fc layer8 > layer8.dump`. systemd: `pg_dump -Fc`, `mysqldump`, atau `mariadb-dump` sesuai database-nya, atau salin berkas SQLite-nya saat Layer8 berhenti |
+| `APP_KEY` | Semua token, kunci SSH, pengaturan rclone, dan login dua langkah dienkripsi dengannya | Salin dari `.env` ke password manager, juga setiap kali diganti |
+| Database | Seluruh inventaris, akun, riwayat, dan pengaturan | Jadwalkan di halaman Backup, bagian Layer8, atau salin sendiri. Docker: `docker compose exec -T db pg_dump -U layer8 -Fc layer8 > layer8.dump`. systemd: `pg_dump -Fc`, `mysqldump`, atau `mariadb-dump` sesuai database-nya, atau salin berkas SQLite-nya saat Layer8 berhenti |
 | Folder `storage` | Berkas yang ditulis Layer8 sendiri | Docker: `docker run --rm -v layer8_storage:/data -v "$PWD":/out debian:trixie-slim tar czf /out/storage.tgz -C /data .`. systemd: salin `/opt/layer8/storage` |
 
 > [!IMPORTANT]
 > Tanpa `APP_KEY` yang lama, database yang dipulihkan tetap terbaca, tetapi semua token dan kunci di dalamnya harus diisi ulang, dan login dua langkah harus dimatikan dengan `layer8 user:reset-two-factor`.
+
+`APP_KEY` bisa diganti tanpa kehilangan apa pun dengan memindahkan kunci lama ke `APP_PREVIOUS_KEYS` dulu. Langkahnya ada di [docs/pemulihan.md](docs/pemulihan.md#mengganti-app_key).
 
 ### Kalau terjadi bencana
 

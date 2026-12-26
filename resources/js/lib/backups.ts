@@ -10,7 +10,17 @@ import {
 } from '@tabler/icons-react';
 
 import { formatDateTime, formatSize } from '@/lib/inventory';
-import type { Access, Backup, Destination, DestinationKind, Frequency, Plan, Schedule } from '@/types/backups';
+import type {
+    Access,
+    Backup,
+    Destination,
+    DestinationKind,
+    Frequency,
+    Plan,
+    Schedule,
+    SelfBackups,
+    SelfSchedule,
+} from '@/types/backups';
 
 /** What can be chosen when adding storage. Cloudflare R2 is kept as S3. */
 export type StorageChoice = DestinationKind | 'r2';
@@ -114,7 +124,7 @@ export const kinds: Record<string, string> = { postgresql: 'PostgreSQL', mysql: 
 
 export const formatHour = (hour: number) => `${String(hour).padStart(2, '0')}.00`;
 
-export function describeSchedule({ frequency, hour }: Schedule) {
+export function describeSchedule({ frequency, hour }: Schedule | SelfSchedule) {
     return frequency === 'hourly' ? frequencies.hourly : `${frequencies[frequency]} jam ${formatHour(hour)}`;
 }
 
@@ -157,6 +167,14 @@ export function statusOf({ is_overdue, backups: [latest] }: Plan): PlanStatus {
 
     // A backup that can't be restored isn't one...
     return latest.status === 'succeeded' && latest.test_failure ? 'failed' : latest.status;
+}
+
+export function selfStatusOf({ is_overdue, backups: [latest] }: SelfBackups): PlanStatus {
+    if (!latest) {
+        return 'waiting';
+    }
+
+    return is_overdue ? 'overdue' : latest.status;
 }
 
 export const isBusy = ({ backups }: Plan) =>

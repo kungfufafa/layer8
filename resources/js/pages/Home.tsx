@@ -8,12 +8,13 @@ import {
     IconRefresh,
     type Icon as TablerIcon,
 } from '@tabler/icons-react';
+import { cn } from 'cn';
 
 import { AddMenu } from '@/components/home/add-menu';
 import { isSetUp, type Setup, SetupSteps } from '@/components/home/setup-steps';
 import { Interruptions } from '@/components/interruptions';
 import { ProblemAction } from '@/components/inventory/problem-action';
-import { SeverityIcon } from '@/components/inventory/problem-list';
+import { AdminProblems, SeverityIcon } from '@/components/inventory/problem-list';
 import { Empty, Page, Section, Sections } from '@/components/page';
 import { Card, CardContent, CardFooter } from '@/components/ui/card';
 import { useDirectory } from '@/hooks/use-directory';
@@ -26,7 +27,7 @@ import { formatDaysLeft, keyOf } from '@/lib/inventory';
 import { formatDuration, isStale } from '@/lib/monitors';
 import { describeProblem } from '@/lib/problems';
 import type { Interruption } from '@/types/interruptions';
-import type { EntityKey, Problem } from '@/types/inventory';
+import type { AdminProblem, EntityKey, Problem } from '@/types/inventory';
 import type { Monitor } from '@/types/monitors';
 
 /** How many problems are listed, and how many of the same kind, so that one kind doesn't hide the others. */
@@ -38,6 +39,8 @@ const URGENT_DAYS = 7;
 
 interface Props {
     problems: Problem[];
+    /** Apart from the inventory, so in no scope. Empty for anyone but admins. */
+    admin_problems: AdminProblem[];
     interruptions: Interruption[];
     monitors: (Pick<Monitor, 'status' | 'is_paused' | 'checked_at'> & { entity: EntityKey | null })[];
     /** The databases with a backup schedule. */
@@ -74,7 +77,7 @@ export default function Home({ setup, ...props }: Props) {
                         </Card>
                     </Section>
                 )}
-                {hasInventory && <Overview {...props} />}
+                {(hasInventory || props.admin_problems.length > 0) && <Overview {...props} />}
                 {showsSetup && <SetupSteps setup={setup} canHide={hasInventory} />}
                 {!hasInventory && !showsSetup && (
                     <Empty>
@@ -87,22 +90,23 @@ export default function Home({ setup, ...props }: Props) {
     );
 }
 
-function Overview({ problems, ...glances }: Omit<Props, 'setup'>) {
+function Overview({ problems, admin_problems, ...glances }: Omit<Props, 'setup'>) {
     const { scope, includes } = useScope();
     const inScope = problems.filter(({ entity }) => includes(entity));
+    const apart = scope ? [] : admin_problems;
     const urgent = inScope.filter(({ severity }) => severity !== 'info');
     const rest = inScope.length - urgent.length;
 
     return (
         <>
-            <Glances problems={inScope} {...glances} />
+            <Glances problems={inScope} admin_problems={apart} {...glances} />
             <Section
                 title="Perlu dibereskan"
                 description={
                     scope ? `Yang paling penting di ${scope.label}.` : 'Yang paling penting dari semua yang tercatat.'
                 }
             >
-                <Attention problems={urgent} rest={rest} />
+                <Attention problems={urgent} apart={apart} rest={rest} />
             </Section>
         </>
     );
@@ -117,7 +121,15 @@ interface Glance {
     note: string;
 }
 
-function Glances({ problems, interruptions, monitors, backed_up, renewals, sync }: Omit<Props, 'setup'>) {
+function Glances({
+    problems,
+    admin_problems,
+    interruptions,
+    monitors,
+    backed_up,
+    renewals,
+    sync,
+}: Omit<Props, 'setup'>) {
     const now = useNow();
     const { listings } = useDirectory();
     const { scope, includes } = useScope();
@@ -156,10 +168,11 @@ function Glances({ problems, interruptions, monitors, backed_up, renewals, sync 
     const stores = backed_up.filter(includes);
     const countStores = (...codes: string[]) =>
         new Set(problems.filter(({ code }) => codes.includes(code)).map(({ entity }) => keyOf(entity))).size;
-    const failed = countStores('backup_failed', 'restore_failed');
-    const overdue = countStores('backup_overdue');
+    const countApart = (code: AdminProblem['code']) => admin_problems.filter((problem) => problem.code === code).length;
+    const failed = countStores('backup_failed', 'restore_failed') + countApart('backup_failed');
+    const overdue = countStores('backup_overdue') + countApart('backup_overdue');
 
-    if (stores.length > 0) {
+    if (stores.length + failed + overdue > 0) {
         const isStopped = hasStopped(interruptions, 'scheduler', 'worker');
 
         glances.push({
@@ -175,7 +188,7 @@ function Glances({ problems, interruptions, monitors, backed_up, renewals, sync 
                       : isStopped
                         ? 'Tidak jalan'
                         : 'Terjadwal',
-            note: `${stores.length} database`,
+            note: stores.length > 0 ? `${stores.length} database` : 'Database Layer8',
         });
     }
 
@@ -261,7 +274,14 @@ function pick(problems: Problem[]) {
         .slice(0, SHOWN);
 }
 
-function Attention({ problems, rest }: { problems: Problem[]; rest: number }) {
+interface AttentionProps {
+    problems: Problem[];
+    apart: AdminProblem[];
+    /** How many are only info. */
+    rest: number;
+}
+
+function Attention({ problems, apart, rest }: AttentionProps) {
     const shown = pick(problems);
     const hidden = problems.length - shown.length;
     const more = [hidden > 0 && `${hidden} masalah lagi`, rest > 0 && `${rest} info`].filter(Boolean).join(' dan ');
@@ -269,8 +289,9 @@ function Attention({ problems, rest }: { problems: Problem[]; rest: number }) {
     return (
         <Card>
             <CardContent className="p-0">
+                {apart.length > 0 && <AdminProblems problems={apart} />}
                 {shown.length > 0 ? (
-                    <ul className="divide-y">
+                    <ul className={cn('divide-y', apart.length > 0 && 'border-t')}>
                         {shown.map((problem) => {
                             const { title, hint } = describeProblem(problem);
 
@@ -292,10 +313,12 @@ function Attention({ problems, rest }: { problems: Problem[]; rest: number }) {
                         })}
                     </ul>
                 ) : (
-                    <div className="flex flex-col items-center gap-1 px-4 py-6 text-center">
-                        <IconCircleCheck className="size-6 text-tag-green-foreground" />
-                        <p className="text-muted-foreground">Tidak ada yang mendesak.</p>
-                    </div>
+                    apart.length === 0 && (
+                        <div className="flex flex-col items-center gap-1 px-4 py-6 text-center">
+                            <IconCircleCheck className="size-6 text-tag-green-foreground" />
+                            <p className="text-muted-foreground">Tidak ada yang mendesak.</p>
+                        </div>
+                    )
                 )}
             </CardContent>
             {more && (

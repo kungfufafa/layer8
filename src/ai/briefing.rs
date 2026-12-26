@@ -5,7 +5,7 @@ use laravel::prelude::*;
 use laravel::time::Timestamp;
 use serde_json::{Map, Value, json};
 
-use crate::graph::{Difference, FieldKind, Graph, Path, Problem, ProblemCode, StorageProblem, ZoneReview};
+use crate::graph::{AdminProblem, Difference, FieldKind, Graph, Path, Problem, ProblemCode, ZoneReview};
 use crate::models::{ComputeNode, Domain, EntityKey, EntityType, Finding, Hop, Lifecycle};
 use crate::sources::ZoneRecord;
 
@@ -235,12 +235,13 @@ pub fn describe_problem(problem: &Problem) -> Value {
     })
 }
 
-/// What is wrong with a place for backups, which isn't an item of the inventory.
-pub fn describe_storage_problem(problem: &StorageProblem) -> Value {
+/// What is wrong with something that isn't an item of the inventory: Layer8's own backups, or a place for
+/// backups.
+pub fn describe_admin_problem(problem: &AdminProblem) -> Value {
     json!({
         "code": problem.code,
         "severity": problem.severity,
-        "storage": problem.label,
+        "name": problem.label,
         "about": problem.values,
     })
 }

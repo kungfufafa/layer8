@@ -27,6 +27,7 @@ mod reset_password;
 mod restore_entity;
 mod revert_edit;
 mod save_destination;
+mod self_backup;
 mod send_alerts;
 mod snapshot;
 mod sync_accounts;
@@ -49,8 +50,8 @@ pub use describe::{Details, LinkTarget, Links, describe};
 pub use edit_zone::{ZoneWish, edit_zone, undo_zone_edit};
 pub use evaluate_inventory::{evaluate, fail_evaluation, start_evaluation, start_weekly_evaluations};
 pub use install_rclone::{
-    Installation, finish_rclone_installation, install_rclone, installation_lock, place_rclone, rclone_installation,
-    start_rclone_installation, stop_rclone_installation,
+    Installation, finish_rclone_installation, install_rclone, installation_lock, place_rclone,
+    queued_installation_lock, rclone_installation, start_rclone_installation, stop_rclone_installation,
 };
 pub use keep_watch::keep_watch;
 pub use link_account::{change_access, link_account};
@@ -67,6 +68,11 @@ pub use revert_edit::revert_edit;
 pub use save_destination::{
     Checked, NewDestination, accept_host_key, after_checks, authorize_destination, check_destination, check_lock,
     delete_destination, relabel_destination, save_destination,
+};
+pub use self_backup::{
+    Restored, SELF_BACKUP_FOLDER, SelfBackupFile, back_up_self, begin_self_backup, fail_self_backup, restore_self,
+    restore_self_from, self_backup_destination, self_backup_files, start_due_self_backup, start_self_backup,
+    storage_of,
 };
 pub use send_alerts::send_alerts;
 pub use sync_accounts::{refresh_inventory, sync_accounts};

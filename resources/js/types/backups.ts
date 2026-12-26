@@ -80,6 +80,38 @@ export interface Plan extends Schedule {
     backups: Backup[];
 }
 
+/** When Layer8 backs up its own database, and where to. */
+export type SelfSchedule = Omit<Schedule, 'tests_restores'>;
+
+/** One copy of Layer8's own database. */
+export interface SelfBackup {
+    id: number;
+    status: Backup['status'];
+    /** Where it's kept, inside the folder of the storage. */
+    path: string | null;
+    size: number | null;
+    /** Of the APP_KEY that the logins and keys in it need, which isn't in it. */
+    key_fingerprint: string;
+    failure: string | null;
+    /** Made before a restore, by the Layer8 whose backup that was. It isn't deleted from the storage. */
+    is_inherited: boolean;
+    started_at: string;
+    /** Unknown for the one that made the copy that was restored. */
+    finished_at: string | null;
+}
+
+/** The backups of Layer8 itself, which only admins get. */
+export interface SelfBackups {
+    plan: SelfSchedule | null;
+    /** The latest one first. */
+    backups: SelfBackup[];
+    /** Whether the latest one runs, and not for longer than it may. */
+    is_running: boolean;
+    is_overdue: boolean;
+    /** Of the APP_KEY that new backups need. */
+    key_fingerprint: string;
+}
+
 export interface FoundStore {
     engine: Engine;
     container: string | null;
