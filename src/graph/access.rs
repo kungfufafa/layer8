@@ -833,7 +833,7 @@ fn said(action: ChangeAction, name: &str) -> String {
     match action {
         ChangeAction::Create => lang::get!(":name was added.", name = name),
         ChangeAction::Update => lang::get!(":name was updated.", name = name),
-        ChangeAction::Publish => lang::get!(":name was sent to its provider.", name = name),
+        ChangeAction::Publish => lang::get!("The change to :name was sent to its provider.", name = name),
         ChangeAction::Delete => lang::get!(":name was deleted.", name = name),
         ChangeAction::Restore => lang::get!(":name was restored.", name = name),
         ChangeAction::AssignProject => lang::get!(":name was moved to another project.", name = name),
