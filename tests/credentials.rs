@@ -97,7 +97,9 @@ async fn hidden_change(storage: &BackupDestination, key: &str, hidden: &Value) -
         subject_name: storage.name.clone(),
         action: ChangeAction::Update,
         summary: "Password diganti",
-        diff: Json(serde_json::from_value(json!([{ "field": "password", "hidden": true }]))?),
+        diff: Json(serde_json::from_value(
+            json!([{ "field": "password", "hidden": true }])
+        )?),
         secret_diff: with(key).encrypt(hidden)?,
         source: "NAS kantor",
     })

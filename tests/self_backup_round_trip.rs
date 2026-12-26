@@ -256,7 +256,9 @@ async fn layer8_comes_back_from_its_own_backup(app: Application) -> laravel::Res
         subject_name: "Lokal",
         action: ChangeAction::Update,
         summary: "Password diganti",
-        diff: Json(serde_json::from_value(json!([{ "field": "password", "hidden": true }]))?),
+        diff: Json(serde_json::from_value(
+            json!([{ "field": "password", "hidden": true }])
+        )?),
         secret_diff: Encrypter::new(LOST_KEY, Cipher::Aes256Cbc)?.encrypt_string("[]")?,
         source: "Lokal",
     })
