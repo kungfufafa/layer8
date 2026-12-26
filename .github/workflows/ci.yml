@@ -75,7 +75,6 @@ jobs:
             - name: Lint
               run: cargo clippy --all-targets -- -D warnings
 
-            # The backups of Layer8 itself are restored with the programs of the same versions as the servers.
             - name: Run the programs of each database from its own image
               run: |
                   mkdir -p "$RUNNER_TEMP/bin"

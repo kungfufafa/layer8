@@ -84,7 +84,6 @@ pub async fn start_due_self_backup() -> laravel::Result<()> {
 pub async fn back_up_self(mut backup: SelfBackup) -> laravel::Result<SelfBackup> {
     backup.refresh().await?;
 
-    // A restored database has the backup that copied it still running, and finished it itself...
     if backup.status != BackupStatus::Running {
         return Ok(backup);
     }

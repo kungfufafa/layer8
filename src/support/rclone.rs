@@ -112,7 +112,6 @@ impl Storage {
         };
 
         if let Err(failure) = received {
-            // There may be nothing to delete, and the reason above matters more...
             let _ = run(self.rclone(["deletefile", &partial])).await;
             return Err(failure);
         }
