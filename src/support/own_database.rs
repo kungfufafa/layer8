@@ -10,8 +10,7 @@ use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
 use laravel::config::database::{ConnectionConfig, Host, Source};
 use laravel::db::{Connection, DatabaseError};
-use laravel::process::{OutputKind, Process};
-use laravel::stream::StreamExt;
+use laravel::process::Process;
 use laravel::{db, lang};
 use percent_encoding::percent_decode_str;
 use regex::Regex;
@@ -280,14 +279,23 @@ impl Database {
         })
     }
 
-    /// Writes a packed copy of the database, which is consistent even while Layer8 runs.
+    /// Writes a packed copy of the database, which is consistent even while Layer8 runs. The programs write the
+    /// copy into a file themselves, because on Windows what they print gets \r\n at the end of every line.
     pub async fn dump(&self, target: &Path) -> Result<(), String> {
-        let edges = match self.engine {
-            Engine::Sqlite => self.copy_sqlite(target).await?,
-            Engine::Postgres => {
-                let dump = Process::new(["pg_dump", "--no-owner", "--no-privileges"]).envs(self.login.postgres_env());
+        let folder = TempDir::new().map_err(|error| error.to_string())?;
+        let copy = folder.path().join("layer8.dump");
+        let file = copy.display().to_string();
 
-                pack("pg_dump", dump, target).await?
+        match self.engine {
+            Engine::Sqlite => db::query!("VACUUM INTO {file}")
+                .statement()
+                .await
+                .map(drop)
+                .map_err(|error| error.to_string())?,
+            Engine::Postgres => {
+                let arguments = ["pg_dump", "--no-owner", "--no-privileges", &format!("--file={file}")];
+
+                run("pg_dump", Process::new(arguments).envs(self.login.postgres_env())).await?;
             }
             Engine::Mysql | Engine::Mariadb => {
                 let program = self.engine.programs().0;
@@ -302,13 +310,13 @@ impl Database {
                 if !self.is_mariadbs(program).await {
                     arguments.push("--set-gtid-purged=OFF".to_owned());
                 }
-                arguments.push(self.login.database.clone());
+                arguments.extend([format!("--result-file={file}"), self.login.database.clone()]);
 
-                pack(program, Process::new(arguments), target).await?
+                run(program, Process::new(arguments)).await?;
             }
-        };
+        }
 
-        edges.check().map(drop)
+        pack(&copy, target)?.check().map(drop)
     }
 
     /// Replaces the database with a backup of the same engine. A database that it fails to replace stays
@@ -368,22 +376,6 @@ impl Database {
         let version = Process::new([program, "--version"]).run().await;
 
         version.is_ok_and(|result| result.output().contains("MariaDB"))
-    }
-
-    async fn copy_sqlite(&self, target: &Path) -> Result<Edges, String> {
-        let folder = TempDir::new().map_err(|error| error.to_string())?;
-        let copy = folder.path().join("layer8.sqlite").display().to_string();
-
-        db::query!("VACUUM INTO {copy}")
-            .statement()
-            .await
-            .map_err(|error| error.to_string())?;
-
-        let mut source = File::open(&copy).map_err(|error| error.to_string())?;
-        let mut packed = Packed::create(target)?;
-        io::copy(&mut source, &mut packed).map_err(|error| error.to_string())?;
-
-        packed.finish()
     }
 }
 
@@ -577,30 +569,10 @@ impl Write for Packed {
     }
 }
 
-/// Packs what a program prints as it comes, because a dump can be larger than the memory.
-async fn pack(program: &str, process: Process, target: &Path) -> Result<Edges, String> {
-    let mut running = process
-        .quietly()
-        .forever()
-        .start()
-        .map_err(|error| explain_start(program, &error))?;
+fn pack(copy: &Path, target: &Path) -> Result<Edges, String> {
+    let mut source = File::open(copy).map_err(|error| error.to_string())?;
     let mut packed = Packed::create(target)?;
-    let mut errors = Vec::new();
-    let mut chunks = running.chunks();
-
-    while let Some(chunk) = chunks.next().await {
-        match chunk.kind() {
-            OutputKind::Stdout => packed.write_all(chunk.bytes()).map_err(|error| error.to_string())?,
-            OutputKind::Stderr => errors.extend_from_slice(chunk.bytes()),
-        }
-    }
-
-    drop(chunks);
-    let result = running.wait().await.map_err(|error| error.to_string())?;
-
-    if !result.successful() {
-        return Err(explain(program, &String::from_utf8_lossy(&errors)));
-    }
+    io::copy(&mut source, &mut packed).map_err(|error| error.to_string())?;
 
     packed.finish()
 }

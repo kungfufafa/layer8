@@ -1,6 +1,6 @@
 use std::ffi::OsStr;
-use std::fs;
-use std::io::Write;
+use std::fs::{self, File};
+use std::io::{Read, Write};
 use std::path::Path;
 
 use app::actions::{begin_self_backup, send_alerts, start_due_self_backup};
@@ -12,13 +12,14 @@ use app::models::{
 use app::support::credentials;
 use app::support::own_database::{Database, Dump, Engine};
 use flate2::Compression;
+use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
 use laravel::config::database::ConnectionConfig;
 use laravel::crypt::{self, Cipher, Encrypter};
 use laravel::db::{self, AssertSqlSafe};
 use laravel::http::client::{self, HttpFake};
 use laravel::model::{create, update};
-use laravel::process::{self, Invocation, ProcessFake};
+use laravel::process::{self, FakeResult, Invocation, ProcessFake};
 use laravel::testing::prelude::*;
 use laravel::time::Timestamp;
 use serde_json::Value;
@@ -34,7 +35,7 @@ const LAYER8: [&str; 2] = [
     "2026_12_26_130001_create_self_backups_table",
 ];
 
-/// What the dump programs print, which is complete although nothing is in it.
+/// What the dump programs write, which is complete although nothing is in it.
 const DUMPS: [(&str, &str); 3] = [
     (
         "pg_dump *",
@@ -135,11 +136,30 @@ fn working_programs() -> ProcessFake {
     programs_keeping(&json!([]))
 }
 
+/// A dump program that writes this into the file that it's told to, as `--file` and `--result-file` tell it.
+fn writing(dump: &'static str) -> impl Fn(&Invocation) -> FakeResult + Send + Sync + 'static {
+    move |process: &Invocation| {
+        let file = process
+            .arguments()
+            .iter()
+            .find_map(|given| {
+                let given = given.to_str()?;
+                given
+                    .strip_prefix("--file=")
+                    .or_else(|| given.strip_prefix("--result-file="))
+            })
+            .expect("the program is told where to write");
+        fs::write(file, dump).expect("the program writes its dump");
+
+        process::result()
+    }
+}
+
 /// Lets everything work, with a storage that holds these files.
 fn programs_keeping(files: &Value) -> ProcessFake {
     let fake = DUMPS
         .iter()
-        .fold(process::fake(), |fake, (pattern, dump)| fake.with(pattern, *dump));
+        .fold(process::fake(), |fake, (pattern, dump)| fake.with(pattern, writing(dump)));
 
     fake.with("rclone lsjson --stat *", r#"{ "Size": 120 }"#)
         .with("rclone lsjson --files-only *", files.to_string())
@@ -570,7 +590,7 @@ async fn layer8_is_backed_up_alike_at_every_storage(app: Application) -> laravel
         let renewed = format!("[{name}]\ntype = drive\ntoken = renewed\n");
         let programs = DUMPS
             .iter()
-            .fold(process::fake(), |fake, (pattern, dump)| fake.with(pattern, *dump))
+            .fold(process::fake(), |fake, (pattern, dump)| fake.with(pattern, writing(dump)))
             .with("rclone copyto *", move |process: &Invocation| {
                 let config = process.env("RCLONE_CONFIG").expect("there are settings");
                 fs::write(config, &renewed).expect("rclone writes its settings");
@@ -961,6 +981,29 @@ async fn a_restore_waits_until_web_queue_and_scheduler_have_stopped(app: Applica
     Ok(())
 }
 
+/// What a program prints on Windows ends every line with \r\n, so each of them writes the dump itself.
+#[laravel::test]
+async fn a_dump_keeps_what_its_program_wrote(_app: Application) -> laravel::Result<()> {
+    let folder = TempDir::new()?;
+    let file = folder.path().join("layer8.sql.gz");
+    let addresses = ["postgres://layer8@db/layer8", "mysql://layer8@db/layer8", "mariadb://layer8@db/layer8"];
+
+    for (address, (pattern, dump)) in addresses.into_iter().zip(DUMPS) {
+        let _programs = process::fake()
+            .with("mysqldump --version", "mysqldump  Ver 8.4.0 for Linux on x86_64 (MySQL Community Server - GPL)")
+            .with(pattern, writing(dump))
+            .prevent_stray_processes();
+        let database = Database::at(address).expect("the address is known");
+
+        database.dump(&file).await.map_err(laravel::Error::msg)?;
+        let mut unpacked = String::new();
+        GzDecoder::new(File::open(&file)?).read_to_string(&mut unpacked)?;
+        assert_eq!(unpacked, dump, "{address}");
+    }
+
+    Ok(())
+}
+
 #[laravel::test]
 async fn the_programs_of_mysql_are_asked_whose_they_are(_app: Application) -> laravel::Result<()> {
     let database = Database::at("mysql://layer8:secret@db/layer8").expect("the address is known");
@@ -979,7 +1022,7 @@ async fn the_programs_of_mysql_are_asked_whose_they_are(_app: Application) -> la
         let programs = process::fake()
             .with("mysqldump --version", format!("mysqldump {version}"))
             .with("mysql --version", format!("mysql {version}"))
-            .with("mysqldump *", dump)
+            .with("mysqldump *", writing(dump))
             .with("mysql *", "")
             .prevent_stray_processes();
 
