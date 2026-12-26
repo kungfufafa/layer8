@@ -1,3 +1,4 @@
+use laravel::lang;
 use laravel::model::{create, model};
 use laravel::prelude::*;
 use laravel::time::Timestamp;
@@ -83,8 +84,31 @@ impl SelfBackup {
         .await
     }
 
+    /// Ends the backups that ran longer than their job may, which nothing finishes anymore, such as one of
+    /// `db:backup` that was killed.
+    pub async fn end_stale() -> laravel::Result<()> {
+        Self::query()
+            .filter(Self::status.eq(BackupStatus::Running))
+            .filter(Self::started_at.lt(stale_before()))
+            .update()
+            .status(BackupStatus::Failed)
+            .failure(lang::get!("It was interrupted before it was finished."))
+            .finished_at(laravel::now().timestamp())
+            .await?;
+
+        Ok(())
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.status == BackupStatus::Running && !self.should_be_finished()
+    }
+
     /// Whether it has been running for longer than its job may, so nothing works on it anymore.
     pub fn should_be_finished(&self) -> bool {
-        self.started_at < (laravel::now() - BACKUP_TIMEOUT_HOURS.hours()).timestamp()
+        self.started_at < stale_before()
     }
+}
+
+fn stale_before() -> Timestamp {
+    (laravel::now() - BACKUP_TIMEOUT_HOURS.hours()).timestamp()
 }

@@ -5,7 +5,7 @@ use std::sync::LazyLock;
 use laravel::model::update;
 use laravel::prelude::*;
 use laravel::time::Dates;
-use laravel::{db, lang};
+use laravel::{cache, db, lang};
 use regex::Regex;
 use tempfile::TempDir;
 
@@ -56,20 +56,28 @@ pub async fn start_self_backup(backup_destination_id: u64) -> laravel::Result<bo
     Ok(true)
 }
 
-/// Records that a backup begins, unless one is running already.
+/// Records that a backup begins, unless one is running already. Of two that begin at once, one does.
 pub async fn begin_self_backup(backup_destination_id: u64) -> laravel::Result<Option<SelfBackup>> {
-    let latest = SelfBackup::latest().await?;
+    let began = cache::lock("self-backup", 1.minutes())?
+        .get(async || {
+            SelfBackup::end_stale().await?;
 
-    if latest.is_some_and(|backup| backup.status == BackupStatus::Running) {
-        return Ok(None);
-    }
+            if SelfBackup::latest().await?.is_some_and(|backup| backup.is_running()) {
+                return Ok(None);
+            }
 
-    let fingerprint = credentials::current_fingerprint()?;
+            let fingerprint = credentials::current_fingerprint()?;
 
-    SelfBackup::start(backup_destination_id, &fingerprint).await.map(Some)
+            SelfBackup::start(backup_destination_id, &fingerprint).await.map(Some)
+        })
+        .await?;
+
+    Ok(began.flatten())
 }
 
 pub async fn start_due_self_backup() -> laravel::Result<()> {
+    SelfBackup::end_stale().await?;
+
     let Some(plan) = SelfBackupPlan::current().await? else {
         return Ok(());
     };
@@ -89,7 +97,14 @@ pub async fn back_up_self(mut backup: SelfBackup) -> laravel::Result<SelfBackup>
     }
 
     let mut destination = BackupDestination::find_or_fail(backup.backup_destination_id).await?;
-    let storage = Storage::open(&destination.decrypted()?, &destination.folder)?;
+    let storage = match storage_of(&destination) {
+        Ok(storage) => storage,
+        Err(failure) => {
+            finish(&mut backup, Err(failure)).await?;
+
+            return Ok(backup);
+        }
+    };
     let copied = copy(&backup, &storage).await;
     let is_copied = copied.is_ok();
     finish(&mut backup, copied).await?;
@@ -111,6 +126,11 @@ pub async fn back_up_self(mut backup: SelfBackup) -> laravel::Result<SelfBackup>
 /// Records that a backup didn't get to its end, such as when the computer was turned off.
 pub async fn fail_self_backup(mut backup: SelfBackup, error: &laravel::Error) -> laravel::Result<()> {
     tracing::warn!(backup = backup.id, %error, "a backup of Layer8 was interrupted");
+    backup.refresh().await?;
+
+    if backup.status != BackupStatus::Running {
+        return Ok(());
+    }
 
     finish(&mut backup, Err(interrupted())).await
 }
@@ -189,7 +209,10 @@ pub async fn restore_self_from(
         return Ok(Err(lang::get!("This file isn't a backup of Layer8's database.")));
     }
 
-    let storage = Storage::open(&destination.decrypted()?, &destination.folder)?;
+    let storage = match storage_of(destination) {
+        Ok(storage) => storage,
+        Err(failure) => return Ok(Err(failure)),
+    };
     let folder = TempDir::new()?;
     let file = folder.path().join(name);
 
@@ -252,6 +275,17 @@ pub async fn restore_self(file: &Path, force: bool) -> laravel::Result<Result<Re
         users: count_users().await?,
         unreadable: credentials::unreadable().await?,
     }))
+}
+
+fn storage_of(destination: &BackupDestination) -> Result<Storage, String> {
+    let config = destination.decrypted().map_err(|_| {
+        lang::get!(
+            "APP_KEY doesn't open the settings of :storage.",
+            storage = destination.name.clone()
+        )
+    })?;
+
+    Storage::open(&config, &destination.folder).map_err(|error| error.to_string())
 }
 
 async fn copy(backup: &SelfBackup, storage: &Storage) -> Result<(String, u64), String> {

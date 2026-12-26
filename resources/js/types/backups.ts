@@ -87,6 +87,8 @@ export interface SelfBackups {
     plan: SelfSchedule | null;
     /** The latest one first. */
     backups: SelfBackup[];
+    /** Whether the latest one runs, and not for longer than it may. */
+    is_running: boolean;
     is_overdue: boolean;
     /** Of the APP_KEY that new backups need. */
     key_fingerprint: string;

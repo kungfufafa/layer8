@@ -30,7 +30,7 @@ export default function Index({ plans, destinations, has_servers, google_callbac
     const [openId, setOpenId] = useState<number | null>(null);
     const open = plans.find(({ id }) => id === openId);
     const closePanel = () => setOpenId(null);
-    const isRunning = plans.some(isBusy) || self_backup?.backups[0]?.status === 'running';
+    const isRunning = plans.some(isBusy) || self_backup?.is_running;
     const { start, stop } = usePoll(3000, { only: ['plans', 'destinations', 'self_backup'] }, { autoStart: false });
 
     useEffect(() => {

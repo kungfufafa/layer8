@@ -1,7 +1,7 @@
 use std::fs;
 use std::io::Write;
 
-use app::actions::send_alerts;
+use app::actions::{begin_self_backup, send_alerts, start_due_self_backup};
 use app::graph::{Graph, ProblemCode, SelfBackupState};
 use app::models::{
     BackupDestination, BackupStatus, DestinationKind, Frequency, Heartbeat, Process, SelfBackup, SelfBackupPlan, User,
@@ -10,7 +10,7 @@ use app::support::credentials;
 use app::support::own_database::{Database, Engine};
 use flate2::Compression;
 use flate2::write::GzEncoder;
-use laravel::crypt;
+use laravel::crypt::{self, Cipher, Encrypter};
 use laravel::http::client::{self, HttpFake};
 use laravel::model::{create, update};
 use laravel::process::{self, ProcessFake};
@@ -20,6 +20,8 @@ use serde_json::Value;
 use tempfile::TempDir;
 
 const TELEGRAM: &str = "api.telegram.org/*";
+
+const OTHER_KEY: &str = "base64:AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM=";
 
 /// What the dump programs print, which is complete although nothing is in it.
 const DUMPS: [(&str, &str); 3] = [
@@ -293,6 +295,89 @@ async fn a_backup_now_needs_a_schedule_and_waits_for_the_running_one(app: Applic
         .acting_as(&admin)
         .await
         .assert_invalid(&["backup"]);
+    assert_eq!(SelfBackup::query().count().await?, 1);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_backup_that_was_killed_blocks_nothing_once_it_ran_too_long(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let storage = storage("Lokal").await?;
+    plan(&storage).await?;
+    let _programs = working_programs();
+    app.travel_to(at("2026-12-24T03:00:00Z"));
+    let killed = SelfBackup::start(storage.id, "0123456789ab").await?;
+
+    app.travel_to(at("2026-12-24T14:00:00Z"));
+    app.command("db:backup")
+        .await
+        .assert_exit_code(1)
+        .assert_error_output_contains("sedang berjalan");
+    app.get("/backups")
+        .acting_as(&admin)
+        .await
+        .assert_inertia()
+        .equals("self_backup.is_running", true);
+
+    app.travel_to(at("2026-12-24T19:00:00Z"));
+    app.get("/backups")
+        .acting_as(&admin)
+        .await
+        .assert_inertia()
+        .equals("self_backup.is_running", false);
+    start_due_self_backup().await?;
+    app.post("/self-backups")
+        .acting_as(&admin)
+        .await
+        .assert_valid(&[]);
+    app.command("db:backup").await.assert_successful();
+
+    let killed = SelfBackup::find_or_fail(killed.id).await?;
+    assert_eq!(killed.status, BackupStatus::Failed);
+    assert!(killed.failure.is_some_and(|failure| !failure.is_empty()));
+    let succeeded = SelfBackup::query()
+        .filter(SelfBackup::status.eq(BackupStatus::Succeeded))
+        .count()
+        .await?;
+    assert_eq!(succeeded, 3);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_backup_that_errors_ends_as_failed_with_its_reason(app: Application) -> laravel::Result<()> {
+    let sealed = Encrypter::new(OTHER_KEY, Cipher::Aes256Cbc)?.encrypt_string("[Lokal]\ntype = local\n")?;
+    create!(BackupDestination {
+        name: "Lokal",
+        kind: DestinationKind::Other,
+        config: sealed,
+        checked_at: laravel::now().timestamp(),
+    })
+    .await?;
+    let _programs = working_programs();
+
+    for _ in 0..2 {
+        app.command("db:backup --storage=Lokal")
+            .await
+            .assert_exit_code(1)
+            .assert_error_output_contains("APP_KEY tidak membuka pengaturan Lokal");
+    }
+
+    let backups = SelfBackup::query().get().await?;
+    assert_eq!(backups.len(), 2);
+    assert!(backups.iter().all(|backup| backup.status == BackupStatus::Failed));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn of_two_backups_that_start_at_once_one_runs(_app: Application) -> laravel::Result<()> {
+    let storage = storage("Lokal").await?;
+
+    let (one, other) = tokio::join!(begin_self_backup(storage.id), begin_self_backup(storage.id));
+
+    assert_eq!(u8::from(one?.is_some()) + u8::from(other?.is_some()), 1);
     assert_eq!(SelfBackup::query().count().await?, 1);
 
     Ok(())

@@ -95,10 +95,12 @@ async fn self_backup(graph: &Graph) -> laravel::Result<Value> {
         .await?;
     let state = SelfBackupState::load().await?;
     let is_overdue = state.is_overdue(graph);
+    let is_running = backups.first().is_some_and(SelfBackup::is_running);
 
     Ok(json!({
         "plan": state.plan,
         "backups": backups,
+        "is_running": is_running,
         "is_overdue": is_overdue,
         "key_fingerprint": credentials::current_fingerprint()?,
     }))

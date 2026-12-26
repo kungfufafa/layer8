@@ -47,7 +47,7 @@ interface Props {
 /** Layer8's own database, with every login that it keeps, backed up to one of the storages. */
 export function SelfBackupCard({ selfBackup, destinations }: Props) {
     const [action, setAction] = useState<'edit' | 'remove' | null>(null);
-    const { plan, backups, key_fingerprint } = selfBackup;
+    const { plan, backups, is_running, key_fingerprint } = selfBackup;
     const [latest] = backups;
     const lastSucceeded = backups.find(({ status }) => status === 'succeeded');
     const destination = destinations.find(({ id }) => id === plan?.backup_destination_id);
@@ -88,7 +88,7 @@ export function SelfBackupCard({ selfBackup, destinations }: Props) {
                                 </DropdownMenuTrigger>
                                 <DropdownMenuContent align="end" className="w-auto">
                                     <DropdownMenuItem
-                                        disabled={latest?.status === 'running'}
+                                        disabled={is_running}
                                         onClick={() =>
                                             router.post(
                                                 '/self-backups',
@@ -122,7 +122,12 @@ export function SelfBackupCard({ selfBackup, destinations }: Props) {
                 {backups.length > 0 && (
                     <ul aria-label="Riwayat backup Layer8" className="divide-y border-t">
                         {backups.map((backup) => (
-                            <Run key={backup.id} backup={backup} currentKey={key_fingerprint} />
+                            <Run
+                                key={backup.id}
+                                backup={backup}
+                                isRunning={is_running && backup === latest}
+                                currentKey={key_fingerprint}
+                            />
                         ))}
                     </ul>
                 )}
@@ -170,7 +175,14 @@ export function SelfBackupCard({ selfBackup, destinations }: Props) {
     );
 }
 
-function Run({ backup, currentKey }: { backup: SelfBackup; currentKey: string }) {
+interface RunProps {
+    backup: SelfBackup;
+    /** False for one that ran longer than it may, which has failed although nothing recorded that yet. */
+    isRunning: boolean;
+    currentKey: string;
+}
+
+function Run({ backup, isRunning, currentKey }: RunProps) {
     const { status, size, failure, started_at, finished_at, key_fingerprint } = backup;
 
     return (
@@ -186,8 +198,8 @@ function Run({ backup, currentKey }: { backup: SelfBackup; currentKey: string })
                 <span className="font-mono text-muted-foreground">kunci {key_fingerprint}</span>
                 <span className="ml-auto flex gap-1.5">
                     {key_fingerprint !== currentKey && <Badge variant="orange">Kunci lama</Badge>}
-                    {status === 'running' && <Badge variant="sky">Sedang berjalan</Badge>}
-                    {status === 'failed' && <Badge variant="red">Gagal</Badge>}
+                    {isRunning && <Badge variant="sky">Sedang berjalan</Badge>}
+                    {(status === 'failed' || (status === 'running' && !isRunning)) && <Badge variant="red">Gagal</Badge>}
                 </span>
             </div>
             {failure && <p className="whitespace-pre-line wrap-anywhere text-destructive">{failure}</p>}

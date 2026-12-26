@@ -444,6 +444,7 @@
     "message": "pesan",
     "rclone isn't installed on the computer Layer8 runs on.": "rclone belum terpasang di komputer tempat Layer8 berjalan.",
     "API key": "API key",
+    "APP_KEY doesn't open the settings of :storage.": "APP_KEY tidak membuka pengaturan :storage.",
     "APP_KEY doesn't open :count logins and keys in it. Put the APP_KEY that the backup was made with in APP_PREVIOUS_KEYS, then run credentials:reencrypt.": "APP_KEY tidak bisa membuka :count login dan kunci di dalamnya. Isi APP_PREVIOUS_KEYS dengan APP_KEY saat backup ini dibuat, lalu jalankan credentials:reencrypt.",
     "access how": "cara akses",
     "access key ID": "access key ID",
