@@ -97,6 +97,7 @@ const ROUTES: &[(&str, Who)] = &[
     ("GET /auth/google/callback", Admins),
     ("GET /auth/microsoft/callback", Admins),
     ("POST /backup-destinations/{backup_destination}/check", Admins),
+    ("POST /backup-destinations/{backup_destination}/host-key", Admins),
     ("POST /rclone-installation", Admins),
     ("POST /backup-plans", Admins),
     ("PUT|PATCH /backup-plans/{backup_plan}", Admins),

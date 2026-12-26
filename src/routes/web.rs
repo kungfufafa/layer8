@@ -50,6 +50,10 @@ pub fn routes(route: &mut Router) {
             "/backup-destinations/{backup_destination}/check",
             backup_destinations::check::store,
         );
+        route.post(
+            "/backup-destinations/{backup_destination}/host-key",
+            backup_destinations::host_key::store,
+        );
         resource!(rclone_installation).single();
         resource!(notification_channels);
         resource!(notification_channels::pause).single();

@@ -1,9 +1,8 @@
-use laravel::cache::LockTimeout;
 use laravel::lang;
 use laravel::prelude::*;
 use laravel::validation::invalid;
 
-use crate::actions::{Checked, check_destination, check_lock};
+use crate::actions::{Checked, after_checks, check_destination, check_lock};
 use crate::http::inventory::toast;
 use crate::models::BackupDestination;
 
@@ -15,17 +14,7 @@ pub async fn store(mut backup_destination: BackupDestination) -> laravel::Result
     }
 
     if check_destination(&mut backup_destination).await? == Checked::Busy {
-        let waited = check_lock(&backup_destination)?
-            .block(1.minutes())
-            .get(async || Ok(()))
-            .await;
-
-        match waited {
-            Err(error) if error.is::<LockTimeout>() => {
-                invalid!(destination => lang::get!("It's still being checked. Look again in a minute."));
-            }
-            waited => waited?,
-        }
+        after_checks(check_lock(&backup_destination)?, async || Ok(())).await?;
     }
 
     backup_destination.refresh().await?;

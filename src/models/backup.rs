@@ -163,6 +163,18 @@ impl BackupDestination {
         self.access == Access::AllFiles && self.checked_at.is_some()
     }
 
+    /// Whether the server showed another key than the one that it had when it was first connected, which an
+    /// admin may accept once they know why.
+    pub fn has_new_host_key(&self) -> bool {
+        let changed = lang::get!("The server identified itself differently than before.");
+
+        self.kind == DestinationKind::Sftp
+            && self
+                .failure
+                .as_deref()
+                .is_some_and(|failure| failure.starts_with(&changed))
+    }
+
     /// Writes down how a check went, with the settings as `rclone` left them, because it renews logins there.
     /// A check that couldn't read the space keeps what was read before, and when. Nothing is written when someone
     /// else changed the settings since they were loaded, such as with a new login, and then this returns `false`.

@@ -13,7 +13,7 @@ use laravel::auth::social::{self, Provider};
 use laravel::crypt;
 use laravel::http::client;
 use laravel::model::update;
-use laravel::process::{self, Invocation, ProcessFake};
+use laravel::process::{self, FakeResult, Invocation, ProcessFake};
 use laravel::queue;
 use laravel::testing::prelude::*;
 use laravel::time::Timestamp;
@@ -26,6 +26,9 @@ const PINNED: &str = "host_keys = ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAaWInRmUC
 const ANOTHER_KEY: &str = "CRITICAL: Failed to create file system for \"layer8:layer8\": NewFs: couldn't connect SSH: \
     ssh: handshake failed: ssh: no common algorithm for host key; we offered: [\"ssh-ed25519\"], peer offered: \
     [\"rsa-sha2-256\" \"rsa-sha2-512\" \"ssh-rsa\"]";
+
+/// How a server that was reinstalled identifies itself now.
+const NEW_KEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHnewkeyofthereinstalledserver";
 
 /// Answers like `rclone` for a place that keeps what it's given, and tells its space like this.
 fn working_place(about: &str) -> ProcessFake {
@@ -63,6 +66,45 @@ fn unreachable_place() -> ProcessFake {
                 .error_output("ERROR : connection refused"),
         )
         .prevent_stray_processes()
+}
+
+/// A server that was reinstalled, so that it shows `NEW_KEY`. `rclone` refuses it while it remembers another key,
+/// and remembers it when it's told to remember a server that it knows nothing about.
+fn reinstalled_server() -> ProcessFake {
+    otherwise_working(
+        process::fake()
+            .with("rclone rcat *", |process: &Invocation| {
+                as_reinstalled(process, process::result())
+            })
+            .with("rclone cat *", |process: &Invocation| {
+                as_reinstalled(process, process::result().output(".layer8-check"))
+            })
+            .with("rclone deletefile *", |process: &Invocation| {
+                as_reinstalled(process, process::result())
+            })
+            .with("rclone about *", |process: &Invocation| {
+                as_reinstalled(process, process::result().output("{}"))
+            }),
+    )
+}
+
+fn as_reinstalled(process: &Invocation, answer: FakeResult) -> FakeResult {
+    let file = process.env("RCLONE_CONFIG").expect("the settings");
+    let config = std::fs::read_to_string(file).expect("the settings are read");
+
+    if config.contains(NEW_KEY) {
+        return answer;
+    }
+
+    if config.contains("host_keys") {
+        return process::result().exit_code(1).error_output(ANOTHER_KEY);
+    }
+
+    if pins(process) {
+        std::fs::write(file, format!("{config}host_keys = {NEW_KEY}\n")).expect("written");
+    }
+
+    answer
 }
 
 fn nas() -> Value {
@@ -391,6 +433,102 @@ async fn a_server_is_only_trusted_as_it_was_first_connected(app: Application) ->
 }
 
 #[laravel::test]
+async fn a_new_server_key_is_only_accepted_on_purpose(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+
+    // With a password, and with Layer8's own key...
+    for (name, password) in [("NAS A", Some("very-secret")), ("NAS B", None)] {
+        let input = json!({ "name": name, "kind": "sftp", "host": "192.0.2.20", "port": 22, "username": "backup",
+            "password": password, "folder": "layer8" });
+        let connecting = working_place("{}");
+        let mut storage = added(&app, &admin, input.clone()).await?;
+        drop(connecting);
+        let known = format!("{}{PINNED}\n", storage.decrypted()?);
+        update!(storage {
+            config: crypt::encrypt_string(&known)?
+        })
+        .await?;
+        let url = format!("/backup-destinations/{}", storage.id);
+
+        let _reinstalled = reinstalled_server();
+        app.post(format!("{url}/check")).acting_as(&admin).await;
+        app.put(&url).json(input).acting_as(&admin).await;
+        storage.refresh().await?;
+        assert_eq!(storage.decrypted()?, known, "a save believed another key");
+        assert_eq!(
+            storage.failure.as_deref(),
+            Some("Kunci servernya berbeda dari sebelumnya.")
+        );
+        let page = app.get("/backups").acting_as(&admin).await.assert_ok().assert_inertia();
+        let changed = page
+            .prop("new_host_keys")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        assert!(changed.contains(&Value::from(storage.id)), "{changed:?}");
+
+        app.post(format!("{url}/host-key"))
+            .acting_as(&User::factory().editor().create().await?)
+            .await
+            .assert_forbidden();
+        app.post(format!("{url}/host-key"))
+            .acting_as(&admin)
+            .await
+            .assert_valid(&[]);
+        storage.refresh().await?;
+        let config = storage.decrypted()?;
+        assert_eq!(storage.failure, None);
+        assert!(config.contains(NEW_KEY) && !config.contains(PINNED), "{config}");
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_key_that_changed_before_the_update_can_be_accepted_too(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let connecting = working_place("{}");
+    let mut storage = added(&app, &admin, nas()).await?;
+    drop(connecting);
+    let failure = "Kunci servernya berbeda dari sebelumnya. (ssh: handshake failed: knownhosts: key mismatch)";
+    update!(storage {
+        failure: Some(failure.to_owned())
+    })
+    .await?;
+
+    app.get("/backups")
+        .acting_as(&admin)
+        .await
+        .assert_inertia()
+        .equals("new_host_keys", json!([storage.id]));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_new_server_key_is_not_accepted_where_nothing_answers(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let connecting = working_place("{}");
+    let mut storage = added(&app, &admin, nas()).await?;
+    drop(connecting);
+    let known = format!("{}{PINNED}\n", storage.decrypted()?);
+    update!(storage {
+        config: crypt::encrypt_string(&known)?
+    })
+    .await?;
+
+    let _gone = unreachable_place();
+    app.post(format!("/backup-destinations/{}/host-key", storage.id))
+        .acting_as(&admin)
+        .await
+        .assert_invalid(&["destination"]);
+    storage.refresh().await?;
+    assert_eq!(storage.decrypted()?, known);
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_check_gives_up_within_half_a_minute(app: Application) -> laravel::Result<()> {
     let admin = User::factory().create().await?;
     let processes = working_place("{}");
@@ -469,6 +607,59 @@ async fn a_storage_is_checked_once_at_a_time(app: Application) -> laravel::Resul
     released?;
     clicked.assert_valid(&[]);
     processes.assert_nothing_ran();
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn saves_and_logins_wait_for_a_running_check(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let working = working_place("{}");
+    let nas = added(&app, &admin, nas()).await?;
+    let _social = social::fake().with(Provider::GOOGLE, social::User::fake("google-123"));
+    let started = app
+        .post("/backup-destinations")
+        .json(drive("backups_only"))
+        .acting_as(&admin)
+        .await;
+    let drive = BackupDestination::query()
+        .order_by(BackupDestination::id.desc())
+        .first_or_fail()
+        .await?;
+    drop(working);
+
+    let tried = Arc::new(Mutex::new(Vec::new()));
+    let noted = tried.clone();
+    let _processes = otherwise_working(process::fake().with("rclone rcat *", move |_: &Invocation| {
+        noted.lock().unwrap().push(Instant::now());
+        process::result()
+    }));
+    let save = app
+        .put(format!("/backup-destinations/{}", nas.id))
+        .json(self::nas())
+        .acting_as(&admin);
+    let login = app
+        .get("/auth/google/callback")
+        .acting_as(&admin)
+        .with_cookies_from(&started);
+
+    for (storage, request) in [(&nas, save), (&drive, login)] {
+        let running = check_lock(storage)?;
+        assert!(running.acquire().await?);
+        let (answered, released) = tokio::join!(request, async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let at = Instant::now();
+            running.release().await.map(|_| at)
+        });
+        let released = released?;
+        answered.assert_valid(&[]);
+        let tried = tried.lock().unwrap().drain(..).collect::<Vec<_>>();
+        assert!(
+            !tried.is_empty() && tried.iter().all(|at| *at >= released),
+            "{} tried during a check",
+            storage.name
+        );
+    }
 
     Ok(())
 }

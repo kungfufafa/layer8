@@ -1,5 +1,5 @@
 import { router } from '@inertiajs/react';
-import { IconDotsVertical, IconHeartbeat, IconLogin2, IconPencil, IconTrash } from '@tabler/icons-react';
+import { IconDotsVertical, IconHeartbeat, IconKey, IconLogin2, IconPencil, IconTrash } from '@tabler/icons-react';
 import { useState } from 'react';
 
 import { DestinationForm } from '@/components/backups/destination-form';
@@ -29,6 +29,8 @@ import type { Destination, Plan } from '@/types/backups';
 interface Props {
     destination: Destination;
     destinations: Destination[];
+    /** The server showed another key than when it was first connected. */
+    hasNewHostKey: boolean;
     plans: Plan[];
     callbacks: Callbacks;
 }
@@ -39,8 +41,8 @@ export interface Callbacks {
     microsoft: string;
 }
 
-export function DestinationRow({ destination, destinations, plans, callbacks }: Props) {
-    const [action, setAction] = useState<'edit' | 'remove' | null>(null);
+export function DestinationRow({ destination, destinations, hasNewHostKey, plans, callbacks }: Props) {
+    const [action, setAction] = useState<'edit' | 'remove' | 'accept' | null>(null);
     const [isChecking, setIsChecking] = useState(false);
     const { id, name, kind, access, checked_at, failure, failing_since } = destination;
     const { icon: Icon, label } = storageChoices[choiceOf(destination)];
@@ -55,17 +57,22 @@ export function DestinationRow({ destination, destinations, plans, callbacks }: 
     ].filter((detail) => typeof detail === 'string');
     const close = () => setAction(null);
     const logIn = () => router.get(`/backup-destinations/${id}/authorization`);
-    const check = () =>
+    const checkAt = (url: string) =>
         router.post(
-            `/backup-destinations/${id}/check`,
+            url,
             {},
             {
                 preserveScroll: true,
-                only: ['destinations'],
+                only: ['destinations', 'new_host_keys'],
                 onStart: () => setIsChecking(true),
                 onFinish: () => setIsChecking(false),
             },
         );
+    const check = () => checkAt(`/backup-destinations/${id}/check`);
+    const acceptHostKey = () => {
+        close();
+        checkAt(`/backup-destinations/${id}/host-key`);
+    };
     const { isAdmin } = useRole();
 
     return (
@@ -93,6 +100,11 @@ export function DestinationRow({ destination, destinations, plans, callbacks }: 
                 </p>
             </div>
             <div className="ml-auto flex items-center gap-3">
+                {isAdmin && hasNewHostKey && (
+                    <Button variant="outline" size="sm" className="max-md:hidden" onClick={() => setAction('accept')}>
+                        <IconKey /> Terima kunci baru
+                    </Button>
+                )}
                 {isAdmin && login && !isReady && (
                     <Button variant="outline" size="sm" className="max-md:hidden" onClick={logIn}>
                         <IconLogin2 /> Masuk ke {login}
@@ -115,6 +127,11 @@ export function DestinationRow({ destination, destinations, plans, callbacks }: 
                                     <IconHeartbeat /> Cek sekarang
                                 </DropdownMenuItem>
                             )}
+                            {hasNewHostKey && (
+                                <DropdownMenuItem disabled={isChecking} onClick={() => setAction('accept')}>
+                                    <IconKey /> Terima kunci baru
+                                </DropdownMenuItem>
+                            )}
                             {login && (
                                 <DropdownMenuItem onClick={logIn}>
                                     <IconLogin2 /> {isReady ? `Masuk lagi ke ${login}` : `Masuk ke ${login}`}
@@ -134,6 +151,23 @@ export function DestinationRow({ destination, destinations, plans, callbacks }: 
                     callbacks={callbacks}
                     onClose={close}
                 />
+            )}
+            {action === 'accept' && (
+                <AlertDialog open onOpenChange={(isOpen) => !isOpen && close()}>
+                    <AlertDialogContent>
+                        <AlertDialogHeader>
+                            <AlertDialogTitle>Terima kunci baru {name}?</AlertDialogTitle>
+                            <AlertDialogDescription>
+                                Terima hanya kalau servernya memang dipasang ulang atau diganti, bukan kalau tidak ada
+                                yang tahu soal perubahan itu.
+                            </AlertDialogDescription>
+                        </AlertDialogHeader>
+                        <AlertDialogFooter>
+                            <AlertDialogCancel>Batal</AlertDialogCancel>
+                            <AlertDialogAction onClick={acceptHostKey}>Terima kunci baru</AlertDialogAction>
+                        </AlertDialogFooter>
+                    </AlertDialogContent>
+                </AlertDialog>
             )}
             {action === 'remove' && (
                 <AlertDialog open onOpenChange={(isOpen) => !isOpen && close()}>

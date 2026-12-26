@@ -1,5 +1,6 @@
 pub mod authorization;
 pub mod check;
+pub mod host_key;
 
 use laravel::lang;
 use laravel::prelude::*;

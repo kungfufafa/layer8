@@ -427,6 +427,29 @@ pub fn is_unsafe(config: &str) -> bool {
     })
 }
 
+/// Replaces settings of the only place in them, or adds them.
+pub fn with_settings(config: &str, settings: &[(&str, &str)]) -> String {
+    let keys: Vec<&str> = settings.iter().map(|(key, _)| *key).collect();
+    let added: Vec<String> = settings.iter().map(|(key, value)| format!("{key} = {value}")).collect();
+
+    format!("{}\n{}\n", without_settings(config, &keys).trim_end(), added.join("\n"))
+}
+
+/// The settings of the only place in them without these.
+pub fn without_settings(config: &str, keys: &[&str]) -> String {
+    let is_removed = |line: &&str| keys.iter().any(|key| line.starts_with(&format!("{key} = ")));
+    let kept: Vec<&str> = config.lines().filter(|line| !is_removed(line)).collect();
+
+    format!("{}\n", kept.join("\n"))
+}
+
+/// How the server of these settings identified itself when it was first connected.
+pub fn known_host(config: &str) -> Option<String> {
+    sections(config)
+        .into_values()
+        .find_map(|mut settings| settings.remove("host_keys"))
+}
+
 pub fn sections(config: &str) -> Sections {
     let mut sections = Sections::new();
     let mut current = None;
@@ -508,13 +531,16 @@ fn explain(errors: &str) -> String {
     let detail: String = detail.trim().chars().take(300).collect();
     let mentions = |reasons: &[&str]| reasons.iter().any(|reason| line.contains(reason));
 
-    let explanation = if mentions(&[
+    // What `rclone` advises about a key that changed is for its own command line, and Layer8 has a step for it...
+    if mentions(&[
         "host key mismatch",
         "Host key verification failed",
         "no common algorithm for host key",
     ]) {
-        lang::get!("The server identified itself differently than before.")
-    } else if mentions(&[
+        return lang::get!("The server identified itself differently than before.");
+    }
+
+    let explanation = if mentions(&[
         "unable to authenticate",
         "Permission denied",
         "530 ",
