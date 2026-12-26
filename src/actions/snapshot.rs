@@ -20,9 +20,9 @@ pub struct Snapshot {
     field_meta: Vec<Value>,
     policy_attachments: Vec<Value>,
     detached: Vec<Detached>,
-    /// The projects of everything that was deleted, which tell whose it was.
+    /// The projects of each deleted item, which tell whose it was.
     #[serde(default)]
-    projects: BTreeSet<u64>,
+    owners: Vec<(EntityKey, BTreeSet<u64>)>,
 }
 
 /// A child that stays behind without its parent.
@@ -44,7 +44,7 @@ impl Snapshot {
                 row["created_at"] = serde_json::to_value(graph.made_at(entity))?;
                 snapshot.entities.push((entity.entity_type, row));
             }
-            snapshot.projects.extend(graph.effective_projects(entity).ids);
+            snapshot.owners.push((entity, graph.effective_projects(entity).ids));
 
             for child in entity.entity_type.children() {
                 if child.on_delete == OnDelete::Detach {
@@ -87,9 +87,12 @@ impl Snapshot {
         Ok(snapshot)
     }
 
-    /// Whether everything that was deleted belonged to these projects only.
-    pub fn is_within(&self, projects: &BTreeSet<u64>) -> bool {
-        !self.projects.is_empty() && self.projects.is_subset(projects)
+    /// Whether this deleted item belonged to these projects only.
+    pub fn was_within(&self, key: EntityKey, projects: &BTreeSet<u64>) -> bool {
+        self.owners
+            .iter()
+            .find(|(owned, _)| *owned == key)
+            .is_some_and(|(_, owners)| !owners.is_empty() && owners.is_subset(projects))
     }
 
     pub fn rows(&self) -> impl Iterator<Item = (EntityKey, &Value)> + '_ {

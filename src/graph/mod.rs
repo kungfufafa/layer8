@@ -8,6 +8,7 @@ mod edge;
 mod exposure;
 mod facts;
 mod fields;
+mod history;
 mod interruptions;
 mod labels;
 mod mail;
@@ -45,6 +46,7 @@ pub use differences::{
 };
 pub use facts::{Connection, Listing};
 pub use fields::{RENEWAL_FIELDS, diff, key_of, parent_of, unnamed};
+pub use history::History;
 pub use interruptions::{Interruption, Part};
 pub use mail::MailRoute;
 pub use monitoring::Target;

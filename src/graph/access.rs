@@ -4,22 +4,18 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
-use laravel::db::{Condition, Json};
+use laravel::db::Json;
 use laravel::lang;
 use laravel::validation::invalid;
 use serde_json::{Map, Value, json};
 
-use crate::actions::snapshot::Snapshot;
 use crate::graph::{
-    Comparison, EffectiveProjects, Graph, Listing, Path, Problem, ProblemCode, Step, StepStatus, key_of,
+    Comparison, EffectiveProjects, Graph, History, Listing, Path, Problem, ProblemCode, Step, StepStatus, key_of,
 };
 use crate::models::{
     Change, ChangeAction, Clearance, Domain, EntityKey, EntityType, Lifecycle, Limits, Person, Project, Provider,
-    RelationType, Role, SubjectType, Team,
+    RelationType, SubjectType, Team,
 };
-
-/// The columns that name an item by itself, without what it belongs to.
-const OWN_NAMES: [&str; 5] = ["name", "hostname", "address", "service_name", "plan_name"];
 
 tokio::task_local! {
     static AS_FOUND: Arc<Graph>;
@@ -289,47 +285,15 @@ impl Graph {
             .unwrap_or_default()
     }
 
-    /// Which changes the person of this graph reads, unless they read every one.
-    pub async fn seen_changes(&self, access: &Clearance) -> laravel::Result<Option<Condition>> {
-        let items = match &self.limited {
-            Some(limited) => {
-                let visible: HashSet<EntityKey> = self.keys().collect();
-                let hidden = limited.whole.keys().filter(|key| !visible.contains(key)).collect();
-                Some(changes_of(visible, hidden, limited.projects.clone()).await?)
-            }
-            None => None,
+    /// The history as the person of this graph reads it.
+    pub async fn history(&self, access: &Clearance) -> laravel::Result<History> {
+        let Some(limited) = &self.limited else {
+            return Ok(History::whole(access));
         };
+        let visible: HashSet<EntityKey> = self.keys().collect();
+        let hidden = limited.whole.keys().filter(|key| !visible.contains(key)).collect();
 
-        Ok(seen_by(access, items))
-    }
-
-    /// The own names of the items of these changes that deletions within the person's projects took
-    /// away, while they stay away. Only an item's own name, never what it was under...
-    pub async fn gone_names(&self, changes: &[Change]) -> laravel::Result<HashMap<EntityKey, String>> {
-        let mut names = HashMap::new();
-        let Some(limited) = &self.limited else { return Ok(names) };
-        let gone: HashSet<EntityKey> = changes
-            .iter()
-            .filter_map(Change::entity)
-            .filter(|key| self.is_gone(*key))
-            .collect();
-        if gone.is_empty() {
-            return Ok(names);
-        }
-
-        for deletion in Change::query().filter(Change::snapshot.is_not_null()).get().await? {
-            let snapshot: Snapshot = serde_json::from_value(deletion.snapshot.unwrap_or_default())?;
-            if !snapshot.is_within(&limited.projects) {
-                continue;
-            }
-            for (key, row) in snapshot.rows().filter(|(key, _)| gone.contains(key)) {
-                if let Some(name) = OWN_NAMES.iter().find_map(|field| row[*field].as_str()) {
-                    names.insert(key, name.to_owned());
-                }
-            }
-        }
-
-        Ok(names)
+        History::of(access, visible, &hidden, &limited.projects).await
     }
 
     /// A change as the person of this graph reads it. Its stored words were written with the names of
@@ -739,12 +703,13 @@ impl Scope<'_> {
         Some((relation.from_key(), relation.to_key()))
     }
 
-    pub fn seen_changes(&self, access: &Clearance) -> impl Future<Output = laravel::Result<Option<Condition>>> + use<> {
+    /// The history as the person of this scope reads it.
+    pub fn history(&self, access: &Clearance) -> impl Future<Output = laravel::Result<History>> + use<> {
         let (visible, hidden): (HashSet<EntityKey>, HashSet<EntityKey>) =
             self.graph.keys().partition(|key| self.sees(*key));
         let (projects, access) = (self.projects.clone(), access.clone());
 
-        async move { Ok(seen_by(&access, Some(changes_of(visible, hidden, projects).await?))) }
+        async move { History::of(&access, visible, &hidden, &projects).await }
     }
 
     /// An item shows when one of its projects is allowed. One that only inherits its projects shows
@@ -815,18 +780,6 @@ impl Scope<'_> {
     }
 }
 
-/// What someone reads of the history besides the items: a storage once it was given to them, and
-/// what happened to people only as an admin.
-fn seen_by(access: &Clearance, items: Option<Condition>) -> Option<Condition> {
-    if access.role == Role::Admin {
-        return None;
-    }
-    let storages: Vec<u64> = access.storages.keys().copied().collect();
-    let given = Change::subject_type.eq(SubjectType::Storage) & Change::subject_id.is_in(storages);
-
-    Some(items.unwrap_or_else(|| Change::entity_type.is_not_null()) | given)
-}
-
 /// What happened, told with nothing but the name of what it happened to. Every action has words of
 /// its own here, so that a new one can't fall back on what was stored.
 fn said(action: ChangeAction, name: &str) -> String {
@@ -854,41 +807,6 @@ fn capitalized(sentence: &str) -> String {
     chars
         .next()
         .map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
-}
-
-/// The changes of what someone sees, and of what a deletion within their projects took away while it
-/// stays away. An item that came back is read by where it is now, which may be another client's
-/// project. What a change is about decides, never what its summary says.
-async fn changes_of(
-    visible: HashSet<EntityKey>,
-    hidden: HashSet<EntityKey>,
-    projects: BTreeSet<u64>,
-) -> laravel::Result<Condition> {
-    let mut items: BTreeMap<EntityType, Vec<u64>> = BTreeMap::new();
-    let mut deletions = Vec::new();
-
-    for change in Change::query().filter(Change::snapshot.is_not_null()).get().await? {
-        let snapshot: Snapshot = serde_json::from_value(change.snapshot.unwrap_or_default())?;
-        if !snapshot.is_within(&projects) {
-            continue;
-        }
-
-        if !snapshot.keys().any(|key| hidden.contains(&key)) {
-            deletions.push(change.id);
-        }
-        for key in snapshot.keys().filter(|key| !hidden.contains(key)) {
-            items.entry(key.entity_type).or_default().push(key.id);
-        }
-    }
-    for key in visible {
-        items.entry(key.entity_type).or_default().push(key.id);
-    }
-
-    Ok(items
-        .into_iter()
-        .fold(Change::id.is_in(deletions), |seen, (entity_type, ids)| {
-            seen | (Change::entity_type.eq(entity_type) & Change::entity_id.is_in(ids))
-        }))
 }
 
 /// Refuses what would leave items that a person with limits just saved outside of what they may

@@ -337,19 +337,18 @@ pub async fn list_changes(
     }
 
     let graph = assistant.graph();
+    let seen = graph.history(&assistant.access).await?;
     let changes = query
-        .filter(graph.seen_changes(&assistant.access).await?)
+        .filter(seen.rows())
         .latest(Change::changed_at)
         .latest(Change::id)
         .limit(REMEMBERED)
         .get()
         .await?;
 
-    let gone = graph.gone_names(&changes).await?;
-
     Ok(changes
         .into_iter()
-        .map(|change| graph.told(change, &gone))
+        .map(|change| graph.told(change, seen.names()))
         .map(|change| {
             json!({ "at": assistant.time(change.changed_at), "by": change.changed_by, "what": change.summary })
         })

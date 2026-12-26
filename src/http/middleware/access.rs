@@ -86,7 +86,7 @@ fn within_access(
                 let id: u64 = value.parse().unwrap_or_default();
                 let Some(change) = Change::query()
                     .filter(Change::id.eq(id))
-                    .filter(scope.seen_changes(&access).await?)
+                    .filter(scope.history(&access).await?.rows())
                     .first()
                     .await?
                 else {
