@@ -1,7 +1,9 @@
 //! Keeps files at other places with the `rclone` program, which knows dozens of them.
 
 use std::collections::BTreeMap;
+use std::env::{self, consts};
 use std::fmt::Write;
+use std::path::PathBuf;
 use std::{fs, io};
 
 use laravel::lang;
@@ -10,6 +12,7 @@ use laravel::process::{Process, ProcessResult, ProcessTimedOut};
 use serde::Deserialize;
 use tempfile::{NamedTempFile, TempDir};
 
+use crate::config::services::Rclone;
 use crate::support::ssh::private_file;
 
 /// The options of `rclone`, as the environment variables that it reads them from.
@@ -30,14 +33,14 @@ const REMEMBER_HOST: (&str, &str) = ("RCLONE_SFTP_PIN_HOST_KEY", "true");
 
 /// Passes what a command prints to `rclone`, and writes down how the command ended.
 const RECEIVE: &str = r#"
-target=$1 notes=$2; shift 2
-{ "$@" 2>"$notes/errors"; echo $? >"$notes/status"; } | rclone rcat "$target"
+rclone=$1 target=$2 notes=$3; shift 3
+{ "$@" 2>"$notes/errors"; echo $? >"$notes/status"; } | "$rclone" rcat "$target"
 "#;
 
 /// Passes a file to a command, and writes down how `rclone` ended.
 const SEND: &str = r#"
-target=$1 notes=$2; shift 2
-{ rclone cat "$target" 2>"$notes/errors"; echo $? >"$notes/status"; } | "$@"
+rclone=$1 target=$2 notes=$3; shift 3
+{ "$rclone" cat "$target" 2>"$notes/errors"; echo $? >"$notes/status"; } | "$@"
 "#;
 
 /// How many bytes are read at a time.
@@ -53,6 +56,7 @@ pub type Sections = BTreeMap<String, BTreeMap<String, String>>;
 
 /// A place that is reached with `rclone`, for as long as this isn't dropped.
 pub struct Storage {
+    program: String,
     config: NamedTempFile,
     root: String,
 }
@@ -68,6 +72,7 @@ impl Storage {
         let name = remote_name(config).unwrap_or_default();
 
         Ok(Self {
+            program: program(),
             config: private_file(config)?,
             root: format!("{name}:{folder}"),
         })
@@ -166,13 +171,13 @@ impl Storage {
     }
 
     fn rclone<const N: usize>(&self, arguments: [&str; N]) -> Process {
-        self.prepare(Process::new(["rclone"].into_iter().chain(arguments)))
+        self.prepare(Process::new([self.program.as_str()].into_iter().chain(arguments)))
             .timeout(10.minutes())
     }
 
     fn pipeline(&self, script: &str, target: &str, notes: &TempDir, command: Vec<String>) -> Process {
         let notes = notes.path().display().to_string();
-        let arguments = ["sh", "-c", script, "sh", target, &notes].map(str::to_owned);
+        let arguments = ["sh", "-c", script, "sh", &self.program, target, &notes].map(str::to_owned);
 
         self.prepare(Process::new(arguments.into_iter().chain(command)))
             .forever()
@@ -183,6 +188,49 @@ impl Storage {
             .envs(OPTIONS)
             .env("RCLONE_CONFIG", self.config.path().display().to_string())
     }
+}
+
+/// The `rclone` that Layer8 runs: the one that `RCLONE_PATH` names, the one on the `PATH`, or else the copy
+/// that Layer8 installed itself.
+pub fn program() -> String {
+    let configured = laravel::config().section::<Rclone>().path.clone();
+
+    if let Some(path) = configured.filter(|path| !path.is_empty()) {
+        return path;
+    }
+
+    let installed = installed_path();
+
+    if is_on_path() || !installed.is_file() {
+        "rclone".to_owned()
+    } else {
+        installed.display().to_string()
+    }
+}
+
+/// Where Layer8 keeps the copy of `rclone` that it installs itself.
+pub fn installed_path() -> PathBuf {
+    laravel::config()
+        .app
+        .storage_path(format!("app/rclone/rclone{}", consts::EXE_SUFFIX))
+}
+
+/// What the `rclone` that Layer8 runs says that it is, or `None` when there's none.
+pub async fn version() -> Option<String> {
+    version_of(&program()).await
+}
+
+/// What a copy of `rclone` says that it is, such as "rclone v1.76.1", or `None` when it doesn't answer.
+pub async fn version_of(program: &str) -> Option<String> {
+    let answer = Process::new([program, "version"])
+        .timeout(30.seconds())
+        .run()
+        .await
+        .ok()?;
+    let output = answer.output();
+    let first = output.lines().next()?.trim();
+
+    (answer.successful() && first.starts_with("rclone ")).then(|| first.to_owned())
 }
 
 /// Writes settings in the format of `rclone`.
@@ -199,7 +247,7 @@ pub fn section(name: &str, settings: &[(&str, &str)]) -> String {
 
 /// Hides a password the way that `rclone` expects it in its settings.
 pub async fn obscure(password: &str) -> Result<String, String> {
-    let process = Process::new(["rclone", "obscure", "-"]).input(password.to_owned());
+    let process = Process::new([program().as_str(), "obscure", "-"]).input(password.to_owned());
 
     Ok(run(process).await?.output().trim().to_owned())
 }
@@ -222,7 +270,7 @@ pub fn remote_name(config: &str) -> Option<String> {
 /// notations than [`sections`] does.
 pub async fn normalize(config: &str) -> Result<String, String> {
     let file = private_file(config).map_err(|error| error.to_string())?;
-    let dump = Process::new(["rclone", "config", "dump"])
+    let dump = Process::new([program().as_str(), "config", "dump"])
         .envs(OPTIONS)
         .env("RCLONE_CONFIG", file.path().display().to_string());
     let unreadable = || lang::get!("These settings couldn't be read.");
@@ -329,6 +377,12 @@ fn was_interrupted(notes: &TempDir) -> bool {
     let errors = fs::read_to_string(notes.path().join("errors")).unwrap_or_default();
 
     errors.trim().is_empty() || errors.contains("broken pipe")
+}
+
+fn is_on_path() -> bool {
+    let name = format!("rclone{}", consts::EXE_SUFFIX);
+
+    env::var_os("PATH").is_some_and(|paths| env::split_paths(&paths).any(|folder| folder.join(&name).is_file()))
 }
 
 fn is_not_installed(error: &laravel::Error) -> bool {

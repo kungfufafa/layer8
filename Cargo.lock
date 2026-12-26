@@ -2946,6 +2946,7 @@ name = "layer8"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
+ "flate2",
  "getrandom 0.4.4",
  "hmac",
  "laravel-rust",

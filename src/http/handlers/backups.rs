@@ -15,6 +15,7 @@ use crate::models::{
     Backup, BackupDestination, BackupPlan, BackupStatus, ComputeNode, DataStore, EntityKey, ServerConnection, SshKey,
 };
 use crate::sources::{FoundStore, find_databases};
+use crate::support::rclone;
 
 /// How many backups of a plan are listed.
 const SHOWN: usize = 30;
@@ -71,6 +72,7 @@ pub async fn index() -> laravel::Result<Page> {
             destinations,
             "has_servers" => !graph.connections.is_empty(),
             "google_callback" => laravel::url::to(authorization::CALLBACK),
+            "rclone" => inertia::defer(rclone::version),
             ssh_key => inertia::optional(SshKey::current),
             found => inertia::optional(found),
             "directory" => graph.directory(),

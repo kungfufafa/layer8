@@ -1,4 +1,4 @@
-import { Link, usePoll } from '@inertiajs/react';
+import { Deferred, Link, usePoll } from '@inertiajs/react';
 import { IconDatabaseExport, IconPlus } from '@tabler/icons-react';
 import { useEffect, useState } from 'react';
 
@@ -7,6 +7,7 @@ import { DestinationForm } from '@/components/backups/destination-form';
 import { DestinationRow } from '@/components/backups/destination-row';
 import { PlanPanel } from '@/components/backups/plan-panel';
 import { PlanRow } from '@/components/backups/plan-row';
+import { RcloneMissing } from '@/components/backups/rclone-missing';
 import { Page, Section, Sections } from '@/components/page';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardFooter } from '@/components/ui/card';
@@ -21,9 +22,11 @@ interface Props {
     destinations: Destination[];
     has_servers: boolean;
     google_callback: string;
+    /** What the rclone that Layer8 runs says that it is, or nothing when there's none. */
+    rclone?: string | null;
 }
 
-export default function Index({ plans, destinations, has_servers, google_callback }: Props) {
+export default function Index({ plans, destinations, has_servers, google_callback, rclone }: Props) {
     const [openId, setOpenId] = useState<number | null>(null);
     const open = plans.find(({ id }) => id === openId);
     const closePanel = () => setOpenId(null);
@@ -53,6 +56,9 @@ export default function Index({ plans, destinations, has_servers, google_callbac
                     <Plans plans={plans} destinations={destinations} hasServers={has_servers} onOpen={setOpenId} />
                 </Section>
                 <Section title="Penyimpanan" description="Tempat menyimpan backup. Bisa lebih dari satu.">
+                    <Deferred data="rclone" fallback={null}>
+                        {rclone === null ? <RcloneMissing /> : null}
+                    </Deferred>
                     <Destinations destinations={destinations} plans={plans} googleCallback={google_callback} />
                 </Section>
             </Sections>

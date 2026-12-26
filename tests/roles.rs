@@ -93,6 +93,7 @@ const ROUTES: &[(&str, Who)] = &[
     ("DELETE /backup-destinations/{backup_destination}", Admins),
     ("GET /backup-destinations/{backup_destination}/authorization", Admins),
     ("GET /auth/google/callback", Admins),
+    ("POST /rclone-installation", Admins),
     ("POST /backup-plans", Admins),
     ("PUT|PATCH /backup-plans/{backup_plan}", Admins),
     ("DELETE /backup-plans/{backup_plan}", Admins),

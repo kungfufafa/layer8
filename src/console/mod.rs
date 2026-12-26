@@ -1,5 +1,6 @@
 mod create_user;
 mod inspire;
+mod install_rclone;
 mod reset_two_factor;
 
 use laravel::prelude::*;

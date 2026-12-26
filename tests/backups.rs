@@ -71,14 +71,14 @@ fn rclone(files: &Files, process: &Invocation) -> FakeResult {
 /// Copies between a server and a place for backups, and restores whatever is a copy.
 fn copy(files: &Files, process: &Invocation) -> FakeResult {
     let arguments = arguments(process);
-    let [_, script, _, target, notes, command @ ..] = &arguments[..] else {
+    let [_, script, _, _, target, notes, command @ ..] = &arguments[..] else {
         panic!("unexpected: {}", process.command());
     };
     assert_eq!(command[0], "ssh");
     std::fs::write(format!("{notes}/status"), "0\n").expect("the notes can be written");
     let mut files = files.lock().unwrap();
 
-    if script.contains("rclone rcat") {
+    if script.contains(" rcat ") {
         files.insert(target.clone(), b"copy".to_vec());
         process::result()
     } else if files[target] == b"copy" {
@@ -89,13 +89,26 @@ fn copy(files: &Files, process: &Invocation) -> FakeResult {
 }
 
 fn servers_and_files(files: &Files) -> ProcessFake {
+    servers_and_files_at(files, "rclone")
+}
+
+/// Copies with the `rclone` at this path.
+fn servers_and_files_at(files: &Files, program: &str) -> ProcessFake {
     let (copied, kept) = (files.clone(), files.clone());
 
     process::fake()
         .with("ssh *", FOUND)
         .with("sh *", move |process: &Invocation| copy(&copied, process))
-        .with("rclone *", move |process: &Invocation| rclone(&kept, process))
+        .with(&format!("{program} *"), move |process: &Invocation| {
+            rclone(&kept, process)
+        })
         .prevent_stray_processes()
+}
+
+fn rclone_elsewhere() -> Application {
+    app::testing::configure()
+        .with_env("RCLONE_PATH", "/opt/rclone/bin/rclone")
+        .create()
 }
 
 fn bucket() -> Value {
@@ -278,6 +291,22 @@ async fn databases_are_found_on_connected_servers(app: Application) -> laravel::
         .equals("found.0.stores.1.kind", "mariadb")
         .equals("found.0.stores.1.is_planned", false)
         .equals("found.0.stores.2.version", Value::Null);
+
+    Ok(())
+}
+
+#[laravel::test(app = rclone_elsewhere)]
+async fn the_rclone_that_is_set_up_does_everything(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let processes = servers_and_files_at(&Files::default(), "/opt/rclone/bin/rclone");
+
+    plan(&app, &user).await?;
+
+    processes.assert_ran("/opt/rclone/bin/rclone rcat layer8:backups/layer8/.layer8-check");
+    processes.assert_ran_where(|process: &Invocation| {
+        process.program() == "sh" && arguments(process)[3] == "/opt/rclone/bin/rclone"
+    });
+    assert_eq!(Backup::query().first_or_fail().await?.status, BackupStatus::Succeeded);
 
     Ok(())
 }
