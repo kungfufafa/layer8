@@ -1,7 +1,10 @@
 use std::ffi::OsStr;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
-use app::actions::{Checked, check_destination, check_lock, check_storages, place_rclone};
+use app::actions::{
+    Checked, check_destination, check_lock, check_storages, installation_lock, place_rclone, stop_rclone_installation,
+};
 use app::graph::{ProblemCode, Severity, storage_problems};
 use app::jobs::{CheckStorage, InstallRclone};
 use app::models::{Access, BackupDestination, User};
@@ -183,7 +186,7 @@ async fn rclone_is_installed_in_the_background_while_the_page_follows(app: Appli
         .acting_as(&admin)
         .await
         .assert_inertia()
-        .equals("rclone_installation.state", "running");
+        .equals("rclone_installation.state", "queued");
 
     Ok(())
 }
@@ -244,6 +247,51 @@ async fn an_installation_that_fails_says_what_to_do(app: Application) -> laravel
     assert!(failure.contains(&taken.display().to_string()), "{failure}");
     assert!(failure.contains("Pastikan"), "{failure}");
     assert!(!failure.contains("os error"), "{failure}");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_installation_whose_worker_stopped_can_be_tried_again(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    // The worker was killed in the middle, and the next one gives up on its job...
+    assert!(installation_lock()?.acquire().await?);
+    stop_rclone_installation().await?;
+    assert!(installation(&app, &admin).await?.contains("bisa dicoba lagi"));
+
+    let _processes = without_own_rclone();
+    let _http = client::fake()
+        .with("downloads.rclone.org/*", "a program that someone changed")
+        .prevent_stray_requests();
+    app.post("/rclone-installation")
+        .acting_as(&admin)
+        .await
+        .assert_valid(&[]);
+    let failure = installation(&app, &admin).await?;
+    assert!(failure.contains("tidak ada yang dipasang"), "{failure}");
+
+    Ok(())
+}
+
+#[cfg(windows)]
+#[laravel::test]
+async fn an_rclone_that_runs_is_named_when_it_cant_be_replaced(_app: Application) -> laravel::Result<()> {
+    let folder = tempfile::tempdir()?;
+    let running = folder.path().join("rclone.exe");
+    let system = std::env::var_os("SystemRoot").expect("Windows tells where it is");
+    std::fs::copy(std::path::Path::new(&system).join(r"System32\ping.exe"), &running)?;
+    let mut program = std::process::Command::new(&running)
+        .args(["-n", "30", "127.0.0.1"])
+        .stdout(std::process::Stdio::null())
+        .spawn()?;
+
+    let failure = place_rclone(&running, b"a program");
+    program.kill()?;
+    program.wait()?;
+    let failure = failure.expect_err("a program that runs can't be replaced");
+    assert!(failure.contains("sedang berjalan"), "{failure}");
+    assert!(failure.contains("tidak boleh menulis"), "{failure}");
+    assert!(failure.contains(&folder.path().display().to_string()), "{failure}");
 
     Ok(())
 }

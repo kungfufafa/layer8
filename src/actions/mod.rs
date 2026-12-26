@@ -46,8 +46,8 @@ pub use describe::{Details, LinkTarget, Links, describe};
 pub use edit_zone::{ZoneWish, edit_zone, undo_zone_edit};
 pub use evaluate_inventory::{evaluate, fail_evaluation, start_evaluation, start_weekly_evaluations};
 pub use install_rclone::{
-    Installation, fail_rclone_installation, finish_rclone_installation, install_rclone, place_rclone,
-    rclone_installation, start_rclone_installation,
+    Installation, finish_rclone_installation, install_rclone, installation_lock, place_rclone, rclone_installation,
+    start_rclone_installation, stop_rclone_installation,
 };
 pub use keep_watch::keep_watch;
 pub use link_account::{change_access, link_account};
