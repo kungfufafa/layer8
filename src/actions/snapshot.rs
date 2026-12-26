@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use laravel::db::{self, Values, col};
 use laravel::lang;
 use laravel::model::Model;
@@ -17,6 +19,9 @@ pub struct Snapshot {
     field_meta: Vec<Value>,
     policy_attachments: Vec<Value>,
     detached: Vec<Detached>,
+    /// The projects of everything that was deleted, which tell whose it was.
+    #[serde(default)]
+    projects: BTreeSet<u64>,
 }
 
 /// A child that stays behind without its parent.
@@ -36,6 +41,7 @@ impl Snapshot {
             if let Some(row) = graph.row(entity) {
                 snapshot.entities.push((entity.entity_type, row.clone()));
             }
+            snapshot.projects.extend(graph.effective_projects(entity).ids);
 
             for child in entity.entity_type.children() {
                 if child.on_delete == OnDelete::Detach {
@@ -72,6 +78,27 @@ impl Snapshot {
         }
 
         Ok(snapshot)
+    }
+
+    /// Whether everything that was deleted belonged to these projects only.
+    pub fn is_within(&self, projects: &BTreeSet<u64>) -> bool {
+        !self.projects.is_empty() && self.projects.is_subset(projects)
+    }
+
+    pub fn keys(&self) -> impl Iterator<Item = EntityKey> + '_ {
+        self.entities
+            .iter()
+            .filter_map(|(entity_type, row)| Some(entity_type.key(row["id"].as_u64()?)))
+    }
+
+    /// What a restore makes or changes: everything that was deleted, and what was detached from it.
+    pub fn touched(&self) -> Vec<EntityKey> {
+        let detached = self
+            .detached
+            .iter()
+            .map(|detached| detached.child.0.key(detached.child.1));
+
+        self.keys().chain(detached).collect()
     }
 
     pub fn count(&self, entity_type: EntityType) -> usize {

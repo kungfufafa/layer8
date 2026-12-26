@@ -3,14 +3,14 @@ use laravel::lang;
 use laravel::prelude::*;
 use serde_json::{Value, json};
 
-use crate::actions::check_mail;
+use crate::actions::{check_mail, check_mail_of};
 use crate::graph::Graph;
 use crate::http::inventory::toast;
-use crate::models::{EntityKey, EntityType, Lifecycle};
+use crate::models::{Clearance, EntityKey, EntityType, Lifecycle};
 use crate::support::mail_services::MAIL_SERVICES;
 
 pub async fn index() -> laravel::Result<Page> {
-    let graph = Graph::load().await?;
+    let graph = Graph::visible().await?;
     let mut problems = graph.problems(&graph.paths());
     problems.retain(|problem| problem.entity.entity_type == EntityType::Domain);
 
@@ -39,7 +39,12 @@ pub async fn index() -> laravel::Result<Page> {
 }
 
 pub async fn store() -> laravel::Result<Redirect> {
-    toast(&match check_mail().await? {
+    let failures = match Clearance::current()?.sees_every_client() {
+        true => check_mail().await?,
+        false => check_mail_of(Graph::visible().await?.domains_to_check()).await?,
+    };
+
+    toast(&match failures {
         0 => lang::get!("The email of every domain was checked."),
         failures => lang::choice!(
             failures,

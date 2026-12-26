@@ -121,6 +121,7 @@ function Glances({ problems, interruptions, monitors, backed_up, renewals, sync 
     const now = useNow();
     const { listings } = useDirectory();
     const { scope, includes } = useScope();
+    const { canOpen } = useRole();
     const glances: Glance[] = [];
 
     const watched = monitors.filter(({ entity, is_paused }) => !is_paused && (entity ? includes(entity) : !scope));
@@ -195,7 +196,7 @@ function Glances({ problems, interruptions, monitors, backed_up, renewals, sync 
         });
     }
 
-    if (sync.sources > 0) {
+    if (sync.sources > 0 && canOpen('/syncs')) {
         const isStopped = hasStopped(interruptions, 'scheduler');
         const unread = interruptions.filter(({ kind }) => kind !== 'process').length;
 

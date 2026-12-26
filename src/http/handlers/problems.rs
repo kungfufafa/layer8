@@ -5,9 +5,9 @@ use crate::graph::{Graph, storage_problems};
 use crate::models::{Role, User};
 
 pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
-    let graph = Graph::load_with_ages().await?;
+    let graph = Graph::visible_with_ages().await?;
     let problems = graph.problems(&graph.paths());
-    // Until people may be given storages of their own, only admins hear about them...
+    // Only admins can mend a place for backups, so only they hear about one...
     let storages = match user.role {
         Role::Admin => storage_problems().await?,
         Role::Editor | Role::Viewer => Vec::new(),

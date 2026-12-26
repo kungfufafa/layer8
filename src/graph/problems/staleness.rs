@@ -19,7 +19,7 @@ impl Findings<'_> {
     /// that they start at. What an account or a server read counts from its last read. What people
     /// keep counts from when they last checked, changed, or made it, and their links from their check
     /// or when they were made, else from the last change of where they start. Nothing counts from
-    /// before checks existed.
+    /// before checks existed. A part counts only what it holds, from what the whole inventory read.
     pub(super) fn check_staleness(&mut self) {
         let graph = self.graph;
         let Some(last_changes) = &graph.last_changes else {
@@ -28,7 +28,7 @@ impl Findings<'_> {
         if !graph.can_be_stale() {
             return;
         }
-        let confirmations = graph.confirmations();
+        let confirmations = graph.whole().confirmations();
 
         for entity in graph.keys() {
             let checked = graph.checks.get(&entity).map(|check| check.at);
@@ -56,7 +56,8 @@ impl Findings<'_> {
                     confirmation.is_none() && !is_checked && changed.and_then(date) == Some(since),
                 );
             match confirmation.map(|confirmation| &confirmation.source) {
-                Some(Some(source)) => finding.with("source", source.as_str()),
+                Some(Some(source)) if !graph.hides_name(source) => finding.with("source", source.as_str()),
+                Some(Some(_)) => finding,
                 Some(None) => finding.with("is_monitored", true),
                 None => finding,
             };
@@ -66,7 +67,7 @@ impl Findings<'_> {
 
         for relation in &graph.relations {
             let start = relation.from_key();
-            let read = graph.link_read(relation, &confirmations).and_then(date);
+            let read = graph.whole().link_read(relation, &confirmations).and_then(date);
             let made = relation.created_at.and_then(date);
             let since = graph.counted_from(
                 relation

@@ -151,19 +151,25 @@ pub async fn list_problems(assistant: &Assistant) -> laravel::Result<Value> {
     let graph = &assistant.graph();
     let mut problems = graph.problems(&graph.paths());
     problems.sort_by_key(|problem| problem.severity);
-    let storages = match assistant.role {
+    let storages = match assistant.access.role {
         Role::Admin => storage_problems().await?,
         Role::Editor | Role::Viewer => Vec::new(),
     };
 
     let differences = graph.compare().differences;
     let open = differences.iter().filter(|difference| difference.ignored_id.is_none());
-    let evaluation = Evaluation::query()
-        .filter(Evaluation::status.eq(EvaluationStatus::Succeeded))
-        .latest(Evaluation::started_at)
-        .latest(Evaluation::id)
-        .first()
-        .await?;
+    // The findings of an evaluation are about the whole inventory at once...
+    let evaluation = match graph.sees_everything() {
+        true => {
+            Evaluation::query()
+                .filter(Evaluation::status.eq(EvaluationStatus::Succeeded))
+                .latest(Evaluation::started_at)
+                .latest(Evaluation::id)
+                .first()
+                .await?
+        }
+        false => None,
+    };
     let findings = match &evaluation {
         Some(evaluation) => {
             Finding::query()
@@ -329,7 +335,9 @@ pub async fn list_changes(
         query = query.filter(Change::entity_type.eq(key.entity_type) & Change::entity_id.eq(key.id));
     }
 
+    let graph = assistant.graph();
     let changes = query
+        .filter(graph.seen_changes(&assistant.access).await?)
         .latest(Change::changed_at)
         .latest(Change::id)
         .limit(REMEMBERED)
@@ -337,7 +345,8 @@ pub async fn list_changes(
         .await?;
 
     Ok(changes
-        .iter()
+        .into_iter()
+        .map(|change| graph.told(change))
         .map(|change| {
             json!({ "at": assistant.time(change.changed_at), "by": change.changed_by, "what": change.summary })
         })

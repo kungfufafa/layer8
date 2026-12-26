@@ -838,7 +838,7 @@ async fn the_history_is_searched_through_an_index(_app: Application) -> laravel:
 
     for filters in filters {
         let query: ChangeFilters = serde_json::from_value(filters.clone())?;
-        let sql = history(&query)?.limit(50).to_sql()?;
+        let sql = history(&query, None)?.limit(50).to_sql()?;
         let explain = sql.bindings().iter().fold(
             connection.query(AssertSqlSafe(format!("EXPLAIN QUERY PLAN {}", sql.text()))),
             |explain, binding| explain.bind(binding.clone()),

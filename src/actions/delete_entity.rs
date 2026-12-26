@@ -6,7 +6,7 @@ use laravel::model::{create, update};
 use laravel::validation::invalid;
 
 use crate::actions::snapshot::Snapshot;
-use crate::graph::{DifferenceKind, Edge, Graph};
+use crate::graph::{DifferenceKind, Edge, Graph, unseen};
 use crate::models::{
     Change, ChangeAction, EntityKey, EntityType, FieldMeta, IgnoredDifference, OnDelete, PolicyAttachment, Relation,
     RelationType, ServiceKind, Subscription,
@@ -44,7 +44,11 @@ pub async fn delete_entities(entity_type: EntityType, ids: &[u64], force: bool) 
 }
 
 async fn remove(graph: &Graph, entities: &[EntityKey], force: bool) -> laravel::Result<Change> {
-    reject_if_in_use(graph, entities, force)?;
+    let users: Vec<EntityKey> = entities
+        .iter()
+        .flat_map(|&entity| graph.edges_to(entity).map(|edge| edge.from))
+        .collect();
+    reject_if_in_use(graph, entities, force, &unseen(users).await?)?;
 
     let dependents: Vec<_> = entities
         .iter()
@@ -115,7 +119,12 @@ async fn ignore_consequences(before: &Graph) -> laravel::Result<()> {
     Ok(())
 }
 
-fn reject_if_in_use(graph: &Graph, entities: &[EntityKey], force: bool) -> laravel::Result<()> {
+fn reject_if_in_use(
+    graph: &Graph,
+    entities: &[EntityKey],
+    force: bool,
+    unseen: &HashSet<EntityKey>,
+) -> laravel::Result<()> {
     let restricts = |edge: &Edge| {
         edge.to
             .entity_type
@@ -130,7 +139,7 @@ fn reject_if_in_use(graph: &Graph, entities: &[EntityKey], force: bool) -> larav
         .collect();
 
     if !blocked.is_empty() {
-        let usage = usage(graph, &blocked, restricts);
+        let usage = usage(graph, &blocked, unseen, restricts);
 
         invalid!(restricted => if entities.len() == 1 {
             lang::get!("Still used by :usage. Move or delete those first.", usage = usage)
@@ -143,7 +152,7 @@ fn reject_if_in_use(graph: &Graph, entities: &[EntityKey], force: bool) -> larav
         });
     }
 
-    let usage = usage(graph, entities, |_| true);
+    let usage = usage(graph, entities, unseen, |_| true);
 
     if !force && !usage.is_empty() {
         invalid!(usage => lang::get!("Still used by :usage.", usage = usage));
@@ -160,14 +169,27 @@ fn names(graph: &Graph, entities: &[EntityKey]) -> String {
         .join(", ")
 }
 
-/// What else points at the entities, such as "2 subdomains, 1 subscription".
-fn usage(graph: &Graph, entities: &[EntityKey], matches: impl Fn(&Edge) -> bool) -> String {
+/// What else points at the entities, such as "2 subdomains, 1 subscription". What the person doesn't
+/// see is only told to be another client's.
+fn usage(
+    graph: &Graph,
+    entities: &[EntityKey],
+    unseen: &HashSet<EntityKey>,
+    matches: impl Fn(&Edge) -> bool,
+) -> String {
     let mut counts: BTreeMap<EntityType, HashSet<EntityKey>> = BTreeMap::new();
+    let mut is_shared = false;
 
     for &entity in entities {
         for edge in graph.edges_to(entity).filter(|edge| matches(edge)) {
-            if !entities.contains(&edge.from) {
-                counts.entry(edge.from.entity_type).or_default().insert(edge.from);
+            if entities.contains(&edge.from) {
+                continue;
+            }
+            match unseen.contains(&edge.from) {
+                true => is_shared = true,
+                false => {
+                    counts.entry(edge.from.entity_type).or_default().insert(edge.from);
+                }
             }
         }
     }
@@ -175,6 +197,7 @@ fn usage(graph: &Graph, entities: &[EntityKey], matches: impl Fn(&Edge) -> bool)
     counts
         .iter()
         .map(|(entity_type, users)| format!("{} {}", users.len(), entity_type.label()))
+        .chain(is_shared.then(|| lang::get!("another client")))
         .collect::<Vec<_>>()
         .join(", ")
 }

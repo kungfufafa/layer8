@@ -6,7 +6,7 @@ use crate::models::{AiConnection, BackupDestination, EntityType, NotificationCha
 
 /// The first page: what needs attention, how things are going, and what isn't set up yet.
 pub async fn index() -> laravel::Result<Page> {
-    let graph = Graph::load_with_ages().await?;
+    let graph = Graph::visible_with_ages().await?;
     let problems = graph.problems(&graph.paths());
     let monitors: Vec<Value> = graph
         .targets()

@@ -3,7 +3,7 @@ use std::future::IntoFuture;
 use app::actions::sync_accounts;
 use app::ai::agents::Assistant;
 use app::graph::Graph;
-use app::models::{DnsRecord, EntityType, LinkedAccount, Role, Source, Subdomain, User};
+use app::models::{Clearance, DnsRecord, EntityType, LinkedAccount, Role, Source, Subdomain, User};
 use laravel::ai::Agent;
 use laravel::http::Method;
 use laravel::http::client::{self, HttpFake, Request};
@@ -127,6 +127,7 @@ const ROUTES: &[(&str, Who)] = &[
     ("POST /users", Admins),
     ("PUT|PATCH /users/{user}", Admins),
     ("DELETE /users/{user}", Admins),
+    ("PUT|PATCH /users/{user}/access", Admins),
     ("POST /users/{user}/password-reset", Admins),
     ("DELETE /users/{user}/two-factor", Admins),
 ];
@@ -355,6 +356,7 @@ async fn an_admin_adds_someone_and_changes_what_they_may_do(app: Application) ->
             "email": "Sari@example.com",
             "role": "viewer",
             "password": "kata sandi aman",
+            "access": { "sees_all_clients": true },
         }))
         .acting_as(&admin)
         .await
@@ -471,7 +473,12 @@ async fn setup_and_the_console_choose_a_role(app: Application) -> laravel::Resul
 #[laravel::test]
 async fn the_ai_does_no_more_for_someone_than_they_may(_app: Application) -> laravel::Result<()> {
     for (role, may_change) in [(Role::Admin, true), (Role::Editor, true), (Role::Viewer, false)] {
-        let assistant = Assistant::new("Server".to_owned(), None, "Asia/Jakarta".to_owned(), role).await?;
+        let access = Clearance {
+            role,
+            limits: None,
+            storages: Default::default(),
+        };
+        let assistant = Assistant::new("Server".to_owned(), None, "Asia/Jakarta".to_owned(), access).await?;
         let tools = assistant.tools();
 
         assert!(tools.find("find_items").is_some());

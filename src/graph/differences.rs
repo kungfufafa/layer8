@@ -220,6 +220,10 @@ pub struct RuleTarget {
 
 impl Graph {
     pub fn compare(&self) -> Comparison {
+        if let Some(comparison) = self.whole_comparison() {
+            return comparison;
+        }
+
         let mut comparison = Comparison::default();
         let mut seen = HashSet::new();
 

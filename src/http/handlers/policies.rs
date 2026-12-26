@@ -4,9 +4,9 @@ use laravel::model::{create, update};
 use laravel::prelude::*;
 use laravel::validation::invalid;
 
-use crate::actions::Details;
+use crate::actions::{Details, protect};
 use crate::http::inventory::{self, DeleteOptions};
-use crate::models::{EntityKey, EntityType, Policy, PolicyAttachment};
+use crate::models::{EntityKey, EntityType, Policy};
 
 #[laravel::input(fills = Policy)]
 #[validate(authenticated)]
@@ -25,23 +25,13 @@ pub struct PolicyInput {
 
 impl PolicyInput {
     async fn attach_to(&self, policy: &Policy) -> laravel::Result<()> {
-        policy.attachments().delete().await?;
-
         for target in &self.targets {
             if !target.entity_type.can_be_protected() || !target.exists().await? {
                 invalid!(targets => lang::get!("A policy can't be attached to this item."));
             }
-
-            PolicyAttachment::first_or_create(
-                PolicyAttachment::policy_id.eq(policy.id)
-                    & PolicyAttachment::target_type.eq(target.entity_type)
-                    & PolicyAttachment::target_id.eq(target.id),
-                create!(PolicyAttachment { .. }),
-            )
-            .await?;
         }
 
-        Ok(())
+        protect(policy.id, &self.targets).await
     }
 }
 

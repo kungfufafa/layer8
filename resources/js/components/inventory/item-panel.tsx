@@ -75,7 +75,8 @@ interface Props {
 }
 
 export function ItemPanel({ type, item, problems, onEdit, onDelete, onClose }: Props) {
-    const { canEdit } = useRole();
+    const { canEdit: mayEdit } = useRole();
+    const canEdit = mayEdit && item.changeable;
     const { url } = usePage();
     const tab = new URLSearchParams(url.split('?')[1]).get('tab');
     const { icon: Icon, label, fields, links, children = {} } = entities[type];
@@ -270,6 +271,11 @@ export function ItemPanel({ type, item, problems, onEdit, onDelete, onClose }: P
                     <Button variant="outline" size="sm" onClick={onDelete}>
                         <IconTrash /> Hapus
                     </Button>
+                )}
+                {mayEdit && !item.changeable && (
+                    <p className="self-center text-xs text-muted-foreground">
+                        Dipakai klien lain juga. Minta admin untuk mengubahnya.
+                    </p>
                 )}
                 <Button
                     variant="outline"

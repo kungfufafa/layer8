@@ -1,11 +1,13 @@
 use laravel::lang;
 use laravel::model::{FoundOrCreated, create};
 
-use crate::models::{Change, ChangeAction, Domain};
+use crate::actions::relate;
+use crate::models::{Change, ChangeAction, Domain, EntityKey, RelationType};
 use crate::support::zones;
 
-/// Finds or creates the registered domain that a hostname belongs to.
-pub async fn parent_domain(hostname: &str) -> laravel::Result<Option<Domain>> {
+/// Finds or creates the registered domain that a hostname belongs to. One that is created belongs to
+/// these projects, so that whoever only sees them keeps seeing it.
+pub async fn parent_domain(hostname: &str, projects: &[EntityKey]) -> laravel::Result<Option<Domain>> {
     let Some(zone) = zones::registrable_domain(hostname) else {
         return Ok(None);
     };
@@ -27,6 +29,9 @@ pub async fn parent_domain(hostname: &str) -> laravel::Result<Option<Domain>> {
             hostname = hostname
         );
         Change::record(domain, ChangeAction::Create, summary).await?;
+        for &project in projects {
+            relate(domain, RelationType::BelongsToProject, project).await?;
+        }
     }
 
     Ok(Some(domain.into_model()))

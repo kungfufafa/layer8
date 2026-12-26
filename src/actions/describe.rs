@@ -7,7 +7,10 @@ use laravel::validation::invalid;
 use serde_json::{Value, json};
 
 use crate::actions::relate;
-use crate::models::{EntityKey, EntityType, FieldMeta, FieldState, Lifecycle, Relation, RelationType};
+use crate::graph::unseen;
+use crate::models::{
+    EntityKey, EntityType, FieldMeta, FieldState, Lifecycle, PolicyAttachment, Relation, RelationType,
+};
 
 /// What can be recorded about every kind of entity.
 #[laravel::input]
@@ -51,6 +54,14 @@ impl Details {
         let links = self.links.iter().find(|links| links.rel_type == rel_type)?;
 
         links.targets.first().map(LinkTarget::key)
+    }
+
+    pub fn targets(&self, rel_type: RelationType) -> Vec<EntityKey> {
+        self.links
+            .iter()
+            .filter(|links| links.rel_type == rel_type)
+            .flat_map(|links| links.targets.iter().map(LinkTarget::key))
+            .collect()
     }
 }
 
@@ -108,9 +119,12 @@ pub(crate) async fn link(entity: EntityKey, links: &Links) -> laravel::Result<()
         .filter(Relation::from_type.eq(entity.entity_type) & Relation::from_id.eq(entity.id))
         .get()
         .await?;
+    // Someone with limits isn't shown the links to other clients' items, so they can't keep them...
+    let unseen = unseen(relations.iter().map(Relation::to_key)).await?;
 
     for relation in relations {
-        if !links.targets.iter().any(|target| target.key() == relation.to_key()) {
+        if !links.targets.iter().any(|target| target.key() == relation.to_key()) && !unseen.contains(&relation.to_key())
+        {
             relation.delete().await?;
         }
     }
@@ -140,6 +154,37 @@ pub(crate) async fn link(entity: EntityKey, links: &Links) -> laravel::Result<()
         update!(relation {
             fields: Value::from(fields)
         })
+        .await?;
+    }
+
+    Ok(())
+}
+
+/// Lets a policy protect these targets instead of what it protected. What someone with limits doesn't
+/// see stays protected, since they can't choose it.
+pub async fn protect(policy: u64, targets: &[EntityKey]) -> laravel::Result<()> {
+    let attachments = PolicyAttachment::query()
+        .filter(PolicyAttachment::policy_id.eq(policy))
+        .get()
+        .await?;
+    let unseen = unseen(attachments.iter().map(PolicyAttachment::target_key)).await?;
+    let dropped: Vec<u64> = attachments
+        .iter()
+        .filter(|attachment| !unseen.contains(&attachment.target_key()))
+        .map(|attachment| attachment.id)
+        .collect();
+    PolicyAttachment::query()
+        .filter(PolicyAttachment::id.is_in(dropped))
+        .delete()
+        .await?;
+
+    for target in targets {
+        PolicyAttachment::first_or_create(
+            PolicyAttachment::policy_id.eq(policy)
+                & PolicyAttachment::target_type.eq(target.entity_type)
+                & PolicyAttachment::target_id.eq(target.id),
+            create!(PolicyAttachment { .. }),
+        )
         .await?;
     }
 

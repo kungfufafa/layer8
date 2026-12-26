@@ -25,7 +25,7 @@ pub struct Filters {
 }
 
 pub async fn index() -> laravel::Result<Page> {
-    let graph = Graph::load().await?;
+    let graph = Graph::visible().await?;
 
     Ok(inertia::render(
         "Topology/Index",
@@ -35,7 +35,7 @@ pub async fn index() -> laravel::Result<Page> {
 
 impl Filters {
     async fn view(self) -> laravel::Result<View> {
-        let graph = Graph::load_with_ages().await?;
+        let graph = Graph::visible_with_ages().await?;
         let paths = graph.paths();
         let problems = graph.problems(&paths);
         let selection = Selection {

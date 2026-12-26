@@ -1,13 +1,13 @@
 use laravel::db::{self, Condition, Values, col};
 use laravel::lang;
-use laravel::model::{Model, create, update};
+use laravel::model::{Model, update};
 use laravel::validation::invalid;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::actions::describe::{link, mark_not_applicable};
-use crate::actions::{LinkTarget, Links, record_edit};
-use crate::graph::{Graph, RENEWAL_FIELDS, key_of, unnamed};
+use crate::actions::{LinkTarget, Links, protect, record_edit};
+use crate::graph::{Graph, RENEWAL_FIELDS, key_of, out_of_reach, unnamed, unseen};
 use crate::models::*;
 
 /// The columns that no two entities of a kind may share, as their forms check them.
@@ -21,7 +21,7 @@ const UNIQUE: [(EntityType, &[&str]); 5] = [
 
 /// Takes an edit back by putting back what its fields were before, the hidden ones from where they're
 /// kept encrypted. It's refused when one of them changed again since, points at something that is
-/// gone, or is what another entity has now.
+/// gone or that its reader may not point at, or is what another entity has now.
 pub async fn revert_edit(edit: Change) -> laravel::Result<Change> {
     db::transaction(async |_| {
         // Two rollbacks at once wait here for each other, so the second one sees what the first did.
@@ -50,6 +50,7 @@ pub async fn revert_edit(edit: Change) -> laravel::Result<Change> {
             invalid!(restoration => lang::get!("This item was deleted since. Restore it first."));
         }
 
+        reject_out_of_reach(&graph, entity, &fields).await?;
         reject_conflicts(&graph, &edit, entity, &fields).await?;
         reject_taken(&graph, entity, &fields).await?;
 
@@ -98,6 +99,30 @@ async fn reject_conflicts(
     Ok(())
 }
 
+/// Someone with limits may put back only what a save would let them point at. That an item is gone
+/// answers like one of another client, which they don't learn of either.
+async fn reject_out_of_reach(graph: &Graph, entity: EntityKey, fields: &[FieldChange]) -> laravel::Result<()> {
+    let current = graph.fields(entity);
+
+    for field in fields {
+        let now = keys_in(current.get(&field.field).unwrap_or(&Value::Null));
+        let put_back = keys_in(&field.before).into_iter().filter(|key| !now.contains(key));
+
+        if !out_of_reach(put_back).await?.is_empty() {
+            invalid!(field.field.clone() => lang::get!("This points at an item that you can't see."));
+        }
+    }
+
+    Ok(())
+}
+
+fn keys_in(value: &Value) -> Vec<EntityKey> {
+    match value {
+        Value::Array(items) => items.iter().flat_map(keys_in).collect(),
+        value => key_of(value).into_iter().collect(),
+    }
+}
+
 async fn reject_taken(graph: &Graph, entity: EntityKey, fields: &[FieldChange]) -> laravel::Result<()> {
     let row = graph.row(entity).cloned().unwrap_or_default();
     let value_after = |column: &str| {
@@ -120,7 +145,11 @@ async fn reject_taken(graph: &Graph, entity: EntityKey, fields: &[FieldChange]) 
         let taken_by: Option<u64> = db::table(entity.entity_type.table()).filter(same).value("id").await?;
 
         if let Some(id) = taken_by {
-            let name = graph.label(entity.entity_type.key(id));
+            let other = entity.entity_type.key(id);
+            let name = match unseen([other]).await?.is_empty() {
+                true => graph.label(other),
+                false => lang::get!("Another client's item"),
+            };
             invalid!(field.field.clone() => lang::get!("Already used by :name.", name = name));
         }
     }
@@ -198,7 +227,13 @@ async fn put_back(graph: &Graph, entity: EntityKey, fields: &[FieldChange]) -> l
                 renewal_columns.push(name.to_owned());
             }
         } else if field == "protects" {
-            Box::pin(protect(entity, &array(before))).await?;
+            let targets: Vec<EntityKey> = array(before)
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(key_of)
+                .collect();
+            Box::pin(protect(entity.id, &targets)).await?;
         } else if field == "not_applicable" {
             let fields: Vec<String> = serde_json::from_value(array(before))?;
             Box::pin(mark_not_applicable(entity, &fields)).await?;
@@ -226,24 +261,6 @@ fn array(value: Value) -> Value {
         Value::Null => Value::Array(Vec::new()),
         value => value,
     }
-}
-
-async fn protect(policy: EntityKey, targets: &Value) -> laravel::Result<()> {
-    PolicyAttachment::query()
-        .filter(PolicyAttachment::policy_id.eq(policy.id))
-        .delete()
-        .await?;
-
-    for target in targets.as_array().into_iter().flatten().filter_map(key_of) {
-        create!(PolicyAttachment {
-            policy_id: policy.id,
-            target_type: target.entity_type,
-            target_id: target.id,
-        })
-        .await?;
-    }
-
-    Ok(())
 }
 
 macro_rules! write_row {

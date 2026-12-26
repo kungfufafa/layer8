@@ -9,7 +9,7 @@ use serde::Serialize;
 use serde_json::json;
 
 use crate::graph::Graph;
-use crate::models::{Change, ChangeAction, EntityType, Role, SubjectType, User};
+use crate::models::{Change, ChangeAction, Clearance, EntityType, Role, SubjectType, User};
 
 const PER_PAGE: u64 = 50;
 /// No change is older or newer than these days, and not every database compares with days far beyond them.
@@ -48,25 +48,32 @@ pub async fn index(
     Query(filters): Query<ChangeFilters>,
 ) -> laravel::Result<Page> {
     let may_edit = user.role != Role::Viewer;
-    let changes = history(&filters)?
+    let graph = Graph::visible().await?;
+    let seen = graph.seen_changes(&Clearance::current()?).await?;
+    let changes = history(&filters, seen.clone())?
         .paginate(PER_PAGE)
         .await?
-        .map(|change| if may_edit { change.opened_for_editors() } else { change })
+        .map(|change| graph.told(if may_edit { change.opened_for_editors() } else { change }))
         .with_query_string();
     let restorable: Vec<_> = changes
         .items()
         .iter()
         .filter(|change| change.is_restorable())
+        .filter(|change| {
+            change
+                .entity()
+                .is_none_or(|key| graph.row(key).is_none() || graph.may_change(key))
+        })
         .map(|change| change.id)
         .collect();
     let people: Vec<String> = db::table("change_history")
         .select(["changed_by"])
         .filter(db::col("changed_by").ne(""))
+        .filter(seen)
         .distinct()
         .order_by("changed_by")
         .pluck("changed_by")
         .await?;
-    let graph = Graph::load().await?;
 
     Ok(inertia::render(
         "Changes/Index",
@@ -74,9 +81,9 @@ pub async fn index(
     ))
 }
 
-/// The changes that the filters let through, newest first. The page reads only through this, so
-/// that whatever limits who sees which change goes in one place.
-pub fn history(filters: &ChangeFilters) -> laravel::Result<Builder<Change>> {
+/// The changes that the filters let through, newest first, of those that the reader sees. The page
+/// reads only through this, so that whatever limits who sees which change goes in one place.
+pub fn history(filters: &ChangeFilters, seen: Option<Condition>) -> laravel::Result<Builder<Change>> {
     let by = match (filters.system, filters.by.as_deref()) {
         (true, _) => Some(""),
         // PostgreSQL refuses a NUL in a text, and no name has one.
@@ -85,6 +92,7 @@ pub fn history(filters: &ChangeFilters) -> laravel::Result<Builder<Change>> {
     let (start, end) = filters.period()?;
 
     Ok(Change::query()
+        .filter(seen)
         .filter(filters.kind.as_deref().and_then(Kind::parse).map(Kind::condition))
         .filter(filters.item.as_deref().and_then(item))
         .filter(Change::action.eq_if_some(filters.action))

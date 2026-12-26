@@ -5,6 +5,7 @@ use laravel::{crypt, db, lang};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::models::Clearance;
 use crate::sources::Place;
 use crate::support::rclone::{Storage, Usage};
 
@@ -161,6 +162,12 @@ impl BackupDestination {
     /// once the place has worked, which for Drive and OneDrive means once someone has logged in.
     pub fn may_browse(&self) -> bool {
         self.access == Access::AllFiles && self.checked_at.is_some()
+    }
+
+    /// Whether this person may look through everything that is kept there: an admin, or someone who was given
+    /// the place to look at or to manage.
+    pub fn may_be_browsed_by(&self, clearance: &Clearance) -> bool {
+        self.may_browse() && clearance.may_view_storage(self.id)
     }
 
     /// Whether the server showed another key than the one that it had when it was first connected, which an
@@ -344,6 +351,17 @@ impl Engine {
 }
 
 impl Backup {
+    /// Tells only that it failed, for someone who wasn't given its storage: why it failed can name
+    /// what is in there.
+    pub fn hide_failures(&mut self) {
+        if self.failure.is_some() {
+            self.failure = Some(lang::get!("The backup failed. An admin can see why."));
+        }
+        if self.test_failure.is_some() {
+            self.test_failure = Some(lang::get!("Trying out the restore failed. An admin can see why."));
+        }
+    }
+
     /// Whether it has been running for longer than its job may, so nothing works on it anymore.
     pub fn should_be_finished(&self) -> bool {
         self.started_at < (laravel::now() - BACKUP_TIMEOUT_HOURS.hours()).timestamp()

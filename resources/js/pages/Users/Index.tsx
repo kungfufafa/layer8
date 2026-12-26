@@ -1,5 +1,5 @@
 import { router, useForm, usePage } from '@inertiajs/react';
-import { IconDotsVertical, IconKey, IconPlus, IconShieldOff, IconTrash, IconUsers } from '@tabler/icons-react';
+import { IconDotsVertical, IconEye, IconKey, IconPlus, IconShieldOff, IconTrash, IconUsers } from '@tabler/icons-react';
 import { type SubmitEvent, useEffect, useState } from 'react';
 import { toast } from 'sonner';
 
@@ -21,6 +21,7 @@ import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
+import { Checkbox } from '@/components/ui/checkbox';
 import {
     Dialog,
     DialogContent,
@@ -45,6 +46,40 @@ interface User {
     role: Role;
     is_me: boolean;
     has_two_factor: boolean;
+    sees_all_clients: boolean;
+    client_ids: number[];
+    project_ids: number[];
+    storages: StorageGrant[];
+}
+
+interface ClientChoice {
+    id: number;
+    name: string;
+    projects: { id: number; name: string }[];
+}
+
+interface Storage {
+    id: number;
+    name: string;
+}
+
+type Ability = 'view' | 'manage';
+
+interface StorageGrant {
+    id: number;
+    ability: Ability;
+}
+
+interface Access {
+    sees_all_clients: boolean | null;
+    client_ids: number[];
+    project_ids: number[];
+    storages: StorageGrant[];
+}
+
+interface Choices {
+    clients: ClientChoice[];
+    storages: Storage[];
 }
 
 const roles: Record<Role, string> = { admin: 'Admin', editor: 'Editor', viewer: 'Hanya melihat' };
@@ -53,7 +88,9 @@ const refuse = (errors: Record<string, string>) => toast.error(Object.values(err
 
 type ResetLink = NonNullable<ReturnType<typeof usePage>['flash']['reset_link']>;
 
-export default function Index({ users }: { users: User[] }) {
+const abilities: Record<Ability, string> = { view: 'Lihat', manage: 'Lihat dan tulis' };
+
+export default function Index({ users, clients, storages }: { users: User[] } & Choices) {
     const [isAdding, setIsAdding] = useState(false);
     const [resetLink, setResetLink] = useState<ResetLink | null>(null);
     const { flash } = usePage();
@@ -83,7 +120,7 @@ export default function Index({ users }: { users: User[] }) {
                         <CardContent className="p-0">
                             <ul className="divide-y">
                                 {users.map((user) => (
-                                    <UserRow key={user.id} user={user} />
+                                    <UserRow key={user.id} user={user} clients={clients} storages={storages} />
                                 ))}
                             </ul>
                         </CardContent>
@@ -115,11 +152,15 @@ export default function Index({ users }: { users: User[] }) {
                                     bisa melihat dan bertanya ke AI, tapi tidak bisa mengubah apa-apa.
                                 </span>
                             </p>
+                            <p className="px-3 py-2.5 text-muted-foreground">
+                                Editor dan yang hanya melihat bisa dibatasi ke klien dan project tertentu. Penyimpanan
+                                hanya untuk admin, kecuali diberikan ke orangnya.
+                            </p>
                         </CardContent>
                     </Card>
                 </Section>
             </Sections>
-            {isAdding && <UserForm onClose={() => setIsAdding(false)} />}
+            {isAdding && <UserForm clients={clients} storages={storages} onClose={() => setIsAdding(false)} />}
             {resetLink && (
                 <ResetLinkDialog
                     link={resetLink}
@@ -131,12 +172,32 @@ export default function Index({ users }: { users: User[] }) {
     );
 }
 
-function UserRow({ user }: { user: User }) {
+function UserRow({ user, ...choices }: { user: User } & Choices) {
     const [isRemoving, setIsRemoving] = useState(false);
+    const [isLimiting, setIsLimiting] = useState(false);
+    const [isUndecided, setIsUndecided] = useState(false);
     const { id, name, email, role, is_me, has_two_factor } = user;
 
-    const changeRole = (role: string) =>
-        router.put(`/users/${id}`, { role }, { preserveScroll: true, onError: refuse });
+    // An admin saw every client by being one, so whoever stops being one sees none until it's chosen...
+    const changeRole = (next: string) =>
+        router.put(
+            `/users/${id}`,
+            { role: next },
+            {
+                preserveScroll: true,
+                onError: refuse,
+                onSuccess: () => {
+                    if (role === 'admin' && next !== 'admin') {
+                        setIsUndecided(true);
+                        setIsLimiting(true);
+                    }
+                },
+            },
+        );
+    const stopLimiting = () => {
+        setIsLimiting(false);
+        setIsUndecided(false);
+    };
 
     const resetTwoFactor = () => router.delete(`/users/${id}/two-factor`, { preserveScroll: true, onError: refuse });
 
@@ -163,7 +224,10 @@ function UserRow({ user }: { user: User }) {
                     {is_me && <Badge variant="secondary">Anda</Badge>}
                     {has_two_factor && <Badge variant="secondary">2FA</Badge>}
                 </p>
-                <p className="truncate text-xs text-muted-foreground">{email}</p>
+                <p className="truncate text-xs text-muted-foreground">
+                    {email}
+                    {role !== 'admin' && ` · ${summary(user)}`}
+                </p>
             </div>
             <div className="ml-auto flex items-center gap-1">
                 <Choice
@@ -178,6 +242,11 @@ function UserRow({ user }: { user: User }) {
                         <IconDotsVertical />
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end" className="w-auto">
+                        {role !== 'admin' && (
+                            <DropdownMenuItem onClick={() => setIsLimiting(true)}>
+                                <IconEye /> Atur akses
+                            </DropdownMenuItem>
+                        )}
                         {!is_me && (
                             <DropdownMenuItem onClick={makeResetLink}>
                                 <IconKey /> Buat link ganti password
@@ -194,6 +263,7 @@ function UserRow({ user }: { user: User }) {
                     </DropdownMenuContent>
                 </DropdownMenu>
             </div>
+            {isLimiting && <AccessForm user={user} isUndecided={isUndecided} {...choices} onClose={stopLimiting} />}
             {isRemoving && (
                 <AlertDialog open onOpenChange={(isOpen) => !isOpen && setIsRemoving(false)}>
                     <AlertDialogContent>
@@ -217,13 +287,33 @@ function UserRow({ user }: { user: User }) {
     );
 }
 
-function UserForm({ onClose }: { onClose: () => void }) {
+/** What someone sees, for the list of people. */
+function summary({ sees_all_clients, client_ids, project_ids, storages }: User) {
+    const clients = sees_all_clients
+        ? 'semua klien'
+        : [
+              client_ids.length > 0 && `${client_ids.length} klien`,
+              project_ids.length > 0 && `${project_ids.length} project`,
+          ]
+              .filter(Boolean)
+              .join(', ') || 'belum ada klien';
+
+    return storages.length > 0 ? `${clients}, ${storages.length} penyimpanan` : clients;
+}
+
+function UserForm({ onClose, ...choices }: { onClose: () => void } & Choices) {
     const { data, setData, post, processing, errors } = useForm({
         name: '',
         email: '',
         role: 'viewer' as Role,
         password: '',
+        access: { sees_all_clients: null, client_ids: [], project_ids: [], storages: [] } as Access,
     });
+    const accessErrors = Object.fromEntries(
+        Object.entries(errors as Record<string, string>)
+            .filter(([name]) => name.startsWith('access.'))
+            .map(([name, message]) => [name.split('.')[1], message]),
+    );
 
     const save = (event: SubmitEvent<HTMLFormElement>) => {
         event.preventDefault();
@@ -268,6 +358,15 @@ function UserForm({ onClose }: { onClose: () => void }) {
                             onChange={(role) => setData('role', role as Role)}
                         />
                     </FormField>
+                    {data.role !== 'admin' && (
+                        <AccessFields
+                            role={data.role}
+                            access={data.access}
+                            errors={accessErrors}
+                            onChange={(access) => setData('access', { ...data.access, ...access })}
+                            {...choices}
+                        />
+                    )}
                     <FormField id="password" label="Password" hint="Minimal 8 karakter." error={errors.password}>
                         <PasswordInput
                             id="password"
@@ -288,6 +387,157 @@ function UserForm({ onClose }: { onClose: () => void }) {
                 </form>
             </DialogContent>
         </Dialog>
+    );
+}
+
+function AccessForm({
+    user,
+    isUndecided,
+    onClose,
+    ...choices
+}: { user: User; isUndecided: boolean; onClose: () => void } & Choices) {
+    const { data, setData, put, processing, errors } = useForm<Access>({
+        sees_all_clients: isUndecided ? null : user.sees_all_clients,
+        client_ids: user.client_ids,
+        project_ids: user.project_ids,
+        storages: user.storages,
+    });
+
+    const save = (event: SubmitEvent<HTMLFormElement>) => {
+        event.preventDefault();
+        put(`/users/${user.id}/access`, { preserveScroll: true, onSuccess: onClose });
+    };
+
+    return (
+        <Dialog open onOpenChange={(isOpen) => !isOpen && onClose()}>
+            <DialogContent showCloseButton={false} className="sm:max-w-[480px]">
+                <DialogHeader>
+                    <DialogTitle>Akses {user.name}</DialogTitle>
+                    <DialogDescription>
+                        {isUndecided
+                            ? `${user.name} bukan admin lagi. Sampai Anda memilih, ${user.name} tidak melihat klien mana pun.`
+                            : `Klien dan project yang boleh dilihat ${user.name}, dan penyimpanan yang boleh dipakainya.`}
+                    </DialogDescription>
+                </DialogHeader>
+                <form noValidate onSubmit={save} className="flex min-w-0 flex-col gap-4">
+                    <AccessFields
+                        role={user.role}
+                        access={data}
+                        errors={errors}
+                        onChange={(access) => setData((data) => ({ ...data, ...access }))}
+                        {...choices}
+                    />
+                    <DialogFooter>
+                        <Button type="button" variant="outline" onClick={onClose}>
+                            Batal
+                        </Button>
+                        <Button type="submit" disabled={processing}>
+                            {processing ? 'Menyimpan...' : 'Simpan'}
+                        </Button>
+                    </DialogFooter>
+                </form>
+            </DialogContent>
+        </Dialog>
+    );
+}
+
+const toggled = (ids: number[], id: number, isOn: boolean) =>
+    isOn ? [...ids.filter((other) => other !== id), id] : ids.filter((other) => other !== id);
+
+function AccessFields({
+    role,
+    access,
+    errors,
+    clients,
+    storages,
+    onChange,
+}: {
+    role: Role;
+    access: Access;
+    errors: Partial<Record<string, string>>;
+    onChange: (access: Partial<Access>) => void;
+} & Choices) {
+    const { sees_all_clients, client_ids, project_ids } = access;
+    const abilityOf = (id: number) => access.storages.find((grant) => grant.id === id)?.ability ?? '';
+    const grant = (id: number, ability: string) =>
+        onChange({
+            storages: [
+                ...access.storages.filter((grant) => grant.id !== id),
+                ...(ability ? [{ id, ability: ability as Ability }] : []),
+            ],
+        });
+
+    return (
+        <>
+            <FormField
+                id="sees_all_clients"
+                label="Klien yang terlihat"
+                error={errors.sees_all_clients ?? errors.client_ids ?? errors.project_ids}
+            >
+                <Choice
+                    id="sees_all_clients"
+                    value={sees_all_clients === null ? '' : sees_all_clients ? 'all' : 'chosen'}
+                    choices={{ all: 'Semua klien', chosen: 'Klien dan project tertentu' }}
+                    aria-invalid={Boolean(errors.sees_all_clients)}
+                    onChange={(choice) => onChange({ sees_all_clients: choice === 'all' })}
+                />
+            </FormField>
+            {sees_all_clients === false && (
+                <div className="max-h-56 divide-y overflow-y-auto rounded-md border">
+                    {clients.length === 0 && <p className="px-3 py-2 text-muted-foreground">Belum ada klien.</p>}
+                    {clients.map((client) => {
+                        const hasClient = client_ids.includes(client.id);
+
+                        return (
+                            <div key={client.id} className="flex flex-col gap-1.5 px-3 py-2">
+                                <label className="flex w-fit cursor-pointer items-center gap-2 font-medium">
+                                    <Checkbox
+                                        checked={hasClient}
+                                        onCheckedChange={(isOn) =>
+                                            onChange({ client_ids: toggled(client_ids, client.id, isOn) })
+                                        }
+                                    />
+                                    {client.name}
+                                </label>
+                                {client.projects.map((project) => (
+                                    <label
+                                        key={project.id}
+                                        className="ml-5 flex w-fit cursor-pointer items-center gap-2 text-muted-foreground"
+                                    >
+                                        <Checkbox
+                                            disabled={hasClient}
+                                            checked={hasClient || project_ids.includes(project.id)}
+                                            onCheckedChange={(isOn) =>
+                                                onChange({ project_ids: toggled(project_ids, project.id, isOn) })
+                                            }
+                                        />
+                                        {project.name}
+                                    </label>
+                                ))}
+                            </div>
+                        );
+                    })}
+                </div>
+            )}
+            {storages.length > 0 && (
+                <div className="flex flex-col gap-2">
+                    <p className="font-medium">Penyimpanan</p>
+                    {storages.map((storage) => (
+                        <div key={storage.id} className="flex items-center justify-between gap-3">
+                            <span className="truncate">{storage.name}</span>
+                            <Choice
+                                aria-label={`Akses ke ${storage.name}`}
+                                className="w-40"
+                                value={abilityOf(storage.id)}
+                                blank="Tidak boleh"
+                                choices={role === 'viewer' ? { view: abilities.view } : abilities}
+                                onChange={(ability) => grant(storage.id, ability)}
+                            />
+                        </div>
+                    ))}
+                </div>
+            )}
+        </>
     );
 }
 

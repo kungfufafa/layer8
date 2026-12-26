@@ -53,6 +53,9 @@ pub struct Problem {
     pub label: String,
     pub host: Option<String>,
     pub values: Map<String, Value>,
+    /// Only true because of something that the person reading it doesn't see.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub has_hidden_cause: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Enum, Schema)]
@@ -174,7 +177,7 @@ impl Graph {
         findings.check_staleness();
         findings.check_providers();
 
-        let mut problems = findings.problems;
+        let mut problems = self.true_problems(findings.problems);
         problems.sort_by(|a, b| (a.severity, a.code, &a.label).cmp(&(b.severity, b.code, &b.label)));
 
         problems
@@ -222,6 +225,7 @@ impl Findings<'_> {
             label: self.graph.label(entity),
             host: None,
             values: Map::new(),
+            has_hidden_cause: false,
         });
 
         Finding(self.problems.last_mut())

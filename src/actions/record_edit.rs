@@ -1,10 +1,11 @@
 use laravel::db;
 
-use crate::graph::{Graph, diff};
+use crate::graph::{Graph, diff, ensure_within_access};
 use crate::models::{Change, ChangeAction, EntityKey};
 
 /// Makes changes to an entity and records the fields that they changed, or nothing when they
-/// changed none. The summary gets the entity's name from before and after.
+/// changed none. The summary gets the entity's name from before and after. What someone with limits
+/// changed has to stay within their access.
 pub async fn record_edit(
     entity: EntityKey,
     action: ChangeAction,
@@ -15,6 +16,7 @@ pub async fn record_edit(
         let before = Graph::load().await?;
         Box::pin(changes).await?;
         let after = Graph::load().await?;
+        ensure_within_access(&after, &[entity])?;
         let diff = diff(&before, &after, entity);
 
         if diff.is_empty() {

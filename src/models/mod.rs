@@ -1,3 +1,4 @@
+mod access;
 mod ai_connection;
 mod alert;
 mod app;
@@ -28,6 +29,7 @@ mod team;
 mod user;
 mod zone;
 
+pub use access::{Clearance, Limits, StorageAbility, StoragePermission, may_manage_storage, may_view_storage};
 pub use ai_connection::{AiConnection, AiProvider};
 pub use alert::{Alert, AlertKind, Announcement, format_time};
 pub use app::{App, AppFactory, Deployment, DeploymentFactory, Workload};

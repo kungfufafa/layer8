@@ -9,7 +9,7 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use crate::actions::{Details, delete_entities, describe, record_edit};
-use crate::graph::{CheckedSuggestion, Graph, Path, Problem};
+use crate::graph::{CheckedSuggestion, Graph, Path, Problem, ensure_within_access};
 use crate::models::{Change, ChangeAction, EntityKey, EntityType, GraphKind, RelationType, SshKey};
 
 #[laravel::query]
@@ -26,7 +26,7 @@ struct Toast<'a> {
 }
 
 pub async fn page(entity_type: EntityType) -> laravel::Result<Page> {
-    let graph = Graph::load_with_ages().await?;
+    let graph = Graph::visible_with_ages().await?;
     let paths = graph.paths();
     let problems = graph.problems(&paths);
     let keys = graph.keys().filter(|key| key.entity_type == entity_type);
@@ -73,6 +73,8 @@ pub fn items(graph: &Graph, keys: impl Iterator<Item = EntityKey>, paths: &[Path
             "label": graph.label(key),
             "values": graph.row(key),
             "links": links(graph, key),
+            "hidden_links": graph.hidden_links(key),
+            "changeable": graph.may_change(key),
             "not_applicable": graph.not_applicable(key),
             "related": graph.connections(key),
             "projects": graph.effective_projects(key),
@@ -111,12 +113,13 @@ where
     let change = db::transaction(async |_| {
         let entity = EntityKey::from(&entity.await?);
         describe(entity, details).await?;
+        let graph = Graph::load().await?;
+        ensure_within_access(&graph, &[entity])?;
 
-        let name = Graph::load().await?.label(entity);
         Change::record(
             entity,
             ChangeAction::Create,
-            lang::get!(":name was added.", name = name),
+            lang::get!(":name was added.", name = graph.label(entity)),
         )
         .await
     })

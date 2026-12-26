@@ -109,6 +109,9 @@ export function splitTags(tags: string) {
         .filter(Boolean);
 }
 
+/** What an item of another client is called, for someone who may not see it. */
+export const hiddenLabel = 'Item klien lain';
+
 export function keyOf({ entity_type, id }: EntityKey) {
     return `${entity_type}:${id}`;
 }

@@ -64,7 +64,8 @@ export function ZonePanel({ domain, zone, onChooseMailbox, onClose }: Props) {
 
 function ZoneDetails({ domain, zone, onChooseMailbox }: Omit<Props, 'zone' | 'onClose'> & { zone: Zone }) {
     const { name } = domain;
-    const { isAdmin, canEdit: canKeep } = useRole();
+    const { isAdmin, canEdit: mayEdit, canOpen } = useRole();
+    const canKeep = mayEdit && canOpen('/kept-records');
     const { review, edits } = zone;
     // Only admins may change the DNS at its provider, so for everyone else it reads as if it were not linked.
     const account = isAdmin ? zone.account : null;

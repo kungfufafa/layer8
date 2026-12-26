@@ -28,7 +28,7 @@ mod restore_entity;
 mod revert_edit;
 mod save_destination;
 mod send_alerts;
-mod snapshot;
+pub(crate) mod snapshot;
 mod sync_accounts;
 mod two_factor;
 mod users;
@@ -38,14 +38,14 @@ pub use apply_template::{TemplateInput, apply_template};
 pub use assign_project::assign_project;
 pub use back_up::{back_up, fail_backup, fail_test, start_backup, start_due_backups, start_test, test_backup};
 pub use backup_plans::{Schedule, add_backup_plan, describe_plan, remove_backup_plan};
-pub use check_mail::check_mail;
+pub use check_mail::{check_mail, check_mail_of};
 pub use check_monitors::{check_monitors, forget_old_checks};
 pub use check_storages::check_storages;
-pub use check_zones::{check_zones, check_zones_at};
+pub use check_zones::{check_zones, check_zones_at, check_zones_of};
 pub use connect_server::{NewConnection, connect_server};
 pub use create_first_user::create_first_user;
 pub use delete_entity::{delete_entities, delete_entity};
-pub use describe::{Details, LinkTarget, Links, describe};
+pub use describe::{Details, LinkTarget, Links, describe, protect};
 pub use edit_zone::{ZoneWish, edit_zone, undo_zone_edit};
 pub use evaluate_inventory::{evaluate, fail_evaluation, start_evaluation, start_weekly_evaluations};
 pub use install_rclone::{
@@ -73,4 +73,4 @@ pub use sync_accounts::{refresh_inventory, sync_accounts};
 pub use two_factor::{
     confirm_two_factor, pass_code, renew_recovery_codes, start_two_factor, turn_off_two_factor, use_recovery_code,
 };
-pub use users::{change_role, remove_user};
+pub use users::{AccessInput, StorageGrant, change_role, remove_user, set_access};

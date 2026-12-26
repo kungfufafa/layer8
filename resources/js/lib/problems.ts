@@ -345,8 +345,12 @@ const describers: Record<string, Describe> = {
     project_missing: (label) => ({ title: `${label}: belum masuk project`, hint: 'Pilih project-nya.' }),
 };
 
-export function describeProblem({ code, entity, label, host, values }: Problem): Text {
+export function describeProblem({ code, entity, label, host, values, has_hidden_cause }: Problem): Text {
     const name = host && code !== 'dns_dangling' ? host : label;
+
+    if (has_hidden_cause) {
+        return { title: `${name}: ada masalah karena item klien lain`, hint: 'Minta admin memeriksanya.' };
+    }
 
     return describers[code]?.(name, values, entity.entity_type) ?? { title: label, hint: code };
 }
