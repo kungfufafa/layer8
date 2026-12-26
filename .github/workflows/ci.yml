@@ -12,52 +12,16 @@ concurrency:
     group: ${{ github.workflow }}-${{ github.ref }}
     cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+env:
+    CARGO_TERM_COLOR: always
+    CARGO_INCREMENTAL: 0
+    # Override .cargo/config.toml's shared local build-dir for rust-cache...
+    CARGO_BUILD_BUILD_DIR: '{workspace-root}/target'
+
 jobs:
-    rust:
-        name: Rust
+    lint:
+        name: Lint
         runs-on: ubuntu-latest
-        services:
-            postgres:
-                image: postgres:18-alpine
-                env:
-                    POSTGRES_PASSWORD: password
-                    POSTGRES_DB: laravel
-                ports:
-                    - 5432:5432
-                options: >-
-                    --health-cmd "pg_isready -U postgres"
-                    --health-interval 5s
-                    --health-timeout 5s
-                    --health-retries 10
-            mysql:
-                image: mysql:8.4
-                env:
-                    MYSQL_ROOT_PASSWORD: password
-                    MYSQL_DATABASE: laravel
-                ports:
-                    - 3306:3306
-                options: >-
-                    --health-cmd "mysqladmin ping -h 127.0.0.1 -ppassword"
-                    --health-interval 5s
-                    --health-timeout 5s
-                    --health-retries 20
-            mariadb:
-                image: mariadb:11.8
-                env:
-                    MARIADB_ROOT_PASSWORD: password
-                    MARIADB_DATABASE: laravel
-                ports:
-                    - 3307:3306
-                options: >-
-                    --health-cmd "healthcheck.sh --connect --innodb_initialized"
-                    --health-interval 5s
-                    --health-timeout 5s
-                    --health-retries 20
-        env:
-            CARGO_TERM_COLOR: always
-            CARGO_INCREMENTAL: 0
-            # Override .cargo/config.toml's shared local build-dir for rust-cache...
-            CARGO_BUILD_BUILD_DIR: '{workspace-root}/target'
         steps:
             - uses: actions/checkout@v7
 
@@ -75,7 +39,68 @@ jobs:
             - name: Lint
               run: cargo clippy --all-targets -- -D warnings
 
+    # Each database has a job of its own, so that one that fails doesn't hide what the others would say.
+    rust:
+        name: Rust on ${{ matrix.database }}
+        runs-on: ubuntu-latest
+        strategy:
+            fail-fast: false
+            matrix:
+                include:
+                    - database: PostgreSQL
+                      url: postgres://postgres:password@127.0.0.1:5432/laravel
+                      image: postgres:18-alpine
+                      ports: '5432:5432'
+                      health: pg_isready -U postgres
+                      dump: pg_dump
+                    - database: MySQL
+                      url: mysql://root:password@127.0.0.1:3306/laravel
+                      image: mysql:8.4
+                      ports: '3306:3306'
+                      health: mysqladmin ping -h 127.0.0.1 -ppassword
+                      dump: mysqldump
+                    - database: MariaDB
+                      url: mariadb://root:password@127.0.0.1:3306/laravel
+                      image: mariadb:11.8
+                      ports: '3306:3306'
+                      health: healthcheck.sh --connect --innodb_initialized
+                      dump: mariadb-dump
+                    - database: SQLite
+                      url: 'sqlite::memory:'
+                      # Without an image no server starts, but GitHub refuses a service without a port...
+                      image: ''
+                      ports: '5432:5432'
+        services:
+            database:
+                image: ${{ matrix.image }}
+                env:
+                    POSTGRES_PASSWORD: password
+                    POSTGRES_DB: laravel
+                    MYSQL_ROOT_PASSWORD: password
+                    MYSQL_DATABASE: laravel
+                    MARIADB_ROOT_PASSWORD: password
+                    MARIADB_DATABASE: laravel
+                ports:
+                    - ${{ matrix.ports }}
+                options: >-
+                    --health-cmd "${{ matrix.health }}"
+                    --health-interval 5s
+                    --health-timeout 5s
+                    --health-retries 20
+        env:
+            DATABASE_URL: ${{ matrix.url }}
+        steps:
+            - uses: actions/checkout@v7
+
+            - uses: dtolnay/rust-toolchain@stable
+
+            - uses: Swatinem/rust-cache@v2
+              with:
+                  shared-key: tests
+                  cache-on-failure: true
+
             - name: Run the programs of each database from its own image
+              if: matrix.dump
               run: |
                   mkdir -p "$RUNNER_TEMP/bin"
                   wrap() {
@@ -94,32 +119,16 @@ jobs:
                   wrap mariadb mariadb:11.8
                   echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
                   PATH="$RUNNER_TEMP/bin:$PATH"
-                  pg_dump --version && mysqldump --version && mariadb-dump --version
+                  ${{ matrix.dump }} --version
 
-            - name: Test on PostgreSQL
+            - name: Test
               run: cargo test
-              env:
-                  DATABASE_URL: postgres://postgres:password@127.0.0.1:5432/laravel
-
-            - name: Test on MySQL
-              run: cargo test
-              env:
-                  DATABASE_URL: mysql://root:password@127.0.0.1:3306/laravel
-
-            - name: Test on MariaDB
-              run: cargo test
-              env:
-                  DATABASE_URL: mariadb://root:password@127.0.0.1:3307/laravel
 
             - name: Back up and restore MariaDB through a mysql:// address
+              if: matrix.database == 'MariaDB'
               run: cargo test --test self_backup_round_trip
               env:
-                  DATABASE_URL: mysql://root:password@127.0.0.1:3307/laravel
-
-            - name: Test on SQLite
-              run: cargo test
-              env:
-                  DATABASE_URL: 'sqlite::memory:'
+                  DATABASE_URL: mysql://root:password@127.0.0.1:3306/laravel
 
     frontend:
         name: Frontend
