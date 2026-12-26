@@ -51,6 +51,7 @@ jobs:
                       echo "APP_KEY=base64:$(openssl rand -base64 32)"
                       echo "APP_URL=http://localhost:8000"
                       echo "DB_PASSWORD=$(openssl rand -hex 24)"
+                      echo "MAIL_HOST=smtp.example.com"
                   } > .env
 
             - name: Start
@@ -65,6 +66,7 @@ jobs:
                   grep -Eq 'component(&quot;|")?:(&quot;|")Setup' setup.html
                   grep -q '<title[^>]*>Layer8</title>' setup.html
                   docker compose exec -T web sh -c 'test "$SESSION_DRIVER $CACHE_STORE" = "database database"'
+                  docker compose exec -T web sh -c 'test "$MAIL_HOST" = smtp.example.com'
 
             - name: Hear every process
               run: |

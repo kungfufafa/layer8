@@ -7,8 +7,8 @@ use crate::http::handlers::{
     changes, clients, compute_nodes, conversations, data_resources, data_stores, deletions, deployments, dns_records,
     domains, environments, evaluations, external_services, findings, home, hop_listeners, hop_rules, hops,
     ignored_differences, ips, kept_records, kinds, linked_accounts, login, mail_checks, monitors, networks,
-    notification_channels, password, people, policies, problems, project_assignments, projects, providers,
-    published_differences, rclone_installation, renewals, server_connections, settings, setup, subdomains,
+    notification_channels, password, password_resets, people, policies, problems, project_assignments, projects,
+    providers, published_differences, rclone_installation, renewals, server_connections, settings, setup, subdomains,
     subscriptions, syncs, teams, telegram_chats, telegram_messages, templates, topology, two_factor,
     two_factor_challenge, users, workloads, zone_checks, zone_edits,
 };
@@ -23,6 +23,8 @@ pub fn routes(route: &mut Router) {
         route.post("/login", login::store);
         route.get("/two-factor-challenge", two_factor_challenge::create);
         route.post("/two-factor-challenge", two_factor_challenge::store);
+        route.get("/reset-password/{token}", password_resets::edit);
+        route.put("/reset-password/{token}", password_resets::update);
     });
 
     route.middleware(Authenticate).group(|route| {
@@ -56,6 +58,7 @@ pub fn routes(route: &mut Router) {
         resource!(ai_connections);
         resource!(ai_models);
         resource!(users);
+        resource!(users::password_reset).single();
         resource!(users::two_factor).single();
     });
 

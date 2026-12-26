@@ -8,6 +8,7 @@ pub mod graph;
 pub mod http;
 pub mod jobs;
 pub mod listeners;
+pub mod mail;
 pub mod models;
 pub mod routes;
 pub mod rules;

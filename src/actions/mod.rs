@@ -21,6 +21,7 @@ mod publish_record;
 mod read_servers;
 mod relate;
 mod renew_domain;
+mod reset_password;
 mod restore_entity;
 mod save_destination;
 mod send_alerts;
@@ -52,6 +53,7 @@ pub use publish_record::{RecordEdit, publish_difference, publish_record};
 pub use read_servers::read_servers;
 pub use relate::relate;
 pub use renew_domain::{Renewal, renew_domain, set_domain_expiry};
+pub use reset_password::{RESET_LINK_MINUTES, ResetLink, find_reset_link, make_reset_link, reset_password};
 pub use restore_entity::restore_entity;
 pub use save_destination::{
     NewDestination, authorize_destination, check_destination, delete_destination, relabel_destination, save_destination,

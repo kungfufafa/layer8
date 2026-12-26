@@ -114,6 +114,22 @@ Login dua langkah dinyalakan masing-masing orang lewat menu akunnya, di **Passwo
 
 Kalau HP dan kode cadangannya hilang, atau `APP_KEY` berganti, admin bisa mematikannya di halaman **Pengguna**. Kalau tidak ada admin yang bisa masuk, jalankan `cargo run -- user:reset-two-factor`, atau `./layer8 user:reset-two-factor` di server.
 
+Kalau ada yang lupa password, admin memilih **Buat link ganti password** di menu orang itu di halaman **Pengguna**. Link-nya hanya muncul sekali, berlaku 30 menit, dan hanya bisa dipakai sekali. Kalau admin sendiri yang tidak bisa masuk, jalankan `cargo run -- user:reset-password nama@example.com`, atau `./layer8 user:reset-password nama@example.com` di server, lalu buka link yang ditampilkan.
+
+Link itu juga dikirim lewat email kalau server SMTP diisi di `.env`. Nyalakan ulang Layer8 sesudahnya:
+
+```ini
+MAIL_MAILER=smtp
+MAIL_HOST=smtp.example.com
+MAIL_PORT=587
+MAIL_USERNAME=layer8@example.com
+MAIL_PASSWORD=password-smtp
+MAIL_ENCRYPTION=starttls
+MAIL_FROM_ADDRESS=layer8@example.com
+```
+
+`MAIL_ENCRYPTION` boleh `starttls`, `tls` (biasanya port 465), atau `none`.
+
 ## Memasang di server
 
 Sinkronisasi, backup, dan pemantauan hanya jalan selama Layer8 menyala, jadi pasang di server yang menyala terus. Ada dua cara: Docker, yang paling cepat, atau systemd langsung di servernya.
