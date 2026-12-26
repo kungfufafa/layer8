@@ -6,7 +6,7 @@ use laravel::prelude::*;
 use laravel::stream::StreamExt;
 use serde_json::json;
 
-use super::ensure_own;
+use super::ensure_open;
 use crate::ai::Refusal;
 use crate::ai::agents::Assistant;
 use crate::models::{AiConnection, Clearance, Conversation, EntityKey, User};
@@ -32,7 +32,7 @@ pub async fn store(
     conversation: Conversation,
     Valid(input): Valid<MessageInput>,
 ) -> laravel::Result<EventStream> {
-    ensure_own(&user, &conversation)?;
+    ensure_open(&user, &conversation)?;
 
     let connection = AiConnection::find_or_fail(input.ai_connection_id).await?;
     let access = connection.access()?;

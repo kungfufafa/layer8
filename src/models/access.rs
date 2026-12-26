@@ -97,6 +97,29 @@ impl Clearance {
     pub fn may_manage_storage(&self, id: u64) -> bool {
         self.role == Role::Admin || self.role == Role::Editor && self.storages.get(&id) == Some(&StorageAbility::Manage)
     }
+
+    /// Whether this takes away anything that `before` gave: a role, every client, a client or a
+    /// project, a storage, or the right to manage one.
+    pub fn takes_away_from(&self, before: &Self) -> bool {
+        let rank = |role: Role| match role {
+            Role::Viewer => 0,
+            Role::Editor => 1,
+            Role::Admin => 2,
+        };
+        let takes_clients = match (&before.limits, &self.limits) {
+            (None, Some(_)) => true,
+            (Some(before), Some(now)) => {
+                !before.clients.is_subset(&now.clients) || !before.projects.is_subset(&now.projects)
+            }
+            (_, None) => false,
+        };
+        let takes_storages = before
+            .storages
+            .iter()
+            .any(|(id, ability)| self.storages.get(id).is_none_or(|now| now < ability));
+
+        rank(self.role) < rank(before.role) || takes_clients || takes_storages
+    }
 }
 
 pub async fn may_view_storage(user: &User, storage: &BackupDestination) -> laravel::Result<bool> {

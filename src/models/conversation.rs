@@ -56,6 +56,22 @@ impl Conversation {
         user.participant_identity() == (self.participant_type.clone(), self.participant_id.clone())
     }
 
+    /// The chats that a person may still open and go on with. One from before they lost access holds
+    /// what the AI's tools told them then, and the AI would read it again with every new message...
+    pub fn is_open_to(user: &User) -> db::Condition {
+        match user.access_narrowed_at {
+            Some(narrowed) => Self::is_of(user) & Self::created_at.ge(narrowed),
+            None => Self::is_of(user),
+        }
+    }
+
+    pub fn is_open(&self, user: &User) -> bool {
+        self.belongs_to(user)
+            && user
+                .access_narrowed_at
+                .is_none_or(|narrowed| self.created_at >= narrowed)
+    }
+
     /// The connection that it was last continued with.
     pub fn ai_connection_id(&self) -> Option<u64> {
         let meta: Value = serde_json::from_str(self.meta.as_deref()?).ok()?;

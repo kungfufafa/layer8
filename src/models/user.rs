@@ -22,6 +22,10 @@ pub struct User {
     /// Admins always do. Everyone else sees only the clients and projects below when this is off.
     #[default]
     pub sees_all_clients: bool,
+    /// When they last lost a role, a client, a project, or a storage. Chats from before then hold what
+    /// the AI's tools told them with more access, and stay closed.
+    #[serde(skip)]
+    pub access_narrowed_at: Option<Timestamp>,
     /// Encrypted, and only decrypted to check a code, so that a changed APP_KEY doesn't break pages.
     #[serde(skip)]
     pub two_factor_secret: Option<String>,
