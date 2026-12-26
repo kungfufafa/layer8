@@ -196,10 +196,13 @@ impl ObservedGateway {
                         gateway.forwards.push(forward);
                     }
                     // The first rule for a port wins, and a later one still passes on what the first one leaves out...
-                    Entry::Occupied(entry) if !is_limited(&forward.source) => {
-                        gateway.forwards[*entry.get()].source.clear();
+                    Entry::Occupied(entry) => {
+                        let first = &mut gateway.forwards[*entry.get()];
+
+                        if first.service() == forward.service() && !is_limited(&forward.source) {
+                            first.source.clear();
+                        }
                     }
-                    Entry::Occupied(_) => {}
                 }
             }
         }
@@ -217,8 +220,9 @@ impl ObservedGateway {
         if is_limited(&forward.source) {
             return false;
         }
+        // It isn't known who gets through one that Layer8 may not read...
         let Some(firewall) = &self.firewall else {
-            return true;
+            return false;
         };
         let mut decided = None;
         let mut lets_some_in = false;
@@ -254,7 +258,11 @@ impl ObservedFirewallRule {
         let protocol = if forward.is_udp() { "udp" } else { "tcp" };
         let is_protocol = self.protocol.is_empty() || self.protocol.split('/').any(|named| named == protocol);
         // Another condition can leave these requests out, as `connection-nat-state=!dstnat` does...
-        let is_partial = self.is_for_router || self.family == Some(IpFamily::Ipv6) || !self.conditions.is_empty();
+        let is_met = |condition: &String| {
+            condition == "connection-nat-state=dstnat" || condition.starts_with("connection-state=")
+        };
+        let is_partial =
+            self.is_for_router || self.family == Some(IpFamily::Ipv6) || !self.conditions.iter().all(is_met);
 
         if is_partial || !is_protocol {
             return Some(false);

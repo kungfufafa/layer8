@@ -36,36 +36,34 @@ impl Graph {
     }
 
     pub(super) fn is_open_to_anyone(&self, listener: &HopListener) -> bool {
-        let Some(hop) = self.find::<Hop>(listener.hop_id) else {
+        // A router behind another one doesn't know at which address its ports are open, if they are...
+        let (Some(hop), Some(ip)) = (
+            self.find::<Hop>(listener.hop_id),
+            listener.ip_id.and_then(|id| self.find::<Ip>(id)),
+        ) else {
             return false;
         };
-        let is_router = hop.category == HopCategory::Forwarding;
-        let is_found = listener.attributes["discovered"] == true;
+        // A server doesn't know what is in front of it, unlike a router...
+        let is_only_inside = listener.attributes["discovered"] == true && hop.category != HopCategory::Forwarding;
 
         if hop.lifecycle == Lifecycle::Decommissioned
             || listener.protocol.eq_ignore_ascii_case("udp")
             || hop.is_edge()
             || hop.is_tunnel()
-            // A server doesn't know what is in front of it...
-            || is_found && !is_router
+            || is_only_inside
         {
             return false;
         }
 
-        let ip = listener.ip_id.and_then(|id| self.find::<Ip>(id));
-        let is_outside = match ip {
-            Some(ip) => ip
-                .exposure
-                .map_or_else(|| is_public(&ip.address), |exposure| exposure == Exposure::Public),
-            // A router behind another one doesn't know the address that its ports are open at...
-            None => is_router && is_found,
-        };
+        let is_outside = ip
+            .exposure
+            .map_or_else(|| is_public(&ip.address), |exposure| exposure == Exposure::Public);
 
         is_outside && !self.is_kept_for_some(hop, listener, ip)
     }
 
     /// Whether the router itself says that it only lets some addresses in at a port.
-    fn is_kept_for_some(&self, hop: &Hop, listener: &HopListener, ip: Option<&Ip>) -> bool {
+    fn is_kept_for_some(&self, hop: &Hop, listener: &HopListener, ip: &Ip) -> bool {
         let account = self
             .accounts
             .iter()
@@ -77,10 +75,7 @@ impl Graph {
             .forwards
             .iter()
             .filter(|forward| !forward.is_udp() && forward.port == listener.port)
-            .filter(|forward| match (&forward.address, ip) {
-                (Some(address), Some(ip)) => *address == ip.address,
-                _ => true,
-            })
+            .filter(|forward| forward.address.as_ref().is_none_or(|address| *address == ip.address))
             .peekable();
 
         forwards.peek().is_some() && !forwards.any(|forward| gateway.lets_anyone_in(forward))

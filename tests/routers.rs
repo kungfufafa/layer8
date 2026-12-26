@@ -161,7 +161,11 @@ fn pairs(ports: &[(String, String)]) -> Vec<(&str, &str)> {
 }
 
 fn mikrotik(rules: serde_json::Value) -> HttpFake {
-    client::fake()
+    mikrotik_besides(client::fake(), rules)
+}
+
+fn mikrotik_besides(answers: HttpFake, rules: serde_json::Value) -> HttpFake {
+    answers
         .with("192.168.1.1/rest/system/identity", json!({ "name": "MikroTik" }))
         .with("192.168.1.1/rest/ip/firewall/nat", rules)
         .with(
@@ -1390,6 +1394,15 @@ async fn a_database_is_only_open_when_a_router_lets_anyone_in(_app: Application)
             true,
         ),
         (
+            "only let in when it was passed on",
+            json!({}),
+            vec![
+                accept(json!({ "connection-nat-state": "dstnat", "in-interface-list": "WAN" })),
+                block(json!({})),
+            ],
+            true,
+        ),
+        (
             "let in from an office",
             json!({}),
             vec![
@@ -1471,6 +1484,37 @@ fn merged(mut rule: serde_json::Value, fields: serde_json::Value) -> serde_json:
 }
 
 #[laravel::test]
+async fn a_router_without_a_public_address_or_a_filter_to_read_opens_nothing(_app: Application) -> laravel::Result<()> {
+    link(Source::Mikrotik, "layer8:rahasia").await?;
+    let forward = json!([{
+        ".id": "*1", "action": "dst-nat", "chain": "dstnat", "dst-port": "5432", "in-interface": "ether1",
+        "protocol": "tcp", "to-addresses": "192.168.1.20",
+    }]);
+
+    // The first one is of a provider that shares it among its customers, the other one of a modem...
+    for wan in ["100.72.14.9/10", "192.168.100.2/24"] {
+        let answers = client::fake().with(
+            "192.168.1.1/rest/ip/address",
+            json!([
+                { ".id": "*1", "address": wan, "interface": "ether1" },
+                { ".id": "*2", "address": "192.168.1.1/24", "interface": "bridge" },
+            ]),
+        );
+        let _http = mikrotik_besides(answers.with("192.168.1.1/rest/ip/cloud", json!({})), forward.clone())
+            .with("192.168.1.1/rest/ip/firewall/filter", json!([]))
+            .with("192.168.1.1/rest/ipv6/firewall/filter", json!([]));
+        sync().await?;
+        assert!(open_databases().await?.is_empty(), "{wan}");
+    }
+
+    let _http = mikrotik(forward);
+    sync().await?;
+    assert!(open_databases().await?.is_empty(), "nobody may read the filter");
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_port_that_opens_for_some_and_then_for_everyone_is_open(_app: Application) -> laravel::Result<()> {
     link(Source::Mikrotik, "layer8:rahasia").await?;
     let forward = |from: serde_json::Value| {
@@ -1480,13 +1524,17 @@ async fn a_port_that_opens_for_some_and_then_for_everyone_is_open(_app: Applicat
         });
         merged(forward, from)
     };
-    let _http = mikrotik(json!([
-        forward(json!({ "src-address": "198.51.100.0/24" })),
-        forward(json!({})),
-    ]));
-    sync().await?;
+    let office = json!({ "src-address": "198.51.100.0/24" });
+    // Everyone else gets to the website of another server...
+    let website = json!({ "to-addresses": "192.168.1.30", "to-ports": "443" });
 
-    assert_eq!(open_databases().await?, ["Router kantor :5432"]);
+    for (rest, expected) in [(json!({}), &["Router kantor :5432"][..]), (website, &[])] {
+        let _http = mikrotik(json!([forward(office.clone()), forward(rest)]))
+            .with("192.168.1.1/rest/ip/firewall/filter", json!([]))
+            .with("192.168.1.1/rest/ipv6/firewall/filter", json!([]));
+        sync().await?;
+        assert_eq!(open_databases().await?, expected);
+    }
 
     Ok(())
 }
@@ -1520,7 +1568,8 @@ async fn an_opnsense_can_pass_a_database_on_for_some(_app: Application) -> larav
         .with(
             "192.168.1.1/api/firewall/alias/search_item?*",
             json!({ "total": 2, "rowCount": 2, "current": 1, "rows": aliases }),
-        );
+        )
+        .with(OPNSENSE_FILTER, json!({ "rows": [{ "legacy": true }] }));
     let _http = opnsense_besides(answers);
     sync().await?;
 
@@ -1543,6 +1592,7 @@ async fn a_pfsense_can_pass_a_database_on_for_some(_app: Application) -> laravel
         "192.168.1.1/api/v2/firewall/nat/port_forwards",
         json!({ "data": [rule("5432", "any"), rule("3306", "server_dmz"), rule("6379", "!server_dmz")] }),
     );
+    let answers = answers.with("192.168.1.1/api/v2/firewall/rules", json!({ "data": [] }));
     let _http = pfsense_besides(answers, "203.0.113.10");
     sync().await?;
 
