@@ -32,6 +32,7 @@ impl Findings<'_> {
                 .chain(&way)
                 .map(|&id| self.graph.label(EntityType::ComputeNode.key(id)))
                 .collect();
+            let others: Vec<_> = way.iter().map(|&id| EntityType::ComputeNode.key(id)).collect();
             looped.extend(way);
 
             self.add(
@@ -39,7 +40,8 @@ impl Findings<'_> {
                 ProblemCode::RunsOnLoop,
                 EntityType::ComputeNode.key(server),
             )
-            .with("loop", names.join(" → "));
+            .with("loop", names.join(" → "))
+            .naming(others);
         }
     }
 }

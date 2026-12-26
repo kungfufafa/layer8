@@ -13,9 +13,16 @@ use crate::graph::{
     Comparison, EffectiveProjects, Graph, History, Listing, Path, Problem, ProblemCode, Step, StepStatus, key_of,
 };
 use crate::models::{
-    Change, ChangeAction, Clearance, Domain, EntityKey, EntityType, Lifecycle, Limits, Person, Project, Provider,
-    RelationType, SubjectType, Team,
+    Change, ChangeAction, Clearance, Domain, EntityKey, EntityType, Lifecycle, Limits, Network, Person, Project,
+    Provider, RelationType, SubjectType, Team,
 };
+
+/// The problems whose words name other items too, and that only the whole inventory finds as they are.
+const NAMING_OTHERS: [ProblemCode; 3] = [
+    ProblemCode::IpUsedTwice,
+    ProblemCode::NetworkOverlap,
+    ProblemCode::RunsOnLoop,
+];
 
 tokio::task_local! {
     static AS_FOUND: Arc<Graph>;
@@ -473,6 +480,14 @@ impl Graph {
         let mut problems = Vec::new();
 
         for problem in whole.problems(limited.whole_paths()) {
+            if NAMING_OTHERS.contains(&problem.code) {
+                if let Some(problem) = self.told_problem(problem)
+                    && told.insert((problem.code, problem.entity))
+                {
+                    problems.push(problem);
+                }
+                continue;
+            }
             if self.row(problem.entity).is_none() || is_stale(&problem) {
                 continue;
             }
@@ -497,6 +512,48 @@ impl Graph {
         }
 
         problems
+    }
+
+    /// A problem of the whole graph that names other items too, told on the first of them that the person
+    /// of a part sees, with the names of only those. An open address is told on itself, since it's the one
+    /// that has no place of its own.
+    fn told_problem(&self, problem: Problem) -> Option<Problem> {
+        let sees = |key: EntityKey| self.row(key).is_some();
+        let name = |key: EntityKey| sees(key).then(|| self.label(key));
+        let named: Vec<EntityKey> = std::iter::once(problem.entity)
+            .chain(problem.others.iter().copied())
+            .collect();
+        let on = match problem.code {
+            ProblemCode::IpUsedTwice => Some(problem.entity).filter(|key| sees(*key)),
+            _ => named.iter().copied().find(|key| sees(*key)),
+        }?;
+
+        let mut values = Map::new();
+        match problem.code {
+            ProblemCode::RunsOnLoop => {
+                values.insert("loop".to_owned(), way_told(named.iter().map(|key| name(*key))).into());
+            }
+            ProblemCode::NetworkOverlap => {
+                let other = named.iter().copied().find(|key| *key != on);
+                let cidr = self.find::<Network>(on.id).and_then(|network| network.cidr.clone());
+                values.insert("other".to_owned(), other.and_then(name).into());
+                values.insert("cidr".to_owned(), cidr.into());
+            }
+            _ => {
+                values.insert(
+                    "other".to_owned(),
+                    problem.others.first().copied().and_then(name).into(),
+                );
+            }
+        }
+
+        Some(Problem {
+            entity: on,
+            label: self.label(on),
+            values,
+            others: Vec::new(),
+            ..problem
+        })
     }
 
     /// The paths of what the person of a part sees, worked out on the whole graph so that whether

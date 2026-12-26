@@ -60,6 +60,9 @@ pub struct Problem {
     pub label: String,
     pub host: Option<String>,
     pub values: Map<String, Value>,
+    /// The other items that its words name.
+    #[serde(skip)]
+    pub others: Vec<EntityKey>,
     /// Only true because of something that the person reading it doesn't see.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub has_hidden_cause: bool,
@@ -226,6 +229,14 @@ impl Finding<'_> {
 
         self
     }
+
+    fn naming(mut self, others: impl IntoIterator<Item = EntityKey>) -> Self {
+        if let Some(problem) = &mut self.0 {
+            problem.others = others.into_iter().collect();
+        }
+
+        self
+    }
 }
 
 impl Findings<'_> {
@@ -243,6 +254,7 @@ impl Findings<'_> {
             label: self.graph.label(entity),
             host: None,
             values: Map::new(),
+            others: Vec::new(),
             has_hidden_cause: false,
             is_unchangeable: false,
         });

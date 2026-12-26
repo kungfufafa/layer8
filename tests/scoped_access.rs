@@ -18,6 +18,7 @@ use laravel::db::{self, col, values};
 use laravel::http::Method;
 use laravel::model::{create, update};
 use laravel::testing::prelude::*;
+use laravel::time::ToSpan;
 use regex::Regex;
 use serde_json::Value;
 
@@ -506,6 +507,11 @@ async fn someone_with_limits_sees_nothing_of_another_client_on_any_page(app: App
     );
     assert!(secrets.words.iter().any(|word| word == "Klien Contoh"));
 
+    assert_no_page_shows_b(&app, &alfa, &secrets).await
+}
+
+/// Walks every page as a viewer and as an editor of A, and finds nothing of B on any of them.
+async fn assert_no_page_shows_b(app: &Application, alfa: &Alfa, secrets: &Secrets) -> laravel::Result<()> {
     let viewer = limited_to(&alfa.client, Role::Viewer).await?;
     let editor = limited_to(&alfa.client, Role::Editor).await?;
     let b_domain = Domain::query()
@@ -513,7 +519,7 @@ async fn someone_with_limits_sees_nothing_of_another_client_on_any_page(app: App
         .first_or_fail()
         .await?;
     let mut pages: Vec<String> = Vec::new();
-    for (method, uri) in routes(&app) {
+    for (method, uri) in routes(app) {
         if method == Method::GET {
             pages.push(of_b(&uri, &alfa.client).await?);
         }
@@ -2032,6 +2038,182 @@ async fn a_problem_that_another_clients_item_causes_is_kept_without_naming_it(
     let found = Secrets::hidden_from(&alfa.client)
         .await?
         .found_in(&json!(problems).to_string());
+    assert!(found.is_empty(), "{found:?}");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_problem_between_two_clients_items_names_only_theirs(app: Application) -> laravel::Result<()> {
+    let _http = laravel::http::client::fake().prevent_stray_requests();
+    let alfa = two_clients().await?;
+    let portal = Project::query()
+        .filter(Project::name.eq("Portal"))
+        .first_or_fail()
+        .await?;
+    let production = Environment::query()
+        .filter(Environment::name.eq("Production"))
+        .first_or_fail()
+        .await?;
+
+    // Public ranges that collide, where B's is found first once and A's once...
+    let mut networks = Vec::new();
+    for (name, cidr, project) in [
+        ("rahasia-b-net-1", "45.67.89.0/24", &portal),
+        ("Alfa Publik 1", "45.67.89.128/25", &alfa.project),
+        ("Alfa Publik 2", "45.67.90.0/25", &alfa.project),
+        ("rahasia-b-net-2", "45.67.90.0/24", &portal),
+    ] {
+        let network = create!(Network { name, cidr }).await?;
+        relate(&network, RelationType::BelongsToProject, project).await?;
+        networks.push(network);
+    }
+    // A public address is in one place only, so of two alike the other one stays open, A's once and B's once.
+    let mut open = Vec::new();
+    for (holder, other) in [(&portal, &alfa.project), (&alfa.project, &portal)] {
+        let address = format!("45.67.91.{}", open.len() + 5);
+        let held = create!(Ip { address: &address }).await?;
+        relate(&held, RelationType::BelongsToProject, holder).await?;
+        let left = create!(Ip { address: "45.67.91.99" }).await?;
+        relate(&left, RelationType::BelongsToProject, other).await?;
+        db::table("ips")
+            .filter(col("id").eq(left.id))
+            .update(values! { address: &address, client_scope: None::<u64> })
+            .await?;
+        open.push(left);
+    }
+    // A loop that B's server is found in first, which only a mistake or an older version let in.
+    let hidden = create!(ComputeNode {
+        name: "rahasia-b-host",
+        category: ComputeCategory::Host,
+        environment: &production,
+    })
+    .await?;
+    relate(&hidden, RelationType::BelongsToProject, &portal).await?;
+    for (from, to) in [(&hidden, &alfa.server), (&alfa.server, &hidden)] {
+        create!(Relation {
+            rel_type: RelationType::RunsOn,
+            from_type: EntityType::ComputeNode,
+            from_id: from.id,
+            to_type: EntityType::ComputeNode,
+            to_id: to.id,
+        })
+        .await?;
+    }
+    // Certificates renewed by hand that are due, A's and one at B's listener.
+    let due = laravel::now().date().checked_add(5.days())?;
+    db::table("certificates")
+        .update(values! { expires_at: due.to_string() })
+        .await?;
+    let theirs: Vec<u64> = Certificate::query()
+        .filter(Certificate::hostnames.eq("www.alfa.example"))
+        .pluck(Certificate::id)
+        .await?;
+    let b_listener = create!(HopListener {
+        hop: &create!(Hop {
+            name: "rahasia-b-proxy",
+            category: HopCategory::Proxy
+        })
+        .await?,
+        port: 8443u16
+    })
+    .await?;
+    relate(
+        &Hop::find_or_fail(b_listener.hop_id).await?,
+        RelationType::BelongsToProject,
+        &portal,
+    )
+    .await?;
+    let b_certificate = create!(Certificate {
+        listener: &b_listener,
+        hostnames: "rahasia-b-cert.example",
+        expires_at: due
+    })
+    .await?;
+
+    let secrets = Secrets::hidden_from(&alfa.client).await?;
+    assert!(secrets.words.iter().any(|word| word == "rahasia-b-host"));
+    assert_no_page_shows_b(&app, &alfa, &secrets).await?;
+
+    let admin = User::factory().create().await?;
+    let viewer = limited_to(&alfa.client, Role::Viewer).await?;
+    let problems_of = async |user: &User| {
+        let problems = props_of(&app.get("/problems").acting_as(user).await)["problems"].clone();
+        let of = |code: &str| -> Vec<(EntityKey, Value)> {
+            problems
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|problem| problem["code"] == code)
+                .filter_map(|problem| {
+                    Some((
+                        serde_json::from_value(problem["entity"].clone()).ok()?,
+                        problem["values"].clone(),
+                    ))
+                })
+                .collect()
+        };
+        (
+            of("network_overlap"),
+            of("ip_used_twice"),
+            of("runs_on_loop"),
+            of("certificate_renewal_due"),
+        )
+    };
+    let key = |id: u64, entity_type: EntityType| entity_type.key(id);
+
+    let (overlaps, twice, loops, renewals) = problems_of(&admin).await;
+    assert_eq!(
+        overlaps
+            .iter()
+            .map(|(entity, values)| (entity.id, values["other"].clone()))
+            .collect::<Vec<_>>(),
+        [
+            (networks[1].id, json!("rahasia-b-net-1")),
+            (networks[3].id, json!("Alfa Publik 2"))
+        ],
+        "an admin reads both, on the one found later"
+    );
+    assert_eq!(twice.len(), 2);
+    assert_eq!(
+        loops,
+        [(
+            key(hidden.id, EntityType::ComputeNode),
+            json!({ "loop": "rahasia-b-host → alfa-vm → rahasia-b-host" })
+        )]
+    );
+    assert!(renewals.iter().any(|(entity, _)| entity.id == b_certificate.id));
+
+    let (overlaps, twice, loops, renewals) = problems_of(&viewer).await;
+    assert_eq!(
+        overlaps,
+        [
+            (
+                key(networks[1].id, EntityType::Network),
+                json!({ "other": null, "cidr": "45.67.89.128/25" })
+            ),
+            (
+                key(networks[2].id, EntityType::Network),
+                json!({ "other": null, "cidr": "45.67.90.0/25" })
+            ),
+        ],
+        "each of theirs, also the one that B's was found against"
+    );
+    assert_eq!(
+        twice,
+        [(key(open[0].id, EntityType::Ip), json!({ "other": null }))],
+        "their open address without B's, and not B's open one, which only B can move"
+    );
+    assert_eq!(
+        loops,
+        [(
+            key(alfa.server.id, EntityType::ComputeNode),
+            json!({ "loop": "Item klien lain → alfa-vm → Item klien lain" })
+        )]
+    );
+    assert_eq!(renewals.iter().map(|(entity, _)| entity.id).collect::<Vec<_>>(), theirs);
+
+    let found = secrets.found_in(&tool_answer(&app, &viewer, "list_problems", json!({})).await?);
     assert!(found.is_empty(), "{found:?}");
 
     Ok(())

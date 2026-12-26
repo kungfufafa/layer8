@@ -154,7 +154,7 @@ const describers: Record<string, Describe> = {
         hint: `${other ?? 'Alamat lain'} sudah ada di tempat yang sama, jadi catatan DNS dan router memakai yang itu. Pilih network atau klien lain untuk salah satunya.`,
     }),
     network_overlap: (label, { other, cidr }) => ({
-        title: `${label}: rentangnya bertabrakan dengan ${other}`,
+        title: `${label}: rentangnya bertabrakan dengan ${other ?? 'network lain'}`,
         hint: `Alamat di ${cidr} jadi tidak jelas milik network yang mana. Perbaiki CIDR-nya, atau gabungkan keduanya.`,
     }),
     shared_data: (label) => ({
