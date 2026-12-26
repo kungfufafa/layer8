@@ -330,6 +330,22 @@ async fn an_address_in_use_wins_over_the_one_it_replaced(_app: Application) -> l
 }
 
 #[laravel::test]
+async fn an_ipv4_address_written_as_ipv6_is_as_private_as_it_is(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let (first, second) = (place("A").await?, place("B").await?);
+
+    for network in [&first.network, &second.network] {
+        app.post("/ips")
+            .acting_as(&user)
+            .json(ip("::ffff:10.0.0.5", Some(network)))
+            .await
+            .assert_valid(&[]);
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_restored_address_still_has_to_be_the_only_one_in_its_network(_app: Application) -> laravel::Result<()> {
     let (first, second) = (place("A").await?, place("B").await?);
     let ip_a = create!(Ip {
