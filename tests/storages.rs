@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use app::actions::{
-    Checked, check_destination, check_lock, check_storages, installation_lock, place_rclone, stop_rclone_installation,
+    Checked, check_destination, check_lock, check_storages, installation_lock, place_rclone, queued_installation_lock, stop_rclone_installation,
 };
 use app::graph::{ProblemCode, Severity, storage_problems};
 use app::jobs::{CheckStorage, InstallRclone};
@@ -297,7 +297,7 @@ async fn an_installation_that_fails_says_what_to_do(app: Application) -> laravel
 async fn an_installation_whose_worker_stopped_can_be_tried_again(app: Application) -> laravel::Result<()> {
     let admin = User::factory().create().await?;
     // The worker was killed in the middle, and the next one gives up on its job...
-    assert!(installation_lock()?.acquire().await?);
+    assert!(queued_installation_lock().await?.acquire().await?);
     stop_rclone_installation().await?;
     assert!(installation(&app, &admin).await?.contains("bisa dicoba lagi"));
 
@@ -311,6 +311,19 @@ async fn an_installation_whose_worker_stopped_can_be_tried_again(app: Applicatio
         .assert_valid(&[]);
     let failure = installation(&app, &admin).await?;
     assert!(failure.contains("tidak ada yang dipasang"), "{failure}");
+
+    Ok(())
+}
+
+/// `rclone:install` on the command line holds the same lock, which a worker that gave up doesn't take from it.
+#[laravel::test]
+async fn a_worker_that_stopped_leaves_an_installation_on_the_command_line_alone(_app: Application) -> laravel::Result<()> {
+    let command_line = installation_lock()?;
+    assert!(command_line.acquire().await?);
+
+    stop_rclone_installation().await?;
+
+    assert!(command_line.is_owned().await?);
 
     Ok(())
 }

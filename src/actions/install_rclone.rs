@@ -65,6 +65,11 @@ const PARTIAL: &str = ".partial-";
 /// Where the page finds how the installation that an admin started is going.
 const INSTALLATION: &str = "rclone-installation";
 
+/// Where the failure hook of an installation on the queue finds the owner of its lock.
+const QUEUED_OWNER: &str = "rclone-installation-owner";
+
+const LOCK: &str = "install-rclone";
+
 /// How the installation that an admin started is going, until it is done.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
@@ -99,7 +104,7 @@ pub async fn rclone_installation() -> laravel::Result<Option<Installation>> {
 pub async fn finish_rclone_installation() -> laravel::Result<()> {
     cache::put(INSTALLATION, Installation::Running, 15.minutes()).await?;
 
-    match install_rclone().await? {
+    match install_holding(queued_installation_lock().await?).await? {
         Ok(_) => {
             cache::forget(INSTALLATION).await?;
         }
@@ -114,9 +119,12 @@ async fn fail_rclone_installation(failure: String) -> laravel::Result<()> {
 }
 
 /// Ends an installation whose worker stopped in the middle of it, such as when it was killed, so that it can be
-/// tried again at once, as the page then says.
+/// tried again at once, as the page then says. Only the lock of that worker is freed, because `rclone:install`
+/// may hold it on the command line meanwhile.
 pub async fn stop_rclone_installation() -> laravel::Result<()> {
-    installation_lock()?.force_release().await?;
+    if let Some(owner) = cache::pull::<String>(QUEUED_OWNER).await? {
+        cache::restore_lock(LOCK, &owner)?.release().await?;
+    }
 
     fail_rclone_installation(lang::get!(
         "The installation stopped. The log of the queue worker tells why, and it can be tried again."
@@ -126,13 +134,25 @@ pub async fn stop_rclone_installation() -> laravel::Result<()> {
 
 /// Held while `rclone` is installed, from the page or from the command line.
 pub fn installation_lock() -> laravel::Result<Lock> {
-    cache::lock("install-rclone", 10.minutes())
+    cache::lock(LOCK, 10.minutes())
+}
+
+/// The lock of an installation on the queue, whose owner is kept for its failure hook.
+pub async fn queued_installation_lock() -> laravel::Result<Lock> {
+    let lock = installation_lock()?;
+    cache::put(QUEUED_OWNER, lock.owner(), 15.minutes()).await?;
+
+    Ok(lock)
 }
 
 /// Installs the pinned version of `rclone` unless it's there already, and returns what it says about itself.
 /// A crash leaves the copy that was there before.
 pub async fn install_rclone() -> laravel::Result<Result<String, String>> {
-    let installing = installation_lock()?.get(async || Ok(install().await)).await?;
+    install_holding(installation_lock()?).await
+}
+
+async fn install_holding(lock: Lock) -> laravel::Result<Result<String, String>> {
+    let installing = lock.get(async || Ok(install().await)).await?;
 
     Ok(installing.unwrap_or_else(|| Err(lang::get!("rclone is being installed already."))))
 }
