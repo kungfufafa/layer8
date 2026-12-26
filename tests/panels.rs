@@ -3,6 +3,7 @@ use app::models::{
     App, ComputeCategory, ComputeNode, DataResource, DataStore, Deployment, DnsRecord, Domain, EntityKey, Environment,
     Hop, HopRule, Lifecycle, LinkedAccount, Provider, RelationType, Subdomain, SyncFailure, User, Workload,
 };
+use app::sources::PortCheck;
 use laravel::http::client::{self, HttpFake, Request};
 use laravel::model::{create, update};
 use laravel::process::{self, Invocation};
@@ -522,6 +523,7 @@ async fn apps_in_dokploy_are_found_on_every_server(app: Application) -> laravel:
     let user = User::factory().create().await?;
     host("admin.example.com", "203.0.113.30").await?;
     let _http = dokploy();
+    app.swap(PortCheck::fake(["203.0.113.30:15432"]));
 
     app.post("/linked-accounts")
         .json(
@@ -959,6 +961,7 @@ async fn a_database_that_coolify_makes_public_is_reported(app: Application) -> l
         database["public_port"] = port;
         json!([database])
     };
+    app.swap(PortCheck::fake(["203.0.113.20:5433"]));
 
     {
         let _http = coolify(
@@ -1002,6 +1005,11 @@ async fn a_database_that_coolify_makes_public_is_reported(app: Application) -> l
     sync(&app, &user).await;
     assert_eq!(open_databases().await?, ["shop-db (coolify.example.com)"]);
 
+    // Coolify doesn't know what a router or a firewall of the provider keeps out...
+    app.swap(PortCheck::fake([]));
+    sync(&app, &user).await;
+    assert!(open_databases().await?.is_empty());
+
     Ok(())
 }
 
@@ -1016,6 +1024,7 @@ async fn a_database_that_a_container_publishes_is_reported(app: Application) -> 
     let documents = container("docs", "mongo:7", json!({}), json!([]));
     let containers = json!([database("open", "0.0.0.0"), database("inside", "127.0.0.1"), documents]);
     let _http = portainer(client::fake(), 1, containers);
+    app.swap(PortCheck::fake(["203.0.113.20:15432"]));
     link(&app, &user, "portainer", "https://portainer.example.com:9443").await;
 
     assert_eq!(open_databases().await?, ["open (portainer.example.com)"]);

@@ -46,7 +46,7 @@ pub use edge::{
     Destination, EdgePart, ObservedConnector, ObservedEdge, ObservedIngress, ObservedProgram, ObservedRoute,
     ObservedTunnel, ProgramKind, TUNNEL_SUFFIX, TunnelStatus, UsedData, is_local_host,
 };
-pub use health::{Answer, Finding, Probe, Prober, explain_status};
+pub use health::{Answer, Finding, PortCheck, Probe, Prober, explain_status};
 pub use mail::{MailRecords, MailServer, Spf, SpfFault, greet, has_key, read_mail_records, read_mail_server};
 pub use panels::{ObservedHost, ObservedNode};
 pub use publish::{PublishError, RecordChange};
@@ -216,7 +216,7 @@ impl Access {
 }
 
 pub async fn observe(access: &Access) -> Result<Observation, ObserveError> {
-    match access.source {
+    let mut observation = match access.source {
         Source::Cloudflare => Ok(cloudflare::observe(&access.token).await?),
         Source::Hostinger => Ok(hostinger::observe(&access.token).await?),
         Source::Proxmox => proxmox::observe(access).await,
@@ -238,7 +238,14 @@ pub async fn observe(access: &Access) -> Result<Observation, ObserveError> {
         Source::Dokploy => panels::dokploy::observe(access).await,
         Source::Portainer => panels::portainer::observe(access).await,
         Source::Kubernetes => panels::kubernetes::observe(access).await,
+    }?;
+
+    for host in &mut observation.hosts {
+        let addresses = [host.address.as_slice(), &host.entrances].concat();
+        health::keep_open_ports(&mut host.found.stores, &addresses).await;
     }
+
+    Ok(observation)
 }
 
 pub async fn publish(access: &Access, change: &RecordChange) -> Result<(), PublishError> {

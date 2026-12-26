@@ -6,7 +6,7 @@ use app::models::{
     App, ComputeNode, DataResource, DataStore, Deployment, DnsRecord, Domain, EntityKey, Hop, HopRule, Ip,
     RelationType, ServiceKind, Subdomain, Subscription, User, Workload,
 };
-use app::sources::parse_discovery;
+use app::sources::{PortCheck, parse_discovery};
 use laravel::model::create;
 use laravel::process::{self, Invocation, ProcessFake};
 use laravel::testing::prelude::*;
@@ -981,6 +981,7 @@ async fn a_database_that_a_server_opens_is_reported(app: Application) -> laravel
     let user = User::factory().create().await?;
     let output = Arc::new(Mutex::new(String::new()));
     let _ssh = ssh_with(output.clone());
+    app.swap(PortCheck::fake(["203.0.113.10:3306", "203.0.113.10:15432"]));
     let contained = |ports: &str| {
         format!(
             "===docker===\ncontainer\tpg-main\tpostgres:17\t172.18.0.2,\t{ports}\n===databases===\ncontainer\tpg-main\nstore\tpostgres\t17.2\ndatabase\t1000\tshop\n"
@@ -1003,14 +1004,20 @@ async fn a_database_that_a_server_opens_is_reported(app: Application) -> laravel
         (
             "only for the server",
             server("203.0.113.10"),
-            contained("127.0.0.1:5432->5432/tcp"),
+            contained("127.0.0.1:15432->5432/tcp"),
             None,
         ),
         (
             "at a public address",
             server("203.0.113.10"),
-            contained("203.0.113.10:5432->5432/tcp"),
-            Some(5432),
+            contained("203.0.113.10:15432->5432/tcp"),
+            Some(15432),
+        ),
+        (
+            "behind a firewall of the provider",
+            server("203.0.113.10"),
+            contained("0.0.0.0:5432->5432/tcp"),
+            None,
         ),
         (
             "another port",
@@ -1019,15 +1026,15 @@ async fn a_database_that_a_server_opens_is_reported(app: Application) -> laravel
             None,
         ),
         (
-            "in a private network",
+            "with a private address that a cloud leads the public one to",
             server("10.0.0.10"),
-            contained("0.0.0.0:5432->5432/tcp"),
-            None,
+            contained("0.0.0.0:15432->5432/tcp"),
+            Some(15432),
         ),
         (
             "published behind a filter",
             server("203.0.113.10"),
-            contained("0.0.0.0:5432->5432/tcp") + "===firewall===\ncontainers\tfiltered\n",
+            contained("0.0.0.0:15432->5432/tcp") + "===firewall===\ncontainers\tfiltered\n",
             None,
         ),
         (

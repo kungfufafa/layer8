@@ -316,39 +316,41 @@ echo "===firewall==="
     elif is_there iptables ip_tables; then
         is_unsure=1
     fi
-    if ruleset="$(as root nft list ruleset 2>/dev/null)"; then
+    # Lists of blocked addresses can be long, but older versions can't leave them out...
+    if ruleset="$(as root nft -t list ruleset 2>/dev/null || as root nft list ruleset 2>/dev/null)"; then
         is_read=1
         is_nft_read=1
-        printf '%s\n' "$ruleset" | nft_blocks input '^(ip6|arp) |^[^ ]+ f2b-' && is_unsure=1
+        printf '%s\n' "$ruleset" | nft_blocks '(input|ingress)' '^(ip6|arp) |^[^ ]+ f2b-' && is_unsure=1
     elif is_there nft nf_tables; then
         is_unsure=1
     fi
     if [ -n "$is_read" ] && [ -z "$is_unsure" ]; then printf 'server\topen\n'; fi
     as root ufw status 2>/dev/null | awk '
+        { sub(/ +#.*$/, "") }
         /^Status: active/ { is_active = 1 }
         !is_active || $NF != "Anywhere" { next }
         {
             to = ""
             for (i = 1; i < NF && $i !~ /^(ALLOW|DENY|REJECT|LIMIT)$/; i++) to = to (to == "" ? "" : " ") $i
-            if (to !~ /^[0-9][0-9,:]*(\/(tcp|udp))?$/ || $(i + 1) ~ /^(OUT|FWD)$/ || seen[to]++) next
-            if ($i == "ALLOW" || $i == "LIMIT") print "allowed\t" to
+            if ($(i + 1) ~ /^(OUT|FWD)$/) next
+            # The first rule for a port counts, and one that denies can be for many...
+            if ($i == "DENY" || $i == "REJECT") exit
+            if (to ~ /^[0-9][0-9,:]*(\/(tcp|udp))?$/) print "allowed\t" to
         }
     '
     # Docker passes the ports that containers publish around the rules for incoming requests...
-    if command -v docker >/dev/null; then
-        is_filtered=""
-        if rules="$(as root iptables -S DOCKER-USER 2>/dev/null)"; then
-            printf '%s\n' "$rules" | iptables_blocks && is_filtered=1
-        else
-            is_filtered=1
-        fi
-        if [ -n "$is_nft_read" ]; then
-            printf '%s\n' "$ruleset" | nft_blocks forward '^ip6 |^ip filter$|^[^ ]+ f2b-' && is_filtered=1
-        elif is_there nft nf_tables; then
-            is_filtered=1
-        fi
-        if [ -n "$is_filtered" ]; then printf 'containers\tfiltered\n'; fi
+    is_filtered=""
+    if rules="$(as root iptables -S DOCKER-USER 2>/dev/null)"; then
+        printf '%s\n' "$rules" | iptables_blocks && is_filtered=1
+    else
+        is_filtered=1
     fi
+    if [ -n "$is_nft_read" ]; then
+        printf '%s\n' "$ruleset" | nft_blocks '(forward|ingress)' '^ip6 |^ip filter$|^[^ ]+ f2b-' && is_filtered=1
+    elif is_there nft nf_tables; then
+        is_filtered=1
+    fi
+    if [ -n "$is_filtered" ]; then printf 'containers\tfiltered\n'; fi
 } 2>/dev/null || true
 } </dev/null 2>/dev/null || true
 true
@@ -427,7 +429,7 @@ pub struct ObservedStore {
     pub name: Option<String>,
     pub container: Option<String>,
     pub resources: Vec<ObservedResource>,
-    /// The port of the server that lets anyone in to it, as far as that's known.
+    /// The port of the server that lets anyone in to it, which Layer8 got in at itself.
     #[serde(default)]
     pub open_port: Option<u16>,
 }

@@ -3,7 +3,7 @@
 use crate::graph::Graph;
 use crate::graph::differences::is_same_store;
 use crate::models::{ComputeNode, DataStore, Exposure, Hop, HopCategory, HopListener, HopRule, Ip, Lifecycle};
-use crate::sources::{Destination, ObservedStore, is_public};
+use crate::sources::{Destination, is_public};
 
 /// The ports that databases listen at unless someone changed it, as long as little else does.
 const DATABASE_PORTS: [(u16, &str); 10] = [
@@ -86,32 +86,17 @@ impl Graph {
         forwards.peek().is_some() && !forwards.any(|forward| gateway.lets_anyone_in(forward))
     }
 
-    /// The port at which a server lets anyone in to a data store, as far as the server or its panel says so.
+    /// The port at which a server lets anyone in to a data store, as the server or its panel found it.
     pub(super) fn open_port_of(&self, store: &DataStore) -> Option<(&ComputeNode, u16)> {
         self.hosts_of_store(store).into_iter().find_map(|server| {
-            let mut found = self.stores_open_on(server).filter(|found| is_same_store(store, found));
+            let of_server = self.connection(server).map(|connection| &connection.discovery);
+            let of_panel = self.panel_hosts_of(server).map(|host| &host.found);
+            let mut found = of_server.into_iter().chain(of_panel).flat_map(|found| &found.stores);
 
-            found.find_map(|found| found.open_port).map(|port| (server, port))
+            found
+                .find_map(|found| found.open_port.filter(|_| is_same_store(store, found)))
+                .map(|port| (server, port))
         })
-    }
-
-    /// What was found on a server that has a public address itself, so that no router is in front of it.
-    fn stores_open_on(&self, server: &ComputeNode) -> impl Iterator<Item = &ObservedStore> {
-        let by_itself = self
-            .connection(server)
-            .filter(|connection| connection.specs.addresses.iter().any(|address| is_public(address)))
-            .map(|connection| &connection.discovery);
-        let by_panel = self
-            .panel_hosts_of(server)
-            .filter(|host| {
-                host.address
-                    .iter()
-                    .chain(&host.entrances)
-                    .any(|address| is_public(address))
-            })
-            .map(|host| &host.found);
-
-        by_itself.into_iter().chain(by_panel).flat_map(|found| &found.stores)
     }
 
     fn is_router(&self, listener: &HopListener) -> bool {
