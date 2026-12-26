@@ -67,6 +67,8 @@ pub struct Ip {
     pub listeners: HasMany<HopListener>,
 }
 
+/// An address is written before its links, so its client stays open until [`Ip::rescope`] settles it with the
+/// projects that the save chose. The client that it had may already have the new address.
 impl Hooks for Ip {
     async fn creating(draft: &mut Draft<Self>) -> laravel::Result<()> {
         let address = draft.get(Ip::address).cloned().unwrap_or_default();
@@ -75,7 +77,6 @@ impl Hooks for Ip {
         if draft.get(Ip::slug).is_none() {
             draft.set(Ip::slug, EntityType::Ip.unique_slug(&address).await?);
         }
-        // It has no project yet, so linking one settles its client...
         let (network, client) = address_scope(&address, network_id, None);
         draft.set(Ip::network_scope, network);
         draft.set(Ip::client_scope, client);
@@ -85,8 +86,7 @@ impl Hooks for Ip {
 
     async fn updating(&mut self, changes: &Changes<Self>) -> laravel::Result<()> {
         if changes.has(Ip::address) || changes.has(Ip::network_id) {
-            let client = Ip::client_of(self.id, None).await?;
-            (self.network_scope, self.client_scope) = address_scope(&self.address, self.network_id, client);
+            (self.network_scope, self.client_scope) = address_scope(&self.address, self.network_id, None);
         }
 
         Ok(())

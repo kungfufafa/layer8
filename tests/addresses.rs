@@ -208,6 +208,42 @@ async fn each_client_can_use_a_private_address_once_without_a_network(app: Appli
 }
 
 #[laravel::test]
+async fn an_address_moves_to_another_client_with_its_project_in_one_save(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let (first, second) = (place("A").await?, place("B").await?);
+    for input in [ip_in("10.0.0.9", &first.project), ip_in("10.0.0.8", &first.project)] {
+        app.post("/ips").acting_as(&user).json(input).await.assert_valid(&[]);
+    }
+    let moved = Ip::query().filter(Ip::address.eq("10.0.0.8")).first_or_fail().await?;
+
+    app.put(format!("/ips/{}", moved.id))
+        .acting_as(&user)
+        .json(ip_in("10.0.0.9", &second.project))
+        .await
+        .assert_valid(&[]);
+    let moved = Ip::find_or_fail(moved.id).await?;
+    assert_eq!(
+        (moved.address.as_str(), moved.client_scope),
+        ("10.0.0.9", Some(second.project.client_id))
+    );
+
+    app.put(format!("/ips/{}", moved.id))
+        .acting_as(&user)
+        .json(ip_in("10.0.0.9", &first.project))
+        .await
+        .assert_invalid_messages(&[("address", "10.0.0.9 sudah dipakai tanpa network di A.")]);
+
+    let deletion = delete_entity(&moved, true).await?;
+    restore_entity(deletion).await?;
+    assert_eq!(
+        Ip::find_or_fail(moved.id).await?.client_scope,
+        Some(second.project.client_id)
+    );
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn each_client_reaches_its_own_server_at_the_same_address(app: Application) -> laravel::Result<()> {
     let user = User::factory().create().await?;
     let (first, second) = (place("A").await?, place("B").await?);

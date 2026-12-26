@@ -80,7 +80,13 @@ pub async fn describe(entity: EntityKey, details: &Details) -> laravel::Result<(
         link(entity, links).await?;
     }
 
-    mark_not_applicable(entity, &details.not_applicable).await
+    mark_not_applicable(entity, &details.not_applicable).await?;
+
+    if entity.entity_type == EntityType::Ip {
+        Box::pin(Ip::rescope(entity.id, None, "address")).await?;
+    }
+
+    Ok(())
 }
 
 fn reject_partial_split(links: &Links) -> laravel::Result<()> {
@@ -146,11 +152,6 @@ async fn link(entity: EntityKey, links: &Links) -> laravel::Result<()> {
             fields: Value::from(fields)
         })
         .await?;
-    }
-
-    // An address that lost its project is unique among those without a client again...
-    if links.rel_type == RelationType::BelongsToProject && entity.entity_type == EntityType::Ip {
-        Box::pin(Ip::rescope(entity.id, None, "relation")).await?;
     }
 
     Ok(())
