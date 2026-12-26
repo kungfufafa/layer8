@@ -6,7 +6,7 @@ use laravel::lang;
 use crate::actions::{restore_self, restore_self_from, self_backup_destination};
 
 /// Restore Layer8's own database from a backup: a file on this computer, or a file at a storage with
-/// --storage. Stop web, queue, and scheduler first, and start them again afterwards.
+/// --storage. Stop web, queue, and scheduler five minutes before, and start them again afterwards.
 #[command("db:restore")]
 async fn restore_database(
     /// The path of the backup, or with --storage the name that `db:backups` lists.
@@ -17,12 +17,16 @@ async fn restore_database(
     /// Replace a database that has users in it already.
     #[arg(long)]
     force: bool,
+    /// Go on although web, queue, or scheduler gave a sign of life in the last five minutes, because they're
+    /// stopped anyway.
+    #[arg(long)]
+    ignore_heartbeats: bool,
     console: &mut Console,
 ) -> laravel::Result<u8> {
     let restored = match storage {
-        None => restore_self(Path::new(&backup), force).await?,
+        None => restore_self(Path::new(&backup), force, ignore_heartbeats).await?,
         Some(storage) => match self_backup_destination(Some(&storage)).await? {
-            Ok(destination) => restore_self_from(&destination, &backup, force).await?,
+            Ok(destination) => restore_self_from(&destination, &backup, force, ignore_heartbeats).await?,
             Err(failure) => Err(failure),
         },
     };

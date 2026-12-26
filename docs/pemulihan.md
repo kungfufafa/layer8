@@ -81,11 +81,11 @@ Layer8 memakai program database-nya sendiri: `pg_dump` dan `psql` untuk PostgreS
 
 4. Layer8 menyebut berapa akun yang kembali. Saat web menyala, tabelnya disesuaikan kalau Layer8 lebih baru dari backup-nya, dan data master tidak diisi lagi.
 
-Sebelum mengganti apa pun, `db:restore` memeriksa berkasnya: harus utuh, berisi database Layer8, dari jenis database yang sama, dan dari Layer8 yang sama atau lebih lama. Berkas yang rusak, terpotong, atau dari aplikasi lain ditolak tanpa menyentuh database. Backup dari Layer8 yang lebih baru juga ditolak: perbarui Layer8 dulu, lalu pulihkan lagi. `db:restore` juga menolak jalan selama web, queue, atau scheduler masih memberi tanda hidup dalam lima menit terakhir, karena yang mereka tulis selama itu bisa hilang atau tercampur. Hentikan dulu, lalu tunggu lima menit. Kalau gagal di tengah jalan, SQLite dan PostgreSQL tetap seperti semula, sedangkan MySQL dan MariaDB dikembalikan dari salinan yang dibuat tepat sebelumnya.
+Sebelum mengganti apa pun, `db:restore` memeriksa berkasnya: harus utuh, berisi database Layer8, dari jenis database yang sama, dan dari Layer8 yang sama atau lebih lama. Berkas yang rusak, terpotong, atau dari aplikasi lain ditolak tanpa menyentuh database. Backup dari Layer8 yang lebih baru juga ditolak: perbarui Layer8 dulu, lalu pulihkan lagi. `db:restore` juga menolak jalan selama web, queue, atau scheduler masih memberi tanda hidup dalam lima menit terakhir, karena yang mereka tulis selama itu bisa hilang atau tercampur. Hentikan dulu, lalu tunggu lima menit. Kalau ketiganya pasti sudah berhenti tetapi `db:restore` tetap menolak, misalnya karena jam server baru dimundurkan, tambahkan `--ignore-heartbeats`. Kalau gagal di tengah jalan, SQLite dan PostgreSQL tetap seperti semula, sedangkan MySQL dan MariaDB dikembalikan dari salinan yang dibuat tepat sebelumnya.
 
 ### Kalau database-nya sudah berisi akun
 
-`db:restore` menolak mengganti database yang sudah punya akun, misalnya karena halaman penyiapan sudah diisi. Tambahkan `--force` kalau memang ingin menggantinya. Database yang lama disalin dulu ke `storage/app/restore/layer8-before-restore-<waktu>.sql.gz`, atau `.sqlite.gz` untuk SQLite, yang bisa dipulihkan dengan `db:restore` juga. `--force` juga melewati pemeriksaan web, queue, dan scheduler, jadi pakai hanya setelah ketiganya berhenti.
+`db:restore` menolak mengganti database yang sudah punya akun, misalnya karena halaman penyiapan sudah diisi. Tambahkan `--force` kalau memang ingin menggantinya. Database yang lama disalin dulu ke `storage/app/restore/layer8-before-restore-<waktu>.sql.gz`, atau `.sqlite.gz` untuk SQLite, yang bisa dipulihkan dengan `db:restore` juga. `--force` tidak melewati pemeriksaan web, queue, dan scheduler.
 
 ### Memulihkan langsung dari penyimpanan
 
@@ -93,6 +93,7 @@ Kalau Layer8 masih jalan dan penyimpanannya masih terdaftar, misalnya untuk kemb
 
 ```shell
 docker compose stop web queue scheduler
+sleep 300
 docker compose run --rm --no-deps web layer8 db:backups --storage=R2
 docker compose run --rm --no-deps web layer8 db:restore layer8-20261226T190000Z-1a2b3c4d5e6f-k3x9q2.sql.gz --storage=R2 --force
 docker compose up -d
@@ -102,13 +103,14 @@ Dengan systemd:
 
 ```shell
 sudo systemctl stop layer8-web layer8-queue layer8-scheduler
+sleep 300
 cd /opt/layer8
 sudo -u layer8 ./layer8 db:backups --storage=R2
 sudo -u layer8 ./layer8 db:restore layer8-20261226T190000Z-1a2b3c4d5e6f-k3x9q2.sql.gz --storage=R2 --force
 sudo systemctl start layer8-web layer8-queue layer8-scheduler
 ```
 
-Tunggu lima menit di antara menghentikan dan memulihkan, sampai tanda hidup ketiganya hilang.
+`sleep 300` menunggu lima menit sampai tanda hidup ketiganya kedaluwarsa, karena sebelum itu `db:restore` menolak. `--force` di sini hanya mengizinkan database yang sudah berisi akun diganti.
 
 ### Kalau ada kunci yang tidak terbuka
 

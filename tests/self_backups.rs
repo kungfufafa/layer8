@@ -763,16 +763,34 @@ async fn a_restore_waits_until_web_queue_and_scheduler_have_stopped(app: Applica
         .await?;
     }
 
-    app.command_args(["db:restore", &file])
-        .await
-        .assert_exit_code(1)
-        .assert_error_output_contains("masih berjalan (queue)");
-    app.command_args(["db:restore", &file, "--force"])
+    for force in [&[][..], &["--force"]] {
+        app.command_args([&["db:restore", file.as_str()][..], force].concat())
+            .await
+            .assert_exit_code(1)
+            .assert_error_output_contains("masih berjalan (queue)")
+            .assert_error_output_contains("--ignore-heartbeats");
+    }
+    app.command_args(["db:restore", &file, "--ignore-heartbeats"])
         .await
         .assert_error_output_missing("masih berjalan");
 
     app.travel_to(at("2026-12-26T03:05:00Z"));
     app.command_args(["db:restore", &file])
+        .await
+        .assert_error_output_missing("masih berjalan");
+
+    // A heartbeat of a clock that was ahead keeps beating, as far as the time tells...
+    create!(Heartbeat {
+        process: Process::Scheduler,
+        running_since: at("2026-12-20T00:00:00Z"),
+        beat_at: at("2026-12-26T05:00:00Z"),
+    })
+    .await?;
+    app.command_args(["db:restore", &file])
+        .await
+        .assert_exit_code(1)
+        .assert_error_output_contains("masih berjalan (scheduler)");
+    app.command_args(["db:restore", &file, "--ignore-heartbeats"])
         .await
         .assert_error_output_missing("masih berjalan");
 

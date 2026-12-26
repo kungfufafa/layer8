@@ -209,6 +209,7 @@ pub async fn restore_self_from(
     destination: &BackupDestination,
     name: &str,
     force: bool,
+    ignore_heartbeats: bool,
 ) -> laravel::Result<Result<Restored, String>> {
     if !FILE_NAME.is_match(name) {
         return Ok(Err(lang::get!("This file isn't a backup of Layer8's database.")));
@@ -225,12 +226,17 @@ pub async fn restore_self_from(
         return Ok(Err(failure));
     }
 
-    restore_self(&file, force).await
+    restore_self(&file, force, ignore_heartbeats).await
 }
 
 /// Replaces Layer8's database with a backup, after checking the backup. A database that it fails to
-/// replace stays as it was.
-pub async fn restore_self(file: &Path, force: bool) -> laravel::Result<Result<Restored, String>> {
+/// replace stays as it was. Only `force` replaces one with users in it, and only `ignore_heartbeats` goes on
+/// while web, queue, or scheduler still beat.
+pub async fn restore_self(
+    file: &Path,
+    force: bool,
+    ignore_heartbeats: bool,
+) -> laravel::Result<Result<Restored, String>> {
     let dump = match Dump::open(file) {
         Ok(dump) => dump,
         Err(failure) => return Ok(Err(failure)),
@@ -253,9 +259,9 @@ pub async fn restore_self(file: &Path, force: bool) -> laravel::Result<Result<Re
 
     let running = still_running().await?;
 
-    if !running.is_empty() && !force {
+    if !running.is_empty() && !ignore_heartbeats {
         return Ok(Err(lang::get!(
-            "Web, queue, or scheduler still runs (:processes). Stop them first, then try again five minutes later. Add --force only when they're stopped anyway.",
+            "Web, queue, or scheduler still runs (:processes). Stop them first, then try again five minutes later. When they're stopped already, add --ignore-heartbeats.",
             processes = running.join(", ")
         )));
     }
