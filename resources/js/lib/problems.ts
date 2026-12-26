@@ -324,6 +324,10 @@ const describers: Record<string, Describe> = {
         title: `${label}: lokasinya belum diketahui`,
         hint: 'Isi lokasi sendiri, provider, atau region-nya.',
     }),
+    data_stale: (label, { days, is_checked }) => ({
+        title: is_checked ? `${label}: terakhir dicek ${days} hari lalu` : `${label}: belum dicek selama ${days} hari`,
+        hint: 'Pastikan datanya masih benar, lalu tekan Sudah dicek.',
+    }),
     project_missing: (label) => ({ title: `${label}: belum masuk project`, hint: 'Pilih project-nya.' }),
 };
 

@@ -1,3 +1,5 @@
+mod staleness;
+
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::hash::Hash;
 use std::iter;
@@ -131,6 +133,7 @@ pub enum ProblemCode {
     ProfileData,
     ComputeTypeUnknown,
     ComputePlacementUnknown,
+    DataStale,
     ProjectMissing,
 }
 
@@ -161,6 +164,7 @@ impl Graph {
         findings.check_subscriptions(paths);
         findings.check_coverage();
         findings.check_profiles();
+        findings.check_staleness();
         findings.check_providers();
 
         let mut problems = findings.problems;

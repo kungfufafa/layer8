@@ -21,7 +21,7 @@ const OWN: [&str; 6] = [
 
 /// What editors may change besides: the inventory, and what Layer8 finds out about it. None of it
 /// changes anything outside Layer8 or shows a login that Layer8 keeps.
-const INVENTORY: [&str; 38] = [
+const INVENTORY: [&str; 39] = [
     "/domains",
     "/subdomains",
     "/dns-records",
@@ -49,6 +49,7 @@ const INVENTORY: [&str; 38] = [
     "/project-assignments",
     "/deletions",
     "/changes/{change}/restoration",
+    "/verifications",
     "/templates/{template}/applications",
     "/syncs",
     "/applied-differences",
