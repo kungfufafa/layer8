@@ -155,7 +155,12 @@ pub fn describe(graph: &Graph, key: EntityKey) -> Option<Map<String, Value>> {
 
     let mut links: BTreeMap<&str, Vec<String>> = BTreeMap::new();
     for edge in graph.edges_from(key).filter(|edge| !item.contains_key(edge.via)) {
-        links.entry(edge.via).or_default().push(edge.to.to_string());
+        // An item of another client is named as one, without the key that tells which...
+        let target = match graph.row(edge.to).is_none() && !graph.is_gone(edge.to) {
+            true => graph.label(edge.to),
+            false => edge.to.to_string(),
+        };
+        links.entry(edge.via).or_default().push(target);
     }
     item.extend(
         links
