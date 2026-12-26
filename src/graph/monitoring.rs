@@ -5,6 +5,7 @@ use crate::models::{
     BackupPlan, ComputeNode, DataStore, EntityKey, EntityType, Lifecycle, Monitor, ServerConnection, Subdomain,
 };
 use crate::sources::{ObservedHost, Probe};
+use crate::support::urls;
 
 /// A monitor, with what it takes to check it.
 #[derive(Clone, Debug)]
@@ -24,6 +25,19 @@ impl Graph {
             .iter()
             .find(|monitor| monitor.entity() == Some(entity))
             .filter(|_| self.probe(entity).is_some())
+    }
+
+    /// What a monitor is about: its part of the inventory, or for a check of an address of its own, the
+    /// subdomain at that address. That subdomain keeps a monitor of its own too, which the job adds.
+    pub fn watched_by(&self, monitor: &Monitor) -> Option<EntityKey> {
+        monitor.entity().or_else(|| {
+            let host = urls::host_of(monitor.address.as_deref()?)?;
+
+            self.subdomains
+                .iter()
+                .find(|subdomain| subdomain.hostname.eq_ignore_ascii_case(&host))
+                .map(EntityKey::from)
+        })
     }
 
     /// Every monitor that there still is something to check for.

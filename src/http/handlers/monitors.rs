@@ -69,7 +69,7 @@ pub async fn index() -> laravel::Result<Page> {
                 item["name"] = json!(name);
                 item["entity"] = json!(entity);
                 item["place"] = json!(place);
-                item["changeable"] = json!(entity.is_none_or(|key| graph.may_change(key)));
+                item["changeable"] = json!(graph.watched_by(monitor).is_none_or(|key| graph.may_change(key)));
                 item["hours"] = json!(timeline(&hours, monitor.id, HOURS));
                 item["days"] = json!(timeline(&days, monitor.id, DAYS));
                 item["outages"] = json!(own.take(SHOWN).collect::<Vec<_>>());
@@ -102,12 +102,10 @@ pub async fn index() -> laravel::Result<Page> {
 
 pub async fn store(Valid(input): Valid<NewMonitorInput>) -> laravel::Result<Redirect> {
     let address = address(&input.address)?;
-    let subdomain_id = match Clearance::current()?.sees_every_client() {
-        true => None,
-        false => Some(own_subdomain(&address).await?),
-    };
+    if !Clearance::current()?.sees_every_client() {
+        own_subdomain(&address).await?;
+    }
     let monitor = create!(Monitor {
-        subdomain_id,
         name: &input.name,
         address,
     })
@@ -155,8 +153,9 @@ pub async fn destroy(monitor: Monitor) -> laravel::Result<Redirect> {
     toast(&lang::get!(":name isn't watched anymore.", name = name))
 }
 
-/// Someone with limits only watches their own subdomains, which they name by their address.
-async fn own_subdomain(address: &str) -> laravel::Result<u64> {
+/// Someone with limits only watches their own subdomains, which they name by their address. Their check
+/// is about that subdomain by its address alone, like an admin's, beside the one that the job adds...
+async fn own_subdomain(address: &str) -> laravel::Result<()> {
     let graph = Graph::visible().await?;
     let host = urls::host_of(address);
     let subdomain = graph.subdomains.iter().find(|subdomain| {
@@ -165,10 +164,11 @@ async fn own_subdomain(address: &str) -> laravel::Result<u64> {
             && graph.may_change(EntityKey::from(*subdomain))
     });
 
-    match subdomain {
-        Some(subdomain) => Ok(subdomain.id),
-        None => invalid!(address => lang::get!("Enter the address of one of your subdomains.")),
+    if subdomain.is_none() {
+        invalid!(address => lang::get!("Enter the address of one of your subdomains."));
     }
+
+    Ok(())
 }
 
 fn address(text: &str) -> laravel::Result<String> {

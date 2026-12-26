@@ -98,7 +98,7 @@ fn within_access(
                     ensure_changeable(&scope, item, "restoration")?;
                 }
             } else if !NOT_ITEMS.contains(&name.as_str()) {
-                let item = item_of_param(name, value).await?;
+                let item = item_of_param(&graph, name, value).await?;
                 laravel::abort_unless(item.is_some_and(|key| scope.sees(key)), 404)?;
                 if !is_read {
                     ensure_changeable(&scope, item, "item")?;
@@ -123,13 +123,13 @@ fn within_access(
 
 /// The item that a route parameter names. A parameter that this doesn't know names nothing, so that
 /// a new kind of route is refused until someone decided it here.
-async fn item_of_param(name: &str, value: &str) -> laravel::Result<Option<EntityKey>> {
+async fn item_of_param(graph: &Graph, name: &str, value: &str) -> laravel::Result<Option<EntityKey>> {
     let Ok(id) = value.parse::<u64>() else {
         return Ok(None);
     };
 
     if name == "monitor" {
-        return Ok(Monitor::find(id).await?.and_then(|monitor| monitor.entity()));
+        return Ok(Monitor::find(id).await?.and_then(|monitor| graph.watched_by(&monitor)));
     }
 
     Ok(EntityType::all()

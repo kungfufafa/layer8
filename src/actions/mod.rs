@@ -39,7 +39,7 @@ pub use assign_project::assign_project;
 pub use back_up::{back_up, fail_backup, fail_test, start_backup, start_due_backups, start_test, test_backup};
 pub use backup_plans::{Schedule, add_backup_plan, describe_plan, remove_backup_plan};
 pub use check_mail::{check_mail, check_mail_of};
-pub use check_monitors::{check_monitors, forget_old_checks};
+pub use check_monitors::{add_monitors, check_monitors, forget_old_checks};
 pub use check_storages::check_storages;
 pub use check_zones::{check_zones, check_zones_at, check_zones_of};
 pub use connect_server::{NewConnection, connect_server};

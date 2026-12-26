@@ -167,7 +167,8 @@ impl Graph {
         ] {
             backups.retain(|backup| plans.contains(&backup.backup_plan_id));
         }
-        part.monitors.retain(|monitor| monitor.entity().is_some_and(sees));
+        part.monitors
+            .retain(|monitor| whole.watched_by(monitor).is_some_and(sees));
         part.mail_checks
             .retain(|check| sees(EntityType::Domain.key(check.domain_id)));
         part.zone_checks
