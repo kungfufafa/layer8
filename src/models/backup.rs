@@ -159,34 +159,77 @@ impl BackupPlan {
             .await
     }
 
-    /// Whether a backup should start now. One that was missed because nothing was running is caught
-    /// up on, and one that failed is tried again.
     pub fn is_due(&self, latest: Option<&Backup>) -> laravel::Result<bool> {
-        let Some(latest) = latest else {
+        self.timing()
+            .is_due(latest.map(|backup| (backup.status, backup.started_at)))
+    }
+
+    pub fn is_overdue(&self, finished: &Backup, scheduled_since: Timestamp) -> laravel::Result<bool> {
+        self.timing().is_overdue(finished.started_at, scheduled_since)
+    }
+
+    pub fn schedule(&self) -> String {
+        self.timing().describe()
+    }
+
+    fn timing(&self) -> Timing<'_> {
+        Timing {
+            frequency: self.frequency,
+            hour: self.hour,
+            timezone: &self.timezone,
+        }
+    }
+}
+
+/// When a plan makes backups, which the plans of clients' databases and of Layer8 itself share.
+#[derive(Clone, Copy)]
+pub struct Timing<'a> {
+    pub frequency: Frequency,
+    /// The hour of the day in `timezone`.
+    pub hour: i8,
+    pub timezone: &'a str,
+}
+
+impl Timing<'_> {
+    /// Whether a backup should start now, after the latest one with its status and its start. One that
+    /// was missed because nothing was running is caught up on, and one that failed is tried again.
+    pub fn is_due(&self, latest: Option<(BackupStatus, Timestamp)>) -> laravel::Result<bool> {
+        let Some((status, started_at)) = latest else {
             return Ok(true);
         };
         let now = laravel::now();
-        let is_overdue = latest.started_at < self.last_moment(&now)?.timestamp();
-        let may_retry = latest.started_at <= (now - RETRY_AFTER_HOURS.hours()).timestamp();
+        let is_overdue = started_at < self.last_moment(&now)?.timestamp();
+        let may_retry = started_at <= (now - RETRY_AFTER_HOURS.hours()).timestamp();
 
-        Ok(match latest.status {
+        Ok(match status {
             BackupStatus::Running => false,
             BackupStatus::Succeeded => is_overdue,
             BackupStatus::Failed => is_overdue || may_retry,
         })
     }
 
-    /// Whether there should have been a newer backup than the latest one by now. The scheduler gets the time to
-    /// catch up on what was missed before `scheduled_since`.
-    pub fn is_overdue(&self, finished: &Backup, scheduled_since: Timestamp) -> laravel::Result<bool> {
+    /// Whether there should have been a newer backup than the one that started at `started_at` by now.
+    /// The scheduler gets the time to catch up on what was missed before `scheduled_since`.
+    pub fn is_overdue(&self, started_at: Timestamp, scheduled_since: Timestamp) -> laravel::Result<bool> {
         let limit = laravel::now() - START_WITHIN_HOURS.hours();
 
-        Ok(scheduled_since < limit.timestamp() && finished.started_at < self.last_moment(&limit)?.timestamp())
+        Ok(scheduled_since < limit.timestamp() && started_at < self.last_moment(&limit)?.timestamp())
+    }
+
+    /// Says when backups are made, such as "Every day at 02.00".
+    pub fn describe(&self) -> String {
+        let hour = format!("{:02}.00", self.hour);
+
+        match self.frequency {
+            Frequency::Hourly => lang::get!("Every hour"),
+            Frequency::Daily => lang::get!("Every day at :hour", hour = hour),
+            Frequency::Weekly => lang::get!("Every Sunday at :hour", hour = hour),
+        }
     }
 
     /// The latest moment at which a backup was planned.
     fn last_moment(&self, now: &ZonedDateTime) -> laravel::Result<ZonedDateTime> {
-        let now = now.in_tz(&self.timezone)?;
+        let now = now.in_tz(self.timezone)?;
         let this_hour = now.with().minute(0).second(0).subsec_nanosecond(0);
 
         let (moment, period) = match self.frequency {
@@ -200,17 +243,6 @@ impl BackupPlan {
         };
 
         Ok(if moment > now { moment - period } else { moment })
-    }
-
-    /// Says when backups are made, such as "Every day at 02.00".
-    pub fn schedule(&self) -> String {
-        let hour = format!("{:02}.00", self.hour);
-
-        match self.frequency {
-            Frequency::Hourly => lang::get!("Every hour"),
-            Frequency::Daily => lang::get!("Every day at :hour", hour = hour),
-            Frequency::Weekly => lang::get!("Every Sunday at :hour", hour = hour),
-        }
     }
 }
 
