@@ -1,3 +1,4 @@
+use laravel::lang;
 use laravel::model::model;
 use laravel::prelude::*;
 use laravel::time::civil::Date;
@@ -71,6 +72,24 @@ impl RelationType {
 
     pub fn named(name: &str) -> Option<Self> {
         Self::VARIANTS.iter().copied().find(|rel_type| rel_type.name() == name)
+    }
+
+    /// What the form of the entity that a link starts at calls it.
+    pub fn label(self) -> String {
+        match self {
+            Self::RunsOn => lang::get!("Runs on"),
+            Self::ReplicaOf => lang::get!("Replica of"),
+            Self::BindsTo => lang::get!("Uses data"),
+            Self::DependsOn => lang::get!("Depends on"),
+            Self::AssignedTo => lang::get!("Person in charge"),
+            Self::OwnedBy => lang::get!("Owning team"),
+            Self::RegisteredAt => lang::get!("Registrar"),
+            Self::DnsHostedAt => lang::get!("DNS managed at"),
+            Self::HostedAt => lang::get!("Hosting"),
+            Self::MailAt => lang::get!("Email service"),
+            Self::Covers => lang::get!("Pays for"),
+            Self::BelongsToProject => lang::get!("Project"),
+        }
     }
 
     pub fn allows(self, from: EntityType, to: EntityType) -> bool {

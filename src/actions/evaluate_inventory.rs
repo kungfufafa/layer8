@@ -67,7 +67,7 @@ pub async fn evaluate(evaluation: Evaluation) -> laravel::Result<()> {
         return fail(evaluation, lang::get!("The connection to this AI was removed.")).await;
     };
 
-    let graph = Graph::load().await?;
+    let graph = Graph::load_with_ages().await?;
     let dismissed = Finding::query()
         .filter(Finding::dismissed_at.is_not_null())
         .latest(Finding::dismissed_at)

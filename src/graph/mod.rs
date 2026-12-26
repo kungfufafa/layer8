@@ -102,7 +102,9 @@ macro_rules! graph {
             pub expiry_warn_days: i64,
             pub restore_test_max_days: i64,
             pub checks: HashMap<EntityKey, Check>,
-            pub last_changes: HashMap<EntityKey, Timestamp>,
+            /// When what only people vouch for was changed last. Only `load_with_ages` reads it,
+            /// since only the stale check needs it.
+            pub last_changes: Option<HashMap<EntityKey, Timestamp>>,
             /// What was entered by hand is to be checked again after this many days.
             pub verification_max_days: i64,
             /// Nothing could be checked before this day.
@@ -117,6 +119,16 @@ macro_rules! graph {
             /// Boxed, so that every caller keeps only a pointer to this large future on its stack.
             pub fn load() -> Pin<Box<dyn Future<Output = laravel::Result<Self>> + Send>> {
                 Box::pin(Self::read())
+            }
+
+            /// Also reads what the stale check needs, for where problems are worked out.
+            pub fn load_with_ages() -> Pin<Box<dyn Future<Output = laravel::Result<Self>> + Send>> {
+                Box::pin(async {
+                    let mut graph = Self::read().await?;
+                    graph.last_changes = Some(Change::latest_of(&graph.aged_by_changes()).await?);
+
+                    Ok(graph)
+                })
             }
 
             async fn read() -> laravel::Result<Self> {
@@ -166,7 +178,7 @@ macro_rules! graph {
                     expiry_warn_days: GraphSetting::days("domain_expiry_warn_days", 30).await?,
                     restore_test_max_days: GraphSetting::days("restore_test_max_days", 90).await?,
                     checks: Change::latest_checks().await?,
-                    last_changes: Change::latest().await?,
+                    last_changes: None,
                     verification_max_days: GraphSetting::days("verification_max_days", 90).await?,
                     verification_started_on: GraphSetting::date("verification_started_on")
                         .await?

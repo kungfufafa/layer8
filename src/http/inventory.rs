@@ -26,7 +26,7 @@ struct Toast<'a> {
 }
 
 pub async fn page(entity_type: EntityType) -> laravel::Result<Page> {
-    let graph = Graph::load().await?;
+    let graph = Graph::load_with_ages().await?;
     let paths = graph.paths();
     let problems = graph.problems(&paths);
     let keys = graph.keys().filter(|key| key.entity_type == entity_type);

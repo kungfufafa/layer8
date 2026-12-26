@@ -324,9 +324,21 @@ const describers: Record<string, Describe> = {
         title: `${label}: lokasinya belum diketahui`,
         hint: 'Isi lokasi sendiri, provider, atau region-nya.',
     }),
-    data_stale: (label, { days, is_checked }) => ({
-        title: is_checked ? `${label}: terakhir dicek ${days} hari lalu` : `${label}: belum dicek selama ${days} hari`,
-        hint: 'Pastikan datanya masih benar, lalu tekan Sudah dicek.',
+    data_stale: (label, { days, is_checked, is_monitored, source }) => ({
+        title: source
+            ? `${label}: terakhir dibaca dari ${source} ${days} hari lalu`
+            : is_monitored
+              ? `${label}: terakhir terpantau ${days} hari lalu`
+              : is_checked
+                ? `${label}: terakhir dicek ${days} hari lalu`
+                : `${label}: belum dicek selama ${days} hari`,
+        hint: source
+            ? `Cek koneksi ${source} di Sinkronisasi, atau pastikan datanya masih benar lalu tekan Sudah dicek.`
+            : 'Pastikan datanya masih benar, lalu tekan Sudah dicek.',
+    }),
+    links_stale: (label, { count, max_days }) => ({
+        title: `${label}: ${count} hubungan belum dicek lebih dari ${max_days} hari`,
+        hint: 'Buka item-nya, pastikan hubungannya masih benar, lalu tekan Sudah dicek.',
     }),
     project_missing: (label) => ({ title: `${label}: belum masuk project`, hint: 'Pilih project-nya.' }),
 };

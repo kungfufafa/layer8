@@ -134,6 +134,7 @@ pub enum ProblemCode {
     ComputeTypeUnknown,
     ComputePlacementUnknown,
     DataStale,
+    LinksStale,
     ProjectMissing,
 }
 

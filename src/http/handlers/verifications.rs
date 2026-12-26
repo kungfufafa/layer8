@@ -14,7 +14,7 @@ pub struct VerificationInput {
     #[validate(max_items(500), label = "entities")]
     items: Vec<EntityKey>,
     #[serde(default)]
-    #[validate(max_items(200), distinct, label = "relation")]
+    #[validate(max_items(200), label = "relation")]
     relations: Vec<u64>,
 }
 

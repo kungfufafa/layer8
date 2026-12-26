@@ -8,6 +8,7 @@ use app::sources::Observation;
 use laravel::model::{create, update};
 use laravel::testing::prelude::*;
 use laravel::time::Timestamp;
+use serde_json::Value;
 
 #[laravel::test]
 async fn an_editor_marks_an_item_as_checked(app: Application) -> laravel::Result<()> {
@@ -73,10 +74,54 @@ async fn several_items_and_a_link_are_checked_at_once(app: Application) -> larav
     let check = Change::query().latest(Change::id).first_or_fail().await?;
     assert_eq!(check.subject_type, Some(SubjectType::Relation));
     assert_eq!(check.subject_name, "example.com → Niagahoster");
-    assert_eq!(check.summary, "Hubungan example.com ke Niagahoster sudah dicek.");
+    assert_eq!(check.summary, "example.com → Niagahoster (Registrar) sudah dicek.");
 
     let graph = Graph::load().await?;
     assert_eq!(graph.checks.len(), 2);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_checks_of_a_link_are_found_in_the_history(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let domain = Domain::factory().create().await?;
+    let registrar = Provider::factory().create().await?;
+    let link = relate(&domain, RelationType::RegisteredAt, &registrar).await?;
+    mark_checked(&[EntityKey::from(&domain)], &[link.id]).await?;
+
+    for query in ["kind=relation".to_owned(), format!("item=relation:{}", link.id)] {
+        app.get(format!("/changes?{query}"))
+            .acting_as(&user)
+            .await
+            .assert_inertia()
+            .has_count("changes.data", 1)
+            .first("changes.data", |change| {
+                change
+                    .equals("subject_type", "relation")
+                    .equals("subject_id", link.id)
+                    .etc()
+            });
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_item_chosen_twice_is_checked_once(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let domain = Domain::factory().create().await?;
+    let registrar = Provider::factory().create().await?;
+    let link = relate(&domain, RelationType::RegisteredAt, &registrar).await?;
+    let item = json!({ "entity_type": "domain", "id": domain.id });
+
+    app.post("/verifications")
+        .acting_as(&user)
+        .json(json!({ "items": [item, item, item], "relations": [link.id, link.id] }))
+        .await
+        .assert_valid(&[]);
+
+    assert_eq!(Change::query().count().await?, 2);
 
     Ok(())
 }
@@ -203,29 +248,17 @@ async fn the_age_limit_is_a_setting(app: Application) -> laravel::Result<()> {
 async fn what_a_monitor_or_a_sync_confirms_does_not_go_stale(app: Application) -> laravel::Result<()> {
     app.travel_to(at("2027-01-01T08:00:00Z"));
     started_on("2027-01-01").await?;
-    let website = create!(Subdomain::factory() { hostname: "www.example.com" }).await?;
-    create!(DnsRecord {
-        subdomain: &website,
-        record_type: "A",
-        target: "192.0.2.10"
-    })
-    .await?;
-    let mut monitor = create!(Monitor {
-        subdomain_id: website.id,
-        status: MonitorStatus::Up,
-    })
-    .await?;
-    let domain = create!(Domain::factory() { name: "example.com" }).await?;
-    let observation: Observation = serde_json::from_value(json!({
-        "domains": [{ "name": "example.com", "is_registered": true, "expires_on": null, "nameservers": [], "records": null }],
-    }))?;
-    create!(LinkedAccount::factory() {
-        observation,
-        synced_at: laravel::now().timestamp(),
-    })
-    .await?;
+    let (website, mut monitor, domain, mut account) = watched().await?;
 
     app.travel_to(at("2027-12-01T08:00:00Z"));
+    update!(monitor {
+        checked_at: laravel::now().timestamp()
+    })
+    .await?;
+    update!(account {
+        synced_at: laravel::now().timestamp()
+    })
+    .await?;
     assert!(stale(&website).await?.is_none());
     assert!(stale(&domain).await?.is_none());
 
@@ -238,9 +271,94 @@ async fn what_a_monitor_or_a_sync_confirms_does_not_go_stale(app: Application) -
     Ok(())
 }
 
+#[laravel::test]
+async fn what_a_silent_account_or_monitor_confirmed_goes_stale(app: Application) -> laravel::Result<()> {
+    app.travel_to(at("2027-01-01T08:00:00Z"));
+    started_on("2027-01-01").await?;
+    let (website, _, domain, _) = watched().await?;
+
+    app.travel_to(at("2027-04-15T08:00:00Z"));
+    let problem = stale(&domain).await?.expect("the account stopped reading");
+    assert_eq!(problem.values["days"], 104);
+    assert_eq!(problem.values["source"], "Cloudflare");
+    assert!(stale(&website).await?.is_some());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn links_that_people_made_go_stale_where_they_start(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    app.travel_to(at("2027-01-01T08:00:00Z"));
+    started_on("2027-01-01").await?;
+    let domain = create!(Domain::factory() { name: "example.com" }).await?;
+    let registrar = relate(
+        &domain,
+        RelationType::RegisteredAt,
+        &Provider::factory().create().await?,
+    )
+    .await?;
+    relate(&domain, RelationType::DnsHostedAt, &Provider::factory().create().await?).await?;
+    let mut synced = relate(&domain, RelationType::HostedAt, &Provider::factory().create().await?).await?;
+    update!(synced { source: "Cloudflare" }).await?;
+
+    app.travel_to(at("2027-04-15T08:00:00Z"));
+    mark_checked(&[EntityKey::from(&domain)], &[]).await?;
+    let stale_links = async |count: u64| {
+        app.get("/problems")
+            .acting_as(&user)
+            .await
+            .assert_inertia()
+            .satisfies("problems", |problems: Vec<Value>| {
+                let links: Vec<&Value> = problems
+                    .iter()
+                    .filter(|problem| problem["code"] == "links_stale")
+                    .collect();
+                links.len() == 1
+                    && links[0]["entity"] == json!({ "entity_type": "domain", "id": domain.id })
+                    && links[0]["values"]["count"] == count
+            });
+    };
+    stale_links(2).await;
+
+    mark_checked(&[], &[registrar.id]).await?;
+    stale_links(1).await;
+
+    Ok(())
+}
+
+/// A website that a monitor watches, and a domain that an account reads, both as of now.
+async fn watched() -> laravel::Result<(Subdomain, Monitor, Domain, LinkedAccount)> {
+    let website = create!(Subdomain::factory() { hostname: "www.example.com" }).await?;
+    create!(DnsRecord {
+        subdomain: &website,
+        record_type: "A",
+        target: "192.0.2.10"
+    })
+    .await?;
+    let monitor = create!(Monitor {
+        subdomain_id: website.id,
+        status: MonitorStatus::Up,
+        checked_at: laravel::now().timestamp(),
+    })
+    .await?;
+    let domain = create!(Domain::factory() { name: "example.com" }).await?;
+    let observation: Observation = serde_json::from_value(json!({
+        "domains": [{ "name": "example.com", "is_registered": true, "expires_on": null, "nameservers": [], "records": null }],
+    }))?;
+    let account = create!(LinkedAccount::factory() {
+        name: "Cloudflare",
+        observation,
+        synced_at: laravel::now().timestamp(),
+    })
+    .await?;
+
+    Ok((website, monitor, domain, account))
+}
+
 async fn stale(entity: impl Into<EntityKey>) -> laravel::Result<Option<Problem>> {
     let entity = entity.into();
-    let graph = Graph::load().await?;
+    let graph = Graph::load_with_ages().await?;
 
     Ok(graph
         .problems(&graph.paths())

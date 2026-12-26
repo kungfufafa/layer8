@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use laravel::model::update;
 use laravel::validation::invalid;
 use laravel::{db, lang};
@@ -12,7 +14,7 @@ pub async fn mark_checked(entities: &[EntityKey], relations: &[u64]) -> laravel:
         let graph = Graph::load().await?;
         let mut checks = Vec::new();
 
-        for &entity in entities {
+        for entity in entities.iter().copied().collect::<BTreeSet<_>>() {
             if graph.row(entity).is_none() {
                 invalid!(items => lang::get!("One of these items no longer exists."));
             }
@@ -21,7 +23,7 @@ pub async fn mark_checked(entities: &[EntityKey], relations: &[u64]) -> laravel:
             checks.push(Change::record(entity, ChangeAction::Verify, summary).await?);
         }
 
-        for &id in relations {
+        for id in relations.iter().copied().collect::<BTreeSet<_>>() {
             let Some(relation) = graph.relations.iter().find(|relation| relation.id == id) else {
                 invalid!(relations => lang::get!("One of these items no longer exists."));
             };
@@ -32,8 +34,12 @@ pub async fn mark_checked(entities: &[EntityKey], relations: &[u64]) -> laravel:
             })
             .await?;
 
-            let summary = lang::get!("The link from :from to :to was checked.", from = from, to = to);
             let name = format!("{from} → {to}");
+            let summary = lang::get!(
+                ":link (:kind) was checked.",
+                link = name.as_str(),
+                kind = relation.rel_type.label()
+            );
             checks.push(Change::record_link(relation, name, ChangeAction::Verify, summary).await?);
         }
 
