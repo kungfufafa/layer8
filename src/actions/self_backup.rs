@@ -300,7 +300,8 @@ pub async fn restore_self(
     }))
 }
 
-fn storage_of(destination: &BackupDestination) -> Result<Storage, String> {
+/// Opens a storage, or says in words why its settings can't be read.
+pub fn storage_of(destination: &BackupDestination) -> Result<Storage, String> {
     let config = destination.decrypted().map_err(|_| {
         lang::get!(
             "APP_KEY doesn't open the settings of :storage.",

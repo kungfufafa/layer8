@@ -42,6 +42,8 @@ layer8 db:backup
 
 Kalau belum ada jadwal, atau untuk penyimpanan lain, sebutkan namanya, misalnya `layer8 db:backup --storage=R2`.
 
+Hanya satu backup Layer8 yang berjalan pada satu waktu. Kalau `db:backup` dihentikan di tengah jalan, misalnya dengan Ctrl+C, backup itu tetap tercatat berjalan sampai 12 jam setelah mulai, lalu dianggap gagal. Sampai saat itu backup berikutnya, terjadwal maupun dari halaman Backup, menunggu. `db:backup` menyebut sejak kapan backup itu berjalan dan kapan backup berikutnya bisa dimulai. Tunggu sampai jam itu, lalu jalankan lagi. Backup yang sudah ada tetap aman di penyimpanannya.
+
 Backup disimpan di folder `layer8` di penyimpanan itu, misalnya `layer8/layer8-20261226T190000Z-1a2b3c4d5e6f-k3x9q2.sql.gz`: waktunya dalam UTC, sidik jari kuncinya, lalu enam huruf acak supaya dua server yang berbagi folder tidak pernah menulis file yang sama. Isinya hasil `pg_dump`, `mysqldump`, atau `mariadb-dump` yang dipadatkan dengan gzip, atau salinan berkas SQLite untuk `.sqlite.gz`, jadi bisa juga dipulihkan tanpa Layer8.
 
 Setelah backup baru berhasil, backup buatan Layer8 ini yang lebih tua dari jumlah hari di jadwal dihapus, tetapi tiga terbaru yang berhasil tidak pernah. File lain di folder itu tidak disentuh, baik buatan server lain maupun buatan Layer8 ini sebelum database-nya dipulihkan. File seperti itu tetap ada sampai Anda menghapusnya sendiri. Di riwayat, yang dibuat sebelum pemulihan bertanda **Sebelum pemulihan**.
@@ -86,6 +88,8 @@ Sebelum mengganti apa pun, `db:restore` memeriksa berkasnya: harus utuh, berisi 
 ### Kalau database-nya sudah berisi akun
 
 `db:restore` menolak mengganti database yang sudah punya akun, misalnya karena halaman penyiapan sudah diisi. Tambahkan `--force` kalau memang ingin menggantinya. Database yang lama disalin dulu ke `storage/app/restore/layer8-before-restore-<waktu>.sql.gz`, atau `.sqlite.gz` untuk SQLite, yang bisa dipulihkan dengan `db:restore` juga. `--force` tidak melewati pemeriksaan web, queue, dan scheduler.
+
+Salinan di `storage/app/restore` berisi seluruh database, termasuk login dan kunci yang terenkripsi dengan `APP_KEY`, jadi jaga seperti backup lainnya. Tidak ada yang menghapusnya otomatis. Hapus sendiri setelah Layer8 yang dipulihkan berjalan baik dan Anda tidak perlu kembali ke database sebelumnya.
 
 ### Memulihkan langsung dari penyimpanan
 

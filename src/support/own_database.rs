@@ -405,7 +405,11 @@ impl Dump {
     pub fn open(path: &Path) -> Result<Self, String> {
         let unreadable =
             |error: io::Error| lang::get!("The backup couldn't be read: :reason", reason = error.to_string());
-        let mut source = BufReader::new(File::open(path).map_err(unreadable)?);
+        let file = File::open(path).map_err(|error| match error.kind() {
+            io::ErrorKind::NotFound => lang::get!("There's no file at :path.", path = path.display().to_string()),
+            _ => unreadable(error),
+        })?;
+        let mut source = BufReader::new(file);
         let is_packed = source.fill_buf().map_err(unreadable)?.starts_with(&[0x1f, 0x8b]);
         let mut reader: Box<dyn Read> = if is_packed {
             Box::new(GzDecoder::new(source))

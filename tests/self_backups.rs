@@ -109,6 +109,19 @@ async fn kept(storage: &BackupDestination, started_at: &str, is_inherited: bool)
     .await
 }
 
+/// A storage whose settings another APP_KEY encrypted.
+async fn sealed_storage() -> laravel::Result<BackupDestination> {
+    let sealed = Encrypter::new(OTHER_KEY, Cipher::Aes256Cbc)?.encrypt_string("[Lokal]\ntype = local\n")?;
+
+    create!(BackupDestination {
+        name: "Lokal",
+        kind: DestinationKind::Other,
+        config: sealed,
+        checked_at: laravel::now().timestamp(),
+    })
+    .await
+}
+
 fn schedule(storage: u64, hour: i8) -> Value {
     json!({ "backup_destination_id": storage, "frequency": "daily", "hour": hour, "timezone": "Asia/Jakarta",
         "keep_days": 7 })
@@ -403,7 +416,8 @@ async fn a_backup_that_was_killed_blocks_nothing_once_it_ran_too_long(app: Appli
     app.command("db:backup")
         .await
         .assert_exit_code(1)
-        .assert_error_output_contains("sedang berjalan");
+        .assert_error_output_contains("sedang berjalan sejak 2026-12-24 03:00 UTC")
+        .assert_error_output_contains("2026-12-24 15:00 UTC");
     app.get("/backups")
         .acting_as(&admin)
         .await
@@ -434,14 +448,7 @@ async fn a_backup_that_was_killed_blocks_nothing_once_it_ran_too_long(app: Appli
 
 #[laravel::test]
 async fn a_backup_that_errors_ends_as_failed_with_its_reason(app: Application) -> laravel::Result<()> {
-    let sealed = Encrypter::new(OTHER_KEY, Cipher::Aes256Cbc)?.encrypt_string("[Lokal]\ntype = local\n")?;
-    create!(BackupDestination {
-        name: "Lokal",
-        kind: DestinationKind::Other,
-        config: sealed,
-        checked_at: laravel::now().timestamp(),
-    })
-    .await?;
+    sealed_storage().await?;
     let _programs = working_programs();
 
     for _ in 0..2 {
@@ -454,6 +461,25 @@ async fn a_backup_that_errors_ends_as_failed_with_its_reason(app: Application) -
     let backups = SelfBackup::query().get().await?;
     assert_eq!(backups.len(), 2);
     assert!(backups.iter().all(|backup| backup.status == BackupStatus::Failed));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn every_command_says_the_same_of_a_storage_that_app_key_does_not_open(app: Application) -> laravel::Result<()> {
+    sealed_storage().await?;
+    let _programs = process::fake().prevent_stray_processes();
+
+    for command in [
+        "db:backups --storage=Lokal",
+        "db:restore layer8-20261226T190000Z-0123456789ab-k3x9q2.sql.gz --storage=Lokal",
+    ] {
+        app.command(command)
+            .await
+            .assert_exit_code(1)
+            .assert_error_output_contains("APP_KEY tidak membuka pengaturan Lokal")
+            .assert_error_output_missing("MAC");
+    }
 
     Ok(())
 }
@@ -688,6 +714,12 @@ async fn a_restore_checks_the_backup_before_it_touches_anything(app: Application
             .assert_exit_code(1)
             .assert_error_output_contains(refusal);
     }
+
+    let missing = folder.path().join("missing.sql.gz").display().to_string();
+    app.command_args(["db:restore", &missing])
+        .await
+        .assert_exit_code(1)
+        .assert_error_output_contains(&format!("Tidak ada file di {missing}."));
 
     app.command("db:restore notes.txt --storage=Lokal")
         .await

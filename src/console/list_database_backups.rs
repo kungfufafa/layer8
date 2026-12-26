@@ -1,9 +1,8 @@
 use laravel::console::{Console, command};
 use laravel::lang;
 
-use crate::actions::{self_backup_destination, self_backup_files};
+use crate::actions::{self_backup_destination, self_backup_files, storage_of};
 use crate::support::credentials;
-use crate::support::rclone::Storage;
 
 /// List the backups of Layer8's own database at a storage, with the fingerprint of the APP_KEY that each
 /// one needs.
@@ -22,7 +21,14 @@ async fn list_database_backups(
             return Ok(1);
         }
     };
-    let storage = Storage::open(&destination.decrypted()?, &destination.folder)?;
+    let storage = match storage_of(&destination) {
+        Ok(storage) => storage,
+        Err(failure) => {
+            console.error(failure);
+
+            return Ok(1);
+        }
+    };
     let listed = self_backup_files(&storage).await;
     destination.keep_config(&storage).await?;
 

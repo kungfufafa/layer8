@@ -58,6 +58,7 @@ pub use save_destination::{
 pub use self_backup::{
     Restored, SELF_BACKUP_FOLDER, SelfBackupFile, back_up_self, begin_self_backup, fail_self_backup, restore_self,
     restore_self_from, self_backup_destination, self_backup_files, start_due_self_backup, start_self_backup,
+    storage_of,
 };
 pub use send_alerts::send_alerts;
 pub use sync_accounts::{refresh_inventory, sync_accounts};
