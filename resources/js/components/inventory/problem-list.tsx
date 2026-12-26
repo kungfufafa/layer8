@@ -1,8 +1,10 @@
+import { Link } from '@inertiajs/react';
 import { IconAlertOctagon, IconAlertTriangle, IconInfoCircle } from '@tabler/icons-react';
 
 import { ProblemAction } from '@/components/inventory/problem-action';
-import { describeProblem } from '@/lib/problems';
-import type { Problem, Severity } from '@/types/inventory';
+import { Button } from '@/components/ui/button';
+import { describeAdminProblem, describeProblem } from '@/lib/problems';
+import type { AdminProblem, Problem, Severity } from '@/types/inventory';
 
 export function SeverityIcon({ severity }: { severity: Severity }) {
     switch (severity) {
@@ -33,6 +35,38 @@ export function ProblemList({ problems }: { problems: Problem[] }) {
                             <p className="text-xs text-muted-foreground">{hint}</p>
                             <ProblemAction problem={problem} className="mt-1" />
                         </div>
+                    </li>
+                );
+            })}
+        </ul>
+    );
+}
+
+/** What is wrong apart from the inventory, which only admins get, above the problems of its items. */
+export function AdminProblems({ problems }: { problems: AdminProblem[] }) {
+    return (
+        <ul aria-label="Di luar inventaris" className="divide-y">
+            {problems.map((problem) => {
+                const { title, hint } = describeAdminProblem(problem);
+
+                return (
+                    <li key={`${problem.code}:${problem.subject}`} className="flex items-center gap-2 px-3 py-2.5">
+                        <span className="self-start pt-0.5">
+                            <SeverityIcon severity={problem.severity} />
+                        </span>
+                        <div className="min-w-0 flex-1">
+                            <p className="wrap-anywhere">{title}</p>
+                            <p className="text-xs whitespace-pre-line wrap-anywhere text-muted-foreground">{hint}</p>
+                        </div>
+                        <Button
+                            variant="outline"
+                            size="sm"
+                            className="shrink-0"
+                            nativeButton={false}
+                            render={<Link href="/backups" />}
+                        >
+                            Buka Backup
+                        </Button>
                     </li>
                 );
             })}

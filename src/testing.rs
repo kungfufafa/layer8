@@ -7,7 +7,7 @@ pub fn create() -> Application {
 }
 
 pub fn configure() -> ApplicationBuilder {
-    shared().refresh_database()
+    without_rollback().refresh_database()
 }
 
 /// A database of its own next to the one of the other tests, without the transaction around each of those: for
@@ -23,10 +23,12 @@ pub fn on_own_database(name: &str, dir: &str) -> Application {
         }
     };
 
-    shared().with_env("DATABASE_URL", database).create()
+    without_rollback().with_env("DATABASE_URL", database).create()
 }
 
-fn shared() -> ApplicationBuilder {
+/// Commits what tests write, so that other programs such as the dump program of the database see it. Tests
+/// that use it name a database of their own.
+pub fn without_rollback() -> ApplicationBuilder {
     crate::configure().for_testing(env!("CARGO_MANIFEST_DIR")).with_envs([
         ("APP_ENV", "testing"),
         ("APP_DEBUG", "true"),

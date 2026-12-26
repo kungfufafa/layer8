@@ -1,6 +1,6 @@
 use app::models::{
-    AiConnection, AiProvider, ComputeCategory, ComputeNode, Heartbeat, LinkedAccount, Monitor, Process,
-    ServerConnection, Subdomain, SyncFailure, User,
+    AiConnection, AiProvider, BackupDestination, ComputeCategory, ComputeNode, DestinationKind, Heartbeat,
+    LinkedAccount, Monitor, Process, ServerConnection, Subdomain, SyncFailure, User,
 };
 use app::seeders;
 use laravel::model::create;
@@ -124,6 +124,55 @@ async fn what_keeps_layer8_from_staying_up_to_date_is_on_both_pages(app: Applica
         .await
         .assert_inertia()
         .equals("sync.checked_at", "2026-12-20T03:00:00Z");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn only_admins_see_on_the_home_page_what_is_wrong_with_storages(app: Application) -> laravel::Result<()> {
+    let at = |time: &str| time.parse::<Timestamp>().expect("a time");
+    create!(BackupDestination {
+        name: "NAS kantor",
+        kind: DestinationKind::Sftp,
+        config: "",
+        checked_at: at("2026-12-26T05:00:00Z"),
+        failure: "connection refused",
+        failing_since: at("2026-12-26T02:00:00Z"),
+    })
+    .await?;
+    create!(BackupDestination {
+        name: "R2",
+        kind: DestinationKind::S3,
+        config: "",
+        checked_at: at("2026-12-26T05:00:00Z"),
+        used_bytes: 950,
+        free_bytes: 50,
+        total_bytes: 1000,
+        usage_read_at: at("2026-12-26T05:00:00Z"),
+    })
+    .await?;
+
+    let admin = User::factory().create().await?;
+    app.get("/")
+        .acting_as(&admin)
+        .await
+        .assert_inertia()
+        .has_count("admin_problems", 2)
+        .equals("admin_problems.0.code", "storage_unreachable")
+        .equals("admin_problems.0.label", "NAS kantor")
+        .equals("admin_problems.1.code", "storage_nearly_full")
+        .equals("admin_problems.1.label", "R2");
+
+    for user in [
+        User::factory().editor().create().await?,
+        User::factory().viewer().create().await?,
+    ] {
+        app.get("/")
+            .acting_as(&user)
+            .await
+            .assert_inertia()
+            .has_count("admin_problems", 0);
+    }
 
     Ok(())
 }

@@ -1,7 +1,6 @@
-use serde::Serialize;
-use serde_json::{Map, Value, json};
+use serde_json::json;
 
-use super::{ProblemCode, Severity};
+use super::{AdminProblem, ProblemCode, Severity};
 use crate::models::BackupDestination;
 
 /// How long a storage fails every check before it counts as unreachable, so that a check or two that fail
@@ -11,19 +10,9 @@ const UNREACHABLE_AFTER_HOURS: i64 = 3;
 /// How much of its space a storage uses when it counts as nearly full.
 const NEARLY_FULL_PERCENT: u64 = 90;
 
-/// What is wrong with a storage. A storage isn't an item of the inventory, so this is apart from the
-/// problems of items, and only admins see it.
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct StorageProblem {
-    pub code: ProblemCode,
-    pub severity: Severity,
-    pub backup_destination_id: u64,
-    pub label: String,
-    pub values: Map<String, Value>,
-}
-
-/// Storages that can't be reached anymore, or that are nearly full, as far as their latest checks tell.
-pub async fn storage_problems() -> laravel::Result<Vec<StorageProblem>> {
+/// Storages that can't be reached anymore, or that are nearly full, as far as their latest checks tell. A
+/// storage isn't an item of the inventory, so only admins hear about these.
+pub async fn storage_problems() -> laravel::Result<Vec<AdminProblem>> {
     let storages = BackupDestination::query()
         .order_by(BackupDestination::name)
         .get()
@@ -34,7 +23,7 @@ pub async fn storage_problems() -> laravel::Result<Vec<StorageProblem>> {
 
 /// A storage can be both: one that stays away keeps the space it had, so that it isn't nearly full anew
 /// when it comes back as full as it left.
-fn problems_of(storage: &BackupDestination) -> impl Iterator<Item = StorageProblem> + '_ {
+fn problems_of(storage: &BackupDestination) -> impl Iterator<Item = AdminProblem> + '_ {
     let unreachable = unreachable_since(storage).map(|since| {
         (
             ProblemCode::StorageUnreachable,
@@ -58,10 +47,10 @@ fn problems_of(storage: &BackupDestination) -> impl Iterator<Item = StorageProbl
     unreachable
         .into_iter()
         .chain(nearly_full)
-        .map(|(code, severity, values)| StorageProblem {
+        .map(|(code, severity, values)| AdminProblem {
             code,
             severity,
-            backup_destination_id: storage.id,
+            subject: format!("backup_destination:{}", storage.id),
             label: storage.name.clone(),
             values: values.as_object().cloned().unwrap_or_default(),
         })
