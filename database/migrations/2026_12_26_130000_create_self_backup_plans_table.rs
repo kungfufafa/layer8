@@ -2,9 +2,7 @@ use laravel::db::Transaction;
 
 pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     // MySQL keeps a created table when what comes after it fails...
-    if tx.schema().has_table("self_backup_plans").await? {
-        return Ok(());
-    }
+    tx.schema().drop_if_exists("self_backup_plans").await?;
 
     tx.schema()
         .create("self_backup_plans", |table| {
