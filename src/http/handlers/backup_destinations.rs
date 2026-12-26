@@ -80,15 +80,23 @@ pub async fn update(
 
     let keeps_settings = is_same && !input.has_secret();
     let access = input.access();
+    let access_needs_login = input.kind.needs_login() && access != backup_destination.access;
+    // Until a login worked, there's none to keep...
+    let has_login = input.kind.needs_login() && backup_destination.checked_at.is_some();
 
-    if keeps_settings && !(input.kind.needs_login() && access != backup_destination.access) {
+    if keeps_settings && !(access_needs_login && has_login) {
         relabel_destination(&mut backup_destination, &input.name, access).await?;
+        let message = lang::get!(":name was updated.", name = backup_destination.name);
 
-        return toast(&lang::get!(":name was updated.", name = backup_destination.name));
+        return if access_needs_login {
+            saved(&backup_destination, &session, message)
+        } else {
+            toast(&message)
+        };
     }
 
     // A place that someone logs in at keeps its login and access until the next login works, whatever changed...
-    if input.kind.needs_login() && (keeps_settings || backup_destination.checked_at.is_some()) {
+    if has_login {
         let settings = if keeps_settings {
             authorization::as_saved(&backup_destination, access)?
         } else {

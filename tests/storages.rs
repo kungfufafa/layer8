@@ -857,6 +857,35 @@ async fn a_drive_for_all_files_is_only_browsed_once_logged_in(app: Application) 
 }
 
 #[laravel::test]
+async fn a_mode_chosen_before_the_first_login_is_kept(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let _working = working_place("{}");
+    let mut storage = {
+        let _refused = social::fake().denied(Provider::GOOGLE);
+        added(&app, &admin, drive("backups_only")).await?
+    };
+    let url = format!("/backup-destinations/{}", storage.id);
+    let wish = json!({ "name": "Drive", "kind": "drive", "access": "all_files", "folder": "layer8",
+        "client_id": "client" });
+    app.put(&url).json(wish).acting_as(&admin).await;
+    storage.refresh().await?;
+    assert_eq!(storage.access, Access::AllFiles);
+
+    // Google is left without logging in, and the login comes later from the row...
+    let _login = social::fake().with(Provider::GOOGLE, social::User::fake("google-123"));
+    let later = app.get(format!("{url}/authorization")).acting_as(&admin).await;
+    app.get("/auth/google/callback")
+        .acting_as(&admin)
+        .with_cookies_from(&later)
+        .await;
+    storage.refresh().await?;
+    assert_eq!(storage.access, Access::AllFiles);
+    assert!(storage.decrypted()?.contains("\nscope = drive\n"));
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn google_drive_only_sees_more_once_google_agrees(app: Application) -> laravel::Result<()> {
     let admin = User::factory().create().await?;
     let _processes = working_place("{}");
