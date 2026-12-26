@@ -48,12 +48,15 @@ pub struct Ip {
     pub slug: String,
     pub address: String,
     pub network_id: Option<u64>,
-    /// Where the address is unique, as [`address_scope`] works it out: the network, or 0.
+    /// Where the address is unique, as [`address_scope`] works it out: the network, or 0. Both scopes follow
+    /// from the other fields, so an edit, its rollback, and a snapshot leave them out.
     #[default]
+    #[serde(skip)]
     pub network_scope: u64,
     /// The client that a private address without a network is unique at, or 0 for nobody and where the client
     /// doesn't matter. `None` leaves the address open while another one is where it belongs, which a unique
     /// index allows any number of times, until that one moves away or this one is changed.
+    #[serde(skip)]
     pub client_scope: Option<u64>,
     pub exposure: Option<Exposure>,
     #[default]
