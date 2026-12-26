@@ -548,7 +548,7 @@ impl Findings<'_> {
             "A" | "AAAA" => match self.graph.ip_at(target, record) {
                 Some(ip) if ip.lifecycle == Lifecycle::Decommissioned => (Severity::Error, "ip_decommissioned"),
                 Some(_) => return,
-                None if self.graph.ips_at(target, record).next().is_some() => (Severity::Error, "ip_unclear"),
+                None if self.graph.ips_at(target).next().is_some() => (Severity::Error, "ip_unclear"),
                 None => (Severity::Error, "ip_unknown"),
             },
             "CNAME" => match (self.graph.subdomain_named(target), EdgeTarget::of(target)) {

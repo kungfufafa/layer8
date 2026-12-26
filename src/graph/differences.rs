@@ -648,9 +648,7 @@ impl<'a> Comparing<'a> {
     }
 
     fn compare_address(&mut self, address: &str) {
-        let provider = EntityType::Provider.key(self.account.provider_id.unwrap_or_default());
-
-        if self.graph.ips_at(address, provider).next().is_none() {
+        if !self.graph.ips.iter().any(|ip| ip.address == address) {
             self.missing(EntityType::Ip, address, Value::Null, Fix::AddIp(address.to_owned()));
         }
     }
@@ -1081,7 +1079,7 @@ impl<'a> ComparingServer<'a> {
     fn compare(&mut self, discovery: &ServerDiscovery, listener_ips: &[String]) {
         if !discovery.proxies.is_empty() {
             for address in listener_ips {
-                if self.graph.ips_at(address, self.server).next().is_none() {
+                if !self.graph.ips.iter().any(|ip| ip.address == *address) {
                     self.missing(EntityType::Ip, None, address, Value::Null, Fix::AddIp(address.clone()));
                 }
             }

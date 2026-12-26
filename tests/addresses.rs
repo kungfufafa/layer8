@@ -2,7 +2,7 @@ use app::actions::{delete_entity, relate, restore_entity};
 use app::graph::{Graph, ProblemCode, StepNote};
 use app::models::{
     App, Change, Client, ComputeCategory, ComputeNode, Deployment, DnsRecord, Hop, HopCategory, HopListener, HopRule,
-    Ip, Network, Project, RelationType, Subdomain, User, Workload,
+    Ip, Lifecycle, Network, Project, RelationType, Subdomain, User, Workload,
 };
 use app::topology::build_topology;
 use laravel::db::{self, col};
@@ -214,15 +214,15 @@ async fn each_client_reaches_its_own_server_at_the_same_address(app: Application
 }
 
 #[laravel::test]
-async fn a_record_never_leads_to_the_private_address_of_another_client(_app: Application) -> laravel::Result<()> {
-    let (first, second) = (place("A").await?, place("B").await?);
-    let ip_b = create!(Ip {
+async fn the_only_address_there_is_is_the_one_a_record_means(_app: Application) -> laravel::Result<()> {
+    let (hoster, customer) = (place("Hoster").await?, place("Customer").await?);
+    let ip = create!(Ip {
         address: "10.0.0.5",
-        network: &second.network
+        network: &hoster.network
     })
     .await?;
-    let subdomain = create!(Subdomain::factory() { hostname: "app.a.example" }).await?;
-    relate(&subdomain, RelationType::BelongsToProject, &first.project).await?;
+    let subdomain = create!(Subdomain::factory() { hostname: "intranet.customer.example" }).await?;
+    relate(&subdomain, RelationType::BelongsToProject, &customer.project).await?;
     let record = create!(DnsRecord {
         subdomain: &subdomain,
         record_type: "A",
@@ -231,8 +231,100 @@ async fn a_record_never_leads_to_the_private_address_of_another_client(_app: App
     .await?;
 
     let graph = Graph::load().await?;
-    assert!(graph.edges_from((&record).into()).all(|edge| edge.to != (&ip_b).into()));
-    assert!(graph.ip_at("10.0.0.5", &record).is_none());
+    assert_eq!(graph.ip_at("10.0.0.5", &record).map(|found| found.id), Some(ip.id));
+    assert!(graph.edges_from((&record).into()).any(|edge| edge.to == (&ip).into()));
+    assert!(
+        graph
+            .problems(&graph.paths())
+            .iter()
+            .all(|problem| problem.code != ProblemCode::DnsDangling)
+    );
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_router_passes_requests_to_the_only_server_at_that_address(_app: Application) -> laravel::Result<()> {
+    let (hoster, customer) = (place("Hoster").await?, place("Customer").await?);
+    let ip = create!(Ip { address: "192.0.2.10" }).await?;
+    let router = create!(Hop {
+        name: "router",
+        category: HopCategory::Forwarding
+    })
+    .await?;
+    let listener = create!(HopListener {
+        hop: &router,
+        ip: &ip,
+        port: 443u16
+    })
+    .await?;
+    create!(HopRule {
+        listener: &listener,
+        target_port: 443u16,
+        attributes: json!({ "service": "tcp://10.0.0.5:443" })
+    })
+    .await?;
+    let server = create!(ComputeNode {
+        name: "shared-1",
+        category: ComputeCategory::Host,
+        attributes: json!({ "recorded_public_ip": "10.0.0.5" })
+    })
+    .await?;
+    relate(&server, RelationType::BelongsToProject, &hoster.project).await?;
+    let subdomain = create!(Subdomain::factory() { hostname: "shop.customer.example" }).await?;
+    relate(&subdomain, RelationType::BelongsToProject, &customer.project).await?;
+    create!(DnsRecord {
+        subdomain: &subdomain,
+        record_type: "A",
+        target: "192.0.2.10"
+    })
+    .await?;
+
+    let graph = Graph::load().await?;
+    let paths = graph.paths();
+    let path = paths.iter().find(|path| path.subdomain_id == subdomain.id);
+    assert_eq!(path.map(|path| path.servers.clone()), Some(vec![server.id]));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_address_in_use_wins_over_the_one_it_replaced(_app: Application) -> laravel::Result<()> {
+    let old = place("A").await?;
+    let new = create!(Network {
+        name: "LAN A baru",
+        cidr: "10.0.0.0/24"
+    })
+    .await?;
+    relate(&new, RelationType::BelongsToProject, &old.project).await?;
+    create!(Ip {
+        address: "10.0.0.5",
+        network: &old.network,
+        lifecycle: Lifecycle::Decommissioned
+    })
+    .await?;
+    let current = create!(Ip {
+        address: "10.0.0.5",
+        network: &new
+    })
+    .await?;
+    let subdomain = create!(Subdomain::factory() { hostname: "intranet.a.example" }).await?;
+    relate(&subdomain, RelationType::BelongsToProject, &old.project).await?;
+    let record = create!(DnsRecord {
+        subdomain: &subdomain,
+        record_type: "A",
+        target: "10.0.0.5"
+    })
+    .await?;
+
+    let graph = Graph::load().await?;
+    assert_eq!(graph.ip_at("10.0.0.5", &record).map(|found| found.id), Some(current.id));
+    assert!(
+        graph
+            .problems(&graph.paths())
+            .iter()
+            .all(|problem| problem.code != ProblemCode::DnsDangling)
+    );
 
     Ok(())
 }

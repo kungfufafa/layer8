@@ -1,44 +1,31 @@
 use std::collections::BTreeSet;
 
 use crate::graph::Graph;
-use crate::models::{ComputeNode, EntityKey, EntityType, HopListener, Ip, Lifecycle, Project};
+use crate::models::{ComputeNode, EntityKey, EntityType, HopListener, Ip, Project};
 use crate::sources::is_public;
 
 impl Graph {
-    /// The recorded address that `near` means. A public address is the same everywhere. A private one
-    /// that is recorded more than once is the one in a network of `near`, or else at its client, and stays
-    /// open when that doesn't settle it. It's never the private address of another client.
+    /// The recorded address that `near` means. One that is recorded once is that one, whoever it's for. Of
+    /// several, the one in a network of `near` counts, or else the nearest one, and it stays open when that
+    /// doesn't settle it.
     pub fn ip_at(&self, address: &str, near: impl Into<EntityKey>) -> Option<&Ip> {
         let near = near.into();
-        let mut found: Vec<&Ip> = self.ips_at(address, near).collect();
+        let mut found: Vec<&Ip> = self.ips_at(address).collect();
 
         if found.len() > 1 {
             let networks = self.networks_near(near);
             narrow(&mut found, |ip| ip.network_id.is_some_and(|id| networks.contains(&id)));
         }
 
-        if found.len() > 1 {
-            let clients = self.clients_of(near);
-            narrow(&mut found, |ip| !self.clients_of(*ip).is_disjoint(&clients));
-        }
-
-        match found[..] {
-            [ip] => Some(ip),
-            _ => None,
-        }
+        self.nearest(found, near)
     }
 
-    /// The recorded addresses that `near` could mean, leaving out the private ones of other clients.
-    pub fn ips_at(&self, address: &str, near: impl Into<EntityKey>) -> impl Iterator<Item = &Ip> {
-        let near = near.into();
-
-        self.ips
-            .iter()
-            .filter(move |ip| ip.address == address && (is_public(address) || !self.are_apart(near, (*ip).into())))
+    pub fn ips_at<'a>(&'a self, address: &str) -> impl Iterator<Item = &'a Ip> {
+        self.ips.iter().filter(move |ip| ip.address == address)
     }
 
-    /// The server that `near` means by an address: its own when it has that address, the only one when the
-    /// address is public, and otherwise the only one at its client.
+    /// The server that `near` means by an address: its own when it has that address, and otherwise the one
+    /// that has it, or the nearest of several. Several with a public address are as they always were.
     pub fn server_near(&self, address: &str, near: impl Into<EntityKey>) -> Option<&ComputeNode> {
         let near = near.into();
         let own = self
@@ -57,19 +44,13 @@ impl Graph {
             return self.server_at(address);
         }
 
-        let mut found: Vec<&ComputeNode> = self
+        let found = self
             .compute_nodes
             .iter()
-            .filter(|server| self.has_address(server, address) && !self.are_apart(near, (*server).into()))
+            .filter(|server| self.has_address(server, address))
             .collect();
-        let clients = self.clients_of(near);
-        narrow(&mut found, |server| !self.clients_of(*server).is_disjoint(&clients));
-        narrow(&mut found, |server| server.lifecycle != Lifecycle::Decommissioned);
 
-        match found[..] {
-            [server] => Some(server),
-            _ => None,
-        }
+        self.nearest(found, near)
     }
 
     /// The clients that an entity is for, through its projects.
@@ -82,11 +63,28 @@ impl Graph {
             .collect()
     }
 
-    /// Whether both are known to be for clients, but not for the same one.
-    fn are_apart(&self, one: EntityKey, other: EntityKey) -> bool {
-        let (one, other) = (self.clients_of(one), self.clients_of(other));
+    /// The only one, or of several the one at the client of `near`, else one that isn't for another client,
+    /// and one in use over one that was replaced.
+    fn nearest<'a, T>(&self, found: Vec<&'a T>, near: EntityKey) -> Option<&'a T>
+    where
+        &'a T: Into<EntityKey>,
+    {
+        match found[..] {
+            [] => return None,
+            [one] => return Some(one),
+            _ => {}
+        }
 
-        !one.is_empty() && !other.is_empty() && one.is_disjoint(&other)
+        let clients = self.clients_of(near);
+        let mut found: Vec<_> = found.into_iter().map(|item| (item, self.clients_of(item))).collect();
+        narrow(&mut found, |(_, theirs)| !theirs.is_disjoint(&clients));
+        narrow(&mut found, |(_, theirs)| !are_apart(&clients, theirs));
+        narrow(&mut found, |(item, _)| !self.is_decommissioned((*item).into()));
+
+        match found[..] {
+            [(one, _)] => Some(one),
+            _ => None,
+        }
     }
 
     /// The networks that an entity has an address in, itself or through what it runs or listens on.
@@ -106,6 +104,11 @@ impl Graph {
             .filter_map(|id| self.find::<Ip>(id)?.network_id)
             .collect()
     }
+}
+
+/// Whether both are known to be for clients, but not for the same one.
+fn are_apart(one: &BTreeSet<u64>, other: &BTreeSet<u64>) -> bool {
+    !one.is_empty() && !other.is_empty() && one.is_disjoint(other)
 }
 
 /// Keeps what matches, unless nothing does.

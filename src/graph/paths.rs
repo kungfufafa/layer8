@@ -640,7 +640,7 @@ impl Graph {
     fn follow_address(&self, address: &str, path: &mut Path) {
         let subdomain = EntityType::Subdomain.key(path.subdomain_id);
         let Some(ip) = self.ip_at(address, subdomain) else {
-            let note = if self.ips_at(address, subdomain).next().is_some() {
+            let note = if self.ips_at(address).next().is_some() {
                 StepNote::IpUnclear
             } else {
                 StepNote::IpNotInInventory
