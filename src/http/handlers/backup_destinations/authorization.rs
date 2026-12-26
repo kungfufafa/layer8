@@ -155,7 +155,9 @@ async fn logged_in(
     }
 
     let Some(drive) = drive_of(&token.access).await else {
-        return Ok(Err(lang::get!("This Microsoft account has no OneDrive that Layer8 can find.")));
+        return Ok(Err(lang::get!(
+            "This Microsoft account has no OneDrive that Layer8 can find."
+        )));
     };
 
     Ok(Ok(with_settings(

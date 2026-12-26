@@ -795,3 +795,66 @@ async fn a_backup_that_did_not_happen_is_told_once_the_scheduler_had_its_chance(
 
     Ok(())
 }
+
+#[laravel::test]
+async fn a_storage_is_told_about_once_it_stays_unreachable(app: Application) -> laravel::Result<()> {
+    add_channel(&app).await?;
+    let storage = create!(BackupDestination {
+        name: "NAS kantor",
+        kind: DestinationKind::Sftp,
+        config: "",
+        checked_at: at("2026-12-24T02:00:00Z"),
+        failure: "connection refused",
+        failing_since: at("2026-12-24T02:00:00Z"),
+    })
+    .await?;
+    let fail_until = async |time: &str| {
+        let mut storage = BackupDestination::find_or_fail(storage.id).await?;
+        update!(storage {
+            checked_at: at(time),
+            failure: "connection refused",
+            failing_since: at("2026-12-24T02:00:00Z"),
+        })
+        .await
+    };
+    app.travel_to(at("2026-12-24T04:00:00Z"));
+    fail_until("2026-12-24T04:00:00Z").await?;
+    assert!(told(&app).await?.is_empty());
+
+    is_told_once_while_it_lasts(
+        &app,
+        async || fail_until("2026-12-24T05:00:00Z").await,
+        async || {
+            let mut storage = BackupDestination::find_or_fail(storage.id).await?;
+            update!(storage {
+                failure: None,
+                failing_since: None
+            })
+            .await
+        },
+        &format!(
+            "MASALAH NAS kantor | Tidak bisa dihubungi sejak 24/12/2026 09.00: connection refused\n\n{}",
+            link("/backups")
+        ),
+    )
+    .await
+}
+
+#[laravel::test]
+async fn storages_from_before_their_checks_are_quiet(app: Application) -> laravel::Result<()> {
+    add_channel(&app).await?;
+    for (name, kind, checked_at, failure) in [
+        ("Drive lama", "drive", None, Some("Google refused the login.")),
+        ("NAS lama", "sftp", Some(at("2026-12-20T02:00:00Z")), None),
+    ] {
+        db::table("backup_destinations")
+            .insert(values! { name: name, kind: kind, config: "", checked_at: checked_at, failure: failure })
+            .await?;
+    }
+    app.travel_to(at("2026-12-26T02:00:00Z"));
+
+    assert!(told(&app).await?.is_empty());
+    assert_eq!(app::graph::storage_problems().await?, []);
+
+    Ok(())
+}

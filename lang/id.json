@@ -7,6 +7,8 @@
     ":count addresses": ":count alamat",
     ":count backups are overdue": ":count backup terlambat",
     ":count backups failed": ":count backup gagal",
+    ":count storages need attention": ":count penyimpanan bermasalah",
+    ":percent% of its space is used.": ":percent% ruangnya sudah terpakai.",
     ":count days": {
         "other": ":count hari"
     },
@@ -328,6 +330,7 @@
     "The first backup was started.": "Backup pertama dimulai.",
     "The given data was invalid.": "Data yang dikirim tidak valid.",
     "The latest backup failed: :reason": "Backup terakhir gagal: :reason",
+    "It can't be reached since :time: :reason": "Tidak bisa dihubungi sejak :time: :reason",
     "The inventory is too large for this model. Choose one that can read more at once.": "Inventarisnya terlalu besar untuk model ini. Pilih model yang bisa membaca lebih banyak sekaligus.",
     "The login was refused.": "Loginnya ditolak.",
     "The message was sent.": "Pesannya terkirim.",

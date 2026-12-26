@@ -1,0 +1,100 @@
+# Penyimpanan
+
+Penyimpanan adalah tempat Layer8 menaruh backup: Google Drive, OneDrive, Cloudflare R2, S3 lain, SFTP, FTP, atau tempat lain yang dikenal rclone. Semuanya diatur di halaman **Backup**, bagian **Penyimpanan**, dan hanya admin yang bisa menambah atau mengubahnya.
+
+Login, kunci, token, dan pengaturan rclone disimpan terenkripsi dengan `APP_KEY`. Isinya tidak pernah tampil di halaman, log, atau riwayat perubahan.
+
+## rclone
+
+Layer8 menyimpan dan membaca file lewat [rclone](https://rclone.org). Layer8 mencarinya di tiga tempat, berurutan:
+
+1. `RCLONE_PATH`, kalau diisi, misalnya `RCLONE_PATH=/usr/local/bin/rclone`.
+2. `rclone` di `PATH`.
+3. Salinan milik Layer8 sendiri di `storage/app/rclone/rclone` (`rclone.exe` di Windows).
+
+Salinan ketiga dipasang dengan salah satu cara ini:
+
+- Tombol **Pasang rclone** di halaman Backup, yang muncul untuk admin kalau rclone belum ada.
+- Perintah `laravel rclone:install`, atau `./layer8 rclone:install` dengan binary Layer8 di server. Untuk container, jalankan perintah ini saat membangun image, atau pasang rclone di image-nya.
+
+Keduanya mengunduh rclone v1.76.1 dari `downloads.rclone.org` untuk Linux, macOS, atau Windows, di prosesor amd64 atau arm64. Hasil unduhan dicocokkan dulu dengan SHA-256 yang tercatat di kode Layer8. Kalau tidak sama, tidak ada yang dipasang. File baru ditulis di sebelahnya lalu dipindahkan sekaligus, jadi kalau terputus di tengah jalan, salinan lama tetap utuh. Menjalankannya lagi tidak mengunduh ulang kalau versinya sudah sama.
+
+## Mode izin
+
+Saat menghubungkan penyimpanan, admin memilih satu dari dua mode:
+
+- **Hanya backup**: Layer8 hanya memakai folder backup-nya. Ini pilihan awal, dan semua penyimpanan yang sudah ada sebelum fitur ini memakai mode ini.
+- **Semua file**: isi penyimpanan boleh dibuka dari Layer8.
+
+Hanya Google Drive yang membatasi izinnya di sisi penyedia. Di tempat lain, login atau kuncinya tetap membuka lebih banyak, dan Layer8 sendiri yang menjaga batasnya. Form penyimpanan menjelaskan ini untuk tiap jenis.
+
+| Jenis | Hanya backup | Semua file |
+| --- | --- | --- |
+| Google Drive | Izin `drive.file`: Google hanya memberi file buatan Layer8 | Izin `drive` |
+| OneDrive | Izin `Files.ReadWrite`: seluruh OneDrive akun itu | Ditambah `Files.Read.All` dan `Files.ReadWrite.All`, termasuk file yang dibagikan ke akun itu |
+| Cloudflare R2, S3 | Sesuai izin kuncinya | Sama |
+| SFTP, FTP | Sesuai izin user-nya | Sama |
+
+OneDrive punya izin `Files.ReadWrite.AppFolder` yang hanya membuka satu folder aplikasi. Layer8 tidak memakainya. Dokumentasi Microsoft sendiri tidak sepakat apakah izin itu berlaku untuk akun kerja dan sekolah, dan izin itu masih berlabel preview. rclone juga tidak punya mode folder aplikasi: ia memakai satu drive utuh lewat ID-nya. Karena itu, mode **Hanya backup** di OneDrive tidak bisa dijamin oleh Microsoft, dan form-nya mengatakan begitu.
+
+Mengganti mode Google Drive atau OneDrive meminta login ulang, karena izinnya ikut berubah. Kalau hanya mode yang diganti, client secret tidak perlu diisi lagi. Mode dan login lama tetap dipakai sampai login baru berhasil, jadi membatalkan login di tengah jalan tidak memutus backup.
+
+## Mendaftarkan aplikasi Google
+
+Google meminta tiap pemakai punya client ID sendiri. Gratis, dan cukup sekali.
+
+1. Buka [Google Cloud console](https://console.cloud.google.com/), lalu buat project baru.
+2. Aktifkan [Google Drive API](https://console.cloud.google.com/apis/library/drive.googleapis.com) di project itu.
+3. Di [Audience](https://console.cloud.google.com/auth/audience), pilih **External**, lalu **Publish app**. Tanpa ini, login hanya berlaku 7 hari.
+4. Di [Data Access](https://console.cloud.google.com/auth/scopes), tambahkan izin `.../auth/drive.file`. Kalau ada penyimpanan dengan mode **Semua file**, tambahkan juga `.../auth/drive`. Izin `drive` perlu diverifikasi Google kalau aplikasinya dipakai orang di luar organisasi Anda. Selama belum diverifikasi, Google menampilkan peringatan saat login.
+5. Di [Clients](https://console.cloud.google.com/auth/clients), buat client jenis **Web application** dengan redirect URI `APP_URL/auth/google/callback`, misalnya `https://layer8.example.com/auth/google/callback`. Alamat persisnya juga tampil di form penyimpanan.
+6. Salin client ID dan client secret ke form **Tambah penyimpanan**, jenis **Google Drive**, lalu masuk di Google.
+
+## Mendaftarkan aplikasi Microsoft
+
+1. Buka [Microsoft Entra admin center](https://entra.microsoft.com/), lalu **App registrations** dan **New registration**.
+2. Di **Supported account types**, pilih **Accounts in any organizational directory and personal Microsoft accounts**. Layer8 dan rclone masuk lewat alamat `common` milik Microsoft, yang menerima akun kerja, sekolah, dan pribadi. Kalau aplikasinya hanya untuk satu organisasi, isi `MICROSOFT_TENANT` dengan tenant ID-nya. Layer8 lalu login dan memperbarui token lewat tenant itu.
+3. Di **Redirect URI**, pilih **Web** dan isi `APP_URL/auth/microsoft/callback`, misalnya `https://layer8.example.com/auth/microsoft/callback`. Alamat persisnya juga tampil di form penyimpanan.
+4. Setelah terdaftar, salin **Application (client) ID**.
+5. Di **Certificates & secrets**, buat **New client secret**, lalu salin kolom **Value**, bukan **Secret ID**. Secret ini kedaluwarsa paling lama 24 bulan. Buat yang baru sebelum habis, lalu isikan di form penyimpanan itu.
+6. Di **API permissions**, tambahkan **Microsoft Graph**, **Delegated permissions**: `Files.ReadWrite` dan `offline_access`, ditambah `Files.Read`, `Files.Read.All`, dan `Files.ReadWrite.All` kalau ada penyimpanan dengan mode **Semua file**. Layer8 juga meminta `openid`, `email`, dan `profile` untuk mengenali akunnya. Di akun organisasi yang tidak mengizinkan pengguna memberi izin sendiri, admin organisasinya harus menekan **Grant admin consent**.
+7. Salin client ID dan secret ke form **Tambah penyimpanan**, jenis **OneDrive**, lalu masuk di Microsoft.
+
+Setelah login, Layer8 menanyakan drive milik akun itu ke Microsoft Graph, lalu menyimpan ID dan jenisnya (`personal`, `business`, atau `documentLibrary`) di pengaturan rclone.
+
+## Cloudflare R2
+
+Pilih jenis **Cloudflare R2**, lalu isi:
+
+- **Account ID** dari halaman R2 di dashboard Cloudflare.
+- **Bucket**, yang harus sudah ada. Boleh ditambah folder, misalnya `nama-bucket/layer8`.
+- **Access key ID** dan **secret access key** dari token R2 dengan izin **Object Read & Write** untuk bucket itu.
+
+Layer8 menyimpannya sebagai penyimpanan S3 dengan alamat `https://ACCOUNT_ID.r2.cloudflarestorage.com`.
+
+## Cek berkala
+
+Tiap jam, Layer8 memeriksa tiap penyimpanan yang pernah berhasil dicek. Pemeriksaan ini berjalan sebagai job di queue, jadi `queue:work` harus jalan. Job untuk satu penyimpanan tidak bisa menumpuk: selama yang sebelumnya masih menunggu atau berjalan, yang baru dilewati.
+
+Tiap pemeriksaan:
+
+1. Menyimpan, membaca, lalu menghapus satu file kecil, `.layer8-check`, di folder Layer8. Ini cara yang sama seperti saat penyimpanan pertama kali dihubungkan.
+2. Menanyakan ruang yang terpakai, yang tersisa, dan totalnya lewat `rclone about`. Google Drive, OneDrive, dan SFTP biasanya menjawab. R2, S3, dan FTP tidak, jadi sisa ruangnya tertulis **tidak diketahui**, bukan 0.
+3. Menyimpan hasilnya dan waktunya. Login yang diperbarui rclone juga ikut disimpan.
+
+Admin juga bisa menekan **Cek sekarang** di menu penyimpanan. Di halaman Backup, tiap penyimpanan menunjukkan modenya, waktu cek terakhir, dan sisa ruangnya. Penyimpanan yang cek terakhirnya gagal bertanda **Gagal dicek**, dengan alasan dan sejak kapan.
+
+Dua masalah bisa muncul:
+
+- **Penyimpanan tidak bisa dihubungi**: pemeriksaannya gagal terus selama setidaknya 3 jam, jadi paling sedikit dua kali berturut-turut, biasanya empat. Satu kali gagal belum dianggap putus, dan scheduler yang berhenti tidak membuat masalah ini muncul.
+- **Penyimpanan hampir penuh**: 90% atau lebih sudah terpakai, menurut jawaban terakhir penyedianya. Penyimpanan yang tidak memberi tahu total ruangnya tidak pernah dianggap hampir penuh.
+
+Penyimpanan bukan bagian dari inventaris, jadi masalahnya tampil di bagian tersendiri di halaman **Masalah**. Di halaman itu dan saat bertanya ke AI, masalah penyimpanan hanya terlihat oleh admin. Evaluasi mingguan tidak memuatnya, karena hasil evaluasi terlihat oleh semua peran. Notifikasinya dikirim ke saluran notifikasi yang diatur admin.
+
+Notifikasi untuk satu masalah hanya dikirim sekali, dan baru dikirim lagi kalau masalahnya sempat selesai lalu muncul kembali.
+
+## Pembaruan dari versi sebelumnya
+
+- Migrasi menambahkan mode izin, kesehatan, dan pemakaian ruang ke tabel `backup_destinations`, serta jenis `onedrive`. Penyimpanan yang sudah ada memakai mode **Untuk backup saja**, sesuai izin `drive.file` yang memang sudah dipakai Google Drive.
+- Tidak ada masalah atau notifikasi baru tepat setelah pembaruan. Pemeriksaan pertama berjalan di jam berikutnya, dan masalah "tidak bisa dihubungi" baru muncul setelah gagal selama 3 jam.
+- Variabel lingkungan baru: `RCLONE_PATH`, opsional. `MICROSOFT_TENANT` dari Laravel for Rust ikut dipakai untuk OneDrive, dan defaultnya `common`.

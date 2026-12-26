@@ -1,4 +1,5 @@
 use app::actions::check_storages;
+use app::graph::{ProblemCode, Severity, storage_problems};
 use app::jobs::CheckStorage;
 use app::models::{Access, BackupDestination, User};
 use app::support::rclone;
@@ -8,7 +9,7 @@ use laravel::process::{self, ProcessFake};
 use laravel::queue;
 use laravel::testing::prelude::*;
 use laravel::time::Timestamp;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 /// Answers like `rclone` for a place that keeps what it's given, and tells its space like this.
 fn working_place(about: &str) -> ProcessFake {
@@ -68,6 +69,18 @@ async fn added(app: &Application, admin: &User, input: Value) -> laravel::Result
         .order_by(BackupDestination::id.desc())
         .first_or_fail()
         .await
+}
+
+/// What storages are wrong about their space after a check that tells this.
+async fn space(about: &str) -> laravel::Result<Vec<Map<String, Value>>> {
+    let _place = working_place(about);
+    check_storages().await?;
+
+    Ok(storage_problems()
+        .await?
+        .into_iter()
+        .map(|problem| problem.values)
+        .collect())
 }
 
 fn usage(storage: &BackupDestination) -> (Option<u64>, Option<u64>, Option<u64>) {
@@ -321,7 +334,11 @@ async fn onedrive_keeps_the_drive_that_microsoft_tells(app: Application) -> lara
         .prevent_stray_requests();
     let social = social::fake().with(Provider::MICROSOFT, social::User::fake("microsoft-123"));
 
-    let started = app.post("/backup-destinations").json(onedrive("backups_only")).acting_as(&admin).await;
+    let started = app
+        .post("/backup-destinations")
+        .json(onedrive("backups_only"))
+        .acting_as(&admin)
+        .await;
     social.assert_redirected(Provider::MICROSOFT);
     app.get("/auth/microsoft/callback")
         .acting_as(&admin)
@@ -335,7 +352,10 @@ async fn onedrive_keeps_the_drive_that_microsoft_tells(app: Application) -> lara
     assert!(config.contains("\ntype = onedrive\n"), "{config}");
     assert!(config.contains("\ndrive_id = b!drive-123\n"), "{config}");
     assert!(config.contains("\ndrive_type = business\n"), "{config}");
-    assert!(config.contains("\naccess_scopes = Files.ReadWrite offline_access\n"), "{config}");
+    assert!(
+        config.contains("\naccess_scopes = Files.ReadWrite offline_access\n"),
+        "{config}"
+    );
     assert!(config.contains("\ntoken = {\"access_token\":"), "{config}");
     assert_eq!((storage.failure, storage.free_bytes), (None, Some(4000)));
     assert!(storage.checked_at.is_some());
@@ -347,24 +367,45 @@ async fn onedrive_keeps_the_drive_that_microsoft_tells(app: Application) -> lara
 async fn onedrive_asks_microsoft_again_for_all_files(app: Application) -> laravel::Result<()> {
     let admin = User::factory().create().await?;
     let _processes = working_place("{}");
-    let _graph = client::fake().with("graph.microsoft.com/*", json!({ "id": "drive-1", "driveType": "personal" }));
+    let _graph = client::fake().with(
+        "graph.microsoft.com/*",
+        json!({ "id": "drive-1", "driveType": "personal" }),
+    );
     let social = social::fake().with(Provider::MICROSOFT, social::User::fake("microsoft-123"));
-    let started = app.post("/backup-destinations").json(onedrive("backups_only")).acting_as(&admin).await;
-    app.get("/auth/microsoft/callback").acting_as(&admin).with_cookies_from(&started).await;
+    let started = app
+        .post("/backup-destinations")
+        .json(onedrive("backups_only"))
+        .acting_as(&admin)
+        .await;
+    app.get("/auth/microsoft/callback")
+        .acting_as(&admin)
+        .with_cookies_from(&started)
+        .await;
     let mut storage = BackupDestination::query().first_or_fail().await?;
 
     let wish = json!({ "name": "OneDrive", "kind": "onedrive", "access": "all_files", "folder": "Layer8",
         "client_id": "client" });
-    let asked = app.put(format!("/backup-destinations/{}", storage.id)).json(wish).acting_as(&admin).await;
+    let asked = app
+        .put(format!("/backup-destinations/{}", storage.id))
+        .json(wish)
+        .acting_as(&admin)
+        .await;
     social.assert_redirected(Provider::MICROSOFT);
     storage.refresh().await?;
     assert_eq!(storage.access, Access::BackupsOnly);
 
-    app.get("/auth/microsoft/callback").acting_as(&admin).with_cookies_from(&asked).await;
+    app.get("/auth/microsoft/callback")
+        .acting_as(&admin)
+        .with_cookies_from(&asked)
+        .await;
     storage.refresh().await?;
     assert_eq!(storage.access, Access::AllFiles);
     let config = storage.decrypted()?;
-    assert!(config.contains("\naccess_scopes = Files.Read Files.ReadWrite Files.Read.All Files.ReadWrite.All offline_access\n"));
+    assert!(
+        config.contains(
+            "\naccess_scopes = Files.Read Files.ReadWrite Files.Read.All Files.ReadWrite.All offline_access\n"
+        )
+    );
     assert_eq!(config.matches("drive_id = ").count(), 1, "{config}");
 
     Ok(())
@@ -377,13 +418,25 @@ async fn an_account_without_onedrive_is_told_so(app: Application) -> laravel::Re
     let _graph = client::fake().with("graph.microsoft.com/*", client::response().status(404));
     let _social = social::fake().with(Provider::MICROSOFT, social::User::fake("microsoft-123"));
 
-    let started = app.post("/backup-destinations").json(onedrive("backups_only")).acting_as(&admin).await;
-    app.get("/auth/microsoft/callback").acting_as(&admin).with_cookies_from(&started).await;
+    let started = app
+        .post("/backup-destinations")
+        .json(onedrive("backups_only"))
+        .acting_as(&admin)
+        .await;
+    app.get("/auth/microsoft/callback")
+        .acting_as(&admin)
+        .with_cookies_from(&started)
+        .await;
 
     processes.assert_nothing_ran();
     let storage = BackupDestination::query().first_or_fail().await?;
     assert_eq!(storage.checked_at, None);
-    assert!(storage.failure.as_deref().is_some_and(|failure| failure.contains("OneDrive")));
+    assert!(
+        storage
+            .failure
+            .as_deref()
+            .is_some_and(|failure| failure.contains("OneDrive"))
+    );
     assert!(!storage.decrypted()?.contains("token = "));
 
     Ok(())
@@ -395,13 +448,93 @@ async fn microsoft_is_asked_for_the_access_that_is_chosen(app: Application) -> l
     let _processes = process::fake().prevent_stray_processes();
 
     for (access, sees_everything) in [("backups_only", false), ("all_files", true)] {
-        let asked = app.post("/backup-destinations").json(onedrive(access)).acting_as(&admin).await;
+        let asked = app
+            .post("/backup-destinations")
+            .json(onedrive(access))
+            .acting_as(&admin)
+            .await;
         let location = asked.header("location").unwrap_or_default().to_owned();
         assert!(location.starts_with("https://login.microsoftonline.com/"), "{location}");
-        assert!(location.contains("Files.ReadWrite") && location.contains("offline_access"), "{location}");
+        assert!(
+            location.contains("Files.ReadWrite") && location.contains("offline_access"),
+            "{location}"
+        );
         assert_eq!(location.contains("Files.ReadWrite.All"), sees_everything, "{location}");
         assert!(location.contains("auth%2Fmicrosoft%2Fcallback"), "{location}");
         BackupDestination::query().first_or_fail().await?.delete().await?;
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_storage_is_only_unreachable_after_hours_of_failing(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    app.travel_to(at("2026-12-26T01:00:00Z"));
+    let working = working_place("{}");
+    let storage = added(&app, &admin, nas()).await?;
+    drop(working);
+
+    let unreachable = unreachable_place();
+    for time in ["2026-12-26T02:00:00Z", "2026-12-26T03:00:00Z", "2026-12-26T04:00:00Z"] {
+        app.travel_to(at(time));
+        check_storages().await?;
+        assert_eq!(storage_problems().await?, [], "{time}");
+    }
+
+    app.travel_to(at("2026-12-26T05:00:00Z"));
+    check_storages().await?;
+    let [problem] = &storage_problems().await?[..] else {
+        panic!("the storage is unreachable");
+    };
+    assert_eq!(
+        (problem.code, problem.severity),
+        (ProblemCode::StorageUnreachable, Severity::Error)
+    );
+    assert_eq!(
+        (problem.backup_destination_id, problem.label.as_str()),
+        (storage.id, "NAS")
+    );
+    assert_eq!(problem.values["since"], json!(at("2026-12-26T02:00:00Z")));
+
+    let editor = User::factory().editor().create().await?;
+    let viewer = User::factory().viewer().create().await?;
+    for (user, count) in [(&admin, 1), (&editor, 0), (&viewer, 0)] {
+        app.get("/problems")
+            .acting_as(user)
+            .await
+            .assert_inertia()
+            .component("Problems/Index")
+            .has_count("storage_problems", count);
+    }
+    drop(unreachable);
+
+    let _working = working_place("{}");
+    app.travel_to(at("2026-12-26T06:00:00Z"));
+    check_storages().await?;
+    assert_eq!(storage_problems().await?, []);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_storage_is_nearly_full_from_ninety_percent(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let working = working_place(r#"{"total":1000,"used":900,"free":100}"#);
+    added(&app, &admin, nas()).await?;
+    drop(working);
+
+    let [full] = &space(r#"{"total":1000,"used":900,"free":100}"#).await?[..] else {
+        panic!("the storage is nearly full");
+    };
+    assert_eq!(full["used_percent"], 90);
+    assert_eq!(full["free"], 100);
+    for about in [
+        r#"{"total":1000,"used":899,"free":101}"#,
+        r#"{"used":990}"#,
+        r#"{"total":0,"free":0}"#,
+    ] {
+        assert_eq!(space(about).await?, Vec::<Map<String, Value>>::new(), "{about}");
     }
 
     Ok(())
