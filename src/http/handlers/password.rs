@@ -7,7 +7,7 @@ use serde_json::json;
 
 use crate::graph::Graph;
 use crate::http::inventory::toast;
-use crate::models::User;
+use crate::models::{PasswordReset, User};
 use crate::support::totp;
 
 #[laravel::input]
@@ -47,8 +47,16 @@ fn setup(user: &User) -> laravel::Result<Option<serde_json::Value>> {
     ))
 }
 
-pub async fn update(auth: Auth<User>, Valid(input): Valid<PasswordInput>) -> laravel::Result<Redirect> {
+pub async fn update(
+    auth: Auth<User>,
+    Authenticated(user): Authenticated<User>,
+    Valid(input): Valid<PasswordInput>,
+) -> laravel::Result<Redirect> {
     auth.update_password(&input.password).await?;
+    PasswordReset::query()
+        .filter(PasswordReset::user_id.eq(user.id))
+        .delete()
+        .await?;
 
     toast(&lang::get!("Your password was changed."))
 }

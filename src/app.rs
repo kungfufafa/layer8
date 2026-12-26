@@ -5,9 +5,11 @@ use laravel::{inertia, model};
 
 use crate::actions::keep_watch;
 use crate::ai::wait_for_thinking;
+use crate::config::services::Smtp;
 use crate::http::middleware::{HandleInertiaRequests, authorize_role, require_setup};
 use crate::models::{Process, User};
 use crate::routes;
+use crate::support::smtp::SmtpTransport;
 
 /// The machine itself and private networks, where a reverse proxy or a container calls from.
 const PROXIES: [&str; 6] = [
@@ -27,6 +29,11 @@ pub fn configure() -> ApplicationBuilder {
         .with_schema(laravel::db::schema!("database/schema"))
         .with_services(|app| {
             app.instance(Client::new().before_sending(wait_for_thinking));
+            app.mail().extend("smtp", async |app, _mailer| {
+                Ok(SmtpTransport {
+                    smtp: app.config().section::<Smtp>().clone(),
+                })
+            });
         })
         .with_auth(|auth, _| {
             auth.session::<model::Users<User>>();

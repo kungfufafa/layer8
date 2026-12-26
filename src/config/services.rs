@@ -5,3 +5,19 @@ pub struct Sentry {
     #[env("SENTRY_DSN")]
     pub dsn: Option<String>,
 }
+
+/// The SMTP server that sends email when `MAIL_MAILER=smtp`.
+#[derive(Debug, Clone, Section)]
+pub struct Smtp {
+    #[env("MAIL_HOST", default = "127.0.0.1")]
+    pub host: String,
+    #[env("MAIL_PORT", default = 587)]
+    pub port: u16,
+    #[env("MAIL_USERNAME")]
+    pub username: Option<String>,
+    #[env("MAIL_PASSWORD")]
+    pub password: Option<String>,
+    /// `tls` from the start, `starttls` after asking, or `none`.
+    #[env("MAIL_ENCRYPTION", default = "starttls")]
+    pub encryption: String,
+}

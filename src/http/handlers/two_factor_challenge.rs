@@ -7,6 +7,7 @@ use laravel::prelude::*;
 use laravel::rate_limit::{self, Limit};
 use laravel::validation::{ValidRequest, invalid};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::actions::{pass_code, use_recovery_code};
 use crate::http::handlers::{home, login};
@@ -21,6 +22,7 @@ const MINUTES_TO_ANSWER: i64 = 5;
 #[derive(Serialize, Deserialize)]
 struct PendingLogin {
     user_id: u64,
+    password: Vec<u8>,
     remember: bool,
     until: i64,
 }
@@ -40,6 +42,7 @@ pub fn ask_for_code(session: &Session, user: &User, remember: bool) -> laravel::
         PENDING,
         PendingLogin {
             user_id: user.id,
+            password: fingerprint(user),
             remember,
             until: now() + MINUTES_TO_ANSWER * 60,
         },
@@ -93,7 +96,16 @@ async fn pending(session: &Session) -> laravel::Result<Option<(PendingLogin, Use
         return Ok(None);
     };
 
-    Ok(User::find(login.user_id).await?.map(|user| (login, user)))
+    // A password that changed in the meantime wasn't the one that was typed...
+    Ok(User::find(login.user_id)
+        .await?
+        .filter(|user| fingerprint(user) == login.password)
+        .map(|user| (login, user)))
+}
+
+/// Changes whenever the password does, without putting its hash in the session.
+fn fingerprint(user: &User) -> Vec<u8> {
+    Sha256::digest(user.password.as_str()).to_vec()
 }
 
 fn start_over(session: &Session) -> Redirect {

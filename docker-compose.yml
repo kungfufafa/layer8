@@ -10,6 +10,13 @@ x-layer8: &layer8
         APP_URL: ${APP_URL:?isi APP_URL di .env, misalnya https://layer8.example.com}
         DATABASE_URL: postgres://layer8:${DB_PASSWORD:?isi DB_PASSWORD di .env}@db/layer8
         LOG_LEVEL: ${LOG_LEVEL:-info,rustls_platform_verifier=off}
+        MAIL_MAILER: ${MAIL_MAILER:-}
+        MAIL_HOST: ${MAIL_HOST:-}
+        MAIL_PORT: ${MAIL_PORT:-}
+        MAIL_USERNAME: ${MAIL_USERNAME:-}
+        MAIL_PASSWORD: ${MAIL_PASSWORD:-}
+        MAIL_ENCRYPTION: ${MAIL_ENCRYPTION:-}
+        MAIL_FROM_ADDRESS: ${MAIL_FROM_ADDRESS:-}
     volumes:
         - storage:/app/storage
     depends_on:
