@@ -11,6 +11,7 @@ use laravel::time::civil::Date;
 use laravel::{db, lang};
 use serde_json::{Value, json};
 
+use crate::actions::relate::wait_for_other_hosts;
 use crate::actions::{Maker, delete_entity, parent_domain, relate_from, set_domain_expiry};
 use crate::graph::{Difference, DifferenceKind, DifferenceOrigin, Fix, Graph, RuleTarget, diff};
 use crate::models::{
@@ -403,7 +404,11 @@ pub(super) async fn add_ip(address: &str) -> laravel::Result<EntityKey> {
     } else {
         Exposure::Public
     };
-    let ip = create!(Ip { address, exposure }).await?;
+    let ip = Ip::first_or_create(
+        Ip::address.eq(address) & Ip::network_scope.eq(0),
+        create!(Ip { address, exposure }),
+    )
+    .await?;
 
     Ok((&ip).into())
 }
@@ -770,6 +775,8 @@ async fn change_server(
 }
 
 async fn set_host(entity: EntityKey, host: EntityKey, maker: Maker<'_>) -> laravel::Result<()> {
+    Box::pin(wait_for_other_hosts(entity, RelationType::RunsOn)).await?;
+
     let hosts = Relation::rel_type.eq(RelationType::RunsOn)
         & Relation::from_type.eq(entity.entity_type)
         & Relation::from_id.eq(entity.id);

@@ -1,6 +1,7 @@
 use laravel::inertia::Page;
 use laravel::model::{create, update};
 use laravel::prelude::*;
+use laravel::time::civil::Date;
 
 use crate::actions::Details;
 use crate::http::inventory::{self, DeleteOptions};
@@ -19,6 +20,7 @@ pub struct CertificateInput {
     auto_renew: Option<bool>,
     #[validate(max_length(255))]
     auto_renew_method: Option<String>,
+    expires_at: Option<Date>,
     #[fill(skip)]
     details: Details,
 }

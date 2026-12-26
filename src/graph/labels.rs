@@ -30,7 +30,32 @@ impl Graph {
                 let host = self.label(EntityType::Subdomain.key(record.subdomain_id));
                 format!("{host} {}", record.record_type)
             }
-            EntityType::Ip => self.find::<Ip>(id)?.address.clone(),
+            EntityType::Ip => {
+                let ip = self.find::<Ip>(id)?;
+                let looks_alike = self
+                    .ips
+                    .iter()
+                    .any(|other| other.id != ip.id && other.address == ip.address);
+                let network = || {
+                    ip.network_id
+                        .and_then(|id| self.find::<Network>(id))
+                        .map(|network| &network.name)
+                };
+                let client = || {
+                    let client = self
+                        .direct_projects(ip)
+                        .iter()
+                        .filter_map(|&id| self.find::<Project>(id))
+                        .map(|project| project.client_id)
+                        .min()?;
+                    self.find::<Client>(client).map(|client| &client.name)
+                };
+
+                match looks_alike.then(|| network().or_else(client)).flatten() {
+                    Some(place) => format!("{} ({place})", ip.address),
+                    None => ip.address.clone(),
+                }
+            }
             EntityType::Network => self.find::<Network>(id)?.name.clone(),
             EntityType::Hop => self.find::<Hop>(id)?.name.clone(),
             EntityType::HopListener => {

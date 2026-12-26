@@ -109,7 +109,7 @@ pub fn focus_ids(model: &TopologyModel, graph: &Graph, path: &Path) -> BTreeSet<
         .address
         .as_deref()
         .filter(|_| path.servers.is_empty())
-        .and_then(|address| graph.server_at(address))
+        .and_then(|address| graph.server_near(address, EntityType::Subdomain.key(path.subdomain_id)))
         .map(|server| server.id);
     let servers = path.servers.iter().copied().chain(server_at_address).map(host_id);
 

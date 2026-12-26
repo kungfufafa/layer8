@@ -2,8 +2,8 @@ use app::actions::relate;
 use app::ai::agents::Assistant;
 use app::models::{
     AiConnection, AiProvider, BackupDestination, BillingCycle, ComputeCategory, ComputeNode, Conversation,
-    ConversationMessage, DestinationKind, Domain, EntityKey, EntityType, HostType, LinkedAccount, Project, Provider,
-    RelationType, ServiceKind, Source, Subscription, User, ZoneCheck, ZoneRecords,
+    ConversationMessage, DestinationKind, Domain, EntityKey, EntityType, HostType, Ip, LinkedAccount, Network, Project,
+    Provider, RelationType, ServiceKind, Source, Subscription, User, ZoneCheck, ZoneRecords,
 };
 use app::sources::{Observation, ZoneRecord};
 use laravel::ai::{Agent, Reply};
@@ -365,6 +365,65 @@ async fn changes_and_new_items_are_only_proposed(app: Application) -> laravel::R
     let chat = chatter.read(&id).await;
     assert_eq!(chat["turns"][0]["suggestions"][0]["is_done"], true);
     assert_eq!(chat["items"].as_object().map(serde_json::Map::len), Some(1));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_address_is_recognized_without_its_network_while_it_is_the_only_one(
+    app: Application,
+) -> laravel::Result<()> {
+    let chatter = chatter(&app).await?;
+    let office = create!(Network {
+        name: "Kantor",
+        cidr: "10.0.0.0/24"
+    })
+    .await?;
+    let branch = create!(Network {
+        name: "Cabang",
+        cidr: "10.0.0.0/24"
+    })
+    .await?;
+    let known = create!(Ip {
+        address: "203.0.113.7",
+        network: &office
+    })
+    .await?;
+    for network in [&office, &branch] {
+        create!(Ip {
+            address: "10.0.0.5",
+            network
+        })
+        .await?;
+    }
+    let address = |name: &str, address: &str| json!({ "name": name, "item_type": "ip", "values": [{ "field": "address", "value": address }] });
+
+    let _fake = Assistant::fake()
+        .script([
+            Reply::call(
+                "propose_changes",
+                json!({ "new_items": [address("new:dc", "203.0.113.7"), address("new:lan", "10.0.0.5")] }),
+            ),
+            Reply::text("Sudah."),
+        ])
+        .prevent_stray_prompts();
+
+    let id = chatter.start("catat alamatnya").await;
+    chatter.say(&id, "catat alamatnya", None).await;
+
+    let refused = results().await?[0]["refused"].clone();
+    let about: Vec<(&str, Option<&str>)> = refused
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|refusal| (refusal["item"].as_str().unwrap_or_default(), refusal["field"].as_str()))
+        .collect();
+    assert_eq!(about, [("new:dc", None), ("new:lan", Some("network_id"))]);
+    assert!(
+        refused[0]["reason"]
+            .to_string()
+            .contains(&EntityKey::from(&known).to_string())
+    );
 
     Ok(())
 }

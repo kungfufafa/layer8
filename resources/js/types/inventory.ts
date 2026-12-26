@@ -101,6 +101,16 @@ export interface Facts {
     monitor?: Monitor | null;
     mail?: MailRoute | null;
     tunnel?: Tunnel | null;
+    expiry?: CertificateExpiry;
+}
+
+/** When a certificate expires, by the monitor that sees it or else by what was recorded. */
+export interface CertificateExpiry {
+    expires_on: string | null;
+    days_left: number | null;
+    bucket: ExpiryBucket;
+    /** The subdomain whose monitor reads the certificate itself, so its date counts. */
+    watched_by: EntityKey | null;
 }
 
 export type TunnelStatus = 'healthy' | 'degraded' | 'down' | 'inactive' | 'unknown';
@@ -159,6 +169,7 @@ export type StepNote =
     | 'cname_outside_inventory'
     | 'cname_loop'
     | 'ip_not_in_inventory'
+    | 'ip_unclear'
     | 'no_listener'
     | 'no_matching_rule'
     | 'rule_without_target'

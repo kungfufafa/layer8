@@ -303,9 +303,9 @@ pub fn normalize_target(target: &str) -> String {
     target.parse::<IpAddr>().map_or(target, |address| address.to_string())
 }
 
-/// Whether an address can be reached from anywhere.
+/// Whether an address can be reached from anywhere. An IPv4 address written as IPv6 is that IPv4 address.
 pub fn is_public(address: &str) -> bool {
-    match address.parse() {
+    match address.parse().map(|address: IpAddr| address.to_canonical()) {
         Ok(IpAddr::V4(address)) => {
             let is_shared = matches!(address.octets(), [100, 64..128, ..]);
 

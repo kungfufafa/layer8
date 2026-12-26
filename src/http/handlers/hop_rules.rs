@@ -1,6 +1,7 @@
 use laravel::inertia::Page;
 use laravel::model::{create, update};
 use laravel::prelude::*;
+use laravel::validation::{Rule, Rules};
 
 use crate::actions::Details;
 use crate::http::inventory::{self, DeleteOptions};
@@ -8,7 +9,7 @@ use crate::models::{EntityType, Hop, HopListener, HopRule, Workload};
 use crate::rules::HostName;
 
 #[laravel::input(fills = HopRule)]
-#[validate(authenticated)]
+#[validate(authenticated, rules = Self::rules)]
 pub struct HopRuleInput {
     #[validate(exists(HopListener::id), label = "listener")]
     listener_id: u64,
@@ -25,6 +26,23 @@ pub struct HopRuleInput {
     target_port: Option<u16>,
     #[fill(skip)]
     details: Details,
+}
+
+impl HopRuleInput {
+    /// A rule needs somewhere to send the requests, except one that a sync made without that, which can be
+    /// saved as it is.
+    async fn rules(&self, request: &Request, rules: Rules) -> laravel::Result<Rules> {
+        if request.route_is(update) {
+            let rule: HopRule = request.bound().await?;
+            let has_target = rule.target_hop_id.is_some() || rule.target_workload_id.is_some();
+
+            if !has_target && rule.is_discovered() {
+                return Ok(rules);
+            }
+        }
+
+        Ok(rules.field("target_hop_id", [Rule::required_without(["target_workload_id"])]))
+    }
 }
 
 pub async fn index() -> laravel::Result<Page> {

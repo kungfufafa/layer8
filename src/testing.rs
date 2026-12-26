@@ -7,25 +7,42 @@ pub fn create() -> Application {
 }
 
 pub fn configure() -> ApplicationBuilder {
-    crate::configure()
-        .for_testing(env!("CARGO_MANIFEST_DIR"))
-        .with_envs([
-            ("APP_ENV", "testing"),
-            ("APP_DEBUG", "true"),
-            ("BCRYPT_ROUNDS", "4"),
-            ("BROADCAST_CONNECTION", "discard"),
-            ("CACHE_STORE", "memory"),
-            ("FEATURE_STORE", "memory"),
-            ("INERTIA_SSR", "false"),
-            ("MAIL_MAILER", "log"),
-            ("OTEL_SDK_DISABLED", "true"),
-            ("QUEUE_CONNECTION", "sync"),
-            // A copy that someone installed on this computer must not get past the faked processes...
-            ("RCLONE_PATH", "rclone"),
-            ("SEARCH_ENGINE", "database"),
-            ("SESSION_DRIVER", "memory"),
-            ("SMS_SENDER", "log"),
-            ("WORKFLOW_STORE", "memory"),
-        ])
-        .refresh_database()
+    shared().refresh_database()
+}
+
+/// A database of its own next to the one of the other tests, without the transaction around each of those: for
+/// one at an older schema, which a change of the schema commits on MySQL, or one that two connections share. On
+/// SQLite it's a file in `dir`.
+pub fn on_own_database(name: &str, dir: &str) -> Application {
+    let url = std::env::var("DATABASE_URL").unwrap_or_default();
+    let database = match url.rsplit_once('/') {
+        Some((server, _)) if !url.starts_with("sqlite") => format!("{server}/layer8_{name}"),
+        _ => {
+            let file = std::path::Path::new(dir).join(format!("{name}.sqlite"));
+            format!("sqlite://{}?mode=rwc", file.to_string_lossy().replace('\\', "/"))
+        }
+    };
+
+    shared().with_env("DATABASE_URL", database).create()
+}
+
+fn shared() -> ApplicationBuilder {
+    crate::configure().for_testing(env!("CARGO_MANIFEST_DIR")).with_envs([
+        ("APP_ENV", "testing"),
+        ("APP_DEBUG", "true"),
+        ("BCRYPT_ROUNDS", "4"),
+        ("BROADCAST_CONNECTION", "discard"),
+        ("CACHE_STORE", "memory"),
+        ("FEATURE_STORE", "memory"),
+        ("INERTIA_SSR", "false"),
+        ("MAIL_MAILER", "log"),
+        ("OTEL_SDK_DISABLED", "true"),
+        ("QUEUE_CONNECTION", "sync"),
+        // A copy that someone installed on this computer must not get past the faked processes...
+        ("RCLONE_PATH", "rclone"),
+        ("SEARCH_ENGINE", "database"),
+        ("SESSION_DRIVER", "memory"),
+        ("SMS_SENDER", "log"),
+        ("WORKFLOW_STORE", "memory"),
+    ])
 }

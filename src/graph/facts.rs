@@ -6,8 +6,8 @@ use serde_json::{Value, json};
 
 use crate::graph::{Graph, Path, Problem};
 use crate::models::{
-    ComputeNode, Domain, EntityKey, EntityType, FieldState, Hop, Lifecycle, Project, ServerConnection, Subdomain,
-    Subscription,
+    Certificate, ComputeNode, Domain, EntityKey, EntityType, FieldState, Hop, Lifecycle, Project, ServerConnection,
+    Subdomain, Subscription,
 };
 use crate::sources::Specs;
 
@@ -124,6 +124,10 @@ impl Graph {
             EntityType::Project => json!({ "cost": self.project_cost(key.id) }),
             EntityType::Client => json!({ "cost": self.client_cost(key.id) }),
             EntityType::DataStore => json!({ "monitor": self.monitor_of(key) }),
+            EntityType::Certificate => self.find::<Certificate>(key.id).map_or(
+                Value::Null,
+                |certificate| json!({ "expiry": self.certificate_expiry(certificate, paths) }),
+            ),
             _ => Value::Null,
         }
     }

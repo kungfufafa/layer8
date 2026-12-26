@@ -123,7 +123,7 @@ impl<'a> Places<'a> {
             networks.extend(
                 self.addresses_of(key)
                     .iter()
-                    .filter_map(|address| self.network_at(address)),
+                    .filter_map(|address| self.network_at(address, key)),
             );
             waiting.extend(self.graph.relating(key, RelationType::RunsOn));
         }
@@ -156,14 +156,10 @@ impl<'a> Places<'a> {
         }
     }
 
-    /// The network an address is recorded in, or else the only one with a range that contains it.
-    fn network_at(&self, address: &str) -> Option<u64> {
-        let recorded = self
-            .graph
-            .ips
-            .iter()
-            .find(|ip| ip.address == address)
-            .and_then(|ip| ip.network_id);
+    /// The network that the address of an entity is recorded in, or else the only one with a range that
+    /// contains it.
+    fn network_at(&self, address: &str, near: EntityKey) -> Option<u64> {
+        let recorded = self.graph.ip_at(address, near).and_then(|ip| ip.network_id);
 
         if recorded.is_some() {
             return recorded.filter(|id| self.networks.iter().any(|(network, _)| network.id == *id));

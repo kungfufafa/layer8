@@ -14,6 +14,8 @@ type Describe = (label: string, values: Problem['values'], type: EntityType) => 
 const dnsReasons: Record<string, string> = {
     ip_unknown: 'IP itu belum ada di inventaris. Tambahkan IP-nya, atau perbaiki target DNS.',
     ip_decommissioned: 'IP itu sudah dihentikan. Arahkan DNS ke IP yang masih dipakai.',
+    ip_unclear:
+        'IP itu ada di beberapa network. Masukkan subdomain dan network yang dimaksud ke project klien yang sama.',
     outside_inventory:
         'Nama itu di domain sendiri, tapi belum ada di inventaris. Tambahkan subdomain-nya, atau perbaiki target DNS.',
     subdomain_decommissioned: 'Subdomain itu sudah dihentikan. Arahkan CNAME ke yang masih dipakai.',
@@ -65,6 +67,10 @@ const describers: Record<string, Describe> = {
         hint: stepNotes[note as keyof typeof stepNotes],
     }),
     path_loop: (label) => ({ title: `${label}: jalurnya berputar`, hint: 'Periksa CNAME dan aturan hop-nya.' }),
+    runs_on_loop: (label, { loop }) => ({
+        title: `${label}: berjalan di atas dirinya sendiri`,
+        hint: `${loop}. Ubah salah satu “Berjalan di” supaya putarannya terlepas.`,
+    }),
     port_mismatch: (label, { target_port, listen_port }) => ({
         title: `${label}: port tujuan tidak cocok`,
         hint: `Aturannya mengirim ke port ${target_port}, tapi workload-nya listen di ${listen_port}.`,
@@ -132,6 +138,14 @@ const describers: Record<string, Describe> = {
         title: `${label}: di luar network ${cidr}`,
         hint: 'Pilih network yang benar, atau perbaiki CIDR-nya.',
     }),
+    ip_used_twice: (label, { other }) => ({
+        title: `${label}: alamat ini dipakai dua kali`,
+        hint: `${other ?? 'Alamat lain'} sudah ada di tempat yang sama, jadi catatan DNS dan router memakai yang itu. Pilih network atau klien lain untuk salah satunya.`,
+    }),
+    network_overlap: (label, { other, cidr }) => ({
+        title: `${label}: rentangnya bertabrakan dengan ${other}`,
+        hint: `Alamat di ${cidr} jadi tidak jelas milik network yang mana. Perbaiki CIDR-nya, atau gabungkan keduanya.`,
+    }),
     shared_data: (label) => ({
         title: `${label}: dipakai bersama produksi dan bukan produksi`,
         hint: 'Pisahkan databasenya supaya percobaan di staging tidak merusak data asli.',
@@ -191,6 +205,10 @@ const describers: Record<string, Describe> = {
               },
     restore_failed: (label, { reason }) => ({ title: `${label}: backup-nya gagal dipulihkan`, hint: String(reason) }),
     not_answering: (label, { reason }) => ({ title: `${label}: mati`, hint: String(reason) }),
+    certificate_renewal_due: (label, { days }) => ({
+        title: `${label}: SSL-nya ${late(days)}`,
+        hint: 'Tidak ada monitor yang membacanya, jadi perpanjang sendiri lalu isi tanggal habis yang baru.',
+    }),
     certificate_expiring: (label, { days }) => ({
         title: `${label}: SSL-nya ${late(days)}`,
         hint: 'Biasanya diperpanjang otomatis jauh sebelum ini, jadi cek kenapa kali ini gagal.',
@@ -367,6 +385,7 @@ export function describeStorageProblem({ code, label, values }: StorageProblem):
 
 /** What to fill in or correct, for the problems that are about one field of an item. */
 const fieldsToFix: Record<string, string> = {
+    certificate_renewal_due: 'expires_at',
     compute_placement_unknown: 'site',
     compute_type_unknown: 'host_type',
     dns_dangling: 'target',
@@ -375,6 +394,8 @@ const fieldsToFix: Record<string, string> = {
     domain_registrar_unknown: 'registered_at',
     http_after_tls: 'tls_mode',
     ip_outside_cidr: 'network_id',
+    ip_used_twice: 'network_id',
+    network_overlap: 'cidr',
     pic_inactive: 'assigned_to',
     port_mismatch: 'target_port',
     profile_data: 'binds_to',
@@ -382,6 +403,7 @@ const fieldsToFix: Record<string, string> = {
     profile_owner: 'owned_by',
     profile_pic: 'assigned_to',
     profile_runs_on: 'runs_on',
+    runs_on_loop: 'runs_on',
     project_missing: 'belongs_to_project',
     restore_stale: 'last_restore_test',
     spof_hop: 'runs_on',

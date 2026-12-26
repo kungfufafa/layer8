@@ -7,6 +7,7 @@ use laravel::validation::invalid;
 use serde_json::{Value, json};
 
 use crate::actions::relate;
+use crate::actions::relate::wait_for_other_hosts;
 use crate::models::{EntityKey, EntityType, FieldMeta, FieldState, Lifecycle, Relation, RelationType};
 
 /// What can be recorded about every kind of entity.
@@ -48,9 +49,14 @@ pub struct LinkTarget {
 
 impl Details {
     pub fn target(&self, rel_type: RelationType) -> Option<EntityKey> {
+        self.targets(rel_type)?.first().copied()
+    }
+
+    /// What the links of one type lead to, or `None` when those links aren't given.
+    pub fn targets(&self, rel_type: RelationType) -> Option<Vec<EntityKey>> {
         let links = self.links.iter().find(|links| links.rel_type == rel_type)?;
 
-        links.targets.first().map(LinkTarget::key)
+        Some(links.targets.iter().map(LinkTarget::key).collect())
     }
 }
 
@@ -61,6 +67,11 @@ impl LinkTarget {
 }
 
 pub async fn describe(entity: EntityKey, details: &Details) -> laravel::Result<()> {
+    // Before the first link is written, whichever kind of link comes first...
+    if details.links.iter().any(|links| links.rel_type == RelationType::RunsOn) {
+        wait_for_other_hosts(entity, RelationType::RunsOn).await?;
+    }
+
     db::table(entity.entity_type.table())
         .filter(col("id").eq(entity.id))
         .update(values! {
@@ -75,7 +86,9 @@ pub async fn describe(entity: EntityKey, details: &Details) -> laravel::Result<(
         link(entity, links).await?;
     }
 
-    mark_not_applicable(entity, &details.not_applicable).await
+    mark_not_applicable(entity, &details.not_applicable).await?;
+
+    Ok(())
 }
 
 fn reject_partial_split(links: &Links) -> laravel::Result<()> {
@@ -103,6 +116,8 @@ fn reject_partial_split(links: &Links) -> laravel::Result<()> {
 }
 
 pub(crate) async fn link(entity: EntityKey, links: &Links) -> laravel::Result<()> {
+    wait_for_other_hosts(entity, links.rel_type).await?;
+
     let relations = Relation::query()
         .filter(Relation::rel_type.eq(links.rel_type))
         .filter(Relation::from_type.eq(entity.entity_type) & Relation::from_id.eq(entity.id))

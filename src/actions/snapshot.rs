@@ -7,6 +7,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::actions::relate::refuse_loop;
 use crate::graph::Graph;
 use crate::models::*;
 
@@ -86,17 +87,40 @@ impl Snapshot {
     }
 
     pub async fn restore(self) -> laravel::Result<()> {
+        let mut addresses = Vec::new();
+
         for (entity_type, mut row) in self.entities {
             find_parents(entity_type, &mut row).await?;
+
+            // A snapshot leaves out where an address is, so it's open until what it belongs to is back. An
+            // address alike elsewhere may have its slug by now, which says nothing about where it is...
+            if entity_type == EntityType::Ip {
+                addresses.extend(row["id"].as_u64());
+                let slug = row["slug"].as_str().unwrap_or_default();
+
+                if db::table("ips").filter(col("slug").eq(slug)).exists().await? {
+                    let address = row["address"].as_str().unwrap_or_default();
+                    row["slug"] = EntityType::Ip.unique_slug(address).await?.into();
+                }
+            }
 
             if !insert_entity(entity_type, row).await? {
                 invalid!(restoration => lang::get!("Something else already uses this name, so it can't be restored."));
             }
         }
 
-        for relation in self.relations {
-            if exists(&relation, "from_type", "from_id").await? && exists(&relation, "to_type", "to_id").await? {
-                insert::<Relation>(relation).await?;
+        for row in self.relations {
+            if exists(&row, "from_type", "from_id").await? && exists(&row, "to_type", "to_id").await? {
+                let relation: Relation = serde_json::from_value(row.clone())?;
+
+                if relation.rel_type == RelationType::RunsOn {
+                    refuse_loop(relation.from_key(), relation.to_key()).await?;
+                }
+                if relation.rel_type == RelationType::BelongsToProject && relation.from_type == EntityType::Ip {
+                    addresses.push(relation.from_id);
+                }
+
+                insert::<Relation>(row).await?;
             }
         }
 
@@ -114,6 +138,14 @@ impl Snapshot {
 
         for detached in &self.detached {
             detached.attach().await?;
+
+            if detached.child.0 == EntityType::Ip {
+                addresses.push(detached.child.1);
+            }
+        }
+
+        if let Some((address, place)) = Ip::place(col("id").is_in(&addresses)).await? {
+            invalid!(restoration => Ip::taken(&address, place).await?);
         }
 
         Ok(())

@@ -288,12 +288,12 @@ pub fn describe_zone(domain: &Domain, review: &ZoneReview) -> Value {
 /// What a problem means and how the inventory settles it, where its name doesn't say that.
 pub fn explain_problem(code: ProblemCode) -> Option<&'static str> {
     use ProblemCode::{
-        BackupSameServer, CertHostname, DatabaseExposed, DiffersFromProvider, DkimMissing, DnsConflict, DnsDangling,
-        DnsLeftover, DnsMissing, DomainNsMismatch, HopUnused, HttpAfterTls, ListenConflict, ListenerConflict,
-        MailDetour, MailSplit, PaidWithoutSubscription, PathIncomplete, PortMismatch, ProdWorkloadUnused,
-        ProfileListen, ProfileRunsOn, ProjectMissing, SpfBroken, SpfIncomplete, SpfMissing, SpofHop, SpofHost,
-        StorageNearlyFull, StorageUnreachable, SubscriptionCoversNothing, SubscriptionSplitMissing,
-        TlsTerminationUnknown,
+        BackupSameServer, CertHostname, CertificateRenewalDue, DatabaseExposed, DiffersFromProvider, DkimMissing,
+        DnsConflict, DnsDangling, DnsLeftover, DnsMissing, DomainNsMismatch, HopUnused, HttpAfterTls, IpUsedTwice,
+        ListenConflict, ListenerConflict, MailDetour, MailSplit, NetworkOverlap, PaidWithoutSubscription,
+        PathIncomplete, PortMismatch, ProdWorkloadUnused, ProfileListen, ProfileRunsOn, ProjectMissing, SpfBroken,
+        SpfIncomplete, SpfMissing, SpofHop, SpofHost, StorageNearlyFull, StorageUnreachable, SubscriptionCoversNothing,
+        SubscriptionSplitMissing, TlsTerminationUnknown,
     };
 
     Some(match code {
@@ -336,8 +336,22 @@ pub fn explain_problem(code: ProblemCode) -> Option<&'static str> {
         PortMismatch => "A rule sends requests to another port than the one that the app listens at.",
         ListenerConflict => "Two listeners have the same address and port, and at most one is right.",
         ListenConflict => "Two processes on one server can't listen at the same address and port.",
+        IpUsedTwice => {
+            "Another address with the same value is already where this one belongs, in its network or at its client, \
+             so records and routers mean that one. Give one of them another network, or a project of another client, \
+             or delete the one that is left over."
+        }
+        NetworkOverlap => {
+            "Two networks collide, so an address can't tell which of them it's in: public ranges that are the same \
+             or that two clients share a part of, or the same private range at one client or at none. Correct the \
+             cidr of one, or merge them."
+        }
         DnsMissing => "There is an app with this name, but no DNS record. Add the record that public DNS has.",
-        DnsDangling => "A DNS record leads to an address, or a name of their own, that isn't in the inventory.",
+        DnsDangling => {
+            "A DNS record leads to an address, or a name of their own, that isn't in the inventory. ip_unclear: the \
+             address is recorded in several networks, and the projects don't tell which one the record means. Link \
+             the subdomain and the network that is meant to projects of the same client."
+        }
         HttpAfterTls => {
             "Requests go on to another server without encryption. When that network is their own, propose \
              not_applicable for encryption of the hop."
@@ -348,6 +362,10 @@ pub fn explain_problem(code: ProblemCode) -> Option<&'static str> {
         }
         TlsTerminationUnknown => "It isn't known where HTTPS ends. Set tls_mode of the hop, or add the certificate.",
         CertHostname => "The certificate that is recorded at the listener doesn't have this name.",
+        CertificateRenewalDue => {
+            "No monitor reads this certificate, so the date is the one someone entered in expires_at. Once it is \
+             renewed, propose the new date."
+        }
         MailDetour => "Email arrives at a service that only passes it on to where the mailboxes are.",
         MailSplit => "The MX records lead to different services, so some email can get lost.",
         DnsConflict => {

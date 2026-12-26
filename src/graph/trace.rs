@@ -80,7 +80,8 @@ impl Graph {
         let internet = path
             .address
             .as_deref()
-            .and_then(|address| self.internet_subscription(address));
+            .and_then(|address| self.ip_at(address, EntityType::Subdomain.key(path.subdomain_id)))
+            .and_then(|ip| self.internet_subscription(ip));
 
         let mut subscriptions: Vec<_> = domain.into_iter().chain(servers).chain(internet).collect();
         subscriptions.sort_by_key(|subscription| subscription.id);

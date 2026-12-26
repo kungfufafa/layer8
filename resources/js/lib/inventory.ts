@@ -88,6 +88,7 @@ export const stepNotes: Record<StepNote, string> = {
     cname_outside_inventory: 'CNAME ini mengarah ke nama di luar inventaris.',
     cname_loop: 'CNAME-nya berputar balik.',
     ip_not_in_inventory: 'IP ini belum ada di inventaris.',
+    ip_unclear: 'IP ini ada di beberapa network. Masukkan subdomain dan network-nya ke project klien yang sama.',
     no_listener: 'Belum ada listener di IP ini.',
     no_matching_rule: 'Belum ada aturan untuk host ini.',
     rule_without_target: 'Aturannya belum punya tujuan.',

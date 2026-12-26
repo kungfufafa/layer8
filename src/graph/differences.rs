@@ -1420,12 +1420,8 @@ impl<'a> ComparingServer<'a> {
 
         let ips: Vec<&Ip> = listener_ips
             .iter()
-            .filter_map(|address| {
-                self.graph
-                    .ips
-                    .iter()
-                    .find(|ip| ip.address == *address && ip.lifecycle != Lifecycle::Decommissioned)
-            })
+            .filter_map(|address| self.graph.ip_at(address, self.server))
+            .filter(|ip| ip.lifecycle != Lifecycle::Decommissioned)
             .collect();
 
         for ip in &ips {

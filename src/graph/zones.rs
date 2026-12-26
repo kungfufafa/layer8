@@ -900,7 +900,7 @@ impl<'a> Reviewer<'a> {
                     let server = self
                         .addresses_of(&record.name)
                         .into_iter()
-                        .find_map(|address| self.graph.server_at(address));
+                        .find_map(|address| self.graph.server_near(address, self.domain));
                     (Purpose::Host, server.map(|server| server.name.clone()))
                 }
             },

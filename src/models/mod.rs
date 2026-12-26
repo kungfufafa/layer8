@@ -55,7 +55,7 @@ pub use hop::{Certificate, Hop, HopCategory, HopListener, HopRule, TlsMode};
 pub use linked_account::{IgnoredDifference, LinkedAccount, Source, SyncFailure};
 pub use mail_check::MailCheck;
 pub use monitor::{Monitor, MonitorHour, MonitorStatus, Outage, start_of_hour};
-pub use network::{Exposure, Ip, Network};
+pub use network::{Exposure, Ip, Network, address_scope, client_of_projects};
 pub use notification_channel::NotificationChannel;
 pub use password_reset::PasswordReset;
 pub use policy::{Policy, PolicyAttachment};
