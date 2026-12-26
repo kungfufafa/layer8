@@ -524,6 +524,7 @@ fn explain(errors: &str) -> String {
     } else if mentions(&[
         "no such host",
         "connection refused",
+        "actively refused",
         "i/o timeout",
         "Connection timed out",
         "unreachable",

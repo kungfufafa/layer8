@@ -459,6 +459,34 @@ async fn a_check_that_began_before_a_new_login_keeps_the_new_one(app: Applicatio
 }
 
 #[laravel::test]
+async fn a_server_that_refuses_is_unreachable_on_any_system(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let working = working_place("{}");
+    let mut storage = added(&app, &admin, nas()).await?;
+    drop(working);
+
+    for refused in [
+        "connect: connection refused",
+        "connectex: No connection could be made because the target machine actively refused it.",
+    ] {
+        let _refusing = process::fake()
+            .with(
+                "rclone *",
+                process::result().exit_code(1).error_output(format!(
+                    "CRITICAL: Failed to create file system for \"layer8:layer8\": NewFs: couldn't connect SSH: \
+                     dial tcp 192.0.2.20:22: {refused}"
+                )),
+            )
+            .prevent_stray_processes();
+        check_destination(&mut storage).await?;
+        let failure = storage.failure.clone().unwrap_or_default();
+        assert!(failure.starts_with("Tidak bisa dihubungi."), "{failure}");
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_failing_storage_is_remembered_from_its_first_failure(app: Application) -> laravel::Result<()> {
     let admin = User::factory().create().await?;
     app.travel_to(at("2026-12-26T01:00:00Z"));
