@@ -43,6 +43,7 @@ async fn the_sample_inventory_shows_its_known_problems(app: Application) -> lara
             (ProblemCode::SubscriptionExpiry, "Domain example.net"),
             (ProblemCode::SubscriptionAutoRenew, "Domain example.net"),
             (ProblemCode::PathIncomplete, "docs.example.net"),
+            (ProblemCode::SpofHost, "api.example.com (Production) web"),
             (ProblemCode::RestoreStale, "postgres-main"),
             (ProblemCode::Tier1SinglePic, "api.example.com (Production)"),
             (ProblemCode::SubscriptionSplitMissing, "Internet kantor 200 Mbps"),
@@ -1450,6 +1451,152 @@ async fn a_backup_next_to_its_database_is_reported(_app: Application) -> laravel
     let deployment = create!(Deployment::factory() { environment: &staging }).await?;
     relate(&deployment, RelationType::BindsTo, &resource).await?;
     assert!(!has(ProblemCode::BackupSameServer, "mysql-klinik").await?);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_way_in_is_only_single_when_nothing_else_may_lead_there(_app: Application) -> laravel::Result<()> {
+    let ip = create!(Ip {
+        address: "203.0.113.10"
+    })
+    .await?;
+    let firewall = create!(Hop {
+        name: "fw",
+        category: HopCategory::Forwarding,
+        kind: "firewall"
+    })
+    .await?;
+    let https = create!(HopListener {
+        hop: &firewall,
+        ip: &ip,
+        port: 443u16
+    })
+    .await?;
+    let (first, second, third) = (machine("vm-1").await?, machine("vm-2").await?, machine("vm-3").await?);
+    let single_way = async || -> laravel::Result<Option<(u64, String)>> {
+        let graph = Graph::load().await?;
+        let found = graph.problems(&graph.paths());
+        let found = found.iter().find(|problem| problem.code == ProblemCode::SpofHop);
+
+        Ok(found.map(|problem| {
+            (
+                problem.values["count"].as_u64().unwrap_or_default(),
+                problem.values["apps"].as_str().unwrap_or_default().to_owned(),
+            )
+        }))
+    };
+
+    host_at("pay.example.com", "203.0.113.10").await?;
+    critical_app("pay.example.com", &https, &[&second]).await?;
+    let bank = host_at("bank.example.com", "203.0.113.10").await?;
+    critical_app("bank.example.com", &https, &[&first]).await?;
+    create!(DnsRecord {
+        subdomain: &bank,
+        record_type: "AAAA",
+        target: "2001:db8::10"
+    })
+    .await?;
+    assert_eq!(single_way().await?, None, "the other address may lead elsewhere");
+    let v6 = create!(Ip {
+        address: "2001:db8::10"
+    })
+    .await?;
+    create!(HopListener {
+        hop: &firewall,
+        ip: &v6,
+        port: 443u16
+    })
+    .await?;
+    let expected = Some((2, "bank.example.com, pay.example.com".to_owned()));
+    assert_eq!(single_way().await?, expected);
+
+    // An alias goes the same way...
+    let www = create!(Subdomain::factory() {
+        hostname: "www.bank.example.com"
+    })
+    .await?;
+    create!(DnsRecord {
+        subdomain: &www,
+        record_type: "CNAME",
+        target: "bank.example.com"
+    })
+    .await?;
+    assert_eq!(single_way().await?, expected);
+
+    // An app that no route is known to lead to only shares the name of the host...
+    host_at("shop.example.com", "203.0.113.10").await?;
+    let shop = create!(App {
+        service_name: "shop.example.com",
+        tier: 1
+    })
+    .await?;
+    let deployment = create!(Deployment::factory() { app: &shop }).await?;
+    let workload = create!(Workload {
+        deployment: &deployment,
+        role: "web"
+    })
+    .await?;
+    relate(&workload, RelationType::RunsOn, &third).await?;
+    assert_eq!(single_way().await?, expected);
+
+    // A server that is turned off takes nothing over...
+    let (left, mut right) = (machine("fw-1").await?, machine("fw-2").await?);
+    relate(&firewall, RelationType::RunsOn, &left).await?;
+    relate(&firewall, RelationType::RunsOn, &right).await?;
+    assert_eq!(single_way().await?, None);
+    update!(right {
+        lifecycle: Lifecycle::Decommissioned
+    })
+    .await?;
+    assert_eq!(single_way().await?, expected);
+
+    // The other one of a pair at the same address may take the requests, wherever it sends them...
+    let twin = create!(Hop {
+        name: "fw-standby",
+        category: HopCategory::Forwarding,
+        kind: "firewall"
+    })
+    .await?;
+    let standby = create!(HopListener {
+        hop: &twin,
+        ip: &ip,
+        port: 443u16
+    })
+    .await?;
+    assert_eq!(single_way().await?, None);
+    create!(HopRule {
+        listener: &standby,
+        match_host: "other.example.com"
+    })
+    .await?;
+    assert_eq!(single_way().await?, expected);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_copy_of_the_data_elsewhere_keeps_it(_app: Application) -> laravel::Result<()> {
+    let (server, other) = (machine("db-1").await?, machine("db-2").await?);
+    let primary = create!(DataStore {
+        name: "mysql",
+        backup_target: "/var/backups"
+    })
+    .await?;
+    relate(&primary, RelationType::RunsOn, &server).await?;
+    assert!(has(ProblemCode::BackupSameServer, "mysql").await?);
+
+    let replica = create!(DataStore { name: "mysql-replica" }).await?;
+    relate(&replica, RelationType::ReplicaOf, &primary).await?;
+    assert!(
+        !has(ProblemCode::BackupSameServer, "mysql").await?,
+        "it isn't known where the copy runs"
+    );
+
+    let mut on_same = relate(&replica, RelationType::RunsOn, &server).await?;
+    assert!(has(ProblemCode::BackupSameServer, "mysql").await?);
+    update!(on_same { to_id: other.id }).await?;
+    assert!(!has(ProblemCode::BackupSameServer, "mysql").await?);
 
     Ok(())
 }

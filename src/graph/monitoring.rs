@@ -125,10 +125,7 @@ impl Graph {
     }
 
     fn place_at_the_end_of(&self, path: &Path) -> Option<String> {
-        let server = path.servers.first().and_then(|id| self.find::<ComputeNode>(*id));
-        let server = server.or_else(|| self.server_at(path.address.as_deref()?));
-
-        server
+        self.server_at_the_end_of(path)
             .map(|server| server.name.clone())
             .or_else(|| path.address.clone())
             .or_else(|| {
@@ -136,6 +133,13 @@ impl Graph {
 
                 Some(steps.find(|step| step.kind == StepKind::Dns)?.label.clone())
             })
+    }
+
+    /// The server that requests of a path end up at, as far as it is known.
+    pub(super) fn server_at_the_end_of(&self, path: &Path) -> Option<&ComputeNode> {
+        let server = path.servers.first().and_then(|id| self.find::<ComputeNode>(*id));
+
+        server.or_else(|| self.server_at(path.address.as_deref()?))
     }
 
     /// The server that is known to have an address, by what was recorded or by what it reported.
@@ -178,7 +182,7 @@ impl Graph {
             .filter(|host| server.attributes["panel_ref"] == host.reference)
     }
 
-    fn plan_of(&self, data_store_id: u64) -> Option<&BackupPlan> {
+    pub(super) fn plan_of(&self, data_store_id: u64) -> Option<&BackupPlan> {
         self.backup_plans
             .iter()
             .find(|plan| plan.data_store_id == data_store_id)

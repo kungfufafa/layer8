@@ -150,7 +150,7 @@ impl Graph {
         findings.check_references();
         findings.check_sharing();
         findings.check_exposure();
-        findings.check_resilience();
+        findings.check_resilience(paths);
         findings.check_data();
         findings.check_backups();
         findings.check_monitors();
@@ -744,7 +744,7 @@ impl Findings<'_> {
         }
     }
 
-    fn check_resilience(&mut self) {
+    fn check_resilience(&mut self, paths: &[Path]) {
         for deployment in self.graph.deployments.iter().filter(|it| self.graph.is_critical(it)) {
             for target in self.graph.related(deployment, RelationType::DependsOn) {
                 let is_hard = self
@@ -764,20 +764,33 @@ impl Findings<'_> {
             }
 
             for workload in self.graph.workloads_of(deployment) {
-                let hosts = self.graph.hosts_of(workload);
-                let is_spread = hosts.len() > 1 || hosts.iter().any(|host| !host.is_machine());
-
                 if workload.fewest_instances() == Some(1) {
                     self.add(Severity::Warning, ProblemCode::SpofInstance, workload);
                 }
 
-                if workload.fewest_instances().unwrap_or(1) <= 1
-                    && !is_spread
-                    && self.graph.servers_of(workload).len() <= 1
-                {
-                    self.add(Severity::Info, ProblemCode::SpofHost, workload);
-                }
+                let hosts = self.graph.live_hosts_of(workload);
+                let Some(machine) = self.graph.machine_under(&hosts) else {
+                    continue;
+                };
+                let severity = if workload.fewest_instances().is_some_and(|count| count >= 2) || hosts.len() > 1 {
+                    Severity::Warning
+                } else if !self.graph.is_restarted_elsewhere(machine) {
+                    Severity::Info
+                } else {
+                    continue;
+                };
+
+                self.add(severity, ProblemCode::SpofHost, workload)
+                    .with("server", machine.name.as_str());
             }
+        }
+
+        for (hop, apps) in self.graph.single_ways(paths) {
+            let names: Vec<&str> = apps.iter().take(3).map(|app| app.service_name.as_str()).collect();
+
+            self.missing(Severity::Warning, ProblemCode::SpofHop, hop, "standby")
+                .with("count", apps.len())
+                .with("apps", names.join(", "));
         }
     }
 
@@ -837,6 +850,13 @@ impl Findings<'_> {
     }
 
     fn check_backups(&mut self) {
+        for store in &self.graph.data_stores {
+            if let Some(machine) = self.graph.machine_under_backup(store) {
+                self.add(Severity::Warning, ProblemCode::BackupSameServer, store)
+                    .with("server", machine.name.as_str());
+            }
+        }
+
         for plan in &self.graph.backup_plans {
             let Some(store) = self.graph.find::<DataStore>(plan.data_store_id) else {
                 continue;
@@ -1381,7 +1401,7 @@ impl Graph {
     }
 
     /// Whether real work stops together with a deployment, unlike where a tier-1 app is only tried out.
-    fn is_critical(&self, deployment: &Deployment) -> bool {
+    pub(super) fn is_critical(&self, deployment: &Deployment) -> bool {
         self.class_of(deployment.into()) == Some(EnvironmentClass::Prod)
             && self.find::<App>(deployment.app_id).and_then(|app| app.tier) == Some(1)
     }
@@ -1422,7 +1442,7 @@ impl Graph {
         are_among(&from, &to) && are_among(&to, &from)
     }
 
-    fn class_of(&self, key: EntityKey) -> Option<EnvironmentClass> {
+    pub(super) fn class_of(&self, key: EntityKey) -> Option<EnvironmentClass> {
         let environment = match key.entity_type {
             EntityType::Workload => self.environment_of(key.id),
             EntityType::Deployment => self.find(self.find::<Deployment>(key.id)?.environment_id),

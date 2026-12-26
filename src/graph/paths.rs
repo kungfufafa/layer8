@@ -336,12 +336,22 @@ impl Graph {
             .is_some_and(|name| name.eq_ignore_ascii_case(host) || self.comes_in_at(name, host))
     }
 
-    fn reached_from(&self, start: EntityKey, host: &str) -> BTreeSet<EntityKey> {
+    pub(super) fn reached_from(&self, start: EntityKey, host: &str) -> BTreeSet<EntityKey> {
+        self.reached_without(start, host, &HashSet::new())
+    }
+
+    /// What requests for a host get to from somewhere, when the parts in `without` are gone.
+    pub(super) fn reached_without(
+        &self,
+        start: EntityKey,
+        host: &str,
+        without: &HashSet<EntityKey>,
+    ) -> BTreeSet<EntityKey> {
         let mut reached = BTreeSet::new();
         let mut waiting = vec![start];
 
         while let Some(key) = waiting.pop() {
-            if reached.insert(key) {
+            if !without.contains(&key) && reached.insert(key) {
                 waiting.extend(self.next_after(key, host));
             }
         }
