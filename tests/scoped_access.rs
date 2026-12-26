@@ -1229,6 +1229,49 @@ async fn someone_with_limits_takes_back_only_a_deletion_of_theirs(app: Applicati
 }
 
 #[laravel::test]
+async fn an_undo_that_a_taken_name_stops_tells_them_why(app: Application) -> laravel::Result<()> {
+    let alfa = two_clients().await?;
+    let admin = person(Role::Admin).await?;
+    let editor = limited_to(&alfa.client, Role::Editor).await?;
+    let portal = Project::query()
+        .filter(Project::name.eq("Portal"))
+        .first_or_fail()
+        .await?;
+    let domain = Domain::query()
+        .filter(Domain::name.eq("alfa.example"))
+        .first_or_fail()
+        .await?;
+
+    app.delete(format!("/domains/{}?force=true", domain.id))
+        .acting_as(&editor)
+        .await
+        .assert_redirect();
+    let deletion = Change::query()
+        .filter(Change::snapshot.is_not_null())
+        .latest(Change::id)
+        .first_or_fail()
+        .await?;
+    app.post("/domains")
+        .acting_as(&admin)
+        .json(domain_in(&portal, "alfa.example"))
+        .await
+        .assert_redirect();
+
+    let undo = app
+        .post(format!("/changes/{}/restoration", deletion.id))
+        .acting_as(&editor)
+        .await;
+    let next = page_of(&app.get("/changes").acting_as(&editor).with_cookies_from(&undo).await);
+    assert_eq!(
+        next["props"]["errors"]["restoration"],
+        json!("Namanya sudah dipakai item lain, jadi tidak bisa dipulihkan.")
+    );
+    assert!(Domain::find(domain.id).await?.is_none());
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn what_came_back_from_a_deletion_of_theirs_is_read_by_where_it_is_now(app: Application) -> laravel::Result<()> {
     let alfa = two_clients().await?;
     let admin = User::factory().create().await?;
@@ -1318,48 +1361,60 @@ async fn what_came_back_from_a_deletion_of_theirs_is_read_by_where_it_is_now(app
             .iter()
             .any(|key| row["entity_type"] == json!(key.entity_type) && row["entity_id"] == json!(key.id))
     };
-    for user in [&viewer, &editor] {
-        let rows = every_change(&app, user).await;
-        let text = Value::Array(rows.clone()).to_string();
-        assert!(
-            !rows.iter().any(is_about),
-            "{:?} reads what lives elsewhere now: {text}",
-            user.role
-        );
-        for word in ["catatan-b-rahasia", "catatan-sub-rahasia", admin.name.as_str()] {
-            assert!(!text.contains(word), "{:?} reads {word}: {text}", user.role);
+    let mut undos = vec![deletion.id, edit.id];
+    for is_deleted_there in [false, true] {
+        if is_deleted_there {
+            for path in [format!("subdomains/{}", www.id), format!("domains/{}", domain.id)] {
+                app.delete(format!("/{path}?force=true"))
+                    .acting_as(&admin)
+                    .await
+                    .assert_redirect();
+                undos.push(last_deletion().await?.id);
+            }
         }
-        assert_eq!(
-            text.matches("alfa-tetap-hapus.example").count(),
-            2,
-            "a deletion that stays keeps telling"
-        );
-
-        let page = props_of(&app.get("/changes").acting_as(user).await);
-        assert_eq!(page["changes"]["total"], json!(rows.len()));
-        assert!(!page["people"].to_string().contains(&admin.name));
-        for filter in [
-            format!("item=domain:{}", domain.id),
-            format!("item=subdomain:{}", www.id),
-        ] {
-            let filtered = props_of(&app.get(format!("/changes?{filter}")).acting_as(user).await);
-            assert_eq!(
-                filtered["changes"]["total"],
-                json!(0),
-                "{:?} counts rows for {filter}",
+        for user in [&viewer, &editor] {
+            let rows = every_change(&app, user).await;
+            let text = Value::Array(rows.clone()).to_string();
+            assert!(
+                !rows.iter().any(is_about),
+                "{:?} reads what lives elsewhere now: {text}",
                 user.role
             );
+            for word in ["catatan-b-rahasia", "catatan-sub-rahasia", admin.name.as_str()] {
+                assert!(!text.contains(word), "{:?} reads {word}: {text}", user.role);
+            }
+            assert_eq!(
+                text.matches("alfa-tetap-hapus.example").count(),
+                2,
+                "a deletion that stays keeps telling"
+            );
+
+            let page = props_of(&app.get("/changes").acting_as(user).await);
+            assert_eq!(page["changes"]["total"], json!(rows.len()));
+            assert!(!page["people"].to_string().contains(&admin.name));
+            for filter in [
+                format!("item=domain:{}", domain.id),
+                format!("item=subdomain:{}", www.id),
+            ] {
+                let filtered = props_of(&app.get(format!("/changes?{filter}")).acting_as(user).await);
+                assert_eq!(
+                    filtered["changes"]["total"],
+                    json!(0),
+                    "{:?} counts rows for {filter}",
+                    user.role
+                );
+            }
         }
-    }
-    for change in [&deletion, &edit] {
-        app.post(format!("/changes/{}/restoration", change.id))
-            .acting_as(&editor)
-            .await
-            .assert_not_found();
-    }
-    let answer = tool_answer(&app, &editor, "list_changes", json!({})).await?;
-    for word in ["catatan-b-rahasia", "catatan-sub-rahasia", admin.name.as_str()] {
-        assert!(!answer.contains(word), "the assistant tells {word}: {answer}");
+        for id in &undos {
+            app.post(format!("/changes/{id}/restoration"))
+                .acting_as(&editor)
+                .await
+                .assert_not_found();
+        }
+        let answer = tool_answer(&app, &editor, "list_changes", json!({})).await?;
+        for word in ["catatan-b-rahasia", "catatan-sub-rahasia", admin.name.as_str()] {
+            assert!(!answer.contains(word), "the assistant tells {word}: {answer}");
+        }
     }
 
     Ok(())
