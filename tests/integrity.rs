@@ -1,8 +1,8 @@
-use app::actions::{delete_entity, relate, restore_entity};
+use app::actions::{delete_entity, relate};
 use app::graph::{Graph, ProblemCode};
 use app::models::{
-    App, Client, ComputeCategory, ComputeNode, Deployment, Hop, HopCategory, HopListener, HopRule, Network, Project,
-    Relation, RelationType, User, Workload,
+    App, Change, Client, ComputeCategory, ComputeNode, Deployment, Hop, HopCategory, HopListener, HopRule, Network,
+    Project, Relation, RelationType, User, Workload,
 };
 use laravel::db::{self, values};
 use laravel::model::create;
@@ -221,16 +221,42 @@ async fn a_loop_from_before_is_reported_and_followed_to_its_end(app: Application
 }
 
 #[laravel::test]
-async fn a_restore_cannot_close_a_loop(_app: Application) -> laravel::Result<()> {
+async fn a_restore_or_a_rollback_cannot_close_a_loop(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
     let [first, second, third] = [server("a").await?, server("b").await?, server("c").await?];
     relate(&first, RelationType::RunsOn, &second).await?;
     relate(&second, RelationType::RunsOn, &third).await?;
 
     let deletion = delete_entity(&second, true).await?;
     relate(&third, RelationType::RunsOn, &first).await?;
-
-    assert!(restore_entity(deletion).await.is_err());
+    app.post(format!("/changes/{}/restoration", deletion.id))
+        .acting_as(&user)
+        .await
+        .assert_invalid_messages(&[("relation", "jadi berjalan di atas dirinya sendiri")]);
     assert!(ComputeNode::find(second.id).await?.is_none());
+
+    let [guest, host] = [server("x").await?, server("y").await?];
+    let url = format!("/compute-nodes/{}", guest.id);
+    app.put(&url)
+        .acting_as(&user)
+        .json(running_on(&guest, &host))
+        .await
+        .assert_valid(&[]);
+    let mut unhosted = running_on(&guest, &host);
+    unhosted["details"]["links"][0]["targets"] = json!([]);
+    app.put(&url).acting_as(&user).json(unhosted).await.assert_valid(&[]);
+    let unhosting = Change::query().latest(Change::id).first_or_fail().await?;
+    relate(&host, RelationType::RunsOn, &guest).await?;
+    app.post(format!("/changes/{}/restoration", unhosting.id))
+        .acting_as(&user)
+        .await
+        .assert_invalid_messages(&[("relation", "x jadi berjalan di atas dirinya sendiri: x → y → x.")]);
+
+    let hosts: Vec<u64> = Relation::query()
+        .filter(Relation::rel_type.eq(RelationType::RunsOn) & Relation::from_id.eq(guest.id))
+        .pluck(Relation::to_id)
+        .await?;
+    assert!(hosts.is_empty(), "{hosts:?}");
     assert!(problems(ProblemCode::RunsOnLoop).await?.is_empty());
 
     Ok(())

@@ -148,7 +148,8 @@ async fn an_edit_is_not_rolled_back_onto_what_another_item_took_since(app: Appli
     create!(Ip { address: "192.0.2.10" }).await?;
     restore(&app, &user, &moved)
         .await
-        .assert_invalid_messages(&[("address", "Sudah dipakai oleh 192.0.2.10.")]);
+        .assert_invalid_messages(&[("restoration", "192.0.2.10 sudah tercatat.")]);
+    assert_eq!(Ip::find_or_fail(ip.id).await?.address, "192.0.2.11");
 
     let environment = create!(Environment::factory() { name: "Staging" }).await?;
     let renamed = edit(&environment, async |mut environment: Environment| {

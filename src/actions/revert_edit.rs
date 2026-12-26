@@ -10,11 +10,11 @@ use crate::actions::{LinkTarget, Links, record_edit};
 use crate::graph::{Graph, RENEWAL_FIELDS, key_of, unnamed};
 use crate::models::*;
 
-/// The columns that no two entities of a kind may share, as their forms check them.
-const UNIQUE: [(EntityType, &[&str]); 5] = [
+/// The columns that no two entities of a kind may share, as their forms check them. Where an address may be
+/// is settled once it's put back.
+const UNIQUE: [(EntityType, &[&str]); 4] = [
     (EntityType::Domain, &["name"]),
     (EntityType::Subdomain, &["hostname"]),
-    (EntityType::Ip, &["address"]),
     (EntityType::Environment, &["name"]),
     (EntityType::Deployment, &["app_id", "environment_id", "location"]),
 ];
@@ -52,6 +52,9 @@ pub async fn revert_edit(edit: Change) -> laravel::Result<Change> {
 
         reject_conflicts(&graph, &edit, entity, &fields).await?;
         reject_taken(&graph, entity, &fields).await?;
+        if entity.entity_type == EntityType::Ip {
+            Ip::open(entity.id).await?;
+        }
 
         let reverted = Box::pin(record_edit(
             entity,
@@ -60,6 +63,12 @@ pub async fn revert_edit(edit: Change) -> laravel::Result<Change> {
             |_, name| lang::get!("The change to :name was rolled back.", name = name),
         ))
         .await?;
+
+        if let Some(reach) = Ip::moved_by(entity)
+            && let Some((address, place)) = Box::pin(Ip::place(reach)).await?
+        {
+            invalid!(restoration => Box::pin(Ip::taken(&address, place)).await?);
+        }
         update!(edit {
             restored_at: laravel::now().timestamp()
         })

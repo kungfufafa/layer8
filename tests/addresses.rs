@@ -457,16 +457,142 @@ async fn deleting_a_network_puts_its_addresses_at_their_client(app: Application)
     app.post(format!("/changes/{}/restoration", deletion.id))
         .acting_as(&user)
         .await
-        .assert_invalid_messages(&[(
-            "restoration",
-            "Namanya sudah dipakai item lain, jadi tidak bisa dipulihkan.",
-        )]);
+        .assert_invalid_messages(&[("restoration", "10.0.0.5 sudah dipakai di LAN A.")]);
     assert!(Network::find(first.network.id).await?.is_none());
     assert_in_place().await?;
 
     Ok(())
 }
 
+#[laravel::test]
+async fn undoing_a_project_deletion_says_which_address_is_in_the_way(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let client = create!(Client { name: "Klien Alfa" }).await?;
+    let portal = create!(Project::factory() { client: &client }).await?;
+    let other = create!(Project::factory() { client: &client }).await?;
+    app.post("/ips")
+        .acting_as(&user)
+        .json(ip_in("10.0.0.9", &portal))
+        .await
+        .assert_valid(&[]);
+    let freed = the("10.0.0.9").await?;
+
+    let deletion = delete_entity(&portal, true).await?;
+    app.post("/ips")
+        .acting_as(&user)
+        .json(ip_in("10.0.0.9", &other))
+        .await
+        .assert_valid(&[]);
+    app.post(format!("/changes/{}/restoration", deletion.id))
+        .acting_as(&user)
+        .await
+        .assert_invalid_messages(&[("restoration", "10.0.0.9 sudah dipakai tanpa network di Klien Alfa.")]);
+
+    assert!(Project::find(portal.id).await?.is_none());
+    assert_eq!(Ip::find_or_fail(freed.id).await?.client_scope, Some(0));
+    assert_in_place().await
+}
+
+#[laravel::test]
+async fn a_rollback_puts_an_address_back_in_its_network_unless_another_one_is_there(
+    app: Application,
+) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let (first, second) = (place("A").await?, place("B").await?);
+    app.post("/ips")
+        .acting_as(&user)
+        .json(ip("10.0.0.5", Some(&first.network)))
+        .await
+        .assert_valid(&[]);
+    let address = the("10.0.0.5").await?;
+    let move_to_second = async || {
+        app.put(format!("/ips/{}", address.id))
+            .acting_as(&user)
+            .json(ip("10.0.0.5", Some(&second.network)))
+            .await
+            .assert_valid(&[]);
+        Change::query().latest(Change::id).first_or_fail().await
+    };
+
+    let moved = move_to_second().await?;
+    app.post(format!("/changes/{}/restoration", moved.id))
+        .acting_as(&user)
+        .await
+        .assert_valid(&[]);
+    app_has_scope(address.id, first.network.id).await?;
+    assert_in_place().await?;
+
+    let moved = move_to_second().await?;
+    app.post("/ips")
+        .acting_as(&user)
+        .json(ip("10.0.0.5", Some(&first.network)))
+        .await
+        .assert_valid(&[]);
+    app.post(format!("/changes/{}/restoration", moved.id))
+        .acting_as(&user)
+        .await
+        .assert_invalid_messages(&[("restoration", "10.0.0.5 sudah dipakai di LAN A.")]);
+
+    assert_eq!(Ip::find_or_fail(address.id).await?.network_id, Some(second.network.id));
+    app_has_scope(address.id, second.network.id).await?;
+    assert_in_place().await
+}
+
+#[laravel::test]
+async fn a_rollback_of_the_client_of_a_project_takes_its_addresses_along(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let (first, second) = (place("A").await?, place("B").await?);
+    let moving = create!(Project::factory() {
+        client_id: first.project.client_id
+    })
+    .await?;
+    app.post("/ips")
+        .acting_as(&user)
+        .json(ip_in("10.0.0.9", &moving))
+        .await
+        .assert_valid(&[]);
+    let address = the("10.0.0.9").await?;
+
+    app.put(format!("/projects/{}", moving.id))
+        .acting_as(&user)
+        .json(
+            json!({ "client_id": second.project.client_id, "name": moving.name, "details": { "lifecycle": "active" } }),
+        )
+        .await
+        .assert_valid(&[]);
+    let moved = Change::query().latest(Change::id).first_or_fail().await?;
+    app.post("/ips")
+        .acting_as(&user)
+        .json(ip_in("10.0.0.9", &first.project))
+        .await
+        .assert_valid(&[]);
+    app.post(format!("/changes/{}/restoration", moved.id))
+        .acting_as(&user)
+        .await
+        .assert_invalid_messages(&[("restoration", "10.0.0.9 sudah dipakai tanpa network di A.")]);
+    assert_eq!(
+        Project::find_or_fail(moving.id).await?.client_id,
+        second.project.client_id
+    );
+    assert_in_place().await?;
+
+    app.delete(format!("/ips/{}?force=true", the("10.0.0.9").await?.id))
+        .acting_as(&user)
+        .await
+        .assert_valid(&[]);
+    app.post(format!("/changes/{}/restoration", moved.id))
+        .acting_as(&user)
+        .await
+        .assert_valid(&[]);
+    assert_eq!(
+        Ip::find_or_fail(address.id).await?.client_scope,
+        Some(first.project.client_id)
+    );
+    assert_in_place().await
+}
+
+/// A sync records a change of each address it adds, so settling every address for each change made it cost the
+/// changes times the addresses. One that a change can't move isn't even read...
 #[laravel::test]
 async fn a_change_settles_only_the_addresses_it_can_move(_app: Application) -> laravel::Result<()> {
     let first = place("A").await?;
@@ -855,7 +981,8 @@ async fn an_ipv4_address_written_as_ipv6_is_as_private_as_it_is(app: Application
 }
 
 #[laravel::test]
-async fn a_restored_address_still_has_to_be_the_only_one_in_its_network(_app: Application) -> laravel::Result<()> {
+async fn a_restored_address_still_has_to_be_the_only_one_in_its_network(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
     let (first, second) = (place("A").await?, place("B").await?);
     let ip_a = create!(Ip {
         address: "10.0.0.5",
@@ -868,24 +995,28 @@ async fn a_restored_address_still_has_to_be_the_only_one_in_its_network(_app: Ap
     })
     .await?;
 
-    let deletion = delete_entity(&ip_a, true).await?;
+    let deletion = delete_entity(&ip_b, true).await?;
+    let third = place("C").await?;
     create!(Ip {
+        address: "10.0.0.5",
+        network: &third.network
+    })
+    .await?;
+    restore_entity(deletion).await?;
+    app_has_scope(ip_b.id, second.network.id).await?;
+
+    let deletion = delete_entity(&ip_a, true).await?;
+    let again = create!(Ip {
         address: "10.0.0.5",
         network: &first.network
     })
     .await?;
-    assert!(restore_entity(deletion).await.is_err());
-
-    // A deletion from before addresses were unique per network has no scope in its copy...
-    let mut deletion = delete_entity(&ip_b, true).await?;
-    let mut snapshot = deletion.snapshot.clone().unwrap_or_default();
-    snapshot["entities"][0][1]
-        .as_object_mut()
-        .map(|row| row.remove("network_scope"));
-    update!(deletion { snapshot }).await?;
-    restore_entity(Change::find_or_fail(deletion.id).await?).await?;
-
-    app_has_scope(ip_b.id, second.network.id).await
+    app.post(format!("/changes/{}/restoration", deletion.id))
+        .acting_as(&user)
+        .await
+        .assert_invalid_messages(&[("restoration", "10.0.0.5 sudah dipakai di LAN A.")]);
+    assert!(Ip::find(ip_a.id).await?.is_none());
+    app_has_scope(again.id, first.network.id).await
 }
 
 #[laravel::test]

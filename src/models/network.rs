@@ -156,6 +156,17 @@ impl Ip {
         Ip::settle_first(col("id").is_in(&placing), &placing).await
     }
 
+    /// Leaves an address open, so that what is written to it next can't meet another one in the unique index
+    /// before it's settled.
+    pub async fn open(id: u64) -> laravel::Result<()> {
+        db::table("ips")
+            .filter(col("id").eq(id))
+            .update(values! { client_scope: None::<u64> })
+            .await?;
+
+        Ok(())
+    }
+
     async fn settle_first(reach: Condition, placing: &[u64]) -> laravel::Result<Option<(String, (u64, u64))>> {
         let near = db::table("ips")
             .select(["address"])

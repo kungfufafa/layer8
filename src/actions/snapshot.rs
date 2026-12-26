@@ -85,11 +85,16 @@ impl Snapshot {
         for (entity_type, mut row) in self.entities {
             find_parents(entity_type, &mut row).await?;
 
-            // Open until what it belongs to is back, which decides where it is...
+            // A snapshot leaves out where an address is, so it's open until what it belongs to is back. An
+            // address alike elsewhere may have its slug by now, which says nothing about where it is...
             if entity_type == EntityType::Ip {
-                row["network_scope"] = 0.into();
-                row["client_scope"] = Value::Null;
                 addresses.extend(row["id"].as_u64());
+                let slug = row["slug"].as_str().unwrap_or_default();
+
+                if db::table("ips").filter(col("slug").eq(slug)).exists().await? {
+                    let address = row["address"].as_str().unwrap_or_default();
+                    row["slug"] = EntityType::Ip.unique_slug(address).await?.into();
+                }
             }
 
             if !insert_entity(entity_type, row).await? {
@@ -132,8 +137,8 @@ impl Snapshot {
             }
         }
 
-        if Ip::place(col("id").is_in(&addresses)).await?.is_some() {
-            invalid!(restoration => lang::get!("Something else already uses this name, so it can't be restored."));
+        if let Some((address, place)) = Ip::place(col("id").is_in(&addresses)).await? {
+            invalid!(restoration => Ip::taken(&address, place).await?);
         }
 
         Ok(())

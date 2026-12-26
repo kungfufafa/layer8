@@ -233,11 +233,11 @@ function undo(change: Change) {
             onError: (errors) =>
                 toast.error(
                     Object.entries(errors)
-                        .map(([field, message]) =>
-                            field === 'restoration'
-                                ? message
-                                : `${labelOf(change.entity_type, field) ?? field}: ${message}`,
-                        )
+                        .map(([field, message]) => {
+                            const label = field === 'restoration' ? undefined : labelOf(change.entity_type, field);
+
+                            return label ? `${label}: ${message}` : message;
+                        })
                         .join(' '),
                 ),
         },
