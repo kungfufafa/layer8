@@ -234,7 +234,7 @@ Pasang Layer8 di server baru dengan cara yang sama, tetapi pakai `APP_KEY` yang 
 Dengan Docker, nyalakan database-nya saja, pulihkan, lalu nyalakan sisanya:
 
 ```shell
-docker compose up -d db
+docker compose up -d --wait db
 docker compose exec -T db pg_restore -U layer8 -d layer8 --clean --if-exists --no-owner < layer8.dump
 docker run --rm -v layer8_storage:/data -v "$PWD":/in debian:trixie-slim tar xzf /in/storage.tgz -C /data
 docker compose up -d
