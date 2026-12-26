@@ -1,8 +1,8 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use app::actions::{AccessInput, add_monitors, change_role, mark_checked, record_edit, relate, set_access};
 use app::ai::agents::Assistant;
-use app::graph::Graph;
+use app::graph::{FieldKind, Graph};
 use app::models::{
     AiConnection, AiProvider, App, Backup, BackupDestination, BackupPlan, BackupStatus, Certificate, Change,
     ChangeAction, Clearance, Client, ComputeCategory, ComputeNode, Conversation, ConversationMessage, DataResource,
@@ -13,6 +13,7 @@ use app::models::{
     Subdomain, Subscription, Team, User, Workload, ZoneCheck,
 };
 use app::seeders;
+use app::sources::{Observation, ObservedDomain, ObservedRecord, ObservedServer};
 use laravel::ai::Agent as _;
 use laravel::db::{self, Values, col, values};
 use laravel::http::Method;
@@ -510,10 +511,9 @@ async fn someone_with_limits_sees_nothing_of_another_client_on_any_page(app: App
     assert_no_page_shows_b(&app, &alfa, &secrets).await
 }
 
-/// Walks every page as a viewer and as an editor of A, and finds nothing of B on any of them.
-async fn assert_no_page_shows_b(app: &Application, alfa: &Alfa, secrets: &Secrets) -> laravel::Result<()> {
-    let viewer = limited_to(&alfa.client, Role::Viewer).await?;
-    let editor = limited_to(&alfa.client, Role::Editor).await?;
+/// Every page, from the router, with the items of B where a route names one, and the pages that only a
+/// query of B's opens.
+async fn pages_to_walk(app: &Application, alfa: &Alfa) -> laravel::Result<Vec<String>> {
     let b_domain = Domain::query()
         .filter(Domain::name.eq("example.com"))
         .first_or_fail()
@@ -534,6 +534,15 @@ async fn assert_no_page_shows_b(app: &Application, alfa: &Alfa, secrets: &Secret
         "/changes?kind=storage".to_owned(),
         "/changes?kind=user".to_owned(),
     ]);
+
+    Ok(pages)
+}
+
+/// Walks every page as a viewer and as an editor of A, and finds nothing of B on any of them.
+async fn assert_no_page_shows_b(app: &Application, alfa: &Alfa, secrets: &Secrets) -> laravel::Result<()> {
+    let viewer = limited_to(&alfa.client, Role::Viewer).await?;
+    let editor = limited_to(&alfa.client, Role::Editor).await?;
+    let pages = pages_to_walk(app, alfa).await?;
 
     for user in [&viewer, &editor] {
         for page in &pages {
@@ -1338,83 +1347,974 @@ async fn every_pointer_from_the_code_is_crossed_between_two_clients(_app: Applic
     Ok(())
 }
 
-#[laravel::test]
-async fn nothing_that_their_items_point_at_or_that_points_at_theirs_shows(app: Application) -> laravel::Result<()> {
-    let _http = laravel::http::client::fake().prevent_stray_requests();
-    let alfa = two_clients().await?;
-    let touched = crossed_chains(&alfa).await?;
-    let mut secrets = Secrets::hidden_from(&alfa.client).await?;
-    secrets.words.push("sembunyi".to_owned());
-    let viewer = limited_to(&alfa.client, Role::Viewer).await?;
-    let editor = limited_to(&alfa.client, Role::Editor).await?;
-    let assert_hidden = |user: &User, what: &str, text: &str| {
-        let found = secrets.found_in(text);
-        assert!(
-            found.is_empty(),
-            "{what} shows another client to {:?}: {found:?}",
-            user.role
+/// The mark of every free value that the crossed fixture gives the other client: a word in its names,
+/// hosts, notes and ids, and the second number of its addresses, private and public.
+const MARK: &str = "sembunyi";
+const THEIR_OCTETS: std::ops::RangeInclusive<u16> = 200..=219;
+const THEIR_PUBLIC: &str = "198.18.";
+
+/// A free value of the other client as the second build of the fixture has it. A slug writes an
+/// address with dashes.
+fn varied(text: &str) -> String {
+    let mut text = text.replace(MARK, "teduh");
+    for dot in [".", "-"] {
+        text = text.replace(&THEIR_PUBLIC.replace('.', dot), &format!("198{dot}19{dot}"));
+        for octet in THEIR_OCTETS {
+            text = text.replace(&format!("10{dot}{octet}{dot}"), &format!("10{dot}{}{dot}", octet + 30));
+        }
+    }
+
+    text
+}
+
+/// Whether a column or attribute holds the id of another item or a time, which a build keeps. An id
+/// that is a text, such as a tunnel's, is one of their free values.
+fn is_kept(column: &str, value: &Value) -> bool {
+    column == "id" || column.ends_with("_at") || (column.ends_with("_id") && !value.is_string())
+}
+
+/// Whether A's own items hold the value too, which makes it A's word: a name that A's alias points at,
+/// or a port that A's own listener has too, so that a step of A matches theirs in both builds.
+fn is_held(value: &Value, theirs: &BTreeSet<String>) -> bool {
+    match value {
+        Value::String(text) => theirs.contains(text),
+        Value::Number(number) => theirs.contains(&number.to_string()),
+        _ => false,
+    }
+}
+
+/// A value of the other client as the second build has it: what has a mark is varied, any other text
+/// gets more, numbers count one on, and what A's own items hold too stays.
+fn vary(column: &str, value: &Value, theirs: &BTreeSet<String>) -> Value {
+    match value {
+        _ if is_kept(column, value) || is_held(value, theirs) => value.clone(),
+        Value::String(text) if varied(text) == *text => Value::String(format!("{text}-lain")),
+        Value::String(text) => Value::String(varied(text)),
+        Value::Number(number) => number
+            .as_u64()
+            .map_or_else(|| value.clone(), |number| json!(number + 1)),
+        Value::Array(items) => Value::Array(items.iter().map(|item| vary(column, item, theirs)).collect()),
+        Value::Object(fields) => Value::Object(
+            fields
+                .iter()
+                .map(|(key, value)| (key.clone(), vary(key, value, theirs)))
+                .collect(),
+        ),
+        _ => value.clone(),
+    }
+}
+
+/// Every text and number that the items A sees hold.
+fn held_by(graph: &Graph, client: &Client) -> BTreeSet<String> {
+    fn texts(value: &Value, into: &mut BTreeSet<String>) {
+        match value {
+            Value::String(text) => {
+                into.insert(text.clone());
+            }
+            Value::Number(number) => {
+                into.insert(number.to_string());
+            }
+            Value::Array(items) => items.iter().for_each(|item| texts(item, into)),
+            Value::Object(fields) => fields.values().for_each(|value| texts(value, into)),
+            _ => {}
+        }
+    }
+    let scope = graph.scope(&limits_of(client));
+    let mut held = BTreeSet::new();
+    for key in graph.keys().filter(|key| scope.sees(*key)) {
+        texts(graph.row(key).unwrap_or(&Value::Null), &mut held);
+    }
+
+    held
+}
+
+/// A read without the names of the other client's items that A's own items hold, such as the target
+/// of A's alias, so that what's left of the mark is what A has no words for.
+async fn without_their_names(client: &Client) -> laravel::Result<impl Fn(&str) -> String> {
+    let mut held: Vec<String> = held_by(&Graph::load().await?, client)
+        .into_iter()
+        .filter(|text| text.contains(MARK))
+        .collect();
+    held.sort_by_key(|text| std::cmp::Reverse(text.len()));
+
+    Ok(move |read: &str| {
+        held.iter()
+            .fold(read.to_owned(), |read, text| read.replace(text.as_str(), ""))
+    })
+}
+
+/// The items of the other client that the crossed fixture made: the ones it hides that weren't there yet.
+fn made_for_them(graph: &Graph, client: &Client, seeded: &BTreeSet<EntityKey>) -> Vec<EntityKey> {
+    let scope = graph.scope(&limits_of(client));
+
+    graph
+        .keys()
+        .filter(|key| !scope.sees(*key) && !seeded.contains(key))
+        .collect()
+}
+
+/// A reading of an account as the second build has it. It isn't an item of theirs: only the names of
+/// their items in it, which have a mark, change with them.
+fn vary_reading(value: &Value, theirs: &BTreeSet<String>) -> Value {
+    match value {
+        Value::String(text) if !theirs.contains(text) => Value::String(varied(text)),
+        Value::Array(items) => Value::Array(items.iter().map(|item| vary_reading(item, theirs)).collect()),
+        Value::Object(fields) => Value::Object(
+            fields
+                .iter()
+                .map(|(key, value)| (key.clone(), vary_reading(value, theirs)))
+                .collect(),
+        ),
+        _ => value.clone(),
+    }
+}
+
+/// Gives every free value of the other client's items in the crossed fixture another one, the same way
+/// everywhere, so that a name that one of them repeats in another still matches. Every column and
+/// attribute takes part, as the rows have them. So do the readings of accounts, which name their items.
+async fn vary_their_items(client: &Client, seeded: &BTreeSet<EntityKey>) -> laravel::Result<()> {
+    let graph = Graph::load().await?;
+    let theirs = held_by(&graph, client);
+    for key in made_for_them(&graph, client, seeded) {
+        let Some(Value::Object(row)) = graph.row(key) else {
+            continue;
+        };
+        let varied: Vec<(&String, Value)> = row
+            .iter()
+            .filter(|(column, _)| is_free(key.entity_type, column))
+            .map(|(column, value)| (column, vary(column, value, &theirs)))
+            .filter(|(column, new)| row.get(*column) != Some(new))
+            .collect();
+        if varied.is_empty() {
+            continue;
+        }
+        let values = varied
+            .into_iter()
+            .fold(Values::new(), |values, (column, new)| match new {
+                Value::String(text) => values.set(column, text),
+                Value::Number(number) => values.set(column, number.as_u64().unwrap_or_default()),
+                json => values.set(column, json),
+            });
+        db::table(key.entity_type.table())
+            .filter(col("id").eq(key.id))
+            .update(values)
+            .await?;
+    }
+    for account in LinkedAccount::query().get().await? {
+        let observation = vary_reading(&json!(account.observation), &theirs);
+        db::table("linked_accounts")
+            .filter(col("id").eq(account.id))
+            .update(Values::new().set("observation", observation))
+            .await?;
+    }
+
+    Ok(())
+}
+
+/// Whether a column of their item holds a value of its own. A kind or a choice is one of a list that the
+/// code or people keep, and the name of a provider, team, or person, with the slug made from it, is
+/// named to everyone for the pickers.
+fn is_free(entity_type: EntityType, column: &str) -> bool {
+    let is_a_kind = column == "lifecycle"
+        || entity_type.new_fields().iter().any(|(name, kind)| {
+            *name == column
+                && matches!(
+                    kind,
+                    FieldKind::Choice(_) | FieldKind::Kind(_) | FieldKind::Kinds(_) | FieldKind::YesNo
+                )
+        });
+    let is_named = matches!(
+        entity_type,
+        EntityType::Provider | EntityType::Team | EntityType::Person
+    ) && ["name", "slug"].contains(&column);
+
+    !is_a_kind && !is_named
+}
+
+/// The free values of the other client's items that the variation left as they were, besides what A's
+/// own items hold too.
+fn left_as_they_were(before: &Graph, after: &Graph, client: &Client, seeded: &BTreeSet<EntityKey>) -> Vec<String> {
+    fn compare(path: &str, before: &Value, after: &Value, theirs: &BTreeSet<String>, into: &mut Vec<String>) {
+        let column = path.rsplit('.').next().unwrap_or_default();
+        match (before, after) {
+            _ if is_kept(column, before) || is_held(before, theirs) => {}
+            (Value::Object(fields), Value::Object(others)) => {
+                for (key, value) in fields {
+                    let other = others.get(key).unwrap_or(&Value::Null);
+                    compare(&format!("{path}.{key}"), value, other, theirs, into);
+                }
+            }
+            (Value::Array(items), Value::Array(others)) => {
+                for (item, other) in items.iter().zip(others) {
+                    compare(path, item, other, theirs, into);
+                }
+            }
+            (Value::String(_) | Value::Number(_), _) if before == after => into.push(format!("{path} = {before}")),
+            _ => {}
+        }
+    }
+    let theirs = held_by(before, client);
+    let mut left = Vec::new();
+    for key in made_for_them(before, client, seeded) {
+        let mut row = before.row(key).cloned().unwrap_or_default();
+        if let Some(fields) = row.as_object_mut() {
+            fields.retain(|column, _| is_free(key.entity_type, column));
+        }
+        let path = format!("{}:{}", key.entity_type.name(), key.id);
+        compare(&path, &row, after.row(key).unwrap_or(&Value::Null), &theirs, &mut left);
+    }
+
+    left
+}
+
+/// A small generator of numbers that are the same for the same seed.
+struct Dice(u64);
+
+impl Dice {
+    fn roll(&mut self, sides: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+
+        self.0 % sides
+    }
+
+    fn chance(&mut self) -> bool {
+        self.roll(2) == 0
+    }
+}
+
+/// Hosts of A that are aliases of names of the other client, made from a seed: behind A's own edge or
+/// not, over one or two of their names, and then to an address with or without an item, a tunnel that
+/// is known or not, a name outside the inventory, or nothing, and through hops of either client after
+/// an address, so that A's hop, listener and rule stand in the middle of theirs. Tells A's hosts.
+async fn crossed_hosts(alfa: &Alfa, seed: u64, count: u64) -> laravel::Result<Vec<String>> {
+    let portal = Project::query()
+        .filter(Project::name.eq("Portal"))
+        .first_or_fail()
+        .await?;
+    let production = Environment::query()
+        .filter(Environment::name.eq("Production"))
+        .first_or_fail()
+        .await?;
+    let ours = |item: EntityKey| relate(item, RelationType::BelongsToProject, &alfa.project);
+    let theirs = |item: EntityKey| relate(item, RelationType::BelongsToProject, &portal);
+    let domain = create!(Domain {
+        name: "milik-acak.example"
+    })
+    .await?;
+    ours((&domain).into()).await?;
+    let provider = create!(Provider {
+        name: "Penyedia milik-acak",
+        category: "dns"
+    })
+    .await?;
+    relate(&domain, RelationType::DnsHostedAt, &provider).await?;
+    let edge = create!(Hop {
+        name: "milik-acak tepi",
+        category: HopCategory::Proxy,
+        kind: "cdn",
+        attributes: json!({ "provider_id": provider.id }),
+    })
+    .await?;
+    ours((&edge).into()).await?;
+    let zone = create!(Domain {
+        name: "sembunyi-acak.example"
+    })
+    .await?;
+    theirs((&zone).into()).await?;
+    let network = create!(Network {
+        name: "sembunyi-acak lan",
+        cidr: "10.213.0.0/16"
+    })
+    .await?;
+    theirs((&network).into()).await?;
+
+    let mut dice = Dice(seed);
+    let mut hosts = Vec::new();
+    for host in 0..count {
+        let subdomain = create!(Subdomain {
+            hostname: format!("h{host}.milik-acak.example"),
+            domain: &domain
+        })
+        .await?;
+        let names = 1 + dice.roll(2);
+        let mut target = format!("h{host}-1.sembunyi-acak.example");
+        create!(DnsRecord {
+            subdomain: &subdomain,
+            record_type: "CNAME",
+            target: target.clone(),
+            proxied: Some(dice.chance()),
+        })
+        .await?;
+        for name in 1..=names {
+            let hidden = create!(Subdomain {
+                hostname: target.clone(),
+                domain: &zone,
+                notes: MARK,
+            })
+            .await?;
+            let (record_type, next) = match (name < names, dice.roll(6)) {
+                (true, _) => ("CNAME", format!("h{host}-{}.sembunyi-acak.example", name + 1)),
+                (false, 0) => continue,
+                (false, 1) => ("CNAME", format!("sembunyi-luar-{host}.example.net")),
+                (false, 2) => ("CNAME", format!("sembunyi-terowongan-{host}.cfargotunnel.com")),
+                (false, 3) => ("A", format!("{THEIR_PUBLIC}{}.{}", host / 250, host % 250 + 1)),
+                (false, _) => ("A", format!("10.213.{}.{}", host / 250, host % 250 + 1)),
+            };
+            create!(DnsRecord {
+                subdomain: &hidden,
+                record_type,
+                target: next.clone(),
+                notes: MARK,
+            })
+            .await?;
+            target = next;
+        }
+
+        if let Some(tunnel) = target.strip_suffix(".cfargotunnel.com").filter(|_| dice.chance()) {
+            let hop = create!(Hop {
+                name: format!("{MARK}-acak terowongan {host}"),
+                category: HopCategory::Proxy,
+                kind: "tunnel",
+                attributes: json!({ "tunnel_id": tunnel }),
+            })
+            .await?;
+            theirs((&hop).into()).await?;
+        }
+        if target.starts_with("10.213.") {
+            let ip = create!(Ip {
+                address: target.clone(),
+                network: &network,
+                notes: MARK,
+            })
+            .await?;
+            through_hops(
+                &mut dice,
+                host,
+                &subdomain.hostname,
+                &ip,
+                (&alfa.project, &portal),
+                &production,
+            )
+            .await?;
+        }
+        hosts.push(subdomain.hostname);
+    }
+
+    Ok(hosts)
+}
+
+/// Hops after an address, each of either client, whose rules for the host lead from one to the next,
+/// and from the last to a workload of either client or to nothing.
+async fn through_hops(
+    dice: &mut Dice,
+    host: u64,
+    hostname: &str,
+    ip: &Ip,
+    (ours, theirs): (&Project, &Project),
+    production: &Environment,
+) -> laravel::Result<()> {
+    let hops = 1 + dice.roll(3);
+    let mut listener: Option<HopListener> = None;
+    let mut rule: Option<HopRule> = None;
+    for step in 0..hops {
+        // A port of every hop of its own, so that one of theirs is A's word only where A's rule names it.
+        let (owner, project, port) = match dice.chance() {
+            true => ("milik", ours, 10_000 + host * 10 + step),
+            false => (MARK, theirs, 40_000 + host * 10 + step),
+        };
+        let hop = create!(Hop {
+            name: format!("{owner}-acak hop {host}-{step}"),
+            category: HopCategory::Proxy,
+            notes: owner,
+        })
+        .await?;
+        relate(&hop, RelationType::BelongsToProject, project).await?;
+        let port = u16::try_from(port).unwrap_or_default();
+        let next = match listener {
+            None => create!(HopListener { hop: &hop, ip, port }).await?,
+            Some(_) => create!(HopListener { hop: &hop, port }).await?,
+        };
+        if let Some(rule) = rule.take() {
+            db::table("hop_rules")
+                .filter(col("id").eq(rule.id))
+                .update(values! { target_hop_id: hop.id, target_port: port })
+                .await?;
+        }
+        rule = Some(
+            create!(HopRule {
+                listener: &next,
+                match_host: hostname,
+                notes: owner,
+            })
+            .await?,
         );
+        listener = Some(next);
+    }
+
+    let Some(rule) = rule else { return Ok(()) };
+    let (owner, project, port) = match dice.roll(3) {
+        0 => ("milik", ours, 20_000 + host),
+        1 => (MARK, theirs, 50_000 + host),
+        _ => return Ok(()),
     };
+    let app = create!(App {
+        service_name: format!("{owner}-acak app {host}"),
+        notes: owner,
+    })
+    .await?;
+    relate(&app, RelationType::BelongsToProject, project).await?;
+    let deployment = create!(Deployment {
+        app: &app,
+        environment: production,
+        location: owner,
+    })
+    .await?;
+    let workload = create!(Workload {
+        deployment: &deployment,
+        role: "web",
+        listen_port: u16::try_from(port).unwrap_or_default(),
+        notes: owner,
+    })
+    .await?;
+    db::table("hop_rules")
+        .filter(col("id").eq(rule.id))
+        .update(values! { target_workload_id: workload.id })
+        .await?;
 
-    assert_no_page_shows_b(&app, &alfa, &secrets).await?;
+    Ok(())
+}
 
-    let item_routes: Vec<(Method, String, EntityType)> = routes(&app)
+/// Servers of A that a server of the other client closes into a loop: once by a link that A would add,
+/// and once by an undo of A's deletion. Tells the server and links of the first, and the deletion.
+async fn loops_through_theirs(app: &Application, alfa: &Alfa, editor: &User) -> laravel::Result<(u64, Value, u64)> {
+    let portal = Project::query()
+        .filter(Project::name.eq("Portal"))
+        .first_or_fail()
+        .await?;
+    let production = Environment::query()
+        .filter(Environment::name.eq("Production"))
+        .first_or_fail()
+        .await?;
+    let mut loops = Vec::new();
+    for kind in ["tautan", "batal"] {
+        let mut servers = Vec::new();
+        for (name, project) in [
+            (format!("alfa-{kind}-tamu"), &alfa.project),
+            (format!("alfa-{kind}-induk"), &alfa.project),
+            (format!("{MARK}-{kind}-induk"), &portal),
+            (format!("alfa-{kind}-dasar"), &alfa.project),
+        ] {
+            let server = create!(ComputeNode {
+                name,
+                category: ComputeCategory::Host,
+                environment: &production,
+            })
+            .await?;
+            relate(&server, RelationType::BelongsToProject, project).await?;
+            servers.push(server);
+        }
+        loops.push(servers);
+    }
+
+    let link = &loops[0];
+    for pair in [[1, 2], [2, 3], [3, 0]] {
+        relate(&link[pair[0]], RelationType::RunsOn, &link[pair[1]]).await?;
+    }
+    let onto_host = json!({
+        "name": link[0].name,
+        "category": "host",
+        "details": { "lifecycle": "active", "links": [{
+            "rel_type": "runs_on",
+            "targets": [{ "entity_type": "compute_node", "id": link[1].id }],
+        }] },
+    });
+
+    let undo = &loops[1];
+    for pair in [[2, 3], [0, 1], [3, 0]] {
+        relate(&undo[pair[0]], RelationType::RunsOn, &undo[pair[1]]).await?;
+    }
+    app.delete(format!("/compute-nodes/{}?force=true", undo[0].id))
+        .acting_as(editor)
+        .await
+        .assert_redirect();
+    let deletion = Change::query()
+        .filter(Change::snapshot.is_not_null())
+        .latest(Change::id)
+        .first_or_fail()
+        .await?;
+    relate(&undo[1], RelationType::RunsOn, &undo[2]).await?;
+
+    Ok((link[0].id, onto_host, deletion.id))
+}
+
+/// A reading of the zone of the other client's subdomain that a record of A is under, where the record
+/// points elsewhere, so that A's record differs from what the provider says.
+/// What a provider read otherwise than A recorded: A's record in the other client's zone with another
+/// target, and A's server on a server of theirs.
+async fn read_otherwise(alfa: &Alfa) -> laravel::Result<Vec<EntityKey>> {
+    let graph = Graph::load().await?;
+    let scope = graph.scope(&limits_of(&alfa.client));
+    let (record, subdomain) = graph
+        .dns_records
+        .iter()
+        .find_map(|record| {
+            let subdomain = graph.find::<Subdomain>(record.subdomain_id)?;
+            (scope.sees(record.into()) && !scope.sees(subdomain.into())).then_some((record, subdomain))
+        })
+        .expect("a record of A under a subdomain of the other client");
+    let zone = subdomain
+        .domain_id
+        .and_then(|id| graph.find::<Domain>(id))
+        .expect("the zone of their subdomain");
+    let portal = Project::query()
+        .filter(Project::name.eq("Portal"))
+        .first_or_fail()
+        .await?;
+    let mut servers = Vec::new();
+    for (name, address, project) in [
+        ("alfa-dibaca-tamu".to_owned(), "203.0.113.150", &alfa.project),
+        (format!("{MARK}-dibaca-induk"), "198.18.0.150", &portal),
+    ] {
+        let server = create!(ComputeNode {
+            name,
+            category: ComputeCategory::Host,
+            environment_id: alfa.server.environment_id,
+            attributes: json!({ "recorded_public_ip": address }),
+        })
+        .await?;
+        relate(&server, RelationType::BelongsToProject, project).await?;
+        servers.push(ObservedServer {
+            name: server.name.clone(),
+            address: Some(address.to_owned()),
+            reference: Some(server.name.clone()),
+            host: None,
+            host_type: None,
+            ownership: None,
+            subscription_ref: None,
+            specs: Default::default(),
+        });
+    }
+    servers[0].host = servers[1].reference.clone();
+    create!(LinkedAccount::factory() {
+        synced_at: laravel::now().timestamp(),
+        observation: (Observation {
+            domains: vec![ObservedDomain {
+                name: zone.name.clone(),
+                is_registered: true,
+                expires_on: None,
+                auto_renew: None,
+                nameservers: Vec::new(),
+                records: Some(vec![ObservedRecord {
+                    hostname: subdomain.hostname.clone(),
+                    record_type: record.record_type.clone(),
+                    target: "198.51.100.99".to_owned(),
+                    proxied: None,
+                }]),
+                delegated: Vec::new(),
+            }],
+            servers,
+            ..Observation::default()
+        }),
+    })
+    .await?;
+    let guest = ComputeNode::query()
+        .filter(ComputeNode::name.eq("alfa-dibaca-tamu"))
+        .first_or_fail()
+        .await?;
+
+    Ok(vec![record.into(), (&guest).into()])
+}
+
+/// Everything of the crossed fixture that someone reads: the chains crossed at every pointer, A's hosts
+/// that are aliases of the other client's names, the loops through their server, and A's record that
+/// differs from what the provider read in their zone.
+struct Crossed {
+    touched: Vec<EntityKey>,
+    hosts: Vec<String>,
+    link: (u64, Value),
+    deletion: u64,
+}
+
+async fn crossed_fixture(app: &Application, alfa: &Alfa, editor: &User) -> laravel::Result<Crossed> {
+    let mut touched = crossed_chains(alfa).await?;
+    let mut hosts = aliases_into_their_zone(alfa).await?;
+    hosts.extend(crossed_hosts(alfa, 17, 24).await?);
+    let (server, links, deletion) = loops_through_theirs(app, alfa, editor).await?;
+    touched.extend(read_otherwise(alfa).await?);
+
+    Ok(Crossed {
+        touched,
+        hosts,
+        link: (server, links),
+        deletion,
+    })
+}
+
+/// A response as someone reads it, without the nonce that every page gets anew.
+fn read_of(response: &laravel::testing::TestResponse, page: &str) -> String {
+    let nonce = Regex::new(r#"nonce="[^"]*""#).expect("a valid pattern");
+
+    nonce
+        .replace_all(&page_text(response).replace(page, ""), "")
+        .into_owned()
+}
+
+/// What a refused request tells, in its answer and on the page that it goes back to.
+async fn refusal_read(app: &Application, user: &User, response: laravel::testing::TestResponse) -> String {
+    let next = page_of(&app.get("/changes").acting_as(user).with_cookies_from(&response).await);
+
+    format!(
+        "{} {} {}",
+        response.text(),
+        next["props"]["errors"],
+        [&next["flash"], &next["props"]["flash"]]
+            .into_iter()
+            .find(|flash| !flash.is_null())
+            .unwrap_or(&Value::Null)
+    )
+}
+
+/// Whether something else points at an item, so that deleting it without force is refused.
+fn is_in_use(graph: &Graph, key: EntityKey) -> bool {
+    graph.edges_to(key).any(|edge| edge.from != key)
+}
+
+async fn exists(key: EntityKey) -> laravel::Result<bool> {
+    Ok(db::table(key.entity_type.table())
+        .filter(col("id").eq(key.id))
+        .count()
+        .await?
+        == 1)
+}
+
+/// Everything that these people read of the crossed fixture, by who reads where: every page, the
+/// pages of the items of A that point at the other client or that it points at, every tool of the
+/// assistant, and what an editor is told when a deletion, a link, or an undo is refused. Reading
+/// changes nothing but the chats with the assistant, which go again at the end.
+async fn reads(
+    app: &Application,
+    alfa: &Alfa,
+    crossed: &Crossed,
+    people: &[&User],
+) -> laravel::Result<BTreeMap<String, String>> {
+    let mut reads = BTreeMap::new();
+    let mut pages = pages_to_walk(app, alfa).await?;
+    let item_routes = item_routes(app);
+    for key in &crossed.touched {
+        for (_, uri, _) in item_routes
+            .iter()
+            .filter(|(method, _, kind)| *method == Method::GET && *kind == key.entity_type)
+        {
+            pages.push(uri.replace(&format!("{{{}}}", key.entity_type.name()), &key.id.to_string()));
+        }
+        let index = item_routes
+            .iter()
+            .find(|(method, _, kind)| *method == Method::GET && *kind == key.entity_type)
+            .and_then(|(_, uri, _)| uri.split("/{").next());
+        if let Some(index) = index {
+            pages.push(format!("{index}?item={}", key.id));
+        }
+    }
+    pages.sort();
+    pages.dedup();
+
+    let keys: Vec<String> = crossed.touched.iter().map(ToString::to_string).collect();
+    let own_hosts: Vec<String> = Graph::load()
+        .await?
+        .subdomains
+        .iter()
+        .filter(|subdomain| crossed.hosts.contains(&subdomain.hostname))
+        .map(|subdomain| EntityKey::from(subdomain).to_string())
+        .collect();
+    let mut asked = vec![
+        ("get_overview", json!({})),
+        ("find_items", json!({})),
+        ("find_items", json!({ "text": "milik" })),
+        ("find_items", json!({ "text": "10.2" })),
+        ("list_hosts", json!({})),
+        ("list_problems", json!({})),
+        (
+            "review_dns",
+            json!({ "domains": ["alfa.example", "milik-0.example", "milik-acak.example"] }),
+        ),
+        ("list_costs", json!({})),
+        ("list_monitors", json!({})),
+        ("list_backups", json!({})),
+        ("list_changes", json!({})),
+        (
+            "list_fields",
+            json!({ "item_types": EntityType::all().take(24).collect::<Vec<_>>() }),
+        ),
+        (
+            "list_fields",
+            json!({ "item_types": EntityType::all().skip(24).chain([EntityType::Hop]).collect::<Vec<_>>() }),
+        ),
+        (
+            "propose_changes",
+            json!({
+                "changes": keys.iter().take(100).map(|key| json!({ "item": key, "field": "notes", "action": "set", "value": "dicek" })).collect::<Vec<_>>(),
+                "new_items": [{ "name": "new:tamu", "item_type": "compute_node", "values": keys
+                    .iter()
+                    .filter(|key| key.starts_with("compute_node:"))
+                    .map(|key| json!({ "field": "runs_on", "value": key }))
+                    .chain([json!({ "field": "name", "value": "alfa-tamu-baru" }), json!({ "field": "category", "value": "host" })])
+                    .collect::<Vec<_>>() }],
+            }),
+        ),
+    ];
+    asked.extend(
+        keys.iter()
+            .chain(&own_hosts)
+            .collect::<Vec<_>>()
+            .chunks(30)
+            .map(|keys| ("look_at_items", json!({ "keys": keys }))),
+    );
+    let mut kinds = BTreeSet::new();
+    let about: Vec<EntityKey> = crossed
+        .touched
+        .iter()
+        .copied()
+        .filter(|key| kinds.insert(key.entity_type))
+        .collect();
+
+    let call = Regex::new(r#""id":"call_[0-9a-z]+""#).expect("a valid pattern");
+    for &user in people {
+        let who = format!("{:?}", user.role);
+        for page in &pages {
+            reads.insert(
+                format!("{who} {page}"),
+                read_of(&app.get(page).acting_as(user).await, page),
+            );
+        }
+        for (tool, arguments) in &asked {
+            let answer = tool_answer(app, user, tool, arguments.clone()).await?;
+            reads.insert(
+                format!("{who} {tool} {arguments}"),
+                call.replace_all(&answer, "").into_owned(),
+            );
+        }
+        for key in &about {
+            let answer = tool_answer_about(app, user, Some(*key), "get_current_page", json!({})).await?;
+            reads.insert(
+                format!("{who} get_current_page on {key}"),
+                call.replace_all(&answer, "").into_owned(),
+            );
+        }
+        // The name they asked for comes back, and only that.
+        let their_zone = tool_answer(app, user, "review_dns", json!({ "domains": ["sembunyi-0.example"] })).await?;
+        let their_zone: Value = serde_json::from_str(&their_zone).unwrap_or_default();
+        assert_eq!(
+            their_zone["content"][0]["output"]["value"],
+            json!([{ "name": "sembunyi-0.example", "failure": "This domain isn't in the inventory." }]),
+            "{who} reads their zone"
+        );
+    }
+
+    ConversationMessage::query().delete().await?;
+    Conversation::query().delete().await?;
+
+    let Some(&editor) = people.iter().find(|user| user.role == Role::Editor) else {
+        return Ok(reads);
+    };
+    let graph = Graph::load().await?;
+    for key in crossed.touched.iter().filter(|key| is_in_use(&graph, **key)) {
+        let Some((_, uri, _)) = item_routes
+            .iter()
+            .find(|(method, _, kind)| *method == Method::DELETE && *kind == key.entity_type)
+        else {
+            continue;
+        };
+        let uri = uri.replace(&format!("{{{}}}", key.entity_type.name()), &key.id.to_string());
+        let response = app.delete(&uri).acting_as(editor).await;
+        assert!(
+            exists(*key).await?,
+            "DELETE {uri} went through, while something points at it"
+        );
+        reads.insert(
+            format!("Editor DELETE {uri}"),
+            refusal_read(app, editor, response).await,
+        );
+    }
+    let (server, links) = &crossed.link;
+    let response = app
+        .put(format!("/compute-nodes/{server}"))
+        .acting_as(editor)
+        .json(links.clone())
+        .await;
+    reads.insert(
+        "Editor a link that closes a loop".to_owned(),
+        refusal_read(app, editor, response).await,
+    );
+    let response = app
+        .post(format!("/changes/{}/restoration", crossed.deletion))
+        .acting_as(editor)
+        .await;
+    reads.insert(
+        "Editor an undo that closes a loop".to_owned(),
+        refusal_read(app, editor, response).await,
+    );
+
+    Ok(reads)
+}
+
+/// Where two builds of the fixture read differently, with the place where they part.
+fn differences_between(first: &BTreeMap<String, String>, second: &BTreeMap<String, String>) -> Vec<String> {
+    first
+        .iter()
+        .filter_map(|(place, read)| {
+            let other = second.get(place).map_or("", String::as_str);
+            let at = read.bytes().zip(other.bytes()).position(|(one, two)| one != two);
+            let at = match at {
+                Some(at) => at,
+                None if read.len() == other.len() => return None,
+                None => read.len().min(other.len()),
+            };
+            let around = |text: &str| {
+                let start = (0..=at.saturating_sub(120))
+                    .rev()
+                    .find(|at| text.is_char_boundary(*at))
+                    .unwrap_or(0);
+                text[start..].chars().take(240).collect::<String>()
+            };
+            Some(format!(
+                "{place}:\n  first:  …{}…\n  second: …{}…",
+                around(read),
+                around(other)
+            ))
+        })
+        .collect()
+}
+
+/// The routes of one item, by its kind.
+fn item_routes(app: &Application) -> Vec<(Method, String, EntityType)> {
+    routes(app)
         .into_iter()
         .filter_map(|(method, uri)| {
             let kind = EntityType::all().find(|kind| uri.contains(&format!("{{{}}}", kind.name())))?;
             (uri.matches('{').count() == 1).then_some((method, uri, kind))
         })
-        .collect();
-    for user in [&viewer, &editor] {
-        for key in &touched {
-            for (_, uri, _) in item_routes
-                .iter()
-                .filter(|(method, _, kind)| *method == Method::GET && *kind == key.entity_type)
-            {
-                let page = uri.replace(&format!("{{{}}}", key.entity_type.name()), &key.id.to_string());
-                assert_hidden(user, &page, &page_text(&app.get(&page).acting_as(user).await));
-            }
-        }
+        .collect()
+}
 
-        let keys: Vec<String> = touched.iter().map(ToString::to_string).collect();
-        let mut asked = vec![
-            ("get_overview", json!({})),
-            ("find_items", json!({})),
-            ("find_items", json!({ "text": "milik" })),
-            ("list_hosts", json!({})),
-            ("list_problems", json!({})),
-            ("list_costs", json!({})),
-            ("list_monitors", json!({})),
-            ("list_backups", json!({})),
-            ("list_changes", json!({})),
-        ];
-        asked.extend(keys.chunks(30).map(|keys| ("look_at_items", json!({ "keys": keys }))));
-        for (tool, arguments) in asked {
-            assert_hidden(user, tool, &tool_answer(&app, user, tool, arguments).await?);
-        }
+/// Walks what someone with limits reads of the crossed fixture and finds nothing of the other client.
+/// Then it reads all of it again with every free value of the other client's items different, and
+/// reads the same, byte for byte, so that also what has no mark in it can't get through.
+#[laravel::test]
+async fn nothing_that_their_items_point_at_or_that_points_at_theirs_shows(app: Application) -> laravel::Result<()> {
+    let _http = laravel::http::client::fake().prevent_stray_requests();
+    app.freeze_second();
+    let alfa = two_clients().await?;
+    let viewer = limited_to(&alfa.client, Role::Viewer).await?;
+    let editor = limited_to(&alfa.client, Role::Editor).await?;
+    let admin = User::factory().create().await?;
+    let seeded: BTreeSet<EntityKey> = Graph::load().await?.keys().collect();
+    let crossed = crossed_fixture(&app, &alfa, &editor).await?;
+    ai_connection().await?;
+    let secrets = Secrets::hidden_from(&alfa.client).await?;
+    let unmarked = without_their_names(&alfa.client).await?;
+    let changes = Change::query().count().await?;
+
+    let first = reads(&app, &alfa, &crossed, &[&viewer, &editor]).await?;
+    for (place, read) in &first {
+        let found = secrets.found_in(read);
+        assert!(found.is_empty(), "{place} shows another client: {found:?}");
+        let read = unmarked(read);
+        let at = read
+            .find(MARK)
+            .map(|at| &read[at.saturating_sub(80)..(at + 80).min(read.len())]);
+        assert!(
+            at.is_none(),
+            "{place} shows another client: …{}…",
+            at.unwrap_or_default()
+        );
+    }
+    assert_eq!(Change::query().count().await?, changes, "reading changes nothing");
+    let whole = read_of(&app.get("/subdomains").acting_as(&admin).await, "");
+
+    let before = Graph::load().await?;
+    vary_their_items(&alfa.client, &seeded).await?;
+    let left = left_as_they_were(&before, &Graph::load().await?, &alfa.client, &seeded);
+    assert!(
+        left.is_empty(),
+        "give these values of the other client a mark in the fixture: {left:#?}"
+    );
+    assert_ne!(whole, read_of(&app.get("/subdomains").acting_as(&admin).await, ""));
+    let second = reads(&app, &alfa, &crossed, &[&viewer, &editor]).await?;
+
+    let differences = differences_between(&first, &second);
+    assert!(
+        differences.is_empty(),
+        "{} of {} reads tell what the other client's items hold:\n{}",
+        differences.len(),
+        first.len(),
+        differences.join("\n")
+    );
+
+    // A deletion that goes through changes what the next build reads, so it's read once, at the end.
+    let secrets = Secrets::hidden_from(&alfa.client).await?;
+    let graph = Graph::load().await?;
+    for key in crossed.touched.iter().filter(|key| !is_in_use(&graph, **key)) {
+        let Some((_, uri, _)) = item_routes(&app)
+            .into_iter()
+            .find(|(method, _, kind)| *method == Method::DELETE && *kind == key.entity_type)
+        else {
+            continue;
+        };
+        let uri = uri.replace(&format!("{{{}}}", key.entity_type.name()), &key.id.to_string());
+        let response = app.delete(&uri).acting_as(&editor).await;
+        let told = format!(
+            "{} {}",
+            page_text(&response),
+            toast_after(&app, &editor, &response).await
+        );
+        let found = secrets.found_in(&told);
+        assert!(found.is_empty(), "DELETE {uri} shows another client: {found:?}");
+        assert!(!told.contains("teduh"), "DELETE {uri} shows another client: {told}");
     }
 
-    // What they're told when they may not delete an item of theirs that the other client points at...
-    for key in &touched {
-        let route = item_routes
-            .iter()
-            .find(|(method, _, kind)| *method == Method::DELETE && *kind == key.entity_type);
-        if let Some((_, uri, _)) = route {
-            let uri = uri.replace(&format!("{{{}}}", key.entity_type.name()), &key.id.to_string());
-            let response = app.delete(&uri).acting_as(&editor).await;
-            let next = page_of(
-                &app.get("/changes")
-                    .acting_as(&editor)
-                    .with_cookies_from(&response)
-                    .await,
-            );
-            assert_hidden(
-                &editor,
-                &format!("DELETE {uri}"),
-                &format!("{} {next}", page_text(&response)),
-            );
-        }
-    }
+    Ok(())
+}
+
+/// The paths of A's hosts that are aliases of the other client's names, made from a seed, read the same
+/// whatever the other client's items hold, while the whole paths don't.
+#[laravel::test]
+async fn a_path_into_the_other_clients_names_reads_the_same_whatever_they_hold(
+    _app: Application,
+) -> laravel::Result<()> {
+    let alfa = two_clients().await?;
+    let seeded: BTreeSet<EntityKey> = Graph::load().await?.keys().collect();
+    let hosts = crossed_hosts(&alfa, 7, 300).await?;
+    let clearance = access_of(&alfa.client, Role::Viewer);
+    let paths = async |graph: Graph| -> BTreeMap<String, String> {
+        graph
+            .paths()
+            .into_iter()
+            .filter(|path| hosts.contains(&path.host))
+            .map(|path| (path.host.clone(), format!("{path:?}")))
+            .collect()
+    };
+    let told = paths(Graph::load_for(&clearance).await?).await;
+    let whole = paths(Graph::load().await?).await;
+    assert_eq!(told.len(), hosts.len());
+
+    let before = Graph::load().await?;
+    vary_their_items(&alfa.client, &seeded).await?;
+    let left = left_as_they_were(&before, &Graph::load().await?, &alfa.client, &seeded);
+    assert!(
+        left.is_empty(),
+        "give these values of the other client a mark in the generator: {left:#?}"
+    );
+
+    let differences = differences_between(&told, &paths(Graph::load_for(&clearance).await?).await);
+    assert!(differences.is_empty(), "{}", differences.join("\n"));
+    let varied = differences_between(&whole, &paths(Graph::load().await?).await);
+    assert!(
+        varied.len() * 2 > hosts.len(),
+        "the variation reaches only {} paths",
+        varied.len()
+    );
 
     Ok(())
 }
@@ -2220,7 +3120,7 @@ async fn aliases_into_their_zone(alfa: &Alfa) -> laravel::Result<Vec<String>> {
 
     let mut theirs = Vec::new();
     let names = [
-        ("satu", "origin", Some(("A", "203.0.113.201"))),
+        ("satu", "origin", Some(("A", "198.18.0.201"))),
         ("dua", "tunnel", Some(("CNAME", "sembunyi-tunnel-id.cfargotunnel.com"))),
         ("tiga", "luar", Some(("CNAME", "sembunyi-vendor.example.net"))),
         (
@@ -2316,7 +3216,7 @@ async fn a_path_past_their_own_edge_tells_nothing_that_the_other_clients_records
     let viewer = limited_to(&alfa.client, Role::Viewer).await?;
     let editor = limited_to(&alfa.client, Role::Editor).await?;
     let held = [
-        "203.0.113.201",
+        "198.18.0.201",
         "sembunyi-tunnel-id",
         "sembunyi-vendor",
         "sembunyi-ujung",
@@ -4080,13 +4980,33 @@ async fn start_chat(app: &Application, user: &User, text: &str) -> String {
 
 /// What a tool of the AI answered to this person, in a chat of theirs.
 async fn tool_answer(app: &Application, user: &User, tool: &str, arguments: Value) -> laravel::Result<String> {
+    tool_answer_about(app, user, None, tool, arguments).await
+}
+
+async fn tool_answer_about(
+    app: &Application,
+    user: &User,
+    item: Option<EntityKey>,
+    tool: &str,
+    arguments: Value,
+) -> laravel::Result<String> {
     let connection = ai_connection().await?;
     let _fake = Assistant::fake().script([
         laravel::ai::Reply::call(tool, arguments),
         laravel::ai::Reply::text("Baik."),
     ]);
     let id = start_chat(app, user, "apa yang berubah?").await;
-    say(app, user, &connection, &id, "apa yang berubah?").await.assert_ok();
+    app.post(format!("/conversations/{id}/messages"))
+        .acting_as(user)
+        .json(json!({
+            "text": "apa yang berubah?",
+            "ai_connection_id": connection.id,
+            "page": "Server",
+            "item": item,
+            "timezone": "Asia/Jakarta",
+        }))
+        .await
+        .assert_ok();
 
     let answers = ConversationMessage::query()
         .filter(ConversationMessage::conversation_id.eq(&id))
