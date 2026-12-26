@@ -235,7 +235,8 @@ pub fn describe_problem(problem: &Problem) -> Value {
     })
 }
 
-/// What is wrong with something that isn't an item of the inventory, such as Layer8's own backups.
+/// What is wrong with something that isn't an item of the inventory: Layer8's own backups, or a place for
+/// backups.
 pub fn describe_admin_problem(problem: &AdminProblem) -> Value {
     json!({
         "code": problem.code,
@@ -292,7 +293,8 @@ pub fn explain_problem(code: ProblemCode) -> Option<&'static str> {
         DnsLeftover, DnsMissing, DomainNsMismatch, HopUnused, HttpAfterTls, ListenConflict, ListenerConflict,
         MailDetour, MailSplit, PaidWithoutSubscription, PathIncomplete, PortMismatch, ProdWorkloadUnused,
         ProfileListen, ProfileRunsOn, ProjectMissing, SpfBroken, SpfIncomplete, SpfMissing, SpofHop, SpofHost,
-        SubscriptionCoversNothing, SubscriptionSplitMissing, TlsTerminationUnknown,
+        StorageNearlyFull, StorageUnreachable, SubscriptionCoversNothing, SubscriptionSplitMissing,
+        TlsTerminationUnknown,
     };
 
     Some(match code {
@@ -315,6 +317,14 @@ pub fn explain_problem(code: ProblemCode) -> Option<&'static str> {
         BackupSameServer => {
             "The backup is kept on the machine that the database is on too, so both are lost together. When a copy \
              is kept elsewhere too, name that place in backup_target."
+        }
+        StorageUnreachable => {
+            "Every check of this place for backups failed for hours, so backups there fail too. reason tells why. An \
+             admin fixes the login or the place on /backups, and checks it again there."
+        }
+        StorageNearlyFull => {
+            "This place for backups uses most of its space, as it told at its latest check. Free some space there, \
+             or keep the backups at another place on /backups."
         }
         PathIncomplete => {
             "The way of this host ends too early. no_listener: nothing is recorded at the address. When a company \

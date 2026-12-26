@@ -975,3 +975,41 @@ async fn linked_accounts_are_read_again_before_the_answer(app: Application) -> l
 
     Ok(())
 }
+
+#[laravel::test]
+async fn only_admins_hear_from_the_ai_about_storages(app: Application) -> laravel::Result<()> {
+    let at = |time: &str| time.parse::<laravel::time::Timestamp>().expect("a time");
+    create!(BackupDestination {
+        name: "NAS kantor",
+        kind: DestinationKind::Sftp,
+        config: "",
+        checked_at: at("2026-12-26T05:00:00Z"),
+        failure: "connection refused",
+        failing_since: at("2026-12-26T02:00:00Z"),
+    })
+    .await?;
+    let connection = linked().await?;
+
+    for (user, count) in [
+        (User::factory().create().await?, 1),
+        (User::factory().viewer().create().await?, 0),
+    ] {
+        let chatter = Chatter {
+            app: &app,
+            user,
+            connection: AiConnection::find_or_fail(connection.id).await?,
+        };
+        let _fake = Assistant::fake().script([
+            Reply::calls(vec![call("list_problems", json!({}))]),
+            Reply::text("Aman."),
+        ]);
+        let id = chatter.start("ada masalah?").await;
+        chatter.say(&id, "ada masalah?", None).await;
+
+        let results = results().await?;
+        let storages = results.last().expect("the problems were listed")["admin_problems"].clone();
+        assert_eq!(storages.as_array().map(Vec::len), Some(count), "{storages}");
+    }
+
+    Ok(())
+}

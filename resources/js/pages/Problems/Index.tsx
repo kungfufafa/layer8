@@ -16,6 +16,9 @@ import { describeAdminProblem, describeProblem } from '@/lib/problems';
 import type { Interruption } from '@/types/interruptions';
 import type { AdminProblem, Problem, Severity } from '@/types/inventory';
 
+const matches = (needle: string, texts: string[]) =>
+    !needle || texts.some((value) => value.toLowerCase().includes(needle));
+
 const severityOrder: Record<Severity, number> = {
     error: 0,
     warning: 1,
@@ -36,34 +39,26 @@ export default function Index({ problems, interruptions, admin_problems }: Props
     const [text, setText] = useState('');
 
     const inScope = useMemo(() => problems.filter(({ entity }) => includes(entity)), [problems, includes]);
-    const apart = scope ? [] : admin_problems;
-    const apartShown = apart.filter((problem) => {
-        const { title, hint } = describeAdminProblem(problem);
-
-        return (
-            (shown === 'all' || problem.severity === shown) &&
-            [title, hint].some((value) => value.toLowerCase().includes(text.trim().toLowerCase()))
-        );
-    });
-    const rows = useMemo(() => {
+    const apart = useMemo(() => (scope ? [] : admin_problems), [scope, admin_problems]);
+    const [rows, apartShown] = useMemo(() => {
         const needle = text.trim().toLowerCase();
-
-        return inScope.filter((problem) => {
-            if (shown !== 'all' && problem.severity !== shown) {
-                return false;
-            }
-
-            if (!needle) {
-                return true;
-            }
-
+        const isShown = (severity: Severity) => shown === 'all' || severity === shown;
+        const rows = inScope.filter((problem) => {
             const { title, hint } = describeProblem(problem);
             const entityLabel = find(problem.entity)?.label ?? problem.label;
             const typeLabel = entities[problem.entity.entity_type].label;
 
-            return [title, hint, entityLabel, typeLabel].some((value) => value.toLowerCase().includes(needle));
+            return isShown(problem.severity) && matches(needle, [title, hint, entityLabel, typeLabel]);
         });
-    }, [inScope, shown, text, find]);
+        // What isn't in the inventory stands above the table, but it counts with it...
+        const apartShown = apart.filter((problem) => {
+            const { title, hint } = describeAdminProblem(problem);
+
+            return isShown(problem.severity) && matches(needle, [title, hint]);
+        });
+
+        return [rows, apartShown];
+    }, [inScope, apart, shown, text, find]);
     const count = (severity: Severity) =>
         [...inScope, ...apart].filter((problem) => problem.severity === severity).length;
 
@@ -145,7 +140,9 @@ export default function Index({ problems, interruptions, admin_problems }: Props
                 empty={
                     <Empty>
                         <IconCircleCheck className="size-6 text-tag-green-foreground" />
-                        <p>Tidak ada masalah di sini.</p>
+                        <p>
+                            {apartShown.length > 0 ? 'Tidak ada masalah lain di sini.' : 'Tidak ada masalah di sini.'}
+                        </p>
                     </Empty>
                 }
             />

@@ -1,17 +1,15 @@
-use laravel::auth::Auth;
+use laravel::auth::Authenticated;
 use laravel::inertia::{self, Page, props};
 
 use crate::graph::{Graph, admin_problems};
 use crate::models::{Role, User};
 
-pub async fn index(auth: Auth<User>) -> laravel::Result<Page> {
+pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
     let graph = Graph::load().await?;
     let problems = graph.problems(&graph.paths());
-    let is_admin = auth.user().await?.is_some_and(|user| user.role == Role::Admin);
-    let admin_problems = if is_admin {
-        admin_problems(&graph).await?
-    } else {
-        Vec::new()
+    let admin_problems = match user.role {
+        Role::Admin => admin_problems(&graph).await?,
+        Role::Editor | Role::Viewer => Vec::new(),
     };
 
     Ok(inertia::render(

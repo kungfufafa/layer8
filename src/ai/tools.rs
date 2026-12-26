@@ -145,7 +145,8 @@ pub async fn list_hosts(
 
 /// List what is wrong or risky right now: problems that Layer8 found, differences between the inventory
 /// and what providers and servers report, and the open findings of the latest evaluation. For an admin,
-/// also what is wrong apart from the inventory, such as with Layer8's own backups.
+/// also what is wrong apart from the inventory: Layer8's own backups, and the places for backups that can't
+/// be reached or are nearly full.
 #[ai::tool]
 pub async fn list_problems(assistant: &Assistant) -> laravel::Result<Value> {
     let graph = &assistant.graph();
@@ -175,9 +176,10 @@ pub async fn list_problems(assistant: &Assistant) -> laravel::Result<Value> {
         None => Vec::new(),
     };
 
-    let meanings: BTreeMap<String, &str> = problems
-        .iter()
-        .filter_map(|problem| Some((json!(problem.code).as_str()?.to_owned(), explain_problem(problem.code)?)))
+    let codes = problems.iter().map(|problem| problem.code);
+    let meanings: BTreeMap<String, &str> = codes
+        .chain(apart.iter().map(|problem| problem.code))
+        .filter_map(|code| Some((json!(code).as_str()?.to_owned(), explain_problem(code)?)))
         .collect();
 
     Ok(json!({

@@ -43,6 +43,7 @@ pub mod project_assignments;
 pub mod projects;
 pub mod providers;
 pub mod published_differences;
+pub mod rclone_installation;
 pub mod renewals;
 pub mod self_backup_plan;
 pub mod self_backups;

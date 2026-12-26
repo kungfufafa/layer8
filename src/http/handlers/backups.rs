@@ -1,14 +1,14 @@
 pub mod files;
 pub mod test;
 
-use laravel::auth::Auth;
+use laravel::auth::Authenticated;
 use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
 use laravel::validation::invalid;
 use laravel::{lang, task};
 use serde_json::{Value, json};
 
-use crate::actions::start_backup;
+use crate::actions::{rclone_installation, start_backup};
 use crate::graph::{Graph, SelfBackupState};
 use crate::http::handlers::backup_destinations::authorization;
 use crate::http::inventory::toast;
@@ -17,7 +17,7 @@ use crate::models::{
     ServerConnection, SshKey, User,
 };
 use crate::sources::{FoundStore, find_databases};
-use crate::support::credentials;
+use crate::support::{credentials, rclone};
 
 /// How many backups of a plan are listed.
 const SHOWN: usize = 30;
@@ -32,9 +32,8 @@ pub struct BackupInput {
     backup_plan_id: u64,
 }
 
-pub async fn index(auth: Auth<User>) -> laravel::Result<Page> {
+pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
     let graph = Graph::load().await?;
-    let is_admin = auth.user().await?.is_some_and(|user| user.role == Role::Admin);
     let backups = Backup::query().latest(Backup::started_at).get().await?;
     let plans: Vec<Value> = graph
         .backup_plans
@@ -70,6 +69,11 @@ pub async fn index(auth: Auth<User>) -> laravel::Result<Page> {
         .order_by(BackupDestination::name)
         .get()
         .await?;
+    // Only admins install rclone, and why that failed can name folders of the server...
+    let installation = match user.role {
+        Role::Admin => rclone_installation().await?,
+        Role::Editor | Role::Viewer => None,
+    };
 
     Ok(inertia::render(
         "Backups/Index",
@@ -77,11 +81,14 @@ pub async fn index(auth: Auth<User>) -> laravel::Result<Page> {
             plans,
             destinations,
             "has_servers" => !graph.connections.is_empty(),
-            "google_callback" => laravel::url::to(authorization::CALLBACK),
+            "google_callback" => laravel::url::to(authorization::GOOGLE_CALLBACK),
+            "microsoft_callback" => laravel::url::to(authorization::MICROSOFT_CALLBACK),
+            "rclone" => inertia::defer(rclone::version),
+            "rclone_installation" => installation,
             ssh_key => inertia::optional(SshKey::current),
             found => inertia::optional(found),
             "directory" => graph.directory(),
-            "self_backup" => if is_admin { Some(self_backup(&graph).await?) } else { None },
+            "self_backup" => if user.role == Role::Admin { Some(self_backup(&graph).await?) } else { None },
         },
     ))
 }

@@ -5,6 +5,7 @@ mod back_up;
 mod backup_plans;
 mod check_mail;
 mod check_monitors;
+mod check_storages;
 mod check_zones;
 mod connect_server;
 mod create_first_user;
@@ -12,6 +13,7 @@ mod delete_entity;
 mod describe;
 mod edit_zone;
 mod evaluate_inventory;
+mod install_rclone;
 mod keep_watch;
 mod link_account;
 mod parent_domain;
@@ -36,6 +38,7 @@ pub use back_up::{back_up, fail_backup, fail_test, start_backup, start_due_backu
 pub use backup_plans::{Schedule, add_backup_plan, describe_plan, remove_backup_plan};
 pub use check_mail::check_mail;
 pub use check_monitors::{check_monitors, forget_old_checks};
+pub use check_storages::check_storages;
 pub use check_zones::{check_zones, check_zones_at};
 pub use connect_server::{NewConnection, connect_server};
 pub use create_first_user::create_first_user;
@@ -43,6 +46,10 @@ pub use delete_entity::{delete_entities, delete_entity};
 pub use describe::{Details, LinkTarget, Links, describe};
 pub use edit_zone::{ZoneWish, edit_zone, undo_zone_edit};
 pub use evaluate_inventory::{evaluate, fail_evaluation, start_evaluation, start_weekly_evaluations};
+pub use install_rclone::{
+    Installation, fail_rclone_installation, finish_rclone_installation, install_rclone, place_rclone,
+    rclone_installation, start_rclone_installation,
+};
 pub use keep_watch::keep_watch;
 pub use link_account::{change_access, link_account};
 pub use parent_domain::parent_domain;
@@ -53,7 +60,8 @@ pub use renew_domain::{Renewal, renew_domain, set_domain_expiry};
 pub use reset_password::{RESET_LINK_MINUTES, ResetLink, find_reset_link, make_reset_link, reset_password};
 pub use restore_entity::restore_entity;
 pub use save_destination::{
-    NewDestination, authorize_destination, delete_destination, rename_destination, save_destination,
+    Checked, NewDestination, authorize_destination, check_destination, check_lock, delete_destination,
+    relabel_destination, save_destination,
 };
 pub use self_backup::{
     Restored, SELF_BACKUP_FOLDER, SelfBackupFile, back_up_self, begin_self_backup, fail_self_backup, restore_self,

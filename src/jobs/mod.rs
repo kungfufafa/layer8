@@ -1,9 +1,11 @@
+use laravel::lang;
 use laravel::queue::{Queueable, job};
 
 use crate::actions::{
-    back_up, back_up_self, evaluate, fail_backup, fail_evaluation, fail_self_backup, fail_test, test_backup,
+    back_up, back_up_self, check_destination, evaluate, fail_backup, fail_evaluation, fail_rclone_installation,
+    fail_self_backup, fail_test, finish_rclone_installation, test_backup,
 };
-use crate::models::{BACKUP_TIMEOUT_HOURS, Backup, Evaluation, SelfBackup};
+use crate::models::{BACKUP_TIMEOUT_HOURS, Backup, BackupDestination, Evaluation, SelfBackup};
 
 /// Copies every database of a plan.
 #[derive(Queueable)]
@@ -53,6 +55,43 @@ impl TestBackup {
 
     async fn failed(self, error: &laravel::Error) -> laravel::Result<()> {
         fail_test(self.backup, error).await
+    }
+}
+
+/// Tries a place for backups again, and asks how much space it has left.
+#[derive(Queueable)]
+pub struct CheckStorage {
+    pub destination: BackupDestination,
+}
+
+#[job(unique_for = 1.hours(), timeout = 5.minutes())]
+impl CheckStorage {
+    fn unique_id(&self) -> u64 {
+        self.destination.id
+    }
+
+    async fn handle(mut self) -> laravel::Result<()> {
+        check_destination(&mut self.destination).await?;
+
+        Ok(())
+    }
+}
+
+/// Downloads and installs `rclone`, which takes longer than a request may.
+#[derive(Queueable)]
+pub struct InstallRclone;
+
+#[job(unique_for = 15.minutes(), timeout = 15.minutes())]
+impl InstallRclone {
+    async fn handle(self) -> laravel::Result<()> {
+        finish_rclone_installation().await
+    }
+
+    async fn failed(self, _: &laravel::Error) -> laravel::Result<()> {
+        fail_rclone_installation(lang::get!(
+            "The installation stopped. The log of the queue worker tells why, and it can be tried again."
+        ))
+        .await
     }
 }
 

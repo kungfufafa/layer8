@@ -4,29 +4,44 @@ import { useEffect, useState } from 'react';
 
 import { AddPlans } from '@/components/backups/add-plans';
 import { DestinationForm } from '@/components/backups/destination-form';
-import { DestinationRow } from '@/components/backups/destination-row';
+import { type Callbacks, DestinationRow } from '@/components/backups/destination-row';
 import { PlanPanel } from '@/components/backups/plan-panel';
 import { PlanRow } from '@/components/backups/plan-row';
+import { RcloneMissing } from '@/components/backups/rclone-missing';
 import { SelfBackupCard } from '@/components/backups/self-backup';
 import { Page, Section, Sections } from '@/components/page';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardFooter } from '@/components/ui/card';
 import { useConnecting } from '@/hooks/use-connecting';
 import { useRole } from '@/hooks/use-role';
-import { destinationKinds, isBusy } from '@/lib/backups';
+import { isBusy, type StorageChoice, storageChoices } from '@/lib/backups';
 import { connectLinks } from '@/lib/navigation';
-import type { Destination, DestinationKind, Plan, SelfBackups } from '@/types/backups';
+import type { Destination, Plan, RcloneInstallation, SelfBackups } from '@/types/backups';
 
 interface Props {
     plans: Plan[];
     destinations: Destination[];
     has_servers: boolean;
     google_callback: string;
+    microsoft_callback: string;
+    /** What the rclone that Layer8 runs says that it is, or nothing when there's none. */
+    rclone?: string | null;
+    /** Only for admins. */
+    rclone_installation: RcloneInstallation | null;
     /** Only for admins. */
     self_backup: SelfBackups | null;
 }
 
-export default function Index({ plans, destinations, has_servers, google_callback, self_backup }: Props) {
+export default function Index({
+    plans,
+    destinations,
+    has_servers,
+    google_callback,
+    microsoft_callback,
+    rclone,
+    rclone_installation,
+    self_backup,
+}: Props) {
     const [openId, setOpenId] = useState<number | null>(null);
     const open = plans.find(({ id }) => id === openId);
     const closePanel = () => setOpenId(null);
@@ -64,7 +79,12 @@ export default function Index({ plans, destinations, has_servers, google_callbac
                     </Section>
                 )}
                 <Section title="Penyimpanan" description="Tempat menyimpan backup. Bisa lebih dari satu.">
-                    <Destinations destinations={destinations} plans={plans} googleCallback={google_callback} />
+                    {rclone === null && <RcloneMissing installation={rclone_installation} />}
+                    <Destinations
+                        destinations={destinations}
+                        plans={plans}
+                        callbacks={{ google: google_callback, microsoft: microsoft_callback }}
+                    />
                 </Section>
             </Sections>
         </Page>
@@ -130,12 +150,12 @@ function Plans({ plans, destinations, hasServers, onOpen }: PlansProps) {
 interface DestinationsProps {
     destinations: Destination[];
     plans: Plan[];
-    googleCallback: string;
+    callbacks: Callbacks;
 }
 
-function Destinations({ destinations, plans, googleCallback }: DestinationsProps) {
+function Destinations({ destinations, plans, callbacks }: DestinationsProps) {
     const [isAsked] = useConnecting('storage');
-    const [adding, setAdding] = useState<DestinationKind | null>(isAsked ? 'drive' : null);
+    const [adding, setAdding] = useState<StorageChoice | null>(isAsked ? 'drive' : null);
     const { isAdmin } = useRole();
 
     return (
@@ -150,7 +170,7 @@ function Destinations({ destinations, plans, googleCallback }: DestinationsProps
                                     destination={destination}
                                     destinations={destinations}
                                     plans={plans}
-                                    googleCallback={googleCallback}
+                                    callbacks={callbacks}
                                 />
                             ))}
                         </ul>
@@ -168,8 +188,12 @@ function Destinations({ destinations, plans, googleCallback }: DestinationsProps
                     <CardContent className="px-4 py-2.5 text-muted-foreground">Belum ada penyimpanan</CardContent>
                     {isAdmin && (
                         <CardFooter className="flex-wrap justify-center gap-2 py-4">
-                            {Object.entries(destinationKinds).map(([kind, { label, icon: Icon }]) => (
-                                <Button key={kind} variant="outline" onClick={() => setAdding(kind as DestinationKind)}>
+                            {Object.entries(storageChoices).map(([choice, { label, icon: Icon }]) => (
+                                <Button
+                                    key={choice}
+                                    variant="outline"
+                                    onClick={() => setAdding(choice as StorageChoice)}
+                                >
                                     <Icon /> {label}
                                 </Button>
                             ))}
@@ -179,9 +203,9 @@ function Destinations({ destinations, plans, googleCallback }: DestinationsProps
             )}
             {adding && (
                 <DestinationForm
-                    initialKind={adding}
+                    initialChoice={adding}
                     destinations={destinations}
-                    googleCallback={googleCallback}
+                    callbacks={callbacks}
                     onClose={() => setAdding(null)}
                 />
             )}

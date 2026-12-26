@@ -99,11 +99,12 @@ async fn a_fingerprint_tells_the_keys_apart(_app: Application) -> laravel::Resul
     Ok(())
 }
 
-/// A secret that `credentials:reencrypt` doesn't know of is lost once its key is forgotten.
+/// A secret that `credentials:reencrypt` doesn't know of is lost once its key is forgotten. What the session
+/// holds while someone logs in is needed only for minutes.
 #[test]
 fn every_encrypted_column_is_listed() -> laravel::Result<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let assigned = Regex::new(r"(\w+)\s*[:=]\s*[^:;=]*?(crypt::encrypt|Encrypted<)")?;
+    let assigned = Regex::new(r"(\w+)\s*[:=]\s*[^:;=]*?(crypt::encrypt|Encrypted<)|crypt::encrypt\w*\(&?(\w+)\)")?;
     let mut unlisted = Vec::new();
 
     for path in rust_files(&root.join("src"))
@@ -113,13 +114,24 @@ fn every_encrypted_column_is_listed() -> laravel::Result<()> {
         let source = fs::read_to_string(&path)?;
         let mentions = |model: &str| Regex::new(&format!(r"\b{model}\b")).is_ok_and(|name| name.is_match(&source));
 
-        for (number, line) in source.lines().enumerate() {
+        let lines: Vec<&str> = source.lines().collect();
+
+        for (number, line) in lines.iter().enumerate() {
             let code = line.trim_start();
-            if code.starts_with("//") || !(code.contains("crypt::encrypt") || code.contains("Encrypted<")) {
+            let is_in_session = lines[number.saturating_sub(2)..=number]
+                .iter()
+                .any(|line| line.contains("session.put("));
+            if code.starts_with("//")
+                || is_in_session
+                || !(code.contains("crypt::encrypt") || code.contains("Encrypted<"))
+            {
                 continue;
             }
 
-            let column = assigned.captures(code).map(|captures| captures[1].to_owned());
+            let column = assigned
+                .captures(code)
+                .and_then(|captures| captures.get(1).or_else(|| captures.get(3)))
+                .map(|column| column.as_str().to_owned());
             let is_listed = column.is_some_and(|column| {
                 encrypted_columns()
                     .iter()

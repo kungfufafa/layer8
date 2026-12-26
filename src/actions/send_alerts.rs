@@ -242,6 +242,7 @@ async fn warn_about_problems(channels: &[NotificationChannel], graph: &Graph) ->
         ConditionKind::Expiry,
         ConditionKind::Backup,
         ConditionKind::Overdue,
+        ConditionKind::Storage,
         ConditionKind::Tunnel,
         ConditionKind::Token,
         ConditionKind::Unread,
@@ -280,6 +281,7 @@ enum ConditionKind {
     Expiry,
     Backup,
     Overdue,
+    Storage,
     Tunnel,
     Token,
     Unread,
@@ -431,7 +433,7 @@ fn conditions(graph: &Graph, apart: &[AdminProblem], timezone: &str) -> laravel:
     }
 
     for problem in apart {
-        let (kind, stage, detail) = describe_backup(problem.code, &problem.values, describe)?;
+        let (kind, stage, detail) = describe_apart(problem, describe)?;
 
         conditions.push(Condition {
             kind,
@@ -458,6 +460,38 @@ fn conditions(graph: &Graph, apart: &[AdminProblem], timezone: &str) -> laravel:
     }
 
     Ok(conditions)
+}
+
+/// What is wrong apart from the inventory: Layer8's own backup, or a storage.
+fn describe_apart(
+    problem: &AdminProblem,
+    describe: impl Fn(Timestamp) -> laravel::Result<String>,
+) -> laravel::Result<(ConditionKind, &'static str, String)> {
+    let values = &problem.values;
+
+    match problem.code {
+        ProblemCode::StorageUnreachable => {
+            let since: Timestamp = serde_json::from_value(values["since"].clone())?;
+            let reason = values["reason"].as_str().unwrap_or_default();
+            let detail = lang::get!(
+                "It can't be reached since :time: :reason",
+                time = describe(since)?,
+                reason = reason
+            );
+
+            Ok((ConditionKind::Storage, "storage_unreachable", detail))
+        }
+        ProblemCode::StorageNearlyFull => {
+            let percent = values["used_percent"].as_u64().unwrap_or_default();
+
+            Ok((
+                ConditionKind::Storage,
+                "storage_nearly_full",
+                lang::get!(":percent% of its space is used.", percent = percent),
+            ))
+        }
+        code => describe_backup(code, values, describe),
+    }
 }
 
 /// A backup that failed or is overdue, of a client's database or of Layer8's own.
@@ -524,6 +558,7 @@ impl ConditionKind {
             ),
             Self::Backup => ("/backups", lang::get!(":count backups failed", count = count)),
             Self::Overdue => ("/backups", lang::get!(":count backups are overdue", count = count)),
+            Self::Storage => ("/backups", lang::get!(":count storages need attention", count = count)),
             Self::Tunnel => ("/hops", lang::get!(":count tunnels lost connections", count = count)),
             Self::Token => (
                 "/syncs",
