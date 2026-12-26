@@ -32,14 +32,27 @@ impl Graph {
             }
             EntityType::Ip => {
                 let ip = self.find::<Ip>(id)?;
-                let network = ip.network_id.and_then(|id| self.find::<Network>(id));
                 let looks_alike = self
                     .ips
                     .iter()
                     .any(|other| other.id != ip.id && other.address == ip.address);
+                let network = || {
+                    ip.network_id
+                        .and_then(|id| self.find::<Network>(id))
+                        .map(|network| &network.name)
+                };
+                let client = || {
+                    let client = self
+                        .direct_projects(ip)
+                        .iter()
+                        .filter_map(|&id| self.find::<Project>(id))
+                        .map(|project| project.client_id)
+                        .min()?;
+                    self.find::<Client>(client).map(|client| &client.name)
+                };
 
-                match network.filter(|_| looks_alike) {
-                    Some(network) => format!("{} ({})", ip.address, network.name),
+                match looks_alike.then(|| network().or_else(client)).flatten() {
+                    Some(place) => format!("{} ({place})", ip.address),
                     None => ip.address.clone(),
                 }
             }

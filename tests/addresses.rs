@@ -467,6 +467,38 @@ async fn deleting_a_network_puts_its_addresses_at_their_client(app: Application)
 }
 
 #[laravel::test]
+async fn alike_addresses_without_a_network_name_their_client(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let (first, second) = (place("A").await?, place("B").await?);
+    for input in [ip_in("10.0.0.9", &first.project), ip_in("10.0.0.9", &second.project)] {
+        app.post("/ips").acting_as(&user).json(input).await.assert_valid(&[]);
+    }
+    let found = Ip::query().order_by(Ip::id).get().await?;
+    let [at_first, at_second] = &found[..] else {
+        panic!("{} addresses instead of 2", found.len());
+    };
+
+    let mut graph = Graph::load().await?;
+    assert_eq!(graph.label(at_first.into()), "10.0.0.9 (A)");
+    assert_eq!(graph.label(at_second.into()), "10.0.0.9 (B)");
+
+    // Someone who only sees the first client doesn't learn of the other one...
+    graph.ips.retain(|ip| ip.id != at_second.id);
+    assert_eq!(graph.label(at_first.into()), "10.0.0.9");
+
+    app.post("/ips")
+        .acting_as(&user)
+        .json(ip("10.0.0.9", None))
+        .await
+        .assert_valid(&[]);
+    let graph = Graph::load().await?;
+    assert_eq!(graph.label((&the("10.0.0.9").await?).into()), "10.0.0.9");
+    assert_eq!(graph.label(at_first.into()), "10.0.0.9 (A)");
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn each_client_can_use_a_private_address_once_without_a_network(app: Application) -> laravel::Result<()> {
     let user = User::factory().create().await?;
     let (first, second) = (place("A").await?, place("B").await?);
