@@ -77,7 +77,7 @@ export function DestinationRow({ destination, destinations, plans, callbacks }: 
                 <p className="truncate text-xs text-muted-foreground">
                     {[name !== label && label, addressOf(destination)].filter(Boolean).join(' · ')}
                 </p>
-                <p className="truncate text-xs text-muted-foreground">
+                <p className="text-xs wrap-break-word text-muted-foreground">
                     {[
                         accesses[access],
                         checked_at && `Dicek ${formatDateTime(checked_at)}`,

@@ -32,6 +32,8 @@ export interface Destination {
     used_bytes: number | null;
     free_bytes: number | null;
     total_bytes: number | null;
+    /** When the space above was read, which can be before the latest check. */
+    usage_read_at: string | null;
 }
 
 export interface BackupFile {

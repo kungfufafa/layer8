@@ -343,7 +343,7 @@ export function describeStorageProblem({ code, label, values }: StorageProblem):
 
     return {
         title: `${label}: hampir penuh`,
-        hint: `${values.used_percent}% terpakai, tinggal ${formatSize(Number(values.free))} dari ${formatSize(Number(values.total))}.`,
+        hint: `${values.used_percent}% terpakai, tinggal ${formatSize(Number(values.free))} dari ${formatSize(Number(values.total))}${values.read_at ? ` (per ${formatDateTime(String(values.read_at))})` : ''}.`,
     };
 }
 

@@ -9,7 +9,7 @@ import {
     type Icon as TablerIcon,
 } from '@tabler/icons-react';
 
-import { formatSize } from '@/lib/inventory';
+import { formatDateTime, formatSize } from '@/lib/inventory';
 import type { Access, Backup, Destination, DestinationKind, Frequency, Plan, Schedule } from '@/types/backups';
 
 /** What can be chosen when adding storage. Cloudflare R2 is kept as S3. */
@@ -57,12 +57,13 @@ const accessMeanings: Partial<Record<StorageChoice, Record<Access, string>>> = {
 };
 
 export function describeAccess(choice: StorageChoice, access: Access) {
-    const keys = {
-        backups_only: 'Kuncinya tetap membuka semua yang diizinkan, tapi Layer8 hanya memakai folder backup-nya.',
-        all_files: 'Layer8 boleh membuka semua yang diizinkan kuncinya.',
+    // A password, an SSH key, or the keys of a bucket...
+    const otherLogins = {
+        backups_only: 'Login ini tetap membuka semua yang diizinkan, tapi Layer8 hanya memakai folder backup-nya.',
+        all_files: 'Layer8 boleh membuka semua yang diizinkan login ini.',
     };
 
-    return (accessMeanings[choice] ?? keys)[access];
+    return (accessMeanings[choice] ?? otherLogins)[access];
 }
 
 /** How a place answered when it was last checked. */
@@ -78,8 +79,16 @@ export function healthOf({ checked_at, failure }: Destination) {
         : ({ label: 'Siap', color: 'green' } as const);
 }
 
-/** The space that a place told about. A place that tells nothing isn't empty. */
-export function usageOf({ used_bytes, free_bytes, total_bytes }: Destination) {
+/** The space that a place told about, with when, if that was before the latest check. A place that tells nothing isn't empty. */
+export function usageOf(destination: Destination) {
+    const { checked_at, usage_read_at } = destination;
+    const space = spaceOf(destination);
+    const isOlder = usage_read_at !== null && checked_at !== null && Date.parse(usage_read_at) < Date.parse(checked_at);
+
+    return isOlder ? `${space} (per ${formatDateTime(usage_read_at)})` : space;
+}
+
+function spaceOf({ used_bytes, free_bytes, total_bytes }: Destination) {
     if (free_bytes !== null && total_bytes !== null) {
         return `${formatSize(free_bytes)} kosong dari ${formatSize(total_bytes)}`;
     }
