@@ -30,6 +30,8 @@ const ROUTES: &[(&str, Who)] = &[
     ("POST /login", Outside),
     ("GET /two-factor-challenge", Outside),
     ("POST /two-factor-challenge", Outside),
+    ("GET /reset-password/{token}", Outside),
+    ("PUT /reset-password/{token}", Outside),
     ("GET /api/version", Outside),
     ("POST /broadcasting/auth", Outside),
     ("GET|POST /_workflow/resume", Outside),
@@ -120,6 +122,7 @@ const ROUTES: &[(&str, Who)] = &[
     ("POST /users", Admins),
     ("PUT|PATCH /users/{user}", Admins),
     ("DELETE /users/{user}", Admins),
+    ("POST /users/{user}/password-reset", Admins),
     ("DELETE /users/{user}/two-factor", Admins),
 ];
 

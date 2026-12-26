@@ -1,8 +1,9 @@
-import { router, useForm } from '@inertiajs/react';
-import { IconDotsVertical, IconPlus, IconShieldOff, IconTrash, IconUsers } from '@tabler/icons-react';
-import { type SubmitEvent, useState } from 'react';
+import { router, useForm, usePage } from '@inertiajs/react';
+import { IconDotsVertical, IconKey, IconPlus, IconShieldOff, IconTrash, IconUsers } from '@tabler/icons-react';
+import { type SubmitEvent, useEffect, useState } from 'react';
 import { toast } from 'sonner';
 
+import { CopyBlock } from '@/components/copy-block';
 import { Choice, FormField } from '@/components/form-field';
 import { Page, Section, Sections } from '@/components/page';
 import { PasswordInput } from '@/components/password-input';
@@ -50,8 +51,18 @@ const roles: Record<Role, string> = { admin: 'Admin', editor: 'Editor', viewer: 
 
 const refuse = (errors: Record<string, string>) => toast.error(Object.values(errors).join(' '));
 
+type ResetLink = NonNullable<ReturnType<typeof usePage>['flash']['reset_link']>;
+
 export default function Index({ users }: { users: User[] }) {
     const [isAdding, setIsAdding] = useState(false);
+    const [resetLink, setResetLink] = useState<ResetLink | null>(null);
+    const { flash } = usePage();
+
+    useEffect(() => {
+        if (flash.reset_link) {
+            setResetLink(flash.reset_link);
+        }
+    }, [flash.reset_link]);
 
     return (
         <Page
@@ -109,6 +120,13 @@ export default function Index({ users }: { users: User[] }) {
                 </Section>
             </Sections>
             {isAdding && <UserForm onClose={() => setIsAdding(false)} />}
+            {resetLink && (
+                <ResetLinkDialog
+                    link={resetLink}
+                    user={users.find((user) => user.id === resetLink.user_id)}
+                    onClose={() => setResetLink(null)}
+                />
+            )}
         </Page>
     );
 }
@@ -121,6 +139,9 @@ function UserRow({ user }: { user: User }) {
         router.put(`/users/${id}`, { role }, { preserveScroll: true, onError: refuse });
 
     const resetTwoFactor = () => router.delete(`/users/${id}/two-factor`, { preserveScroll: true, onError: refuse });
+
+    const makeResetLink = () =>
+        router.post(`/users/${id}/password-reset`, {}, { preserveScroll: true, onError: refuse });
 
     const remove = () =>
         router.delete(`/users/${id}`, {
@@ -157,6 +178,11 @@ function UserRow({ user }: { user: User }) {
                         <IconDotsVertical />
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end" className="w-auto">
+                        {!is_me && (
+                            <DropdownMenuItem onClick={makeResetLink}>
+                                <IconKey /> Buat link ganti password
+                            </DropdownMenuItem>
+                        )}
                         {has_two_factor && !is_me && (
                             <DropdownMenuItem onClick={resetTwoFactor}>
                                 <IconShieldOff /> Matikan login dua langkah
@@ -260,6 +286,28 @@ function UserForm({ onClose }: { onClose: () => void }) {
                         </Button>
                     </DialogFooter>
                 </form>
+            </DialogContent>
+        </Dialog>
+    );
+}
+
+function ResetLinkDialog({ link, user, onClose }: { link: ResetLink; user?: User; onClose: () => void }) {
+    return (
+        <Dialog open onOpenChange={(isOpen) => !isOpen && onClose()}>
+            <DialogContent className="sm:max-w-[480px]">
+                <DialogHeader>
+                    <DialogTitle>Link ganti password{user && ` untuk ${user.name}`}</DialogTitle>
+                    <DialogDescription>
+                        {link.is_emailed
+                            ? `Link ini juga sudah dikirim ke ${user?.email ?? 'emailnya'}.`
+                            : 'Email belum diatur di Layer8, jadi kirimkan link ini sendiri ke orangnya.'}{' '}
+                        Link ini hanya muncul sekarang, berlaku {link.minutes} menit, dan hanya bisa dipakai sekali.
+                    </DialogDescription>
+                </DialogHeader>
+                <CopyBlock label="Link ganti password" text={link.url} />
+                <DialogFooter>
+                    <Button onClick={onClose}>Selesai</Button>
+                </DialogFooter>
             </DialogContent>
         </Dialog>
     );

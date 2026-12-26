@@ -1,0 +1,274 @@
+use app::actions::{confirm_two_factor, make_reset_link, start_two_factor};
+use app::mail::PasswordResetLink;
+use app::models::{PasswordReset, User};
+use app::support::totp;
+use laravel::testing::TestResponse;
+use laravel::testing::prelude::*;
+use laravel::{crypt, mail};
+
+/// The path that a link opens, which the page puts the new password to. A page escapes its slashes.
+fn path_in(text: &str) -> String {
+    let link = regex::Regex::new(r"reset-password(?:/|\\/|&#x2F;|&#47;)([A-Za-z0-9_-]{43})").expect("a valid pattern");
+    let token = link.captures(text).expect("the link is shown")[1].to_owned();
+
+    format!("/reset-password/{token}")
+}
+
+async fn link_for(user: &User) -> laravel::Result<String> {
+    Ok(path_in(&make_reset_link(user).await?.url))
+}
+
+async fn choose(app: &Application, path: &str, password: &str) -> TestResponse {
+    app.put(path)
+        .json(json!({ "password": password, "password_confirmation": password }))
+        .await
+}
+
+async fn log_in(app: &Application, user: &User, password: &str) -> TestResponse {
+    app.post("/login")
+        .json(json!({ "email": user.email, "password": password, "remember": true }))
+        .await
+}
+
+#[laravel::test]
+async fn an_admin_makes_a_link_that_lets_someone_choose_a_new_password(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let sari = User::factory().viewer().create().await?;
+
+    let made = app
+        .post(format!("/users/{}/password-reset", sari.id))
+        .acting_as(&admin)
+        .await;
+    made.assert_valid(&[]);
+    let page = app.get("/users").acting_as(&admin).with_cookies_from(&made).await;
+    page.assert_inertia()
+        .flash("reset_link.user_id", sari.id)
+        .flash("reset_link.is_emailed", false)
+        .flash("reset_link.minutes", 30);
+    let path = path_in(&page.text());
+    app.get("/users")
+        .acting_as(&admin)
+        .await
+        .assert_inertia()
+        .missing_flash("reset_link");
+
+    app.get(&path)
+        .await
+        .assert_inertia()
+        .component("PasswordReset/Edit")
+        .equals("email", sari.email.as_str());
+    choose(&app, &path, "kata sandi baru")
+        .await
+        .assert_redirect_to("/login")
+        .assert_session_has("status", "Password sudah diganti. Masuk dengan password baru.");
+
+    log_in(&app, &sari, "password").await.assert_invalid(&["email"]);
+    log_in(&app, &sari, "kata sandi baru").await.assert_redirect_to("/");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn only_a_hash_of_the_link_is_kept(_app: Application) -> laravel::Result<()> {
+    let sari = User::factory().viewer().create().await?;
+
+    let path = link_for(&sari).await?;
+    let token = path.trim_start_matches("/reset-password/");
+
+    let reset = PasswordReset::query().first_or_fail().await?;
+    assert_eq!(reset.user_id, sari.id);
+    assert_eq!(reset.token_hash.len(), 64);
+    assert!(!reset.token_hash.contains(token));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_wrong_a_used_and_an_expired_link_look_the_same(app: Application) -> laravel::Result<()> {
+    let sari = User::factory().viewer().create().await?;
+    let budi = User::factory().viewer().create().await?;
+
+    let used = link_for(&sari).await?;
+    choose(&app, &used, "kata sandi baru")
+        .await
+        .assert_redirect_to("/login");
+    let expired = link_for(&budi).await?;
+    app.travel(31.minutes());
+    let wrong = format!("/reset-password/{}", "A".repeat(43));
+
+    for path in [&used, &expired, &wrong] {
+        app.get(path)
+            .await
+            .assert_inertia()
+            .component("PasswordReset/Edit")
+            .equals("email", json!(null));
+        choose(&app, path, "lagi kata sandi baru")
+            .await
+            .assert_invalid_messages(&[(
+                "password",
+                "Link ini sudah tidak bisa dipakai. Minta link baru ke admin.",
+            )]);
+    }
+    log_in(&app, &budi, "password").await.assert_redirect_to("/");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_newer_link_replaces_the_older_one(app: Application) -> laravel::Result<()> {
+    let sari = User::factory().viewer().create().await?;
+
+    let older = link_for(&sari).await?;
+    let newer = link_for(&sari).await?;
+
+    choose(&app, &older, "kata sandi baru")
+        .await
+        .assert_invalid(&["password"]);
+    choose(&app, &newer, "kata sandi baru")
+        .await
+        .assert_redirect_to("/login");
+    assert_eq!(PasswordReset::query().count().await?, 0);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn one_link_brought_twice_at_once_resets_once(app: Application) -> laravel::Result<()> {
+    let sari = User::factory().viewer().create().await?;
+    let path = link_for(&sari).await?;
+
+    let (first, second) = tokio::join!(
+        choose(&app, &path, "kata sandi pertama"),
+        choose(&app, &path, "kata sandi kedua"),
+    );
+
+    let worked = [&first, &second]
+        .into_iter()
+        .filter(|response| response.status().is_redirection())
+        .count();
+    assert_eq!(worked, 1, "{:?} {:?}", first.status(), second.status());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_reset_logs_out_every_session_and_remembered_login(app: Application) -> laravel::Result<()> {
+    let sari = User::factory().viewer().create().await?;
+    let elsewhere = log_in(&app, &sari, "password").await;
+    app.get("/").with_cookies_from(&elsewhere).await.assert_ok();
+
+    choose(&app, &link_for(&sari).await?, "kata sandi baru")
+        .await
+        .assert_redirect_to("/login");
+
+    app.get("/")
+        .with_cookies_from(&elsewhere)
+        .await
+        .assert_redirect_to("/login");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn two_factor_login_stays_on_after_a_reset(app: Application) -> laravel::Result<()> {
+    let sari = User::factory().viewer().create().await?;
+    start_two_factor(&sari).await?;
+    let pending = User::find_or_fail(sari.id).await?;
+    let secret = crypt::decrypt_string(pending.two_factor_secret.as_deref().unwrap_or_default())?;
+    let step = u64::try_from(laravel::now().timestamp().as_second() / 30).unwrap_or_default();
+    confirm_two_factor(&pending, &totp::code(&secret, step)?).await?;
+
+    choose(&app, &link_for(&sari).await?, "kata sandi baru")
+        .await
+        .assert_redirect_to("/login");
+
+    log_in(&app, &sari, "kata sandi baru")
+        .await
+        .assert_redirect_to("/two-factor-challenge");
+    assert!(User::find_or_fail(sari.id).await?.has_two_factor());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn opening_and_using_links_is_slowed_down(app: Application) -> laravel::Result<()> {
+    User::factory().create().await?;
+    let wrong = format!("/reset-password/{}", "A".repeat(43));
+
+    for _ in 0..5 {
+        app.get(&wrong).await.assert_ok();
+        choose(&app, &wrong, "kata sandi baru")
+            .await
+            .assert_invalid(&["password"]);
+    }
+
+    app.get(&wrong).await.assert_status(429);
+    choose(&app, &wrong, "kata sandi baru").await.assert_status(429);
+
+    Ok(())
+}
+
+fn app_with_mail() -> Application {
+    app::testing::configure().with_env("MAIL_MAILER", "resend").create()
+}
+
+#[laravel::test(app = app_with_mail)]
+async fn the_link_is_emailed_when_layer8_can_send_email(app: Application) -> laravel::Result<()> {
+    let mail = mail::fake();
+    let admin = User::factory().create().await?;
+    let sari = User::factory().viewer().create().await?;
+
+    let made = app
+        .post(format!("/users/{}/password-reset", sari.id))
+        .acting_as(&admin)
+        .await;
+    let page = app.get("/users").acting_as(&admin).with_cookies_from(&made).await;
+    page.assert_inertia().flash("reset_link.is_emailed", true);
+
+    let path = path_in(&page.text());
+    mail.assert_queued_where::<PasswordResetLink>(|queued| {
+        queued.has_to(&sari.email) && queued.mailable().url.ends_with(&path)
+    });
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_link_is_only_shown_without_email(app: Application) -> laravel::Result<()> {
+    let mail = mail::fake();
+    let admin = User::factory().create().await?;
+    let sari = User::factory().viewer().create().await?;
+
+    app.post(format!("/users/{}/password-reset", sari.id))
+        .acting_as(&admin)
+        .await
+        .assert_valid(&[]);
+
+    mail.assert_queued_times::<PasswordResetLink>(0).assert_nothing_sent();
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_console_prints_a_link_for_an_admin_who_is_locked_out(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+
+    let printed = app
+        .command(&format!("user:reset-password {}", admin.email.to_uppercase()))
+        .await;
+    printed.assert_successful();
+    let path = path_in(printed.output());
+
+    choose(&app, &path, "kata sandi baru")
+        .await
+        .assert_redirect_to("/login");
+    log_in(&app, &admin, "kata sandi baru").await.assert_redirect_to("/");
+
+    app.command("user:reset-password nobody@example.com")
+        .await
+        .assert_failed()
+        .assert_error_output_contains("Nobody uses this email address.");
+
+    Ok(())
+}
+

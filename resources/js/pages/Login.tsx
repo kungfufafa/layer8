@@ -58,6 +58,9 @@ export default function Login() {
                     Masuk
                 </Button>
             </form>
+            <p className="max-w-90 text-center text-xs text-muted-foreground">
+                Lupa password? Minta admin membuatkan link untuk menggantinya.
+            </p>
         </main>
     );
 }
