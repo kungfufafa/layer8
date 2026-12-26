@@ -1,10 +1,12 @@
+use std::ffi::OsStr;
 use std::fs;
 use std::io::Write;
 
 use app::actions::{begin_self_backup, send_alerts, start_due_self_backup};
 use app::graph::{Graph, ProblemCode, SelfBackupState};
 use app::models::{
-    BackupDestination, BackupStatus, DestinationKind, Frequency, Heartbeat, Process, SelfBackup, SelfBackupPlan, User,
+    Access, BackupDestination, BackupStatus, DestinationKind, Frequency, Heartbeat, Process, SelfBackup,
+    SelfBackupPlan, User,
 };
 use app::support::credentials;
 use app::support::own_database::{Database, Dump, Engine};
@@ -511,6 +513,54 @@ async fn a_storage_stays_while_layer8_is_backed_up_there(app: Application) -> la
     app.delete("/self-backup-plan").acting_as(&admin).await;
     app.delete(&url).acting_as(&admin).await.assert_valid(&[]);
     assert_eq!(BackupDestination::query().count().await?, 0);
+
+    Ok(())
+}
+
+/// A storage that is only for backups and one where all files may be seen keep Layer8 alike, with the limits
+/// of a backup rather than those of a check, and with a login that `rclone` renewed meanwhile.
+#[laravel::test]
+async fn layer8_is_backed_up_alike_at_every_storage(app: Application) -> laravel::Result<()> {
+    for (name, access) in [("Drive1", Access::BackupsOnly), ("Drive2", Access::AllFiles)] {
+        let storage = create!(BackupDestination {
+            name,
+            kind: DestinationKind::Drive,
+            access,
+            config: crypt::encrypt_string(&format!("[{name}]\ntype = drive\ntoken = old\n"))?,
+            checked_at: laravel::now().timestamp(),
+        })
+        .await?;
+        let renewed = format!("[{name}]\ntype = drive\ntoken = renewed\n");
+        let programs = DUMPS
+            .iter()
+            .fold(process::fake(), |fake, (pattern, dump)| fake.with(pattern, *dump))
+            .with("rclone copyto *", move |process: &Invocation| {
+                let config = process.env("RCLONE_CONFIG").expect("there are settings");
+                fs::write(config, &renewed).expect("rclone writes its settings");
+                process::result()
+            })
+            .with("rclone lsjson --stat *", r#"{ "Size": 120 }"#)
+            .with("rclone lsjson --files-only *", "[]")
+            .with("rclone *", "")
+            .prevent_stray_processes();
+
+        app.command(&format!("db:backup --storage={name}"))
+            .await
+            .assert_successful();
+        app.command(&format!("db:backups --storage={name}"))
+            .await
+            .assert_successful();
+
+        for step in ["rclone copyto ", "rclone lsjson --files-only "] {
+            programs.assert_ran_where(|process| {
+                process.command().starts_with(step)
+                    && process.env("RCLONE_TIMEOUT") == Some(OsStr::new("5m"))
+                    && process.env("RCLONE_RETRIES") == Some(OsStr::new("2"))
+            });
+        }
+        let storage = BackupDestination::find_or_fail(storage.id).await?;
+        assert!(storage.decrypted()?.contains("token = renewed"), "{access:?}");
+    }
 
     Ok(())
 }
