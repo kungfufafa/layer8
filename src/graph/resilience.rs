@@ -354,12 +354,12 @@ impl Graph {
             },
             (None, None) => return None,
         };
-        let address = match self.subdomain_named(&host) {
-            Some(subdomain) => self.path(subdomain).address?,
-            None => host,
-        };
 
-        self.only_server_at(&address, port)
+        self.only_server_at(&host, port).or_else(|| {
+            let address = self.path(self.subdomain_named(&host)?).address?;
+
+            self.only_server_at(&address, port)
+        })
     }
 
     /// The server that certainly answers at an address. A router can lead every port to another one.

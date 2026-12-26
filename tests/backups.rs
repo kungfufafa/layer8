@@ -7,6 +7,7 @@ use app::models::{
     Backup, BackupDestination, BackupPlan, BackupStatus, ComputeCategory, ComputeNode, DataResource, DataStore,
     DnsRecord, ServerConnection, Subdomain, User,
 };
+use app::sources::Specs;
 use laravel::auth::social::{self, Provider};
 use laravel::model::{create, update};
 use laravel::process::{self, FakeResult, Invocation, ProcessFake};
@@ -589,6 +590,39 @@ async fn a_backup_that_stays_on_the_server_is_a_problem(app: Application) -> lar
             "{target}"
         );
     }
+
+    // A server in a cloud doesn't know the public address that its own name leads to...
+    update!(store { backup_target: &target }).await?;
+    let specs = Specs {
+        addresses: vec!["10.0.0.10".to_owned()],
+        ..Specs::default()
+    };
+    let mut connection = ServerConnection::query().first_or_fail().await?;
+    update!(connection {
+        host: "db.example.com",
+        port: 22u16,
+        specs
+    })
+    .await?;
+    let name = create!(Subdomain::factory() {
+        hostname: "db.example.com"
+    })
+    .await?;
+    create!(DnsRecord {
+        subdomain: &name,
+        record_type: "A",
+        target: "203.0.113.30"
+    })
+    .await?;
+    update!(destination {
+        settings: json!({ "host": "db.example.com" })
+    })
+    .await?;
+    assert!(
+        problems(plan.data_store_id)
+            .await?
+            .contains(&ProblemCode::BackupSameServer)
+    );
 
     Ok(())
 }
