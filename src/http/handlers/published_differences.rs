@@ -1,7 +1,7 @@
 use laravel::prelude::*;
 
 use crate::actions::publish_difference;
-use crate::http::inventory::toast;
+use crate::http::inventory::toast_of;
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -13,5 +13,5 @@ pub struct PublishedDifferenceInput {
 pub async fn store(Valid(input): Valid<PublishedDifferenceInput>) -> laravel::Result<Redirect> {
     let change = publish_difference(&input.key).await?;
 
-    toast(&change.summary)
+    toast_of(change).await
 }

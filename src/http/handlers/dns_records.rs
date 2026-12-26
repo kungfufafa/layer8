@@ -5,7 +5,7 @@ use laravel::validation::invalid;
 use laravel::{db, lang};
 
 use crate::actions::{Details, RecordEdit, delete_entity, publish_record};
-use crate::http::inventory::{self, toast};
+use crate::http::inventory::{self, toast_of};
 use crate::models::{DnsRecord, EntityType, Subdomain};
 use crate::rules::DnsTarget;
 
@@ -54,7 +54,10 @@ pub async fn store(Valid(input): Valid<DnsRecordInput>) -> laravel::Result<Redir
     })
     .await?;
 
-    published.map_or(Ok(saved), |change| toast(&change.summary))
+    match published {
+        Some(change) => toast_of(change).await,
+        None => Ok(saved),
+    }
 }
 
 pub async fn update(mut dns_record: DnsRecord, Valid(input): Valid<DnsRecordInput>) -> laravel::Result<Redirect> {
@@ -79,7 +82,10 @@ pub async fn update(mut dns_record: DnsRecord, Valid(input): Valid<DnsRecordInpu
     })
     .await?;
 
-    published.map_or(Ok(saved), |change| toast(&change.summary))
+    match published {
+        Some(change) => toast_of(change).await,
+        None => Ok(saved),
+    }
 }
 
 pub async fn destroy(dns_record: DnsRecord, Query(options): Query<DeleteOptions>) -> laravel::Result<Redirect> {
@@ -93,5 +99,5 @@ pub async fn destroy(dns_record: DnsRecord, Query(options): Query<DeleteOptions>
     })
     .await?;
 
-    toast(&change.summary)
+    toast_of(change).await
 }

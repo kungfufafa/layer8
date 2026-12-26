@@ -50,10 +50,10 @@ pub async fn index(
     let may_edit = user.role != Role::Viewer;
     let graph = Graph::visible().await?;
     let seen = graph.seen_changes(&Clearance::current()?).await?;
-    let changes = history(&filters, seen.clone())?
-        .paginate(PER_PAGE)
-        .await?
-        .map(|change| graph.told(if may_edit { change.opened_for_editors() } else { change }))
+    let page = history(&filters, seen.clone())?.paginate(PER_PAGE).await?;
+    let gone = graph.gone_names(page.items()).await?;
+    let changes = page
+        .map(|change| graph.told(if may_edit { change.opened_for_editors() } else { change }, &gone))
         .with_query_string();
     let restorable: Vec<_> = changes
         .items()

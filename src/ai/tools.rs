@@ -344,9 +344,11 @@ pub async fn list_changes(
         .get()
         .await?;
 
+    let gone = graph.gone_names(&changes).await?;
+
     Ok(changes
         .into_iter()
-        .map(|change| graph.told(change))
+        .map(|change| graph.told(change, &gone))
         .map(|change| {
             json!({ "at": assistant.time(change.changed_at), "by": change.changed_by, "what": change.summary })
         })

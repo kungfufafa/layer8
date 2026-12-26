@@ -85,6 +85,12 @@ impl Snapshot {
         !self.projects.is_empty() && self.projects.is_subset(projects)
     }
 
+    pub fn rows(&self) -> impl Iterator<Item = (EntityKey, &Value)> + '_ {
+        self.entities
+            .iter()
+            .filter_map(|(entity_type, row)| Some((entity_type.key(row["id"].as_u64()?), row)))
+    }
+
     pub fn keys(&self) -> impl Iterator<Item = EntityKey> + '_ {
         self.entities
             .iter()

@@ -3,7 +3,7 @@ use laravel::prelude::*;
 use laravel::validation::invalid;
 
 use crate::actions::mark_checked;
-use crate::http::inventory::toast;
+use crate::http::inventory::{toast, toast_of};
 use crate::models::EntityKey;
 
 /// What someone made sure is still recorded right: items, and links between them.
@@ -26,7 +26,7 @@ pub async fn store(Valid(input): Valid<VerificationInput>) -> laravel::Result<Re
     let checks = mark_checked(&input.items, &input.relations).await?;
 
     match checks.as_slice() {
-        [check] => toast(&check.summary),
+        [check] => toast_of(check.clone()).await,
         _ => toast(&lang::get!(
             ":count items were marked as checked.",
             count = checks.len().to_string()

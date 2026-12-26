@@ -14,9 +14,12 @@ use crate::graph::{
     Comparison, EffectiveProjects, Graph, Listing, Path, Problem, ProblemCode, Step, StepStatus, key_of,
 };
 use crate::models::{
-    Change, ChangeAction, Clearance, Domain, EntityKey, EntityType, Lifecycle, Limits, Origin, Person, Project,
-    Provider, RelationType, Role, SubjectType, Team,
+    Change, ChangeAction, Clearance, Domain, EntityKey, EntityType, Lifecycle, Limits, Person, Project, Provider,
+    RelationType, Role, SubjectType, Team,
 };
+
+/// The columns that name an item by itself, without what it belongs to.
+const OWN_NAMES: [&str; 5] = ["name", "hostname", "address", "service_name", "plan_name"];
 
 tokio::task_local! {
     static AS_FOUND: Arc<Graph>;
@@ -64,6 +67,13 @@ impl Graph {
         let access = Clearance::current()?;
 
         Ok(Self::seen_by(Self::as_found().await?, &access))
+    }
+
+    /// The inventory as the person of this request may see it now, after what the request changed.
+    pub async fn visible_now() -> laravel::Result<Self> {
+        let access = Clearance::current()?;
+
+        Ok(Self::seen_by(Arc::new(Self::load().await?), &access))
     }
 
     /// The inventory as the person of this request may see it, with how long ago what people keep
@@ -289,30 +299,45 @@ impl Graph {
         Ok(seen_by(access, items))
     }
 
-    /// A change as the person of this graph reads it: what in it points at an item that they don't
-    /// see is told without naming it. Where an item was moved to isn't kept, and may be another
-    /// client's project.
-    pub fn told(&self, mut change: Change) -> Change {
+    /// The own names of the items of these changes that deletions within the person's projects took
+    /// away, which they may read. Only an item's own name, never what it was under...
+    pub async fn gone_names(&self, changes: &[Change]) -> laravel::Result<HashMap<EntityKey, String>> {
+        let mut names = HashMap::new();
+        let Some(limited) = &self.limited else { return Ok(names) };
+        let gone: HashSet<EntityKey> = changes
+            .iter()
+            .filter_map(Change::entity)
+            .filter(|key| self.row(*key).is_none())
+            .collect();
+        if gone.is_empty() {
+            return Ok(names);
+        }
+
+        for deletion in Change::query().filter(Change::snapshot.is_not_null()).get().await? {
+            let snapshot: Snapshot = serde_json::from_value(deletion.snapshot.unwrap_or_default())?;
+            if !snapshot.is_within(&limited.projects) {
+                continue;
+            }
+            for (key, row) in snapshot.rows().filter(|(key, _)| gone.contains(key)) {
+                if let Some(name) = OWN_NAMES.iter().find_map(|field| row[*field].as_str()) {
+                    names.insert(key, name.to_owned());
+                }
+            }
+        }
+
+        Ok(names)
+    }
+
+    /// A change as the person of this graph reads it. Its stored words were written with the names of
+    /// every client, so they never reach someone with limits: what happened is told again from what the
+    /// change is about, by its name in this graph. What its diff points at that they don't see is told
+    /// without naming it.
+    pub fn told(&self, mut change: Change, gone: &HashMap<EntityKey, String>) -> Change {
         let Some(limited) = &self.limited else { return change };
         let item = change.entity().filter(|key| self.row(*key).is_some());
         let hidden = self.hidden_names(limited);
 
-        if change.action == ChangeAction::AssignProject {
-            change.summary = match item {
-                Some(key) => lang::get!(":name was moved to another project.", name = self.label(key)),
-                None => lang::get!("An item was moved to another project."),
-            };
-        }
-        let is_hidden_link = change.subject_type == Some(SubjectType::Relation)
-            && !self
-                .relations
-                .iter()
-                .any(|relation| Some(relation.id) == change.subject_id);
-        if is_hidden_link {
-            let name = item.map_or_else(|| lang::get!("Another client's item"), |key| self.label(key));
-            change.summary = lang::get!("A link of :name was checked.", name = name);
-            change.subject_name = lang::get!("Another client's item");
-        }
+        (change.summary, change.subject_name) = self.retold(&change, item, gone);
         if item.is_some_and(|key| is_shared(&limited.whole, &limited.projects, key))
             && let Some(Json(fields)) = &mut change.diff
         {
@@ -320,9 +345,8 @@ impl Graph {
                 (field.hidden, field.before, field.after) = (true, Value::Null, Value::Null);
             }
         }
-        if let Some(source) = source_of(&change).filter(|source| hidden.contains(source)) {
-            change.summary = change.summary.replace(&source, &lang::get!("Another client's item"));
-            change.source = change.source.map(|_| lang::get!("Another client's item"));
+        if change.source.as_ref().is_some_and(|source| hidden.contains(source)) {
+            change.source = Some(lang::get!("Another client's item"));
         }
         if let Some(Json(fields)) = &mut change.diff {
             for field in fields {
@@ -346,6 +370,62 @@ impl Graph {
             }),
             (Value::String(text), _) if hidden.contains(text) => json!(lang::get!("Another client's item")),
             _ => value.clone(),
+        }
+    }
+
+    /// What a change says, and what its subject is called, from nothing but what it's about: an item
+    /// by its name here, or by its own name when a deletion of theirs took it away, else by its kind.
+    fn retold(&self, change: &Change, item: Option<EntityKey>, gone: &HashMap<EntityKey, String>) -> (String, String) {
+        let kind = |entity_type: EntityType| lang::get!("a :kind", kind = entity_type.label());
+        let start = item
+            .map(|key| self.label(key))
+            .or_else(|| change.entity().and_then(|key| gone.get(&key).cloned()));
+        let (name, subject, is_named) = match (change.subject_type, change.entity_type) {
+            (Some(SubjectType::Relation), entity_type) => {
+                let start = start.or(entity_type.map(kind)).unwrap_or_default();
+                let link = self
+                    .relations
+                    .iter()
+                    .find(|relation| Some(relation.id) == change.subject_id)
+                    .map_or_else(
+                        || lang::get!("Another client's item"),
+                        |relation| {
+                            format!(
+                                "{} → {}",
+                                self.label(relation.from_key()),
+                                self.label(relation.to_key())
+                            )
+                        },
+                    );
+                (lang::get!("a link of :name", name = start), link, false)
+            }
+            (Some(SubjectType::Storage), _) => {
+                let storage = change
+                    .subject_id
+                    .and_then(|id| self.backup_destinations.get(&id))
+                    .map(|(name, _)| name.clone());
+                match storage {
+                    Some(name) => (name.clone(), name, true),
+                    None => (lang::get!("a storage"), String::new(), false),
+                }
+            }
+            (Some(SubjectType::User), _) => (lang::get!("someone"), String::new(), false),
+            (None, Some(entity_type)) if change.entity_id.is_none() => (
+                lang::get!("several :kind", kind = entity_type.label()),
+                String::new(),
+                false,
+            ),
+            (None, Some(entity_type)) => match start {
+                Some(name) => (name, String::new(), true),
+                None => (kind(entity_type), String::new(), false),
+            },
+            (None, None) => (lang::get!("something"), String::new(), false),
+        };
+        let sentence = said(change.action, &name);
+
+        match is_named {
+            true => (sentence, subject),
+            false => (capitalized(&sentence), subject),
         }
     }
 
@@ -737,16 +817,33 @@ fn seen_by(access: &Clearance, items: Option<Condition>) -> Option<Condition> {
     Some(items.unwrap_or_else(|| Change::entity_type.is_not_null()) | given)
 }
 
-/// The account or server that a change took its values from or sent them to, also from rows that
-/// named it only in their summary.
-fn source_of(change: &Change) -> Option<String> {
-    change
-        .source
-        .clone()
-        .or_else(|| match Origin::told_by(&change.summary) {
-            Some(Origin::Sync(source) | Origin::Publish(source)) => Some(source),
-            _ => None,
-        })
+/// What happened, told with nothing but the name of what it happened to. Every action has words of
+/// its own here, so that a new one can't fall back on what was stored.
+fn said(action: ChangeAction, name: &str) -> String {
+    match action {
+        ChangeAction::Create => lang::get!(":name was added.", name = name),
+        ChangeAction::Update => lang::get!(":name was updated.", name = name),
+        ChangeAction::Publish => lang::get!(":name was sent to its provider.", name = name),
+        ChangeAction::Delete => lang::get!(":name was deleted.", name = name),
+        ChangeAction::Restore => lang::get!(":name was restored.", name = name),
+        ChangeAction::AssignProject => lang::get!(":name was moved to another project.", name = name),
+        ChangeAction::ApplyTemplate => lang::get!(":name was made from a template.", name = name),
+        ChangeAction::Revert => lang::get!("The change to :name was rolled back.", name = name),
+        ChangeAction::Verify => lang::get!(":name was checked.", name = name),
+        ChangeAction::Grant => lang::get!("Access to :name was given.", name = name),
+        ChangeAction::Revoke => lang::get!("Access to :name was taken away.", name = name),
+        ChangeAction::Upload => lang::get!("A file was uploaded to :name.", name = name),
+        ChangeAction::Copy => lang::get!("A file was copied in :name.", name = name),
+    }
+}
+
+/// A sentence that starts with words rather than with the name of an item.
+fn capitalized(sentence: &str) -> String {
+    let mut chars = sentence.chars();
+
+    chars
+        .next()
+        .map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
 }
 
 /// The changes of what someone sees, and of everything of theirs that was deleted. What a change is

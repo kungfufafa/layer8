@@ -1,6 +1,6 @@
 //! What the pages of every kind of entity share: listing, saving, and deleting.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
@@ -10,7 +10,7 @@ use serde_json::{Map, Value, json};
 
 use crate::actions::{Details, delete_entities, describe, record_edit};
 use crate::graph::{CheckedSuggestion, Graph, Path, Problem, ensure_within_access};
-use crate::models::{Change, ChangeAction, EntityKey, EntityType, GraphKind, RelationType, SshKey};
+use crate::models::{Change, ChangeAction, Clearance, EntityKey, EntityType, GraphKind, RelationType, SshKey};
 
 #[laravel::query]
 pub struct DeleteOptions {
@@ -125,7 +125,7 @@ where
     })
     .await?;
 
-    toast(&change.summary)
+    toast_of(change).await
 }
 
 /// Saves the changes to an entity with its details, and records what they changed in the history.
@@ -153,7 +153,7 @@ pub async fn updated(
     .await?;
 
     match change {
-        Some(change) => toast(&change.summary),
+        Some(change) => toast_of(change).await,
         None => toast(&lang::get!("Nothing was changed.")),
     }
 }
@@ -166,8 +166,9 @@ pub async fn deleted(entity: impl Into<EntityKey>, options: DeleteOptions) -> la
 
 pub async fn deleted_all(entity_type: EntityType, ids: &[u64], force: bool) -> laravel::Result<Redirect> {
     let change = delete_entities(entity_type, ids, force).await?;
+    let undo = Some(change.id);
     let message = match change.entity_id {
-        Some(_) => change.summary,
+        Some(_) => told(change).await?,
         None => lang::get!(":count items were deleted.", count = ids.len().to_string()),
     };
 
@@ -175,11 +176,31 @@ pub async fn deleted_all(entity_type: EntityType, ids: &[u64], force: bool) -> l
         "toast",
         Toast {
             message: &message,
-            undo: Some(change.id),
+            undo,
         },
     )?;
 
     Ok(Redirect::back())
+}
+
+/// Tells someone what their change did, in the words that their history uses.
+pub async fn toast_of(change: Change) -> laravel::Result<Redirect> {
+    toast(&told(change).await?)
+}
+
+/// What a change says to the person of this request. Someone with limits hears it from their own graph
+/// after the change, or as the request found it when the item is gone, never in the stored words.
+pub async fn told(change: Change) -> laravel::Result<String> {
+    if Clearance::current()?.limits.is_none() {
+        return Ok(change.summary);
+    }
+    let now = Graph::visible_now().await?;
+    let graph = match change.entity().is_some_and(|key| now.row(key).is_none()) {
+        true => Graph::visible().await?,
+        false => now,
+    };
+
+    Ok(graph.told(change, &HashMap::new()).summary)
 }
 
 pub fn toast(message: &str) -> laravel::Result<Redirect> {
