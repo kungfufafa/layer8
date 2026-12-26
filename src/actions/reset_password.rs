@@ -35,19 +35,26 @@ pub async fn make_reset_link(user: &User) -> laravel::Result<ResetLink> {
     .await?;
 
     let url = route!(password_resets::edit, &token)?;
-    let is_emailed = laravel::config().mail.default != "log";
-
-    if is_emailed {
-        mail::to(user)
-            .queue(PasswordResetLink {
-                name: user.name.clone(),
-                url: url.clone(),
-                minutes: RESET_LINK_MINUTES,
-            })
-            .await?;
-    }
+    let is_emailed = laravel::config().mail.default != "log" && email_link(user, &url).await;
 
     Ok(ResetLink { url, is_emailed })
+}
+
+/// An email that fails is only reported, because the link still has to be shown.
+async fn email_link(user: &User, url: &str) -> bool {
+    let link = PasswordResetLink {
+        name: user.name.clone(),
+        url: url.to_owned(),
+        minutes: RESET_LINK_MINUTES,
+    };
+
+    match mail::to(user).queue(link).await {
+        Ok(_) => true,
+        Err(error) => {
+            laravel::report(error);
+            false
+        }
+    }
 }
 
 /// Whose link this is, while it still works.

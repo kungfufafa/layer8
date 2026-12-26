@@ -1,0 +1,47 @@
+[Unit]
+Description=Layer8 queue worker
+Documentation=https://github.com/kungfufafa/layer8#dengan-systemd
+After=network-online.target layer8-web.service
+Wants=network-online.target
+
+[Service]
+Type=exec
+User=layer8
+Group=layer8
+WorkingDirectory=/opt/layer8
+ExecStart=/opt/layer8/layer8 queue:work
+Restart=always
+RestartSec=5
+# Stops only the worker at first, so that the ssh and rclone of a running backup keep going while it finishes.
+KillMode=mixed
+# Lets a short backup finish. A longer one is cut off, then recorded as a failed backup.
+TimeoutStopSec=10min
+
+StateDirectory=layer8
+ReadWritePaths=/opt/layer8/storage
+UMask=0077
+NoNewPrivileges=true
+CapabilityBoundingSet=
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectProc=invisible
+ProtectClock=true
+ProtectHostname=true
+ProtectControlGroups=true
+ProtectKernelLogs=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RemoveIPC=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

@@ -29,7 +29,7 @@ export default function Edit({ email, minutes }: { email: string | null; minutes
                     className="flex w-full max-w-90 flex-col gap-4 rounded-lg border bg-background p-6"
                 >
                     <p className="text-muted-foreground">
-                        Pilih password baru. Setelah itu, perangkat lain yang masih masuk ke akun ini akan keluar.
+                        Buat password baru. Setelah itu, perangkat lain yang masih masuk ke akun ini akan keluar.
                     </p>
                     <FormField id="email" label="Email">
                         <Input id="email" type="email" autoComplete="username" value={email} readOnly />

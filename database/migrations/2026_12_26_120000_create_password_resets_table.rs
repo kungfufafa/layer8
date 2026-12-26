@@ -1,10 +1,8 @@
 use laravel::db::Transaction;
 
 pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
-    // MySQL and MariaDB keep a table that a failed run made...
-    if tx.schema().has_table("password_resets").await? {
-        return Ok(());
-    }
+    // MySQL and MariaDB keep what a failed run made, which may lack its indexes...
+    tx.schema().drop_if_exists("password_resets").await?;
 
     tx.schema()
         .create("password_resets", |table| {
