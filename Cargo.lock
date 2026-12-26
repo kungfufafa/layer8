@@ -2964,6 +2964,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
+ "tokio-rustls",
  "tracing",
  "url",
  "x509-cert",

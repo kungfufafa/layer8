@@ -1,10 +1,15 @@
+use std::sync::Mutex;
+
 use app::actions::{confirm_two_factor, make_reset_link, start_two_factor};
 use app::mail::PasswordResetLink;
 use app::models::{PasswordReset, User};
 use app::support::totp;
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use laravel::{crypt, mail};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 /// The path that a link opens, which the page puts the new password to. A page escapes its slashes.
 fn path_in(text: &str) -> String {
@@ -272,3 +277,76 @@ async fn the_console_prints_a_link_for_an_admin_who_is_locked_out(app: Applicati
     Ok(())
 }
 
+static SMTP_SERVER: Mutex<Option<std::net::TcpListener>> = Mutex::new(None);
+
+fn app_with_smtp() -> Application {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
+    let port = listener.local_addr().expect("an address").port().to_string();
+    *SMTP_SERVER.lock().expect("the server") = Some(listener);
+
+    app::testing::configure()
+        .with_envs([
+            ("MAIL_MAILER", "smtp"),
+            ("MAIL_HOST", "127.0.0.1"),
+            ("MAIL_PORT", port.as_str()),
+            ("MAIL_ENCRYPTION", "none"),
+            ("MAIL_USERNAME", "layer8"),
+            ("MAIL_PASSWORD", "rahasia"),
+        ])
+        .create()
+}
+
+/// Answers like an SMTP server, and returns every line that it was sent.
+async fn serve_smtp(listener: std::net::TcpListener) -> laravel::Result<Vec<String>> {
+    listener.set_nonblocking(true)?;
+    let (stream, _) = tokio::net::TcpListener::from_std(listener)?.accept().await?;
+    let (reader, mut writer) = stream.into_split();
+    let mut lines = BufReader::new(reader).lines();
+    let mut heard = Vec::new();
+    let mut in_data = false;
+
+    writer.write_all(b"220 mail.example.com ESMTP\r\n").await?;
+    while let Some(line) = lines.next_line().await? {
+        heard.push(line.clone());
+        let reply: &[u8] = match line.as_str() {
+            "." if in_data => {
+                in_data = false;
+                b"250 queued\r\n"
+            }
+            _ if in_data => continue,
+            "DATA" => {
+                in_data = true;
+                b"354 go on\r\n"
+            }
+            "QUIT" => {
+                writer.write_all(b"221 bye\r\n").await?;
+                break;
+            }
+            _ if line.starts_with("EHLO") => b"250-mail.example.com\r\n250-AUTH LOGIN PLAIN\r\n250 8BITMIME\r\n",
+            _ if line.starts_with("AUTH PLAIN") => b"235 welcome\r\n",
+            _ => b"250 ok\r\n",
+        };
+        writer.write_all(reply).await?;
+    }
+
+    Ok(heard)
+}
+
+#[laravel::test(app = app_with_smtp)]
+async fn the_link_is_emailed_through_an_smtp_server(_app: Application) -> laravel::Result<()> {
+    let listener = SMTP_SERVER.lock().expect("the server").take().expect("a listener");
+    let server = tokio::spawn(serve_smtp(listener));
+    let sari = User::factory().viewer().create().await?;
+
+    let path = link_for(&sari).await?;
+    let heard = server.await.expect("the server ran")?;
+
+    let credentials = BASE64.encode("\0layer8\0rahasia");
+    assert!(heard.contains(&format!("AUTH PLAIN {credentials}")), "{heard:#?}");
+    assert!(heard.contains(&format!("RCPT TO:<{}>", sari.email)), "{heard:#?}");
+    let data = heard.join("\n").replace("=\n", "").replace("=3D", "=");
+    assert!(data.contains(&path), "{data}");
+    assert_eq!(heard.last().map(String::as_str), Some("QUIT"));
+
+    Ok(())
+}
