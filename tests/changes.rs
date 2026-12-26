@@ -2,7 +2,7 @@ use app::actions::{delete_entity, record_edit};
 use app::http::handlers::changes::{ChangeFilters, history};
 use app::models::{
     BackupDestination, Change, ChangeAction, ComputeCategory, ComputeNode, Deployment, DestinationKind, Domain,
-    EntityKey, Environment, Hop, HopCategory, HopListener, HopRule, Policy, Provider, Subdomain, User,
+    EntityKey, Environment, Hop, HopCategory, HopListener, HopRule, Policy, Provider, StackTemplate, Subdomain, User,
 };
 use laravel::db::{self, AssertSqlSafe, Driver};
 use laravel::model::{create, update};
@@ -293,6 +293,45 @@ async fn a_policy_edit_keeps_what_it_protects(app: Application) -> laravel::Resu
             "after": [{ "entity_type": "compute_node", "id": db.id, "label": "vm-db" }],
         }])
     );
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_template_keeps_what_it_set_on_its_app(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let environment = create!(Environment::factory() { name: "Production" }).await?;
+    let template = StackTemplate::query()
+        .filter(StackTemplate::slug.eq("laravel-shared-nginx"))
+        .first_or_fail()
+        .await?;
+
+    app.post(format!("/templates/{}/applications", template.id))
+        .acting_as(&user)
+        .json(json!({ "service_name": "app.example.com", "environment_id": environment.id }))
+        .await
+        .assert_valid(&[]);
+
+    let change = latest().await?;
+    let set: Vec<_> = change
+        .fields()
+        .iter()
+        .map(|field| (field.field.as_str(), &field.before, &field.after))
+        .collect();
+
+    assert_eq!(change.action, ChangeAction::ApplyTemplate);
+    assert!(
+        set.contains(&("service_name", &Value::Null, &json!("app.example.com"))),
+        "{set:?}"
+    );
+    assert!(
+        set.contains(&("framework_kind", &Value::Null, &json!("laravel"))),
+        "{set:?}"
+    );
+
+    restore(&app, &user, &change)
+        .await
+        .assert_invalid_messages(&[("restoration", "Ini sudah tidak bisa dikembalikan.")]);
 
     Ok(())
 }

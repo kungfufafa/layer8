@@ -15,10 +15,7 @@ use crate::models::*;
 pub async fn revert_edit(mut edit: Change) -> laravel::Result<Change> {
     db::transaction(async |_| {
         let fields: Vec<FieldChange> = edit.fields().iter().filter(|field| !field.hidden).cloned().collect();
-        let Some(entity) = edit
-            .entity()
-            .filter(|_| edit.restored_at.is_none() && !fields.is_empty())
-        else {
+        let Some(entity) = edit.entity().filter(|_| edit.is_restorable()) else {
             invalid!(restoration => lang::get!("This can't be rolled back anymore."));
         };
         let graph = Graph::load().await?;

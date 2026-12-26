@@ -106,7 +106,11 @@ impl Change {
 
     /// Whether a deletion can be restored, or an edit be taken back.
     pub fn is_restorable(&self) -> bool {
-        let is_undoable = self.snapshot.is_some() || self.fields().iter().any(|field| !field.hidden);
+        let is_edit = matches!(
+            self.action,
+            ChangeAction::Update | ChangeAction::AssignProject | ChangeAction::Revert
+        );
+        let is_undoable = self.snapshot.is_some() || (is_edit && self.fields().iter().any(|field| !field.hidden));
 
         is_undoable && self.restored_at.is_none()
     }
