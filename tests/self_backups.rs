@@ -1,6 +1,7 @@
 use std::ffi::OsStr;
 use std::fs;
 use std::io::Write;
+use std::path::Path;
 
 use app::actions::{begin_self_backup, send_alerts, start_due_self_backup};
 use app::graph::{Graph, ProblemCode, SelfBackupState};
@@ -148,12 +149,25 @@ fn programs_keeping(files: &Value) -> ProcessFake {
 
 /// A complete backup of a database that these migrations made, or of another application without any.
 async fn backup_of(engine: Engine, migrations: &[&str]) -> laravel::Result<Vec<u8>> {
-    let numbered = migrations.iter().zip(1..);
+    match engine {
+        Engine::Sqlite => sqlite_backup(migrations).await,
+        _ => Ok(dump_of(engine, migrations)),
+    }
+}
 
-    Ok(match engine {
-        Engine::Sqlite => sqlite_backup(migrations).await?,
+/// A dump laid out as the source of its program writes it: pg_dump 18 copies a row a line, mysqldump 8.4 inserts
+/// the rows on one line, and mariadb-dump 11.8 begins with its sandbox line and puts each row on a line of its
+/// own. Both start another INSERT once a statement grows past --net-buffer-length, here after two rows.
+fn dump_of(engine: Engine, migrations: &[&str]) -> Vec<u8> {
+    let numbered: Vec<(usize, &str)> = (1..).zip(migrations.iter().copied()).collect();
+
+    match engine {
+        Engine::Sqlite => unreachable!("a backup of SQLite is a copy of its file"),
         Engine::Postgres => {
-            let rows: String = numbered.map(|(name, id)| format!("{id}\t{name}\t1\n")).collect();
+            let rows: String = numbered
+                .iter()
+                .map(|(id, name)| format!("{id}\t{name}\t1\n"))
+                .collect();
             let table = if migrations.is_empty() {
                 "CREATE TABLE public.oc_users (uid text);\n".to_owned()
             } else {
@@ -167,28 +181,45 @@ async fn backup_of(engine: Engine, migrations: &[&str]) -> laravel::Result<Vec<u
                 .into_bytes()
         }
         Engine::Mysql | Engine::Mariadb => {
-            let values: Vec<String> = numbered.map(|(name, id)| format!("({id},'{name}',1)")).collect();
-            let (program, server) = if engine == Engine::Mysql {
-                ("MySQL dump 10.13  Distrib 8.4.0", "8.4.0")
+            let (head, after_values, between_rows) = if engine == Engine::Mysql {
+                (
+                    "-- MySQL dump 10.13  Distrib 8.4.0, for Linux (x86_64)\n--\n-- Server version\t8.4.0\n",
+                    " ",
+                    ",",
+                )
             } else {
-                ("MariaDB dump 10.19-11.8.2-MariaDB", "11.8.2-MariaDB")
+                (
+                    "/*M!999999\\- enable the sandbox mode */ \n\
+                     -- MariaDB dump 10.19-11.8.2-MariaDB, for debian-linux-gnu (x86_64)\n--\n\
+                     -- Server version\t11.8.2-MariaDB-ubu2404\n",
+                    "\n",
+                    ",\n",
+                )
             };
+            let inserts: String = numbered
+                .chunks(2)
+                .map(|rows| {
+                    let values: Vec<String> = rows.iter().map(|(id, name)| format!("({id},'{name}',1)")).collect();
+
+                    format!("INSERT INTO `migrations` VALUES{after_values}{};\n", values.join(between_rows))
+                })
+                .collect();
             let table = if migrations.is_empty() {
                 "CREATE TABLE `wp_users` (`ID` bigint);\n".to_owned()
             } else {
                 format!(
                     "CREATE TABLE `migrations` (`id` int, `migration` varchar(255), `batch` int);\n\
-                     INSERT INTO `migrations` VALUES {};\n",
-                    values.join(",")
+                     LOCK TABLES `migrations` WRITE;\n{inserts}UNLOCK TABLES;\n"
                 )
             };
 
-            format!(
-                "-- {program}, for Linux (x86_64)\n--\n-- Server version\t{server}\n\n{table}-- Dump completed on 2026-12-26\n"
-            )
-            .into_bytes()
+            format!("{head}\n{table}-- Dump completed on 2026-12-26 10:00:00\n").into_bytes()
         }
-    })
+    }
+}
+
+async fn origin(file: &Path) -> Result<(), String> {
+    Dump::open(file)?.check_origin().await
 }
 
 async fn sqlite_backup(migrations: &[&str]) -> laravel::Result<Vec<u8>> {
@@ -820,6 +851,26 @@ async fn a_restore_takes_only_a_backup_of_this_layer8_or_an_older_one(app: Appli
             .assert_error_output_contains(refusal);
     }
     assert!(User::find(user.id).await?.is_some());
+
+    Ok(())
+}
+
+/// What each program writes is read on any database, so that this runs without their servers too.
+#[laravel::test]
+async fn a_backup_is_known_however_its_program_lays_out_the_migrations(_app: Application) -> laravel::Result<()> {
+    let folder = TempDir::new()?;
+    let newer = [LAYER8[0], LAYER8[1], "2099_01_01_000000_create_robots_table"];
+
+    for engine in [Engine::Postgres, Engine::Mysql, Engine::Mariadb] {
+        let file = folder.path().join(format!("{}.sql", engine.name()));
+
+        fs::write(&file, dump_of(engine, &LAYER8))?;
+        assert_eq!(origin(&file).await, Ok(()), "{}", engine.name());
+
+        fs::write(&file, dump_of(engine, &newer))?;
+        let refused = origin(&file).await.expect_err("robots come from a newer Layer8");
+        assert!(refused.contains("Perbarui Layer8 dulu"), "{}: {refused}", engine.name());
+    }
 
     Ok(())
 }

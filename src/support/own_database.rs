@@ -692,10 +692,12 @@ async fn read_sqlite_migrations(connection: &Connection) -> laravel::Result<Opti
         .map(Some)
 }
 
-/// The migrations in the rows that a dump writes into the table `migrations`.
+/// The migrations in the rows that a dump writes into the table `migrations`, wherever its program breaks the
+/// lines of a statement: mysqldump puts the rows of an INSERT on one line, and mariadb-dump each on its own.
 fn dumped_migrations(path: &Path) -> io::Result<Vec<String>> {
     let mut names = Vec::new();
     let mut is_copying = false;
+    let mut is_inserting = false;
 
     for line in BufReader::new(File::open(path)?).split(b'\n') {
         let line = line?;
@@ -706,12 +708,13 @@ fn dumped_migrations(path: &Path) -> io::Result<Vec<String>> {
             names.extend(text().split('\t').nth(1).map(str::to_owned));
         } else if line.starts_with(b"COPY ") {
             is_copying = MIGRATIONS_TABLE.is_match(&text());
-        } else if line.starts_with(b"INSERT INTO ") && MIGRATIONS_TABLE.is_match(&text()) {
+        } else if is_inserting || (line.starts_with(b"INSERT INTO ") && MIGRATIONS_TABLE.is_match(&text())) {
             names.extend(
                 INSERTED_MIGRATION
                     .captures_iter(&text())
                     .map(|found| found[1].to_owned()),
             );
+            is_inserting = !line.trim_ascii_end().ends_with(b";");
         }
     }
 
