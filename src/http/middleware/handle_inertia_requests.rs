@@ -9,22 +9,22 @@ pub struct HandleInertiaRequests;
 
 impl inertia::Middleware for HandleInertiaRequests {
     async fn share(&self, request: &Request) -> laravel::Result<Props> {
+        let user = request.user::<User>().await?;
+        // This runs before `authorize_access`, so the access of the request isn't known yet...
+        let sees_every_client = match &user {
+            Some(user) => Access::of(user).await?.sees_every_client(),
+            None => false,
+        };
+
         Ok(props! {
             name => laravel::config().app.name.clone(),
-            user => request
-                .user::<User>()
-                .await?
-                .map(|user| {
-                    let sees_every_client = Access::current().is_ok_and(|access| access.sees_every_client());
-
-                    json!({
-                        "name": user.name,
-                        "email": user.email,
-                        "role": user.role,
-                        "sees_every_client": sees_every_client,
-                        "closed": if sees_every_client { &[][..] } else { &CLOSED[..] },
-                    })
-                }),
+            user => user.map(|user| json!({
+                "name": user.name,
+                "email": user.email,
+                "role": user.role,
+                "sees_every_client": sees_every_client,
+                "closed": if sees_every_client { &[][..] } else { &CLOSED[..] },
+            })),
             status => request.session().ok().and_then(|session| session.get::<String>("status")),
         })
     }

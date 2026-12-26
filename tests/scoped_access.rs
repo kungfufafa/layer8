@@ -674,6 +674,27 @@ async fn everyone_who_existed_before_keeps_seeing_every_client(_app: Application
 }
 
 #[laravel::test]
+async fn whoever_sees_every_client_keeps_every_page_open(app: Application) -> laravel::Result<()> {
+    let alfa = two_clients().await?;
+
+    for (user, sees_every_client) in [
+        (person(Role::Admin).await?, true),
+        (person(Role::Editor).await?, true),
+        (limited_to(&alfa.client, Role::Editor).await?, false),
+    ] {
+        for uri in ["/", "/domains"] {
+            let props = props_of(&app.get(uri).acting_as(&user).await);
+            let closed = props["user"]["closed"].as_array().map_or(0, Vec::len);
+
+            assert_eq!(props["user"]["sees_every_client"], json!(sees_every_client), "{uri}");
+            assert_eq!(closed == 0, sees_every_client, "{uri}");
+        }
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_new_person_who_isnt_an_admin_gets_a_choice_of_clients(app: Application) -> laravel::Result<()> {
     let alfa = two_clients().await?;
     let admin = User::factory().create().await?;
