@@ -1,6 +1,8 @@
 import type { EntityKey, SyncFailure } from '@/types/inventory';
 
-export type DestinationKind = 'drive' | 's3' | 'sftp' | 'ftp' | 'other';
+export type DestinationKind = 'drive' | 'onedrive' | 's3' | 'sftp' | 'ftp' | 'other';
+/** What Layer8 may do there besides keeping backups. */
+export type Access = 'backups_only' | 'all_files';
 export type Frequency = 'hourly' | 'daily' | 'weekly';
 export type Engine = 'postgres' | 'mysql';
 
@@ -8,6 +10,7 @@ export interface Destination {
     id: number;
     name: string;
     kind: DestinationKind;
+    access: Access;
     settings: {
         client_id?: string;
         endpoint?: string;
@@ -20,8 +23,15 @@ export interface Destination {
         type?: string;
     };
     folder: string;
+    /** The latest check, or nothing while it waits for a login. */
     checked_at: string | null;
     failure: string | null;
+    /** When the checks that keep failing began to. */
+    failing_since: string | null;
+    /** Nothing for what the place doesn't tell. */
+    used_bytes: number | null;
+    free_bytes: number | null;
+    total_bytes: number | null;
 }
 
 export interface BackupFile {

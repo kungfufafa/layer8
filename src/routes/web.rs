@@ -37,7 +37,11 @@ pub fn routes(route: &mut Router) {
             backup_destinations::authorization::create,
         );
         route.get(
-            backup_destinations::authorization::CALLBACK,
+            backup_destinations::authorization::GOOGLE_CALLBACK,
+            backup_destinations::authorization::store,
+        );
+        route.get(
+            backup_destinations::authorization::MICROSOFT_CALLBACK,
             backup_destinations::authorization::store,
         );
         route.post(

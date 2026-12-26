@@ -52,6 +52,11 @@ fn drive(access: &str) -> Value {
         "client_secret": "very-secret" })
 }
 
+fn onedrive(access: &str) -> Value {
+    json!({ "name": "OneDrive", "kind": "onedrive", "access": access, "folder": "Layer8", "client_id": "client",
+        "client_secret": "very-secret" })
+}
+
 fn at(time: &str) -> Timestamp {
     time.parse().expect("a time")
 }
@@ -300,6 +305,104 @@ async fn other_storages_change_their_access_without_a_login(app: Application) ->
     processes.assert_nothing_ran();
     storage.refresh().await?;
     assert_eq!(storage.access, Access::AllFiles);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn onedrive_keeps_the_drive_that_microsoft_tells(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let _processes = working_place(r#"{"total":5000,"used":1000,"free":4000}"#);
+    let graph = client::fake()
+        .with(
+            "graph.microsoft.com/*",
+            json!({ "id": "b!drive-123", "driveType": "business" }),
+        )
+        .prevent_stray_requests();
+    let social = social::fake().with(Provider::MICROSOFT, social::User::fake("microsoft-123"));
+
+    let started = app.post("/backup-destinations").json(onedrive("backups_only")).acting_as(&admin).await;
+    social.assert_redirected(Provider::MICROSOFT);
+    app.get("/auth/microsoft/callback")
+        .acting_as(&admin)
+        .with_cookies_from(&started)
+        .await
+        .assert_redirect_to("/backups");
+
+    graph.assert_sent(|request| request.url().starts_with("https://graph.microsoft.com/v1.0/me/drive"));
+    let storage = BackupDestination::query().first_or_fail().await?;
+    let config = storage.decrypted()?;
+    assert!(config.contains("\ntype = onedrive\n"), "{config}");
+    assert!(config.contains("\ndrive_id = b!drive-123\n"), "{config}");
+    assert!(config.contains("\ndrive_type = business\n"), "{config}");
+    assert!(config.contains("\naccess_scopes = Files.ReadWrite offline_access\n"), "{config}");
+    assert!(config.contains("\ntoken = {\"access_token\":"), "{config}");
+    assert_eq!((storage.failure, storage.free_bytes), (None, Some(4000)));
+    assert!(storage.checked_at.is_some());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn onedrive_asks_microsoft_again_for_all_files(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let _processes = working_place("{}");
+    let _graph = client::fake().with("graph.microsoft.com/*", json!({ "id": "drive-1", "driveType": "personal" }));
+    let social = social::fake().with(Provider::MICROSOFT, social::User::fake("microsoft-123"));
+    let started = app.post("/backup-destinations").json(onedrive("backups_only")).acting_as(&admin).await;
+    app.get("/auth/microsoft/callback").acting_as(&admin).with_cookies_from(&started).await;
+    let mut storage = BackupDestination::query().first_or_fail().await?;
+
+    let wish = json!({ "name": "OneDrive", "kind": "onedrive", "access": "all_files", "folder": "Layer8",
+        "client_id": "client" });
+    let asked = app.put(format!("/backup-destinations/{}", storage.id)).json(wish).acting_as(&admin).await;
+    social.assert_redirected(Provider::MICROSOFT);
+    storage.refresh().await?;
+    assert_eq!(storage.access, Access::BackupsOnly);
+
+    app.get("/auth/microsoft/callback").acting_as(&admin).with_cookies_from(&asked).await;
+    storage.refresh().await?;
+    assert_eq!(storage.access, Access::AllFiles);
+    let config = storage.decrypted()?;
+    assert!(config.contains("\naccess_scopes = Files.Read Files.ReadWrite Files.Read.All Files.ReadWrite.All offline_access\n"));
+    assert_eq!(config.matches("drive_id = ").count(), 1, "{config}");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_account_without_onedrive_is_told_so(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let processes = process::fake().prevent_stray_processes();
+    let _graph = client::fake().with("graph.microsoft.com/*", client::response().status(404));
+    let _social = social::fake().with(Provider::MICROSOFT, social::User::fake("microsoft-123"));
+
+    let started = app.post("/backup-destinations").json(onedrive("backups_only")).acting_as(&admin).await;
+    app.get("/auth/microsoft/callback").acting_as(&admin).with_cookies_from(&started).await;
+
+    processes.assert_nothing_ran();
+    let storage = BackupDestination::query().first_or_fail().await?;
+    assert_eq!(storage.checked_at, None);
+    assert!(storage.failure.as_deref().is_some_and(|failure| failure.contains("OneDrive")));
+    assert!(!storage.decrypted()?.contains("token = "));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn microsoft_is_asked_for_the_access_that_is_chosen(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let _processes = process::fake().prevent_stray_processes();
+
+    for (access, sees_everything) in [("backups_only", false), ("all_files", true)] {
+        let asked = app.post("/backup-destinations").json(onedrive(access)).acting_as(&admin).await;
+        let location = asked.header("location").unwrap_or_default().to_owned();
+        assert!(location.starts_with("https://login.microsoftonline.com/"), "{location}");
+        assert!(location.contains("Files.ReadWrite") && location.contains("offline_access"), "{location}");
+        assert_eq!(location.contains("Files.ReadWrite.All"), sees_everything, "{location}");
+        assert!(location.contains("auth%2Fmicrosoft%2Fcallback"), "{location}");
+        BackupDestination::query().first_or_fail().await?.delete().await?;
+    }
 
     Ok(())
 }

@@ -51,6 +51,7 @@ pub struct DestinationInput {
         max_length(255),
         regex(r"\A[^\r\n]*\z"),
         required_if(kind, "drive"),
+        required_if(kind, "onedrive"),
         label = "client ID"
     )]
     client_id: Option<String>,
@@ -149,7 +150,7 @@ impl DestinationInput {
     /// What may be shown again when someone changes this.
     fn settings(&self) -> Value {
         match self.kind {
-            DestinationKind::Drive => json!({ "client_id": self.client_id }),
+            DestinationKind::Drive | DestinationKind::Onedrive => json!({ "client_id": self.client_id }),
             DestinationKind::S3 => json!({
                 "endpoint": self.endpoint(),
                 "region": self.region,
@@ -222,6 +223,26 @@ impl DestinationInput {
                         ("scope", authorization::drive_scope(self.access())),
                         ("client_id", self.client_id.as_deref().unwrap_or_default()),
                         ("client_secret", secret),
+                    ],
+                ))
+            }
+            DestinationKind::Onedrive => {
+                let secret = required(&self.client_secret, "client_secret", "client secret")?;
+                let tenant = &laravel::config().social.microsoft_tenant;
+                // An organization that only lets its own accounts in also renews their logins itself...
+                let token_url = match tenant.as_str() {
+                    "common" => String::new(),
+                    tenant => format!("https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token"),
+                };
+
+                Ok(rclone::section(
+                    REMOTE,
+                    &[
+                        ("type", "onedrive"),
+                        ("client_id", self.client_id.as_deref().unwrap_or_default()),
+                        ("client_secret", secret),
+                        ("access_scopes", authorization::onedrive_scopes(self.access())),
+                        ("token_url", &token_url),
                     ],
                 ))
             }

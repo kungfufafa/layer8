@@ -128,6 +128,8 @@
     "Expires on :time, :days days from now.": "Habis :time, :days hari lagi.",
     "Fill in the share of every project, or leave them all blank.": "Isi persen semua project, atau kosongkan semuanya.",
     "Google refused the login. Check the client ID and the client secret.": "Google menolak loginnya. Periksa client ID dan client secret-nya.",
+    "Microsoft refused the login. Check the client ID and the client secret.": "Microsoft menolak loginnya. Periksa client ID dan client secret-nya.",
+    "This Microsoft account has no OneDrive that Layer8 can find.": "Akun Microsoft ini tidak punya OneDrive yang bisa ditemukan Layer8.",
     "Log in there first.": "Masuk ke sana dulu.",
     "IP address": "alamat IP",
     "If the button doesn't work, paste this URL into your browser:": "Kalau tombolnya tidak berfungsi, salin alamat ini ke browser:",

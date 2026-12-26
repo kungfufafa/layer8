@@ -59,6 +59,7 @@ pub enum Access {
 #[serde(rename_all = "snake_case")]
 pub enum DestinationKind {
     Drive,
+    Onedrive,
     S3,
     Sftp,
     Ftp,
@@ -69,7 +70,7 @@ pub enum DestinationKind {
 impl DestinationKind {
     /// Whether someone logs in there through the browser, which is also how its access is changed.
     pub fn needs_login(self) -> bool {
-        self == Self::Drive
+        matches!(self, Self::Drive | Self::Onedrive)
     }
 }
 
