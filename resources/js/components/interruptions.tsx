@@ -2,11 +2,14 @@ import { Link } from '@inertiajs/react';
 
 import { SeverityIcon } from '@/components/inventory/problem-list';
 import { Button } from '@/components/ui/button';
+import { useRole } from '@/hooks/use-role';
 import { describeInterruption } from '@/lib/interruptions';
 import type { Interruption } from '@/types/interruptions';
 
 /** What keeps Layer8 from staying up to date, above everything that can be old because of it. */
 export function Interruptions({ interruptions }: { interruptions: Interruption[] }) {
+    const { seesEveryClient } = useRole();
+
     return (
         <ul aria-label="Data yang mungkin sudah lama" className="divide-y">
             {interruptions.map((interruption) => {
@@ -22,7 +25,7 @@ export function Interruptions({ interruptions }: { interruptions: Interruption[]
                             <p className="wrap-anywhere">{title}</p>
                             <p className="text-xs text-muted-foreground">{hint}</p>
                         </div>
-                        {interruption.kind !== 'process' && (
+                        {interruption.kind !== 'process' && seesEveryClient && (
                             <Button
                                 variant="outline"
                                 size="sm"
