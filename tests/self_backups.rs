@@ -218,6 +218,11 @@ fn dump_of(engine: Engine, migrations: &[&str]) -> Vec<u8> {
     }
 }
 
+/// A dump that stopped inside its last line, which every program ends with words of its own and MySQL with the time.
+fn without_its_end(dump: &[u8]) -> &[u8] {
+    &dump[..dump.len() - 30]
+}
+
 async fn origin(file: &Path) -> Result<(), String> {
     Dump::open(file)?.check_origin().await
 }
@@ -770,7 +775,7 @@ async fn a_restore_checks_the_backup_before_it_touches_anything(app: Application
         ),
         (
             "incomplete.sql",
-            complete[..complete.len() - 20].to_vec(),
+            without_its_end(&complete).to_vec(),
             "tidak lengkap atau rusak",
         ),
         (
@@ -870,6 +875,14 @@ async fn a_backup_is_known_however_its_program_lays_out_the_migrations(_app: App
         fs::write(&file, dump_of(engine, &newer))?;
         let refused = origin(&file).await.expect_err("robots come from a newer Layer8");
         assert!(refused.contains("Perbarui Layer8 dulu"), "{}: {refused}", engine.name());
+
+        fs::write(&file, without_its_end(&dump_of(engine, &LAYER8)))?;
+        let refused = origin(&file).await.expect_err("its end is missing");
+        assert!(
+            refused.contains("tidak lengkap atau rusak"),
+            "{}: {refused}",
+            engine.name()
+        );
     }
 
     Ok(())
