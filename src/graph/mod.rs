@@ -7,6 +7,7 @@ mod differences;
 mod edge;
 mod exposure;
 mod facts;
+mod fields;
 mod interruptions;
 mod labels;
 mod mail;
@@ -20,27 +21,30 @@ mod trace;
 mod zones;
 
 use std::collections::{HashMap, HashSet};
+use std::pin::Pin;
 use std::sync::Arc;
 
 use laravel::db;
+use laravel::time::Timestamp;
 use laravel::time::civil::Date;
 use serde::Serialize;
 use serde_json::Value;
 
 use crate::models::{
-    App, Backup, BackupPlan, BackupStatus, Certificate, Child, Client, ComputeNode, DataResource, DataStore,
-    Deployment, DnsRecord, Domain, EntityKey, EntityType, Environment, ExternalService, FieldMeta, FieldState,
-    GraphKind, GraphSetting, Heartbeat, Hop, HopListener, HopRule, IgnoredDifference, Ip, Lifecycle, LinkedAccount,
-    MailCheck, Monitor, Network, Person, Policy, PolicyAttachment, Project, Provider, Relation, RelationType,
-    ServerConnection, Subdomain, Subscription, Team, Workload, ZoneCheck, for_each_entity,
+    App, Backup, BackupPlan, BackupStatus, Certificate, Change, Check, Child, Client, ComputeNode, DataResource,
+    DataStore, Deployment, DnsRecord, Domain, EntityKey, EntityType, Environment, ExternalService, FieldMeta,
+    FieldState, GraphKind, GraphSetting, Heartbeat, Hop, HopListener, HopRule, IgnoredDifference, Ip, Lifecycle,
+    LinkedAccount, MailCheck, Monitor, Network, Person, Policy, PolicyAttachment, Project, Provider, Relation,
+    RelationType, ServerConnection, Subdomain, Subscription, Team, Workload, ZoneCheck, for_each_entity,
 };
 
-pub use access::{Scope, ensure_within_access, unseen, with_graph_as_found};
+pub use access::{Scope, ensure_within_access, out_of_reach, unseen, with_graph_as_found};
 pub use billing::{Coverage, DomainCare, ExpiryBucket, ProjectCost, SubscriptionBilling};
 pub use differences::{
     Comparison, Confirmation, Difference, DifferenceKind, DifferenceOrigin, Fix, Report, Reports, RuleTarget,
 };
 pub use facts::{Connection, Listing};
+pub use fields::{RENEWAL_FIELDS, diff, key_of, parent_of, unnamed};
 pub use interruptions::{Interruption, Part};
 pub use mail::MailRoute;
 pub use monitoring::Target;
@@ -108,6 +112,14 @@ macro_rules! graph {
             pub today: Date,
             pub expiry_warn_days: i64,
             pub restore_test_max_days: i64,
+            pub checks: HashMap<EntityKey, Check>,
+            /// When what only people vouch for was changed last. Only `load_with_ages` reads it,
+            /// since only the stale check needs it.
+            pub last_changes: Option<HashMap<EntityKey, Timestamp>>,
+            /// What was entered by hand is to be checked again after this many days.
+            pub verification_max_days: i64,
+            /// Nothing could be checked before this day.
+            pub verification_started_on: Date,
             rows: HashMap<EntityType, Vec<Value>>,
             edges: Vec<Edge>,
             outgoing: HashMap<EntityKey, Vec<usize>>,
@@ -117,7 +129,22 @@ macro_rules! graph {
         }
 
         impl Graph {
-            pub async fn load() -> laravel::Result<Self> {
+            /// Boxed, so that every caller keeps only a pointer to this large future on its stack.
+            pub fn load() -> Pin<Box<dyn Future<Output = laravel::Result<Self>> + Send>> {
+                Box::pin(Self::read())
+            }
+
+            /// Also reads what the stale check needs, for where problems are worked out.
+            pub fn load_with_ages() -> Pin<Box<dyn Future<Output = laravel::Result<Self>> + Send>> {
+                Box::pin(async {
+                    let mut graph = Self::read().await?;
+                    graph.last_changes = Some(Change::latest_of(&graph.aged_by_changes()).await?);
+
+                    Ok(graph)
+                })
+            }
+
+            async fn read() -> laravel::Result<Self> {
                 $(let $list = $model::query().order_by($model::id).get().await?;)*
                 let mut rows = HashMap::new();
                 $(rows.insert(EntityType::$model, $list.iter().map(serde_json::to_value).collect::<Result<_, _>>()?);)*
@@ -163,6 +190,12 @@ macro_rules! graph {
                     today: laravel::now().date(),
                     expiry_warn_days: GraphSetting::days("domain_expiry_warn_days", 30).await?,
                     restore_test_max_days: GraphSetting::days("restore_test_max_days", 90).await?,
+                    checks: Change::latest_checks().await?,
+                    last_changes: None,
+                    verification_max_days: GraphSetting::days("verification_max_days", 90).await?,
+                    verification_started_on: GraphSetting::date("verification_started_on")
+                        .await?
+                        .unwrap_or_else(|| laravel::now().date()),
                     rows,
                     edges: Vec::new(),
                     outgoing: HashMap::new(),

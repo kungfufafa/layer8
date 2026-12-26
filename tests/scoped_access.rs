@@ -1,14 +1,15 @@
 use std::collections::BTreeSet;
 
-use app::actions::relate;
+use app::actions::{mark_checked, record_edit, relate};
 use app::ai::agents::Assistant;
 use app::graph::Graph;
 use app::models::{
     Access, App, Backup, BackupDestination, BackupPlan, BackupStatus, Certificate, Change, ChangeAction, Client,
     ComputeCategory, ComputeNode, DataResource, DataStore, Deployment, DestinationKind, DnsRecord, Domain, Engine,
-    EntityKey, EntityType, Environment, ExternalService, Frequency, Hop, HopCategory, HopListener, HopRule, Ip, Limits,
-    MailCheck, Monitor, MonitorStatus, Network, Outage, Policy, Project, Provider, RelationType, Role,
-    ServerConnection, StorageAbility, StoragePermission, Subdomain, Team, User, Workload, ZoneCheck,
+    EntityKey, EntityType, Environment, ExternalService, Frequency, GraphSetting, Hop, HopCategory, HopListener,
+    HopRule, Ip, Limits, MailCheck, Monitor, MonitorStatus, Network, Outage, Policy, PolicyAttachment, Project,
+    Provider, Relation, RelationType, Role, ServerConnection, StorageAbility, StoragePermission, Subdomain, Team, User,
+    Workload, ZoneCheck,
 };
 use app::seeders;
 use laravel::db::{self, col, values};
@@ -408,14 +409,28 @@ fn routes(app: &Application) -> Vec<(Method, String)> {
         .collect()
 }
 
-/// Fills the parameters of a route with the ids of items of B, where the parameter is a kind of item.
+/// Fills the parameters of a route with the ids of items of B, where the parameter is a kind of item,
+/// and of a change to one of them.
 async fn of_b(uri: &str, client: &Client) -> laravel::Result<String> {
     let graph = Graph::load().await?;
     let scope = graph.scope(&limits_of(client));
     let placeholder = Regex::new(r"\{(\w+)\}")?;
+    let change = Change::query()
+        .get()
+        .await?
+        .into_iter()
+        .find(|change| {
+            change
+                .entity()
+                .is_some_and(|key| graph.row(key).is_some() && !scope.sees(key))
+        })
+        .map(|change| change.id);
 
     Ok(placeholder
         .replace_all(uri, |captures: &regex::Captures| {
+            if &captures[1] == "change" {
+                return change.map_or("1".to_owned(), |id| id.to_string());
+            }
             let hidden = EntityType::all()
                 .find(|entity_type| entity_type.name() == &captures[1])
                 .and_then(|entity_type| {
@@ -459,6 +474,9 @@ async fn someone_with_limits_sees_nothing_of_another_client_on_any_page(app: App
         "/api/topology?project=portal".to_owned(),
         "/api/topology/view?project=portal".to_owned(),
         "/api/topology/mermaid".to_owned(),
+        "/changes?kind=relation".to_owned(),
+        "/changes?kind=storage".to_owned(),
+        "/changes?kind=user".to_owned(),
     ]);
 
     for user in [&viewer, &editor] {
@@ -525,6 +543,10 @@ async fn nothing_of_another_client_can_be_changed_through_any_route(app: Applica
         body[field] = json!(hidden_of(entity_type).map(|key| key.id));
     }
 
+    // What is marked as checked: an item that another client uses too, and a link to B...
+    let shared = json!({ "items": [EntityKey::from(&alfa.hypervisor)] });
+    let link = json!({ "relations": [link_to_b(&alfa).await?.id] });
+
     let before = snapshot().await?;
     let placeholder = Regex::new(r"\{(\w+)\}")?;
     let own_of = |name: &str| {
@@ -556,6 +578,8 @@ async fn nothing_of_another_client_can_be_changed_through_any_route(app: Applica
             (&own_route, &body),
             (&own_route, &bare),
             (&in_route, &lists),
+            (&own_route, &shared),
+            (&own_route, &link),
         ] {
             let status = app
                 .request(method.clone(), target)
@@ -1539,6 +1563,333 @@ async fn a_problem_that_another_clients_item_causes_is_kept_without_naming_it(
     let found = Secrets::hidden_from(&alfa.client)
         .await?
         .found_in(&json!(problems).to_string());
+    assert!(found.is_empty(), "{found:?}");
+
+    Ok(())
+}
+
+async fn server_named(name: &str) -> laravel::Result<ComputeNode> {
+    ComputeNode::query()
+        .filter(ComputeNode::name.eq(name))
+        .first_or_fail()
+        .await
+}
+
+/// The link that a workload of A runs on B's server through.
+async fn link_to_b(alfa: &Alfa) -> laravel::Result<Relation> {
+    let staging = server_named("vps-staging").await?;
+
+    Relation::query()
+        .filter(Relation::from_type.eq(EntityType::Workload) & Relation::from_id.eq(alfa.workload.id))
+        .filter(Relation::to_type.eq(EntityType::ComputeNode) & Relation::to_id.eq(staging.id))
+        .first_or_fail()
+        .await
+}
+
+async fn unlink(relation: Relation) -> laravel::Result<Change> {
+    let edit = record_edit(
+        relation.from_key(),
+        ChangeAction::Update,
+        async move { relation.delete().await },
+        |_, name| format!("{name} diubah."),
+    )
+    .await?;
+
+    Ok(edit.expect("a link was taken away"))
+}
+
+async fn noted(key: EntityKey, notes: &'static str) -> laravel::Result<Change> {
+    let edit = record_edit(
+        key,
+        ChangeAction::Update,
+        async move {
+            let mut node = ComputeNode::find_or_fail(key.id).await?;
+            update!(node {
+                notes,
+                attributes: json!({ "recorded_public_ip": notes })
+            })
+            .await
+        },
+        |_, name| format!("{name} diubah."),
+    )
+    .await?;
+
+    Ok(edit.expect("the notes changed"))
+}
+
+#[laravel::test]
+async fn the_history_names_nothing_that_their_changes_point_at_in_another_client(
+    app: Application,
+) -> laravel::Result<()> {
+    let alfa = two_clients().await?;
+    let admin = User::factory().create().await?;
+    let link = link_to_b(&alfa).await?;
+    mark_checked(&[], &[link.id]).await?;
+    let unlinked = unlink(link).await?;
+    let secrets = Secrets::hidden_from(&alfa.client).await?;
+    assert!(secrets.words.iter().any(|word| word == "10.0.0.11"));
+    // An address of B in their own notes is still told without naming it...
+    noted((&alfa.server).into(), "10.0.0.11").await?;
+
+    let changes = |user: &User| {
+        let response = app.get("/changes").acting_as(user);
+        async move { props_of(&response.await)["changes"]["data"].clone() }
+    };
+    assert!(changes(&admin).await.to_string().contains("vps-staging"));
+
+    for user in [
+        limited_to(&alfa.client, Role::Viewer).await?,
+        limited_to(&alfa.client, Role::Editor).await?,
+    ] {
+        let changes = changes(&user).await;
+        let found = secrets.found_in(&changes.to_string());
+        assert!(found.is_empty(), "{:?} reads {found:?} in {changes}", user.role);
+
+        let rows = changes.as_array().expect("a page of changes");
+        let edit = rows
+            .iter()
+            .find(|row| row["id"] == unlinked.id)
+            .expect("their edit is told");
+        let field = &edit["diff"].as_array().expect("its fields")[0];
+        assert_eq!(field["field"], "links.runs_on");
+        let neutral = json!({ "entity_type": "compute_node", "id": null, "label": "Item klien lain" });
+        assert!(
+            field["before"]
+                .as_array()
+                .is_some_and(|before| before.contains(&neutral)),
+            "{field}"
+        );
+        let check = rows
+            .iter()
+            .find(|row| row["action"] == "verify")
+            .expect("the check is told");
+        assert_eq!(check["subject_name"], "Item klien lain");
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_filters_of_the_history_tell_nothing_of_another_clients_rows(app: Application) -> laravel::Result<()> {
+    let alfa = two_clients().await?;
+    let sari = create!(User::factory() { name: "Sari Admin" }).await?;
+    let viewer = limited_to(&alfa.client, Role::Viewer).await?;
+    let b_domain = Domain::query()
+        .filter(Domain::name.eq("example.net"))
+        .first_or_fail()
+        .await?;
+    app.delete(format!("/domains/{}?force=true", b_domain.id))
+        .acting_as(&sari)
+        .await
+        .assert_redirect();
+    let hidden = server_named("vm-app-1").await?;
+    let props = |user: &User, query: String| {
+        let response = app.get(format!("/changes{query}")).acting_as(user);
+        async move { props_of(&response.await) }
+    };
+
+    assert!(
+        props(&sari, String::new()).await["people"]
+            .to_string()
+            .contains("Sari Admin")
+    );
+    let all = props(&viewer, String::new()).await;
+    assert_eq!(all["people"], json!([]));
+    assert_eq!(
+        all["changes"]["total"],
+        json!(all["changes"]["data"].as_array().map(Vec::len))
+    );
+    let found = Secrets::hidden_from(&alfa.client)
+        .await?
+        .found_in(&all["directory"].to_string());
+    assert!(found.is_empty(), "{found:?}");
+
+    let unknown = props(&viewer, "?item=compute_node:999999".to_owned()).await["changes"].clone();
+    for query in [
+        format!("?item=compute_node:{}", hidden.id),
+        format!("?item=domain:{}", b_domain.id),
+        "?by=Sari%20Admin".to_owned(),
+        "?kind=domain&action=delete".to_owned(),
+    ] {
+        let changes = &props(&viewer, query.clone()).await["changes"];
+        assert_eq!(changes["total"], unknown["total"], "{query}");
+        assert_eq!(changes["last_page"], unknown["last_page"], "{query}");
+        assert_eq!(changes["data"], json!([]), "{query}");
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn they_mark_as_checked_only_what_they_may_change(app: Application) -> laravel::Result<()> {
+    let alfa = two_clients().await?;
+    let editor = limited_to(&alfa.client, Role::Editor).await?;
+    let to_b = link_to_b(&alfa).await?;
+    let own = relate(&alfa.workload, RelationType::RunsOn, &alfa.server).await?;
+    let from_shared = relate(&alfa.hypervisor, RelationType::BelongsToProject, &alfa.project).await?;
+    let before = Change::query().count().await?;
+
+    for (input, field) in [
+        (json!({ "items": [EntityKey::from(&alfa.hypervisor)] }), "items.0.id"),
+        (json!({ "relations": [to_b.id] }), "relations.0"),
+        (json!({ "relations": [from_shared.id] }), "relations.0"),
+        (json!({ "relations": [999_999] }), "relations.0"),
+    ] {
+        app.post("/verifications")
+            .acting_as(&editor)
+            .json(input)
+            .await
+            .assert_invalid(&[field]);
+    }
+    assert_eq!(Change::query().count().await?, before);
+
+    app.post("/verifications")
+        .acting_as(&editor)
+        .json(json!({ "items": [EntityKey::from(&alfa.server)], "relations": [own.id] }))
+        .await
+        .assert_valid(&[]);
+    assert_eq!(Change::query().count().await?, before + 2);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_rollback_puts_back_nothing_of_another_client_and_asks_what_a_save_asks(
+    app: Application,
+) -> laravel::Result<()> {
+    let alfa = two_clients().await?;
+    let admin = User::factory().create().await?;
+    let editor = limited_to(&alfa.client, Role::Editor).await?;
+    let restore = |change: &Change| {
+        app.post(format!("/changes/{}/restoration", change.id))
+            .acting_as(&editor)
+    };
+
+    let shared = noted((&alfa.hypervisor).into(), "rak 2").await?;
+    restore(&shared).await.assert_invalid_messages(&[(
+        "restoration",
+        "Ini dipakai klien lain juga. Minta admin untuk mengubahnya.",
+    )]);
+
+    let unlinked = unlink(link_to_b(&alfa).await?).await?;
+    restore(&unlinked)
+        .await
+        .assert_invalid_messages(&[("links.runs_on", "Ini mengarah ke item yang tidak bisa Anda lihat.")]);
+    assert!(link_to_b(&alfa).await.is_err());
+
+    let staging = server_named("vps-staging").await?;
+    relate(&alfa.workload, RelationType::RunsOn, &staging).await?;
+    let own = Relation::query()
+        .filter(Relation::from_type.eq(EntityType::Workload) & Relation::from_id.eq(alfa.workload.id))
+        .filter(Relation::to_type.eq(EntityType::ComputeNode) & Relation::to_id.eq(alfa.server.id))
+        .first_or_fail()
+        .await?;
+    let kept_b = unlink(own).await?;
+    restore(&kept_b).await.assert_valid(&[]);
+    let runs_on: BTreeSet<u64> = Relation::query()
+        .filter(Relation::from_type.eq(EntityType::Workload) & Relation::from_id.eq(alfa.workload.id))
+        .filter(Relation::rel_type.eq(RelationType::RunsOn))
+        .get()
+        .await?
+        .iter()
+        .map(|relation| relation.to_id)
+        .collect();
+    assert_eq!(runs_on, BTreeSet::from([alfa.server.id, staging.id]));
+
+    app.post(format!("/changes/{}/restoration", unlinked.id))
+        .acting_as(&admin)
+        .await
+        .assert_invalid(&["links.runs_on"]);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn saving_a_policy_keeps_what_it_protects_of_another_client(app: Application) -> laravel::Result<()> {
+    let alfa = two_clients().await?;
+    let editor = limited_to(&alfa.client, Role::Editor).await?;
+    let policy = Policy::query()
+        .filter(Policy::name.eq("Alfa firewall"))
+        .first_or_fail()
+        .await?;
+    let hidden = server_named("vm-app-1").await?;
+    create!(PolicyAttachment {
+        policy_id: policy.id,
+        target_type: EntityType::ComputeNode,
+        target_id: hidden.id,
+    })
+    .await?;
+
+    app.put(format!("/policies/{}", policy.id))
+        .acting_as(&editor)
+        .json(json!({
+            "name": "Alfa firewall",
+            "category": "firewall",
+            "targets": [EntityKey::from(&alfa.server)],
+            "details": {
+                "lifecycle": "active",
+                "links": [{ "rel_type": "belongs_to_project", "targets": [{ "entity_type": "project", "id": alfa.project.id }] }],
+            },
+        }))
+        .await
+        .assert_valid(&[]);
+
+    let protects: BTreeSet<u64> = PolicyAttachment::query()
+        .filter(PolicyAttachment::policy_id.eq(policy.id))
+        .get()
+        .await?
+        .iter()
+        .map(|attachment| attachment.target_id)
+        .collect();
+    assert_eq!(protects, BTreeSet::from([alfa.server.id, hidden.id]));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn only_what_they_see_goes_stale_for_them(app: Application) -> laravel::Result<()> {
+    app.travel_to(
+        "2027-01-01T08:00:00Z"
+            .parse::<laravel::time::Timestamp>()
+            .expect("a moment"),
+    );
+    GraphSetting::update_or_create(
+        GraphSetting::key.eq("verification_started_on"),
+        create!(GraphSetting {
+            value: "2027-01-01",
+            ..
+        }),
+    )
+    .await?;
+    let alfa = two_clients().await?;
+    let admin = User::factory().create().await?;
+    let viewer = limited_to(&alfa.client, Role::Viewer).await?;
+    app.travel_to(
+        "2027-06-01T08:00:00Z"
+            .parse::<laravel::time::Timestamp>()
+            .expect("a moment"),
+    );
+
+    let problems = |user: &User| {
+        let response = app.get("/problems").acting_as(user);
+        async move { props_of(&response.await)["problems"].clone() }
+    };
+    let stale_links = |problems: &Value| {
+        problems
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|problem| {
+                problem["code"] == "links_stale" && problem["entity"] == json!(EntityKey::from(&alfa.workload))
+            })
+            .map(|problem| problem["values"]["count"].clone())
+    };
+
+    assert_eq!(stale_links(&problems(&admin).await), Some(json!(2)));
+    let theirs = problems(&viewer).await;
+    assert_eq!(stale_links(&theirs), Some(json!(1)));
+    assert!(theirs.to_string().contains("data_stale"));
+    let found = Secrets::hidden_from(&alfa.client).await?.found_in(&theirs.to_string());
     assert!(found.is_empty(), "{found:?}");
 
     Ok(())

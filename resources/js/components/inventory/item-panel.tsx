@@ -1,8 +1,10 @@
-import { Link } from '@inertiajs/react';
+import { Link, usePage } from '@inertiajs/react';
 import {
     IconAlertTriangle,
+    IconChecks,
     IconCircleCheck,
     IconExternalLink,
+    IconHistory,
     IconInfoCircle,
     IconPencil,
     IconPlus,
@@ -12,9 +14,10 @@ import {
 } from '@tabler/icons-react';
 
 import { AttributeValue, iconOf } from '@/components/inventory/attributes';
-import { EntityChips } from '@/components/inventory/entity-chip';
+import { EntityChip, EntityChips } from '@/components/inventory/entity-chip';
 import { Row } from '@/components/inventory/facts';
 import { ItemFacts } from '@/components/inventory/item-facts';
+import { MarkChecked } from '@/components/inventory/mark-checked';
 import { PathSteps } from '@/components/inventory/path-steps';
 import { ProblemList } from '@/components/inventory/problem-list';
 import { SpecFacts } from '@/components/inventory/server-facts';
@@ -24,7 +27,7 @@ import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useRole } from '@/hooks/use-role';
 import { connections, entities } from '@/lib/entities';
-import { formatDateTime, keyOf, lifecycles, splitTags } from '@/lib/inventory';
+import { formatDate, formatDateTime, keyOf, lifecycles, splitTags } from '@/lib/inventory';
 import { isShown, valueOf } from '@/lib/items';
 import type { EntityKey, EntityType, Item, Problem } from '@/types/inventory';
 
@@ -74,6 +77,8 @@ interface Props {
 export function ItemPanel({ type, item, problems, onEdit, onDelete, onClose }: Props) {
     const { canEdit: mayEdit } = useRole();
     const canEdit = mayEdit && item.changeable;
+    const { url } = usePage();
+    const tab = new URLSearchParams(url.split('?')[1]).get('tab');
     const { icon: Icon, label, fields, links, children = {} } = entities[type];
     const lifecycle = lifecycles[item.values.lifecycle];
     const related = groupRelated(type, item);
@@ -108,7 +113,7 @@ export function ItemPanel({ type, item, problems, onEdit, onDelete, onClose }: P
                 </>
             }
         >
-            <Tabs defaultValue={trace ? 'path' : 'details'} className="min-h-0 flex-1 gap-0">
+            <Tabs key={tab} defaultValue={tab ?? (trace ? 'path' : 'details')} className="min-h-0 flex-1 gap-0">
                 <TabsList variant="line" className="shrink-0 px-2">
                     {trace && (
                         <TabsTrigger value="path">
@@ -157,12 +162,23 @@ export function ItemPanel({ type, item, problems, onEdit, onDelete, onClose }: P
                             );
                         })}
                     </dl>
-                    {item.confirmed && (
-                        <p className="flex items-center gap-1 text-xs text-muted-foreground">
-                            <IconCircleCheck className="size-4 shrink-0 text-tag-green-foreground" />
-                            Cocok dengan {item.confirmed.source}, dicek {formatDateTime(item.confirmed.at)}
-                        </p>
-                    )}
+                    <div className="flex flex-col gap-1.5 text-xs text-muted-foreground">
+                        {item.confirmed && (
+                            <p className="flex items-center gap-1">
+                                <IconCircleCheck className="size-4 shrink-0 text-tag-green-foreground" />
+                                Cocok dengan {item.confirmed.source}, dibaca {formatDateTime(item.confirmed.at)}
+                            </p>
+                        )}
+                        <div className="flex flex-wrap items-center gap-2">
+                            <IconChecks className="size-4 shrink-0" />
+                            <span className="min-w-0 flex-1">
+                                {item.checked
+                                    ? `Dicek oleh ${item.checked.by || 'Sistem'}, ${formatDateTime(item.checked.at)}`
+                                    : 'Belum pernah dicek'}
+                            </span>
+                            {canEdit && <MarkChecked items={[{ entity_type: type, id: item.id }]} />}
+                        </div>
+                    </div>
                     <ItemFacts item={item} isDomain={type === 'domain'} />
                     {tags.length > 0 && (
                         <section className="flex flex-col gap-1.5">
@@ -191,6 +207,45 @@ export function ItemPanel({ type, item, problems, onEdit, onDelete, onClose }: P
                             <EntityChips entities={keys} />
                         </section>
                     ))}
+                    {item.relations.length > 0 && (
+                        <section className="flex min-w-0 flex-col gap-1.5">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                                <h3 className="text-xs text-muted-foreground">Hubungan yang dicatat</h3>
+                                {canEdit && (
+                                    <MarkChecked
+                                        relations={item.relations.map(({ id }) => id)}
+                                        label="Semua hubungan sudah dicek"
+                                    />
+                                )}
+                            </div>
+                            <ul className="flex flex-col gap-1">
+                                {item.relations.map((relation) => (
+                                    <li
+                                        key={relation.id}
+                                        className="flex min-h-7 min-w-0 flex-wrap items-center gap-x-2"
+                                    >
+                                        <span className="w-28 shrink-0 truncate text-xs text-muted-foreground">
+                                            {links.find(({ rel }) => rel === relation.rel_type)?.label ??
+                                                connections[relation.rel_type]?.[0] ??
+                                                relation.rel_type}
+                                        </span>
+                                        <EntityChip entity={relation.to} className="max-w-full min-w-0" />
+                                        <span className="ml-auto flex shrink-0 items-center gap-1 text-xs text-foreground-light">
+                                            {relation.last_verified
+                                                ? `dicek ${formatDate(relation.last_verified)}`
+                                                : 'belum dicek'}
+                                            {canEdit && (
+                                                <MarkChecked
+                                                    relations={[relation.id]}
+                                                    iconLabel="Hubungan ini sudah dicek"
+                                                />
+                                            )}
+                                        </span>
+                                    </li>
+                                ))}
+                            </ul>
+                        </section>
+                    )}
                     {canEdit && additions.length > 0 && (
                         <div className="flex flex-wrap gap-2">
                             {additions.map((addition) => (
@@ -213,15 +268,24 @@ export function ItemPanel({ type, item, problems, onEdit, onDelete, onClose }: P
             </Tabs>
             <div className="flex shrink-0 flex-wrap gap-2 border-t border-border-light bg-background-secondary p-2">
                 {canEdit && (
-                    <Button variant="outline" size="sm" className="mr-auto" onClick={onDelete}>
+                    <Button variant="outline" size="sm" onClick={onDelete}>
                         <IconTrash /> Hapus
                     </Button>
                 )}
                 {mayEdit && !item.changeable && (
-                    <p className="mr-auto self-center text-xs text-muted-foreground">
+                    <p className="self-center text-xs text-muted-foreground">
                         Dipakai klien lain juga. Minta admin untuk mengubahnya.
                     </p>
                 )}
+                <Button
+                    variant="outline"
+                    size="sm"
+                    className="mr-auto"
+                    nativeButton={false}
+                    render={<Link href={`/changes?item=${type}:${item.id}`} />}
+                >
+                    <IconHistory /> Riwayat
+                </Button>
                 {care?.dns_url && <ExternalLink href={care.dns_url}>Atur DNS</ExternalLink>}
                 {care?.renewal_url && <ExternalLink href={care.renewal_url}>Perpanjang</ExternalLink>}
                 {type === 'subscription' && typeof item.values.renewal_url === 'string' && (

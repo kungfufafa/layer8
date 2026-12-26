@@ -4,7 +4,7 @@ use laravel::model::{create, update};
 use serde_json::json;
 
 use crate::actions::apply_differences::{deployment_for, provider_for};
-use crate::actions::relate;
+use crate::actions::relate_from;
 use crate::models::{
     ComputeCategory, ComputeNode, EntityKey, FieldMeta, FieldState, Hop, HopCategory, HopListener, HopRule, Lifecycle,
     LinkedAccount, RelationType, TlsMode, Workload,
@@ -70,6 +70,7 @@ pub(super) async fn add_program(
     app: &str,
     environment_id: Option<u64>,
     program: &ObservedProgram,
+    source: &str,
 ) -> laravel::Result<EntityKey> {
     let platform = ComputeNode::find_or_fail(platform_id).await?;
     let deployment = deployment_for(app, None, environment_id).await?;
@@ -81,7 +82,7 @@ pub(super) async fn add_program(
         attributes: json!({ "discovered": true, "program": program.name }),
     })
     .await?;
-    relate(&workload, RelationType::RunsOn, &platform).await?;
+    relate_from(source, &workload, RelationType::RunsOn, &platform).await?;
 
     Ok((&workload).into())
 }

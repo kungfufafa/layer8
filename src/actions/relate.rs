@@ -5,13 +5,26 @@ use laravel::validation::invalid;
 
 use crate::models::{EntityKey, Relation, RelationType};
 
+/// Links two items, as a person does.
 pub async fn relate(
     from: impl Into<EntityKey>,
     rel_type: RelationType,
     to: impl Into<EntityKey>,
 ) -> laravel::Result<Relation> {
-    let (from, to) = (from.into(), to.into());
+    link(from.into(), rel_type, to.into(), "").await
+}
 
+/// Links two items as an account or a server reports them, which vouches for the link while it reads.
+pub async fn relate_from(
+    source: &str,
+    from: impl Into<EntityKey>,
+    rel_type: RelationType,
+    to: impl Into<EntityKey>,
+) -> laravel::Result<Relation> {
+    link(from.into(), rel_type, to.into(), source).await
+}
+
+async fn link(from: EntityKey, rel_type: RelationType, to: EntityKey, source: &str) -> laravel::Result<Relation> {
     if from == to {
         invalid!(relation => lang::get!("An item can't be related to itself."));
     }
@@ -38,7 +51,7 @@ pub async fn relate(
 
         Relation::first_or_create(
             relation.clone() & Relation::to_type.eq(to.entity_type) & Relation::to_id.eq(to.id),
-            create!(Relation { .. }),
+            create!(Relation { source, .. }),
         )
         .await
     })

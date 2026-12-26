@@ -3,7 +3,7 @@ use laravel::lang;
 use laravel::model::create;
 
 use crate::actions::relate;
-use crate::graph::{Graph, ensure_within_access};
+use crate::graph::{Graph, diff, ensure_within_access};
 use crate::models::{
     App, Change, ChangeAction, ComputeNode, Deployment, EntityKey, Environment, HopListener, HopRule, Project,
     RelationType, StackTemplate, Workload,
@@ -33,6 +33,7 @@ pub struct TemplateInput {
 /// Adds an app with its deployment, workloads, and routing in one go.
 pub async fn apply_template(template: &StackTemplate, input: &TemplateInput) -> laravel::Result<Change> {
     db::transaction(async |_| {
+        let before = Graph::load().await?;
         let kind = |name: &str| template.definition[name].as_str().map(str::to_owned);
         let creates_worker = template.definition["creates"]
             .as_array()
@@ -86,15 +87,23 @@ pub async fn apply_template(template: &StackTemplate, input: &TemplateInput) -> 
             }
         }
 
-        ensure_within_access(&Box::pin(Graph::load()).await?, &made)?;
+        let after = Graph::load().await?;
+        ensure_within_access(&after, &made)?;
 
         let summary = lang::get!(
             ":name was created from the template :template.",
             name = app.service_name,
             template = template.name
         );
+        let entity = (&app).into();
 
-        Change::record(&app, ChangeAction::ApplyTemplate, summary).await
+        Change::record_diff(
+            entity,
+            ChangeAction::ApplyTemplate,
+            summary,
+            diff(&before, &after, entity),
+        )
+        .await
     })
     .await
 }

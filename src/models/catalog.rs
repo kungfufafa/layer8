@@ -1,4 +1,5 @@
 use laravel::model::{create, model};
+use laravel::time::civil::Date;
 use serde_json::Value;
 
 #[model]
@@ -35,6 +36,13 @@ impl GraphSetting {
             .and_then(|setting| setting.value.parse().ok())
             .unwrap_or(default))
     }
+
+    pub async fn date(key: &str) -> laravel::Result<Option<Date>> {
+        let setting = Self::find(key).await?;
+
+        Ok(setting.and_then(|setting| setting.value.parse().ok()))
+    }
+
     pub async fn set(key: &str, days: i64) -> laravel::Result<()> {
         Self::update_or_create(
             Self::key.eq(key),

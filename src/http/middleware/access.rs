@@ -11,7 +11,7 @@ use laravel::http::{Method, Next, middleware};
 use laravel::lang;
 use laravel::prelude::*;
 use laravel::validation::invalid;
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 use crate::graph::{Graph, Scope, with_graph_as_found};
 use crate::models::{Access, Change, EntityKey, EntityType, Monitor, StorageAbility, User};
@@ -83,13 +83,20 @@ fn within_access(
 
         for (name, value) in &params {
             if name == "change" {
-                let change: u64 = value.parse().unwrap_or_default();
-                let is_seen = Change::query()
-                    .filter(Change::id.eq(change))
-                    .filter(scope.seen_changes().await?)
-                    .exists()
-                    .await?;
-                laravel::abort_unless(is_seen, 404)?;
+                let id: u64 = value.parse().unwrap_or_default();
+                let Some(change) = Change::query()
+                    .filter(Change::id.eq(id))
+                    .filter(scope.seen_changes(&access).await?)
+                    .first()
+                    .await?
+                else {
+                    return Err(laravel::abort(404));
+                };
+                // Taking back a change saves its item again, unless a deletion took it away...
+                let item = change.entity().filter(|key| graph.row(*key).is_some());
+                if !is_read && item.is_some() {
+                    ensure_changeable(&scope, item, "restoration")?;
+                }
             } else if !NOT_ITEMS.contains(&name.as_str()) {
                 let item = item_of_param(name, value).await?;
                 laravel::abort_unless(item.is_some_and(|key| scope.sees(key)), 404)?;
@@ -139,8 +146,9 @@ fn ensure_changeable(scope: &Scope, item: Option<EntityKey>, field: &str) -> lar
 }
 
 /// Looks at every item that input names: by a foreign key or a list of them, as `{entity_type, id}`,
-/// or as `entity_type` with `ids`. What is acted on (lists, `ids` and `entities`) has to be
-/// changeable, what is pointed at visible or offered by name.
+/// as `entity_type` with `ids`, or as the ids of `relations`. What is acted on (lists, `ids`,
+/// `entities`, `items`, and where a link starts) has to be changeable, what is pointed at visible or
+/// offered by name.
 struct Check<'a> {
     scope: &'a Scope<'a>,
     /// The item that the route names, as it is now. Its own columns may keep pointing where they do.
@@ -164,7 +172,9 @@ impl Check<'_> {
 
     fn fields(&self, fields: &Map<String, Value>, path: &str) -> laravel::Result<()> {
         let entity_type = fields.get("entity_type").and_then(entity_type_of);
-        let acts_on = path.starts_with("entities.") || path.starts_with("ids.");
+        let acts_on = ["entities.", "ids.", "items."]
+            .iter()
+            .any(|list| path.starts_with(list));
 
         if let (Some(entity_type), Some(id)) = (entity_type, fields.get("id")) {
             self.item(entity_type, id, acts_on, &format!("{path}id"))?;
@@ -176,14 +186,23 @@ impl Check<'_> {
 
             if name == "ids" {
                 let Some(entity_type) = entity_type else {
-                    invalid!(field => lang::get!("This item doesn't exist."));
+                    invalid!(field.clone() => lang::get!("This item doesn't exist."));
                 };
                 for (index, id) in as_list(value).iter().enumerate() {
                     self.item(entity_type, id, true, &format!("{field}.{index}"))?;
                 }
+            } else if name == "relations" {
+                for (index, id) in as_list(value).iter().enumerate() {
+                    let field = format!("{field}.{index}");
+                    let Some((from, to)) = id_of(id).and_then(|id| self.scope.link(id)) else {
+                        invalid!(field.clone() => lang::get!("This item doesn't exist."));
+                    };
+                    self.item(from.entity_type, &json!(from.id), true, &field)?;
+                    self.item(to.entity_type, &json!(to.id), false, &field)?;
+                }
             } else if let Some(name) = name.strip_suffix("_ids") {
                 let Some(entity_type) = type_of_id(&format!("{name}_id")) else {
-                    invalid!(field => lang::get!("This item doesn't exist."));
+                    invalid!(field.clone() => lang::get!("This item doesn't exist."));
                 };
                 for (index, id) in as_list(value).iter().enumerate() {
                     self.item(entity_type, id, true, &format!("{field}.{index}"))?;
@@ -192,7 +211,7 @@ impl Check<'_> {
                 match type_of_id(name) {
                     _ if is_unchanged => {}
                     Some(entity_type) => self.item(entity_type, value, false, &field)?,
-                    None => invalid!(field => lang::get!("This item doesn't exist.")),
+                    None => invalid!(field.clone() => lang::get!("This item doesn't exist.")),
                 }
             } else {
                 self.input(value, &format!("{field}."))?;

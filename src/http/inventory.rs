@@ -8,7 +8,7 @@ use laravel::{db, lang};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
-use crate::actions::{Details, delete_entities, describe};
+use crate::actions::{Details, delete_entities, describe, record_edit};
 use crate::graph::{CheckedSuggestion, Graph, Path, Problem, ensure_within_access};
 use crate::models::{Change, ChangeAction, EntityKey, EntityType, GraphKind, RelationType, SshKey};
 
@@ -26,7 +26,7 @@ struct Toast<'a> {
 }
 
 pub async fn page(entity_type: EntityType) -> laravel::Result<Page> {
-    let graph = Graph::visible().await?;
+    let graph = Graph::visible_with_ages().await?;
     let paths = graph.paths();
     let problems = graph.problems(&paths);
     let keys = graph.keys().filter(|key| key.entity_type == entity_type);
@@ -80,6 +80,8 @@ pub fn items(graph: &Graph, keys: impl Iterator<Item = EntityKey>, paths: &[Path
             "projects": graph.effective_projects(key),
             "facts": graph.facts(key, paths, problems),
             "confirmed": confirmed.get(&key),
+            "checked": graph.checks.get(&key),
+            "relations": relations(graph, key),
         })
     })
     .collect()
@@ -126,31 +128,34 @@ where
     toast(&change.summary)
 }
 
-/// Saves the changes to an entity with its details, and records them in the history.
+/// Saves the changes to an entity with its details, and records what they changed in the history.
 pub async fn updated(
     entity: EntityKey,
     details: &Details,
     changes: impl Future<Output = laravel::Result<()>>,
 ) -> laravel::Result<Redirect> {
-    let change = db::transaction(async |_| {
-        let previous = Graph::as_found().await?.label(entity);
+    let changes = async {
         changes.await?;
-        describe(entity, details).await?;
-        let graph = Graph::load().await?;
-        ensure_within_access(&graph, &[entity])?;
-
-        let name = graph.label(entity);
-        let summary = if name == previous {
-            lang::get!(":name was updated.", name = name)
-        } else {
-            lang::get!(":previous was renamed to :name.", previous = previous, name = name)
-        };
-
-        Change::record(entity, ChangeAction::Update, summary).await
-    })
+        describe(entity, details).await
+    };
+    let change = Box::pin(record_edit(
+        entity,
+        ChangeAction::Update,
+        Box::pin(changes),
+        |previous, name| {
+            if name == previous {
+                lang::get!(":name was updated.", name = name)
+            } else {
+                lang::get!(":previous was renamed to :name.", previous = previous, name = name)
+            }
+        },
+    ))
     .await?;
 
-    toast(&change.summary)
+    match change {
+        Some(change) => toast(&change.summary),
+        None => toast(&lang::get!("Nothing was changed.")),
+    }
 }
 
 pub async fn deleted(entity: impl Into<EntityKey>, options: DeleteOptions) -> laravel::Result<Redirect> {
@@ -185,6 +190,22 @@ pub fn toast(message: &str) -> laravel::Result<Redirect> {
 
 pub fn notify(message: &str) -> laravel::Result<()> {
     inertia::flash("toast", Toast { message, undo: None })
+}
+
+fn relations(graph: &Graph, key: EntityKey) -> Vec<Value> {
+    graph
+        .relations
+        .iter()
+        .filter(|relation| relation.from_key() == key)
+        .map(|relation| {
+            json!({
+                "id": relation.id,
+                "rel_type": relation.rel_type,
+                "to": relation.to_key(),
+                "last_verified": relation.last_verified,
+            })
+        })
+        .collect()
 }
 
 fn links(graph: &Graph, key: EntityKey) -> BTreeMap<RelationType, Vec<Value>> {

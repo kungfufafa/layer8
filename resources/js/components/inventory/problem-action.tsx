@@ -33,7 +33,7 @@ export function ProblemAction({ problem, className }: { problem: Problem; classN
         );
     }
 
-    const next = canEdit && !problem.has_hidden_cause ? nextStepOf(problem) : undefined;
+    const next = (canEdit || code === 'links_stale') && !problem.has_hidden_cause ? nextStepOf(problem) : undefined;
     const { label, href } = next && canOpen(next.href) ? next : { label: 'Buka', href: hrefOf(entity) };
     const path = pathOf(url);
     const { item } = whereIs(url);

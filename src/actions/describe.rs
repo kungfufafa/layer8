@@ -8,7 +8,9 @@ use serde_json::{Value, json};
 
 use crate::actions::relate;
 use crate::graph::unseen;
-use crate::models::{EntityKey, EntityType, FieldMeta, FieldState, Lifecycle, Relation, RelationType};
+use crate::models::{
+    EntityKey, EntityType, FieldMeta, FieldState, Lifecycle, PolicyAttachment, Relation, RelationType,
+};
 
 /// What can be recorded about every kind of entity.
 #[laravel::input]
@@ -103,7 +105,7 @@ fn reject_partial_split(links: &Links) -> laravel::Result<()> {
     Ok(())
 }
 
-async fn link(entity: EntityKey, links: &Links) -> laravel::Result<()> {
+pub(crate) async fn link(entity: EntityKey, links: &Links) -> laravel::Result<()> {
     let relations = Relation::query()
         .filter(Relation::rel_type.eq(links.rel_type))
         .filter(Relation::from_type.eq(entity.entity_type) & Relation::from_id.eq(entity.id))
@@ -150,7 +152,38 @@ async fn link(entity: EntityKey, links: &Links) -> laravel::Result<()> {
     Ok(())
 }
 
-async fn mark_not_applicable(entity: EntityKey, fields: &[String]) -> laravel::Result<()> {
+/// Lets a policy protect these targets instead of what it protected. What someone with limits doesn't
+/// see stays protected, since they can't choose it.
+pub async fn protect(policy: u64, targets: &[EntityKey]) -> laravel::Result<()> {
+    let attachments = PolicyAttachment::query()
+        .filter(PolicyAttachment::policy_id.eq(policy))
+        .get()
+        .await?;
+    let unseen = unseen(attachments.iter().map(PolicyAttachment::target_key)).await?;
+    let dropped: Vec<u64> = attachments
+        .iter()
+        .filter(|attachment| !unseen.contains(&attachment.target_key()))
+        .map(|attachment| attachment.id)
+        .collect();
+    PolicyAttachment::query()
+        .filter(PolicyAttachment::id.is_in(dropped))
+        .delete()
+        .await?;
+
+    for target in targets {
+        PolicyAttachment::first_or_create(
+            PolicyAttachment::policy_id.eq(policy)
+                & PolicyAttachment::target_type.eq(target.entity_type)
+                & PolicyAttachment::target_id.eq(target.id),
+            create!(PolicyAttachment { .. }),
+        )
+        .await?;
+    }
+
+    Ok(())
+}
+
+pub(crate) async fn mark_not_applicable(entity: EntityKey, fields: &[String]) -> laravel::Result<()> {
     let marks = FieldMeta::entity_type.eq(entity.entity_type)
         & FieldMeta::entity_id.eq(entity.id)
         & FieldMeta::state.eq(FieldState::NotApplicable);

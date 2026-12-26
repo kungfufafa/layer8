@@ -329,7 +329,7 @@ pub async fn list_changes(
 
     let graph = assistant.graph();
     let changes = query
-        .filter(graph.seen_changes().await?)
+        .filter(graph.seen_changes(&assistant.access).await?)
         .latest(Change::changed_at)
         .latest(Change::id)
         .limit(REMEMBERED)
