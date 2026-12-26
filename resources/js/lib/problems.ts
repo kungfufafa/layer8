@@ -138,6 +138,10 @@ const describers: Record<string, Describe> = {
         title: `${label}: di luar network ${cidr}`,
         hint: 'Pilih network yang benar, atau perbaiki CIDR-nya.',
     }),
+    ip_used_twice: (label, { other }) => ({
+        title: `${label}: alamat ini dipakai dua kali`,
+        hint: `${other ?? 'Alamat lain'} sudah ada di tempat yang sama, jadi catatan DNS dan router memakai yang itu. Pilih network atau klien lain untuk salah satunya.`,
+    }),
     network_overlap: (label, { other, cidr }) => ({
         title: `${label}: rentangnya bertabrakan dengan ${other}`,
         hint: `Alamat di ${cidr} jadi tidak jelas milik network yang mana. Perbaiki CIDR-nya, atau gabungkan keduanya.`,
@@ -390,6 +394,7 @@ const fieldsToFix: Record<string, string> = {
     domain_registrar_unknown: 'registered_at',
     http_after_tls: 'tls_mode',
     ip_outside_cidr: 'network_id',
+    ip_used_twice: 'network_id',
     network_overlap: 'cidr',
     pic_inactive: 'assigned_to',
     port_mismatch: 'target_port',

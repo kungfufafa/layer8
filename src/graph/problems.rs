@@ -106,6 +106,7 @@ pub enum ProblemCode {
     CertHostname,
     HttpAfterTls,
     IpOutsideCidr,
+    IpUsedTwice,
     NetworkOverlap,
     RefsDecommissioned,
     SharedData,
@@ -163,6 +164,7 @@ impl Graph {
         findings.check_dns(paths);
         findings.check_tls(paths);
         findings.check_addresses();
+        findings.check_open_addresses();
         findings.check_overlaps();
         findings.check_references();
         findings.check_hosts();

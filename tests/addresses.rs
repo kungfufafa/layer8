@@ -407,6 +407,7 @@ async fn deleting_a_project_or_its_client_frees_their_addresses(app: Application
     let [open] = &open[..] else {
         panic!("{} open addresses instead of 1", open.len());
     };
+    assert_open_ones_are_reported().await?;
     app.put(format!("/ips/{}", open.id))
         .acting_as(&user)
         .json(ip(&open.address, None))
@@ -418,6 +419,24 @@ async fn deleting_a_project_or_its_client_frees_their_addresses(app: Application
         .await
         .assert_valid(&[]);
     assert_in_place().await?;
+    assert_open_ones_are_reported().await?;
+
+    Ok(())
+}
+
+/// Every open address is reported as used twice, and nothing else is.
+async fn assert_open_ones_are_reported() -> laravel::Result<()> {
+    let graph = Graph::load().await?;
+    let mut reported: Vec<u64> = graph
+        .problems(&graph.paths())
+        .into_iter()
+        .filter(|problem| problem.code == ProblemCode::IpUsedTwice)
+        .map(|problem| problem.entity.id)
+        .collect();
+    let mut open: Vec<u64> = Ip::query().filter(Ip::client_scope.is_null()).pluck(Ip::id).await?;
+    reported.sort_unstable();
+    open.sort_unstable();
+    assert_eq!(reported, open);
 
     Ok(())
 }

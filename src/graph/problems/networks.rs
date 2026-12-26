@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use super::{Findings, ProblemCode, Severity};
-use crate::models::{Lifecycle, Network};
+use crate::models::{Lifecycle, Network, Project, address_scope};
 use crate::sources::is_public;
 use crate::support::cidr::Cidr;
 
@@ -35,6 +35,30 @@ impl Findings<'_> {
             self.add(Severity::Warning, ProblemCode::NetworkOverlap, network)
                 .with("other", graph.label((*other).into()))
                 .with("cidr", network.cidr.clone());
+        }
+    }
+}
+
+impl Findings<'_> {
+    /// Addresses that are open because another one of the same value is already where they belong, which is the
+    /// one that a record or a router means. Nothing tells the two apart until one gets another network or client.
+    pub(super) fn check_open_addresses(&mut self) {
+        let graph = self.graph;
+
+        for ip in graph.ips.iter().filter(|ip| ip.client_scope.is_none()) {
+            let client = graph
+                .direct_projects(ip)
+                .iter()
+                .filter_map(|&id| graph.find::<Project>(id))
+                .map(|project| project.client_id)
+                .min();
+            let place = address_scope(&ip.address, ip.network_id, client);
+            let holder = graph.ips.iter().find(|other| {
+                other.address == ip.address && (other.network_scope, other.client_scope) == (place.0, Some(place.1))
+            });
+
+            self.add(Severity::Warning, ProblemCode::IpUsedTwice, ip)
+                .with("other", holder.map(|other| graph.label(other.into())));
         }
     }
 }

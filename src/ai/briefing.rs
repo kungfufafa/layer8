@@ -289,11 +289,11 @@ pub fn describe_zone(domain: &Domain, review: &ZoneReview) -> Value {
 pub fn explain_problem(code: ProblemCode) -> Option<&'static str> {
     use ProblemCode::{
         BackupSameServer, CertHostname, CertificateRenewalDue, DatabaseExposed, DiffersFromProvider, DkimMissing,
-        DnsConflict, DnsDangling, DnsLeftover, DnsMissing, DomainNsMismatch, HopUnused, HttpAfterTls, ListenConflict,
-        ListenerConflict, MailDetour, MailSplit, NetworkOverlap, PaidWithoutSubscription, PathIncomplete, PortMismatch,
-        ProdWorkloadUnused, ProfileListen, ProfileRunsOn, ProjectMissing, SpfBroken, SpfIncomplete, SpfMissing,
-        SpofHop, SpofHost, StorageNearlyFull, StorageUnreachable, SubscriptionCoversNothing, SubscriptionSplitMissing,
-        TlsTerminationUnknown,
+        DnsConflict, DnsDangling, DnsLeftover, DnsMissing, DomainNsMismatch, HopUnused, HttpAfterTls, IpUsedTwice,
+        ListenConflict, ListenerConflict, MailDetour, MailSplit, NetworkOverlap, PaidWithoutSubscription,
+        PathIncomplete, PortMismatch, ProdWorkloadUnused, ProfileListen, ProfileRunsOn, ProjectMissing, SpfBroken,
+        SpfIncomplete, SpfMissing, SpofHop, SpofHost, StorageNearlyFull, StorageUnreachable, SubscriptionCoversNothing,
+        SubscriptionSplitMissing, TlsTerminationUnknown,
     };
 
     Some(match code {
@@ -336,6 +336,11 @@ pub fn explain_problem(code: ProblemCode) -> Option<&'static str> {
         PortMismatch => "A rule sends requests to another port than the one that the app listens at.",
         ListenerConflict => "Two listeners have the same address and port, and at most one is right.",
         ListenConflict => "Two processes on one server can't listen at the same address and port.",
+        IpUsedTwice => {
+            "Another address with the same value is already where this one belongs, in its network or at its client, \
+             so records and routers mean that one. Give one of them another network, or a project of another client, \
+             or delete the one that is left over."
+        }
         NetworkOverlap => {
             "Two networks collide, so an address can't tell which of them it's in: public ranges that are the same \
              or that two clients share a part of, or the same private range at one client or at none. Correct the \
