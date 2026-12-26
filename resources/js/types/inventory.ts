@@ -232,6 +232,15 @@ export interface Problem {
     values: Record<string, Value>;
 }
 
+/** What is wrong with a place for backups, which isn't an item of the inventory. Only admins see these. */
+export interface StorageProblem {
+    code: 'storage_unreachable' | 'storage_nearly_full';
+    severity: Severity;
+    backup_destination_id: number;
+    label: string;
+    values: Record<string, Value>;
+}
+
 export interface Kind {
     id: number;
     category: string;

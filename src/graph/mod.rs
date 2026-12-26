@@ -46,7 +46,7 @@ pub use interruptions::{Interruption, Part};
 pub use mail::MailRoute;
 pub use monitoring::Target;
 pub use paths::{Path, PathStatus, Step, StepKind, StepNote, StepStatus};
-pub use problems::{Problem, ProblemCode, Severity};
+pub use problems::{Problem, ProblemCode, Severity, StorageProblem, storage_problems};
 pub use projects::EffectiveProjects;
 pub use suggestions::{CheckedDraft, CheckedSuggestion, Draft, DraftValue, FieldKind, Link, amount, link_of};
 pub use trace::Trace;

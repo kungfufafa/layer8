@@ -1,6 +1,7 @@
 import { IconAlertTriangle, IconCategory, IconCircleCheck, IconLink } from '@tabler/icons-react';
 import { useMemo, useState } from 'react';
 
+import { StorageProblems } from '@/components/backups/storage-problems';
 import { ProblemAction } from '@/components/inventory/problem-action';
 import { EntityChip } from '@/components/inventory/entity-chip';
 import { SeverityIcon } from '@/components/inventory/problem-list';
@@ -12,9 +13,12 @@ import { useDirectory } from '@/hooks/use-directory';
 import { useScope } from '@/hooks/use-scope';
 import { entities } from '@/lib/entities';
 import { severities } from '@/lib/inventory';
-import { describeProblem } from '@/lib/problems';
+import { describeProblem, describeStorageProblem } from '@/lib/problems';
 import type { Interruption } from '@/types/interruptions';
-import type { Problem, Severity } from '@/types/inventory';
+import type { Problem, Severity, StorageProblem } from '@/types/inventory';
+
+const matches = (needle: string, texts: string[]) =>
+    !needle || texts.some((value) => value.toLowerCase().includes(needle));
 
 const severityOrder: Record<Severity, number> = {
     error: 0,
@@ -24,36 +28,39 @@ const severityOrder: Record<Severity, number> = {
 
 interface Props {
     problems: Problem[];
+    /** Empty for anyone but admins. */
+    storage_problems: StorageProblem[];
     interruptions: Interruption[];
 }
 
-export default function Index({ problems, interruptions }: Props) {
+export default function Index({ problems, storage_problems, interruptions }: Props) {
     const { find } = useDirectory();
     const { scope, includes } = useScope();
     const [shown, setShown] = useState<Severity | 'all'>('all');
     const [text, setText] = useState('');
 
     const inScope = useMemo(() => problems.filter(({ entity }) => includes(entity)), [problems, includes]);
-    const rows = useMemo(() => {
+    const [rows, storages] = useMemo(() => {
         const needle = text.trim().toLowerCase();
-
-        return inScope.filter((problem) => {
-            if (shown !== 'all' && problem.severity !== shown) {
-                return false;
-            }
-
-            if (!needle) {
-                return true;
-            }
-
+        const isShown = (severity: Severity) => shown === 'all' || severity === shown;
+        const rows = inScope.filter((problem) => {
             const { title, hint } = describeProblem(problem);
             const entityLabel = find(problem.entity)?.label ?? problem.label;
             const typeLabel = entities[problem.entity.entity_type].label;
 
-            return [title, hint, entityLabel, typeLabel].some((value) => value.toLowerCase().includes(needle));
+            return isShown(problem.severity) && matches(needle, [title, hint, entityLabel, typeLabel]);
         });
-    }, [inScope, shown, text, find]);
-    const count = (severity: Severity) => inScope.filter((problem) => problem.severity === severity).length;
+        // Storages aren't items of the inventory, so they stand above the table, but they count with it...
+        const storages = storage_problems.filter((problem) => {
+            const { title, hint } = describeStorageProblem(problem);
+
+            return isShown(problem.severity) && matches(needle, [title, hint]);
+        });
+
+        return [rows, storages];
+    }, [inScope, storage_problems, shown, text, find]);
+    const count = (severity: Severity) =>
+        [...inScope, ...storage_problems].filter((problem) => problem.severity === severity).length;
 
     const columns = useMemo<DataTableColumnDef<Problem>[]>(
         () => [
@@ -102,16 +109,17 @@ export default function Index({ problems, interruptions }: Props) {
 
     return (
         <Page icon={IconAlertTriangle} title="Masalah">
-            {interruptions.length > 0 && (
-                <div className="max-h-1/2 shrink-0 overflow-y-auto border-b">
-                    <Interruptions interruptions={interruptions} />
+            {interruptions.length + storages.length > 0 && (
+                <div className="max-h-1/2 shrink-0 divide-y overflow-y-auto border-b">
+                    {interruptions.length > 0 && <Interruptions interruptions={interruptions} />}
+                    {storages.length > 0 && <StorageProblems problems={storages} />}
                 </div>
             )}
             <DataTable
                 columns={columns}
                 data={rows}
                 toolbar={(table) => (
-                    <Toolbar label={scope ? scope.label : 'Semua'} count={rows.length}>
+                    <Toolbar label={scope ? scope.label : 'Semua'} count={rows.length + storages.length}>
                         <div className="ml-auto flex flex-wrap items-center gap-1.5">
                             <DataTableFilter value={text} onChange={setText} />
                             <DataTableViewOptions table={table} />
@@ -132,7 +140,7 @@ export default function Index({ problems, interruptions }: Props) {
                 empty={
                     <Empty>
                         <IconCircleCheck className="size-6 text-tag-green-foreground" />
-                        <p>Tidak ada masalah di sini.</p>
+                        <p>{storages.length > 0 ? 'Tidak ada masalah lain di sini.' : 'Tidak ada masalah di sini.'}</p>
                     </Empty>
                 }
             />

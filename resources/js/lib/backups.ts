@@ -1,5 +1,7 @@
 import {
+    IconBrandCloudflare,
     IconBrandGoogleDrive,
+    IconBrandOnedrive,
     IconBucket,
     IconCloud,
     IconFolderUp,
@@ -7,16 +9,100 @@ import {
     type Icon as TablerIcon,
 } from '@tabler/icons-react';
 
-import { formatSize } from '@/lib/inventory';
-import type { Backup, Destination, DestinationKind, Frequency, Plan, Schedule } from '@/types/backups';
+import { formatDateTime, formatSize } from '@/lib/inventory';
+import type { Access, Backup, Destination, DestinationKind, Frequency, Plan, Schedule } from '@/types/backups';
 
-export const destinationKinds: Record<DestinationKind, { label: string; icon: TablerIcon }> = {
+/** What can be chosen when adding storage. Cloudflare R2 is kept as S3. */
+export type StorageChoice = DestinationKind | 'r2';
+
+export const storageChoices: Record<StorageChoice, { label: string; icon: TablerIcon }> = {
     drive: { label: 'Google Drive', icon: IconBrandGoogleDrive },
-    s3: { label: 'Cloudflare R2 / S3', icon: IconBucket },
+    onedrive: { label: 'OneDrive', icon: IconBrandOnedrive },
+    r2: { label: 'Cloudflare R2', icon: IconBrandCloudflare },
+    s3: { label: 'S3', icon: IconBucket },
     sftp: { label: 'SFTP', icon: IconServer2 },
     ftp: { label: 'FTP', icon: IconFolderUp },
     other: { label: 'Lainnya', icon: IconCloud },
 };
+
+const r2Address = /^https:\/\/([^.]+)\.r2\.cloudflarestorage\.com$/;
+
+/** The account of Cloudflare R2 that an S3 address belongs to. */
+export const r2AccountOf = (endpoint = '') => r2Address.exec(endpoint)?.[1];
+
+export const r2Endpoint = (accountId: string) => `https://${accountId.trim()}.r2.cloudflarestorage.com`;
+
+export function choiceOf({ kind, settings }: Destination): StorageChoice {
+    return kind === 's3' && r2AccountOf(settings.endpoint) ? 'r2' : kind;
+}
+
+/** Where someone logs in to give Layer8 access. */
+export const logins: Partial<Record<StorageChoice, string>> = { drive: 'Google', onedrive: 'Microsoft' };
+
+export const accesses: Record<Access, string> = {
+    backups_only: 'Hanya backup',
+    all_files: 'Semua file',
+};
+
+/** What each access means where the login holds Layer8 to it, or doesn't. */
+const accessMeanings: Partial<Record<StorageChoice, Record<Access, string>>> = {
+    drive: {
+        backups_only: 'Google hanya memberi Layer8 akses ke file yang dibuatnya sendiri.',
+        all_files: 'Google memberi Layer8 akses ke semua file di Drive ini.',
+    },
+    onedrive: {
+        backups_only: 'Login Microsoft tetap membuka seluruh OneDrive, tapi Layer8 hanya memakai folder backup-nya.',
+        all_files: 'Layer8 boleh membuka semua file di OneDrive ini.',
+    },
+};
+
+export function describeAccess(choice: StorageChoice, access: Access) {
+    // A password, an SSH key, or the keys of a bucket...
+    const otherLogins = {
+        backups_only: 'Login ini tetap membuka semua yang diizinkan, tapi Layer8 hanya memakai folder backup-nya.',
+        all_files: 'Layer8 boleh membuka semua yang diizinkan login ini.',
+    };
+
+    return (accessMeanings[choice] ?? otherLogins)[access];
+}
+
+/** How a place answered when it was last checked. */
+export function healthOf({ checked_at, failure }: Destination) {
+    if (!checked_at) {
+        return failure
+            ? ({ label: 'Belum bisa dipakai', color: 'red' } as const)
+            : ({ label: 'Menunggu login', color: 'gray' } as const);
+    }
+
+    return failure
+        ? ({ label: 'Gagal dicek', color: 'orange' } as const)
+        : ({ label: 'Siap', color: 'green' } as const);
+}
+
+/** The space that a place told about, with when, if that was before the latest check. A place that tells nothing isn't empty. */
+export function usageOf(destination: Destination) {
+    const { checked_at, usage_read_at } = destination;
+    const space = spaceOf(destination);
+    const readAt = usage_read_at && formatDateTime(usage_read_at);
+
+    return readAt && checked_at && readAt !== formatDateTime(checked_at) ? `${space} (per ${readAt})` : space;
+}
+
+function spaceOf({ used_bytes, free_bytes, total_bytes }: Destination) {
+    if (free_bytes !== null && total_bytes !== null) {
+        return `${formatSize(free_bytes)} kosong dari ${formatSize(total_bytes)}`;
+    }
+
+    if (free_bytes !== null) {
+        return `${formatSize(free_bytes)} kosong`;
+    }
+
+    if (used_bytes !== null) {
+        return `${formatSize(used_bytes)} terpakai, sisa ruang tidak diketahui`;
+    }
+
+    return 'Sisa ruang tidak diketahui';
+}
 
 export const frequencies: Record<Frequency, string> = {
     hourly: 'Tiap jam',
@@ -36,7 +122,8 @@ export function describeSchedule({ frequency, hour }: Schedule) {
 export function addressOf({ kind, settings, folder }: Destination) {
     const place = {
         drive: '',
-        s3: settings.endpoint?.replace(/^https?:\/\//, ''),
+        onedrive: '',
+        s3: r2AccountOf(settings.endpoint) ? '' : settings.endpoint?.replace(/^https?:\/\//, ''),
         sftp: `${settings.username}@${settings.host}`,
         ftp: `${settings.username}@${settings.host}`,
         other: settings.type,

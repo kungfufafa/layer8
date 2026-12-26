@@ -1,13 +1,15 @@
 pub mod authorization;
+pub mod check;
+pub mod host_key;
 
 use laravel::lang;
 use laravel::prelude::*;
 use laravel::validation::invalid;
 use serde_json::{Value, json};
 
-use crate::actions::{NewDestination, delete_destination, rename_destination, save_destination};
+use crate::actions::{NewDestination, delete_destination, relabel_destination, save_destination};
 use crate::http::inventory::toast;
-use crate::models::{BackupDestination, DestinationKind, SshKey};
+use crate::models::{Access, BackupDestination, DestinationKind, SshKey};
 use crate::support::rclone;
 
 /// What Layer8 calls the place in the settings that it writes itself.
@@ -21,6 +23,7 @@ pub struct DestinationInput {
     #[validate(max_length(100), label = "name")]
     name: String,
     kind: DestinationKind,
+    access: Option<Access>,
     #[validate(max_length(500), regex(r"\A[^\r\n]*\z"), label = "folder")]
     folder: Option<String>,
     #[validate(max_length(255), regex(r"\A[^\r\n]*\z"), required_if(kind, "s3"), label = "address")]
@@ -45,12 +48,7 @@ pub struct DestinationInput {
     #[validate(max_length(1000), regex(r"\A[^\r\n]*\z"), label = "password")]
     password: Option<String>,
     uses_tls: Option<bool>,
-    #[validate(
-        max_length(255),
-        regex(r"\A[^\r\n]*\z"),
-        required_if(kind, "drive"),
-        label = "client ID"
-    )]
+    #[validate(max_length(255), regex(r"\A[^\r\n]*\z"), label = "client ID")]
     client_id: Option<String>,
     #[validate(max_length(255), regex(r"\A[^\r\n]*\z"), label = "client secret")]
     client_secret: Option<String>,
@@ -80,10 +78,34 @@ pub async fn update(
         && (input.kind == DestinationKind::Other || input.settings() == backup_destination.settings)
         && input.folder() == backup_destination.folder;
 
-    if is_same && !input.has_secret() {
-        rename_destination(&mut backup_destination, &input.name).await?;
+    let keeps_settings = is_same && !input.has_secret();
+    let access = input.access();
+    let access_needs_login = input.kind.needs_login() && access != backup_destination.access;
+    // Until a login worked, there's none to keep...
+    let has_login = input.kind.needs_login() && backup_destination.checked_at.is_some();
 
-        return toast(&lang::get!(":name was updated.", name = backup_destination.name));
+    if keeps_settings && !(access_needs_login && has_login) {
+        relabel_destination(&mut backup_destination, &input.name, access).await?;
+        let message = lang::get!(":name was updated.", name = backup_destination.name);
+
+        return if access_needs_login {
+            saved(&backup_destination, &session, message)
+        } else {
+            toast(&message)
+        };
+    }
+
+    // A place that someone logs in at keeps its login and access until the next login works, whatever changed...
+    if has_login {
+        let settings = if keeps_settings {
+            authorization::as_saved(&backup_destination, access)?
+        } else {
+            input.destination().await?
+        };
+        let kept = backup_destination.access;
+        relabel_destination(&mut backup_destination, &input.name, kept).await?;
+
+        return authorization::redirect(&backup_destination, &settings, &session);
     }
 
     let new = input.destination().await?;
@@ -104,8 +126,12 @@ pub async fn destroy(backup_destination: BackupDestination) -> laravel::Result<R
 }
 
 fn saved(destination: &BackupDestination, session: &Session, message: String) -> laravel::Result<Redirect> {
-    if destination.kind == DestinationKind::Drive {
-        authorization::redirect(destination, session)
+    if destination.kind.needs_login() {
+        authorization::redirect(
+            destination,
+            &authorization::as_saved(destination, destination.access)?,
+            session,
+        )
     } else {
         toast(&message)
     }
@@ -129,6 +155,7 @@ impl DestinationInput {
         Ok(NewDestination {
             name: self.name.clone(),
             kind: self.kind,
+            access: self.access(),
             settings: self.settings(),
             config: self.config().await?,
             folder: self.folder(),
@@ -138,7 +165,7 @@ impl DestinationInput {
     /// What may be shown again when someone changes this.
     fn settings(&self) -> Value {
         match self.kind {
-            DestinationKind::Drive => json!({ "client_id": self.client_id }),
+            DestinationKind::Drive | DestinationKind::Onedrive => json!({ "client_id": self.client_id }),
             DestinationKind::S3 => json!({
                 "endpoint": self.endpoint(),
                 "region": self.region,
@@ -172,6 +199,10 @@ impl DestinationInput {
         .any(|secret| secret.is_some())
     }
 
+    fn access(&self) -> Access {
+        self.access.unwrap_or_default()
+    }
+
     fn folder(&self) -> String {
         self.folder
             .as_deref()
@@ -198,15 +229,37 @@ impl DestinationInput {
     async fn config(&self) -> laravel::Result<String> {
         match self.kind {
             DestinationKind::Drive => {
+                let client_id = required(&self.client_id, "client_id", "client ID")?;
                 let secret = required(&self.client_secret, "client_secret", "client secret")?;
 
                 Ok(rclone::section(
                     REMOTE,
                     &[
                         ("type", "drive"),
-                        ("scope", "drive.file"),
-                        ("client_id", self.client_id.as_deref().unwrap_or_default()),
+                        ("scope", authorization::drive_scope(self.access())),
+                        ("client_id", client_id),
                         ("client_secret", secret),
+                    ],
+                ))
+            }
+            DestinationKind::Onedrive => {
+                let client_id = required(&self.client_id, "client_id", "client ID")?;
+                let secret = required(&self.client_secret, "client_secret", "client secret")?;
+                let tenant = &laravel::config().social.microsoft_tenant;
+                // An organization that only lets its own accounts in also renews their logins itself...
+                let token_url = match tenant.as_str() {
+                    "common" => String::new(),
+                    tenant => format!("https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token"),
+                };
+
+                Ok(rclone::section(
+                    REMOTE,
+                    &[
+                        ("type", "onedrive"),
+                        ("client_id", client_id),
+                        ("client_secret", secret),
+                        ("access_scopes", authorization::onedrive_scopes(self.access())),
+                        ("token_url", &token_url),
                     ],
                 ))
             }

@@ -6,7 +6,7 @@ use laravel::time::Timestamp;
 use laravel::{cache, lang};
 use serde_json::Value;
 
-use crate::graph::{Graph, Interruption, Part, ProblemCode, Target};
+use crate::graph::{Graph, Interruption, Part, ProblemCode, StorageProblem, Target, storage_problems};
 use crate::models::{
     Alert, AlertKind, Announcement, Monitor, MonitorStatus, NotificationChannel, Outage, Process, Subscription,
     SyncFailure, format_time,
@@ -210,7 +210,8 @@ async fn warn_about_certificates(channels: &[NotificationChannel], targets: &[Ta
 /// Tells once about every problem that lasts, and again only after it was over and came back.
 async fn warn_about_problems(channels: &[NotificationChannel], graph: &Graph) -> laravel::Result<()> {
     // Every channel has its own time zone, but these times only have to show about how old something is...
-    let conditions = conditions(graph, &channels[0].timezone)?;
+    let storages = storage_problems().await?;
+    let conditions = conditions(graph, &storages, &channels[0].timezone)?;
     let told = Announcement::query().get().await?;
     let is_told = |condition: &Condition| told.iter().any(|row| condition.is(&row.subject, &row.stage));
     // Right after a break nothing is late yet, which doesn't mean that it was solved...
@@ -242,6 +243,7 @@ async fn warn_about_problems(channels: &[NotificationChannel], graph: &Graph) ->
         ConditionKind::Expiry,
         ConditionKind::Backup,
         ConditionKind::Overdue,
+        ConditionKind::Storage,
         ConditionKind::Tunnel,
         ConditionKind::Token,
         ConditionKind::Unread,
@@ -280,6 +282,7 @@ enum ConditionKind {
     Expiry,
     Backup,
     Overdue,
+    Storage,
     Tunnel,
     Token,
     Unread,
@@ -355,7 +358,7 @@ impl Condition {
 
 /// What the problem list shows of the problems that people are told about, and what keeps Layer8 from
 /// staying up to date.
-fn conditions(graph: &Graph, timezone: &str) -> laravel::Result<Vec<Condition>> {
+fn conditions(graph: &Graph, storages: &[StorageProblem], timezone: &str) -> laravel::Result<Vec<Condition>> {
     let mut conditions: Vec<Condition> = Vec::new();
     let describe = |time: Timestamp| -> laravel::Result<String> { Ok(format_time(&time.in_tz(timezone)?)) };
 
@@ -445,6 +448,39 @@ fn conditions(graph: &Graph, timezone: &str) -> laravel::Result<Vec<Condition>> 
         }
     }
 
+    for problem in storages {
+        let (stage, detail) = match problem.code {
+            ProblemCode::StorageUnreachable => {
+                let since: Timestamp = serde_json::from_value(problem.values["since"].clone())?;
+                let reason = problem.values["reason"].as_str().unwrap_or_default();
+                let detail = lang::get!(
+                    "It can't be reached since :time: :reason",
+                    time = describe(since)?,
+                    reason = reason
+                );
+
+                ("storage_unreachable", detail)
+            }
+            ProblemCode::StorageNearlyFull => {
+                let percent = problem.values["used_percent"].as_u64().unwrap_or_default();
+
+                (
+                    "storage_nearly_full",
+                    lang::get!(":percent% of its space is used.", percent = percent),
+                )
+            }
+            _ => continue,
+        };
+
+        conditions.push(Condition {
+            kind: ConditionKind::Storage,
+            subject: format!("backup_destination:{}", problem.backup_destination_id),
+            stage,
+            name: problem.label.clone(),
+            detail,
+        });
+    }
+
     for Interruption { part, since } in graph.interruptions() {
         let mut condition = Condition::of(part);
 
@@ -497,6 +533,7 @@ impl ConditionKind {
             ),
             Self::Backup => ("/backups", lang::get!(":count backups failed", count = count)),
             Self::Overdue => ("/backups", lang::get!(":count backups are overdue", count = count)),
+            Self::Storage => ("/backups", lang::get!(":count storages need attention", count = count)),
             Self::Tunnel => ("/hops", lang::get!(":count tunnels lost connections", count = count)),
             Self::Token => (
                 "/syncs",

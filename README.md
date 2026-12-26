@@ -15,7 +15,7 @@ Layer8 mencatat semua infrastruktur Anda di satu tempat: domain, DNS, server, ap
 - **Data yang mulai basi:** Beranda, Masalah, dan Telegram memberi tahu kalau Layer8 berhenti memperbarui datanya. Token yang ditolak dan sertifikat atau kunci server yang berganti dikabarkan langsung, sedangkan akun atau server yang tidak menjawab dikabarkan setelah 3 jam.
 - **Email:** rute email tiap domain, dari tempat mengatur DNS sampai ke kotak suratnya, dibaca tiap jam dari DNS publik. Kelihatan kalau email mampir dulu di tempat lain, atau SPF, DKIM, dan DMARC-nya bermasalah. Email yang lambat bisa dilacak tertahan di server mana.
 - **Rapikan DNS:** semua record tiap domain dijelaskan kegunaannya. Yang bentrok, misalnya sisa email cPanel padahal kotak suratnya sudah di Google Workspace, dan yang sudah tidak dipakai bisa dibereskan sekali klik di penyedia DNS-nya. Setiap perubahan bisa dikembalikan.
-- **Backup database:** PostgreSQL, MySQL, dan MariaDB disalin terjadwal ke Google Drive, S3, R2, SFTP, FTP, atau tempat lain yang didukung rclone. Hasilnya dicoba dipulihkan supaya ketahuan kalau rusak.
+- **Backup database:** PostgreSQL, MySQL, dan MariaDB disalin terjadwal ke Google Drive, OneDrive, S3, R2, SFTP, FTP, atau tempat lain yang didukung rclone. Hasilnya dicoba dipulihkan supaya ketahuan kalau rusak. Tiap penyimpanan dicek tiap jam, termasuk sisa ruangnya. Cara menghubungkannya ada di [docs/penyimpanan.md](docs/penyimpanan.md).
 - **Tanya AI:** ngobrol dengan AI dari halaman mana saja. Jawabannya dicari di inventaris, atau langsung ke sumbernya: registry domain dan IP, DNS publik, situsnya, dan akun provider serta server yang terhubung. Langkah mencarinya bisa dilihat. AI juga bisa menyiapkan perubahan atau data baru, yang baru disimpan setelah Anda setujui. Admin mengatur API key dan modelnya dari panel yang sama, dengan mengklik nama model di bawah kotak pesan.
 - **Evaluasi AI:** Claude, Gemini, atau layanan lain yang cocok dengan OpenAI membaca seluruh inventaris, lalu menunjukkan data yang salah, basi, atau belum terhubung, dan saran untuk susunannya. Usulan perbaikannya baru disimpan setelah Anda menekan **Terapkan**.
 - **Masalah dan biaya:** daftar hal yang perlu dibereskan, perpanjangan yang dekat, dan biaya bulanan per proyek. Yang berisiko ikut ketahuan sendiri: database yang terbuka ke internet, backup di mesin yang sama dengan datanya, dan aplikasi penting yang bergantung pada satu firewall, proxy, atau mesin.
@@ -61,7 +61,7 @@ Yang perlu diketahui:
 - [Node.js](https://nodejs.org) 24
 - Salah satu database: PostgreSQL 17 ke atas, MySQL 8.4 ke atas, MariaDB 11.8 ke atas, atau SQLite yang tidak perlu dipasang
 - `ssh`, untuk membaca server dan mem-backup database
-- [rclone](https://rclone.org/install/), hanya untuk backup
+- [rclone](https://rclone.org/install/), hanya untuk backup. Kalau belum ada, admin bisa memasangnya dari halaman **Backup**, atau dengan `rclone:install`. Untuk rclone yang tidak ada di `PATH`, isi `RCLONE_PATH`.
 
 ## Memasang di komputer sendiri
 
@@ -164,7 +164,7 @@ docker compose up -d --build
 
 Membangun image pertama kali butuh beberapa menit. Setelah itu PostgreSQL menyala, tabel dan data master disiapkan, lalu web, queue, dan scheduler berjalan. Kalau `APP_KEY`, `APP_URL`, atau `DB_PASSWORD` kosong, Compose berhenti dan menyebut mana yang belum diisi.
 
-Layer8 lalu terbuka di `http://127.0.0.1:8000`, hanya dari server itu sendiri, dan kunjungan pertama membuka halaman penyiapan. Taruh proxy HTTPS di depannya, seperti di [bawah](#https). Kalau proxy-nya di mesin lain, tambahkan `LAYER8_ADDRESS=0.0.0.0:8000` di `.env`.
+Layer8 lalu terbuka di `http://127.0.0.1:8000`, hanya dari server itu sendiri, dan kunjungan pertama membuka halaman penyiapan. Taruh proxy HTTPS di depannya, seperti di [bawah](#https). Kalau proxy-nya di mesin lain, tambahkan `LAYER8_ADDRESS=0.0.0.0:8000` di `.env`. Untuk OneDrive di satu organisasi saja, tambahkan juga `MICROSOFT_TENANT` dengan tenant ID-nya, seperti di [docs/penyimpanan.md](docs/penyimpanan.md).
 
 - Isi database ada di volume `layer8_database`, dan folder `storage` Layer8 di volume `layer8_storage`. Keduanya tetap ada setelah `docker compose down`, kecuali ditambah `-v`.
 - Jangan mengganti `DB_PASSWORD` setelah dijalankan pertama kali. PostgreSQL hanya memakainya saat membuat database-nya.
