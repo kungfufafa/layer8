@@ -48,6 +48,29 @@ async fn seeding_twice_does_not_duplicate_master_data(app: Application) -> larav
 }
 
 #[laravel::test]
+async fn seeding_again_leaves_master_data_alone_once_someone_uses_it(app: Application) -> laravel::Result<()> {
+    seeders::database().await?;
+    User::factory().create().await?;
+    Environment::query()
+        .filter(Environment::name.eq("Development"))
+        .delete()
+        .await?;
+    GraphKind::query()
+        .filter(GraphKind::kind.eq("registrar"))
+        .delete()
+        .await?;
+
+    seeders::database().await?;
+
+    app.assert_database_missing("environments", json!({ "name": "Development" }))
+        .await;
+    app.assert_database_missing("graph_kinds", json!({ "kind": "registrar" }))
+        .await;
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn inventory_example_data_can_run_on_master_data_and_is_safe_to_repeat(app: Application) -> laravel::Result<()> {
     seeders::master().await?;
     seeders::inventory().await?;
