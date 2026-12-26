@@ -75,7 +75,8 @@ pub async fn read_server(login: &Login, private_key: &str) -> Result<Reading, Sy
         SyncFailure::Unexpected
     })?;
     // Many clouds only give a server a private address, and pass on what comes in at its public one...
-    let addresses = [&reading.specs.addresses[..], &[login.host.clone()]].concat();
+    let mut addresses = reading.specs.addresses.clone();
+    addresses.push(login.host.clone());
     keep_open_ports(&mut reading.discovery.stores, &addresses).await;
 
     Ok(reading)
