@@ -103,14 +103,19 @@ async fn a_login_renewed_meanwhile_stays_renewed(app: Application) -> laravel::R
     })
     .await?;
     let renewed = with(NEW_KEY).encrypt_string("renewed")?;
-    let renew = format!("UPDATE linked_accounts SET token = '{renewed}' WHERE id = {}", second.id);
+    let renew = format!(
+        "UPDATE linked_accounts SET token = '{renewed}' WHERE id = {}",
+        second.id
+    );
     let trigger = match Database::current().await.map_err(laravel::Error::msg)?.engine {
         Engine::Sqlite => vec![format!(
             "CREATE TRIGGER renew AFTER UPDATE OF token ON linked_accounts WHEN NEW.id = {} BEGIN {renew}; END",
             first.id
         )],
         Engine::Postgres => vec![
-            format!("CREATE OR REPLACE FUNCTION renew() RETURNS trigger LANGUAGE plpgsql AS $ BEGIN {renew}; RETURN NULL; END $"),
+            format!(
+                "CREATE OR REPLACE FUNCTION renew() RETURNS trigger LANGUAGE plpgsql AS $ BEGIN {renew}; RETURN NULL; END $"
+            ),
             format!(
                 "CREATE TRIGGER renew AFTER UPDATE OF token ON linked_accounts FOR EACH ROW WHEN (NEW.id = {}) EXECUTE FUNCTION renew()",
                 first.id
@@ -120,7 +125,10 @@ async fn a_login_renewed_meanwhile_stays_renewed(app: Application) -> laravel::R
         Engine::Mysql | Engine::Mariadb => return Ok(()),
     };
     for statement in trigger {
-        db::default_connection()?.query(AssertSqlSafe(statement)).statement().await?;
+        db::default_connection()?
+            .query(AssertSqlSafe(statement))
+            .statement()
+            .await?;
     }
 
     app.command("credentials:reencrypt").await.assert_successful();

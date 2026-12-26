@@ -157,9 +157,9 @@ fn writing(dump: &'static str) -> impl Fn(&Invocation) -> FakeResult + Send + Sy
 
 /// Lets everything work, with a storage that holds these files.
 fn programs_keeping(files: &Value) -> ProcessFake {
-    let fake = DUMPS
-        .iter()
-        .fold(process::fake(), |fake, (pattern, dump)| fake.with(pattern, writing(dump)));
+    let fake = DUMPS.iter().fold(process::fake(), |fake, (pattern, dump)| {
+        fake.with(pattern, writing(dump))
+    });
 
     fake.with("rclone lsjson --stat *", r#"{ "Size": 120 }"#)
         .with("rclone lsjson --files-only *", files.to_string())
@@ -590,7 +590,9 @@ async fn layer8_is_backed_up_alike_at_every_storage(app: Application) -> laravel
         let renewed = format!("[{name}]\ntype = drive\ntoken = renewed\n");
         let programs = DUMPS
             .iter()
-            .fold(process::fake(), |fake, (pattern, dump)| fake.with(pattern, writing(dump)))
+            .fold(process::fake(), |fake, (pattern, dump)| {
+                fake.with(pattern, writing(dump))
+            })
             .with("rclone copyto *", move |process: &Invocation| {
                 let config = process.env("RCLONE_CONFIG").expect("there are settings");
                 fs::write(config, &renewed).expect("rclone writes its settings");
@@ -986,11 +988,18 @@ async fn a_restore_waits_until_web_queue_and_scheduler_have_stopped(app: Applica
 async fn a_dump_keeps_what_its_program_wrote(_app: Application) -> laravel::Result<()> {
     let folder = TempDir::new()?;
     let file = folder.path().join("layer8.sql.gz");
-    let addresses = ["postgres://layer8@db/layer8", "mysql://layer8@db/layer8", "mariadb://layer8@db/layer8"];
+    let addresses = [
+        "postgres://layer8@db/layer8",
+        "mysql://layer8@db/layer8",
+        "mariadb://layer8@db/layer8",
+    ];
 
     for (address, (pattern, dump)) in addresses.into_iter().zip(DUMPS) {
         let _programs = process::fake()
-            .with("mysqldump --version", "mysqldump  Ver 8.4.0 for Linux on x86_64 (MySQL Community Server - GPL)")
+            .with(
+                "mysqldump --version",
+                "mysqldump  Ver 8.4.0 for Linux on x86_64 (MySQL Community Server - GPL)",
+            )
             .with(pattern, writing(dump))
             .prevent_stray_processes();
         let database = Database::at(address).expect("the address is known");
