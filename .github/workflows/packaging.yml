@@ -1,0 +1,145 @@
+name: Packaging
+
+on:
+    push:
+        branches: [main]
+    pull_request:
+        paths:
+            - Dockerfile
+            - .dockerignore
+            - docker-compose.yml
+            - deploy/**
+            - .github/workflows/packaging.yml
+
+permissions:
+    contents: read
+
+concurrency:
+    group: ${{ github.workflow }}-${{ github.ref }}
+    cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+    docker:
+        name: Docker
+        runs-on: ubuntu-latest
+        timeout-minutes: 60
+        steps:
+            - uses: actions/checkout@v7
+
+            - uses: docker/setup-buildx-action@v4
+
+            - name: Build the image
+              uses: docker/build-push-action@v7
+              with:
+                  context: .
+                  load: true
+                  tags: layer8:local
+                  cache-from: type=gha
+                  cache-to: type=gha,mode=max
+
+            - name: Refuse to start without APP_KEY
+              run: |
+                  if APP_URL=http://localhost:8000 DB_PASSWORD=secret docker compose config > /dev/null 2> refused; then
+                      echo "Compose started without APP_KEY" && exit 1
+                  fi
+                  cat refused
+                  grep -q 'APP_KEY' refused
+
+            - name: Fill .env
+              run: |
+                  {
+                      echo "APP_KEY=base64:$(openssl rand -base64 32)"
+                      echo "APP_URL=http://localhost:8000"
+                      echo "DB_PASSWORD=$(openssl rand -hex 24)"
+                  } > .env
+
+            - name: Start
+              run: |
+                  docker compose up -d
+                  timeout 120 sh -c 'until curl -fsS http://localhost:8000/up; do sleep 2; done'
+
+            - name: Open the setup page
+              run: |
+                  test "$(curl -s -o /dev/null -w '%{redirect_url}' http://localhost:8000/)" = http://localhost:8000/setup
+                  curl -fsS http://localhost:8000/setup > setup.html
+                  grep -Eq 'component(&quot;|")?:(&quot;|")Setup' setup.html
+                  grep -q '<title[^>]*>Layer8</title>' setup.html
+                  docker compose exec -T web sh -c 'test "$SESSION_DRIVER $CACHE_STORE" = "database database"'
+
+            - name: Hear every process
+              run: |
+                  beats() {
+                      docker compose exec -T db psql -U layer8 -d layer8 -tAc \
+                          "select string_agg(process, ',' order by process) from heartbeats where beat_at > now() - interval '2 minutes'"
+                  }
+                  for attempt in $(seq 60); do
+                      [ "$(beats)" = scheduler,web,worker ] && exit 0
+                      sleep 5
+                  done
+                  beats && exit 1
+
+            - name: Run the programs that backups need, without root
+              run: |
+                  for service in web queue scheduler; do
+                      test "$(docker compose exec -T "$service" id -u)" != 0
+                  done
+                  docker compose exec -T queue sh -c \
+                      'rclone version && ssh -V && pg_dump --version && mysql --version && mysqldump --version && mariadb-dump --version'
+
+            - name: Keep data through down and up
+              run: |
+                  password=$(openssl rand -hex 16)
+                  curl -fsS -c cookies -b cookies -o /dev/null http://localhost:8000/setup
+                  curl -sS -c cookies -b cookies -o /dev/null -w '%{http_code}\n' -H 'Sec-Fetch-Site: same-origin' \
+                      --data-urlencode name=CI --data-urlencode email=ci@example.com \
+                      --data-urlencode password="$password" --data-urlencode password_confirmation="$password" \
+                      http://localhost:8000/setup | grep -Eq '^30[23]$'
+                  docker compose exec -T web sh -c 'echo kept > storage/app/ci-marker'
+                  sql() { docker compose exec -T db psql -U layer8 -d layer8 -tAc "$1"; }
+                  test "$(sql 'select count(*) > 0 from sessions')" = t
+                  sql "delete from environments where name = 'Development'"
+
+                  docker compose down
+                  docker compose up -d
+                  timeout 120 sh -c 'until curl -fsS http://localhost:8000/up; do sleep 2; done'
+
+                  test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8000/setup)" = 404
+                  test "$(docker compose exec -T web cat storage/app/ci-marker)" = kept
+                  test "$(sql "select count(*) from environments where name = 'Development'")" = 0
+
+            - name: Come back after a disaster, as the README says
+              run: |
+                  docker compose exec -T db pg_dump -U layer8 -Fc layer8 > layer8.dump
+                  docker run --rm -v layer8_storage:/data -v "$PWD":/out debian:trixie-slim tar czf /out/storage.tgz -C /data .
+                  docker compose down -v
+
+                  docker compose create
+                  docker compose up -d --wait db
+                  docker compose exec -T db pg_restore -U layer8 -d layer8 --clean --if-exists --no-owner < layer8.dump
+                  docker run --rm -v layer8_storage:/data -v "$PWD":/in debian:trixie-slim tar xzf /in/storage.tgz -C /data
+                  docker compose up -d
+                  timeout 120 sh -c 'until curl -fsS http://localhost:8000/up; do sleep 2; done'
+
+                  test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8000/setup)" = 404
+                  test "$(docker compose exec -T web cat storage/app/ci-marker)" = kept
+                  docker compose exec -T web sh -c 'touch storage/app/still-writable'
+
+            - name: Show the logs
+              if: failure()
+              run: docker compose logs --no-color
+
+    systemd:
+        name: systemd
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v7
+
+            - name: Verify the units
+              run: |
+                  sudo useradd --system layer8
+                  sudo install -D /bin/true /opt/layer8/layer8
+                  sudo cp deploy/systemd/*.service /etc/systemd/system/
+                  set -o pipefail
+                  systemd-analyze verify /etc/systemd/system/layer8-*.service 2>&1 | tee verified
+                  # A misspelled setting is only a warning...
+                  ! grep 'layer8-' verified
