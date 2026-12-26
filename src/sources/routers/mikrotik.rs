@@ -32,6 +32,15 @@ const NOT_CHECKED: [&str; 13] = [
     "place-before",
 ];
 
+/// What else a rule can ask of requests, which only some from the internet have, such as those of a VPN.
+const MARKS: [&str; 5] = [
+    "ipsec-policy",
+    "connection-mark",
+    "packet-mark",
+    "routing-mark",
+    "src-mac-address",
+];
+
 /// A rule of the firewall. RouterOS writes everything as text, and leaves out what isn't filled in.
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "kebab-case", default)]
@@ -52,6 +61,8 @@ struct NatRule {
     disabled: String,
     invalid: String,
     comment: String,
+    #[serde(flatten)]
+    others: Fields,
 }
 
 #[derive(Deserialize)]
@@ -281,21 +292,20 @@ impl NatRule {
         // A list of addresses can hold anything, and mostly holds the public ones...
         let is_vague = self.dst_address_list.is_some() || self.dst_address_type.is_some();
         let destination = self.dst_address.as_deref().filter(|_| !is_vague);
-        // Both have to hold, so the one that lets fewer in says who it's for...
-        let (address, list) = (
-            place_of(&self.src_address, &Aliases::new()),
-            place_of(&self.src_address_list, &Aliases::new()),
-        );
-        let source = if is_limited(&address) || list.is_empty() {
-            address
-        } else {
-            list
-        };
+        let marks = MARKS.iter().map(|key| text_of(&self.others, key));
+        let sources: Vec<String> = [self.src_address.clone(), self.src_address_list.clone()]
+            .into_iter()
+            .chain(marks.filter(|mark| !["in,none", "no-mark"].contains(&mark.as_str())))
+            .map(|source| place_of(&source, &Aliases::new()))
+            .filter(|source| !source.is_empty())
+            .collect();
+        // All of them have to hold, so one that only lets some in says who it's for...
+        let source = sources.iter().find(|source| is_limited(source)).or(sources.first());
 
         Rule {
             addresses: addresses.applying(is_from, destination.map(|address| address.trim_end_matches("/32"))),
             protocol: &self.protocol,
-            source,
+            source: source.cloned().unwrap_or_default(),
             ports: &self.dst_port,
             target: &self.to_addresses,
             target_ports: &self.to_ports,

@@ -1370,6 +1370,18 @@ async fn a_database_is_only_open_when_a_router_lets_anyone_in(_app: Application)
             vec![],
             true,
         ),
+        (
+            "passed on from a VPN",
+            json!({ "ipsec-policy": "in,ipsec" }),
+            vec![],
+            false,
+        ),
+        (
+            "passed on for all but a VPN",
+            json!({ "ipsec-policy": "in,none" }),
+            vec![],
+            true,
+        ),
         ("everything else blocked", json!({}), vec![block(json!({}))], false),
         (
             "the filter that a router comes with",

@@ -278,11 +278,11 @@ pub fn describe_zone(domain: &Domain, review: &ZoneReview) -> Value {
 /// What a problem means and how the inventory settles it, where its name doesn't say that.
 pub fn explain_problem(code: ProblemCode) -> Option<&'static str> {
     use ProblemCode::{
-        BackupSameServer, CertHostname, DatabaseExposed, DiffersFromProvider, DkimMissing, DnsConflict, DnsDangling, DnsLeftover, DnsMissing,
-        DomainNsMismatch, HopUnused, HttpAfterTls, ListenConflict, ListenerConflict, MailDetour, MailSplit,
-        PaidWithoutSubscription, PathIncomplete, PortMismatch, ProdWorkloadUnused, ProfileListen, ProfileRunsOn,
-        ProjectMissing, SpfBroken, SpfIncomplete, SpfMissing, SpofHop, SpofHost, SubscriptionCoversNothing, SubscriptionSplitMissing,
-        TlsTerminationUnknown,
+        BackupSameServer, CertHostname, DatabaseExposed, DiffersFromProvider, DkimMissing, DnsConflict, DnsDangling,
+        DnsLeftover, DnsMissing, DomainNsMismatch, HopUnused, HttpAfterTls, ListenConflict, ListenerConflict,
+        MailDetour, MailSplit, PaidWithoutSubscription, PathIncomplete, PortMismatch, ProdWorkloadUnused,
+        ProfileListen, ProfileRunsOn, ProjectMissing, SpfBroken, SpfIncomplete, SpfMissing, SpofHop, SpofHost,
+        SubscriptionCoversNothing, SubscriptionSplitMissing, TlsTerminationUnknown,
     };
 
     Some(match code {
