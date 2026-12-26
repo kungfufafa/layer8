@@ -1,8 +1,8 @@
 use app::actions::{delete_entity, relate, restore_entity};
 use app::graph::{Graph, ProblemCode};
 use app::models::{
-    App, ComputeCategory, ComputeNode, Deployment, Hop, HopCategory, HopListener, HopRule, Relation, RelationType,
-    User, Workload,
+    App, Client, ComputeCategory, ComputeNode, Deployment, Hop, HopCategory, HopListener, HopRule, Network, Project,
+    Relation, RelationType, User, Workload,
 };
 use laravel::db::{self, values};
 use laravel::model::create;
@@ -171,6 +171,61 @@ async fn a_restore_cannot_close_a_loop(_app: Application) -> laravel::Result<()>
     assert!(restore_entity(deletion).await.is_err());
     assert!(ComputeNode::find(second.id).await?.is_none());
     assert!(problems(ProblemCode::RunsOnLoop).await?.is_empty());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_same_range_only_clashes_where_one_address_could_mean_both(_app: Application) -> laravel::Result<()> {
+    let [first, second] = [Client::factory().create().await?, Client::factory().create().await?];
+    let [one, other, own] = [
+        create!(Project::factory() { client: &first }).await?,
+        create!(Project::factory() { client: &second }).await?,
+        create!(Project::factory() { client: &first }).await?,
+    ];
+
+    for (name, cidr, project) in [
+        ("A office", "10.0.0.0/24", &one),
+        ("B office", "10.0.0.0/24", &other),
+        ("A vpc", "fd00:1::/64", &one),
+        ("B vpc", "fd00:1::/64", &other),
+        ("A office subnet", "10.0.0.128/25", &one),
+        ("A public", "203.0.113.0/28", &one),
+        ("A public v6", "2001:db8::/48", &one),
+        ("A public v6 slice", "2001:db8::/56", &one),
+    ] {
+        let network = create!(Network { name, cidr }).await?;
+        relate(&network, RelationType::BelongsToProject, project).await?;
+    }
+
+    assert!(problems(ProblemCode::NetworkOverlap).await?.is_empty());
+
+    for (name, cidr, project) in [
+        ("A branch", "10.0.0.0/24", Some(&own)),
+        ("A branch v6", "fd00:1:0:0::/64", Some(&own)),
+        ("Old public", "203.0.113.5/28", None),
+        ("Somewhere", "10.0.0.0/24", None),
+    ] {
+        let network = create!(Network { name, cidr }).await?;
+
+        if let Some(project) = project {
+            relate(&network, RelationType::BelongsToProject, project).await?;
+        }
+    }
+
+    let found = problems(ProblemCode::NetworkOverlap).await?;
+    let found: Vec<_> = found
+        .iter()
+        .map(|(label, values)| (label.as_str(), values["other"].as_str().unwrap_or_default()))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("A branch", "A office"),
+            ("A branch v6", "A vpc"),
+            ("Old public", "A public")
+        ]
+    );
 
     Ok(())
 }

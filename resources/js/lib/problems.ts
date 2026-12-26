@@ -136,6 +136,10 @@ const describers: Record<string, Describe> = {
         title: `${label}: di luar network ${cidr}`,
         hint: 'Pilih network yang benar, atau perbaiki CIDR-nya.',
     }),
+    network_overlap: (label, { other, cidr }) => ({
+        title: `${label}: rentangnya sama dengan ${other}`,
+        hint: `Alamat di ${cidr} jadi tidak jelas milik network yang mana. Perbaiki CIDR-nya, atau gabungkan keduanya.`,
+    }),
     shared_data: (label) => ({
         title: `${label}: dipakai bersama produksi dan bukan produksi`,
         hint: 'Pisahkan databasenya supaya percobaan di staging tidak merusak data asli.',
@@ -347,6 +351,7 @@ const fieldsToFix: Record<string, string> = {
     domain_registrar_unknown: 'registered_at',
     http_after_tls: 'tls_mode',
     ip_outside_cidr: 'network_id',
+    network_overlap: 'cidr',
     pic_inactive: 'assigned_to',
     port_mismatch: 'target_port',
     profile_data: 'binds_to',

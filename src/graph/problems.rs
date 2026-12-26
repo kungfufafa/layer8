@@ -23,6 +23,7 @@ use crate::support::cidr::Cidr;
 use crate::support::mail_services::MailService;
 
 mod hosts;
+mod networks;
 
 pub use hosts::way_up;
 
@@ -101,6 +102,7 @@ pub enum ProblemCode {
     CertHostname,
     HttpAfterTls,
     IpOutsideCidr,
+    NetworkOverlap,
     RefsDecommissioned,
     SharedData,
     SharedHost,
@@ -152,6 +154,7 @@ impl Graph {
         findings.check_dns(paths);
         findings.check_tls(paths);
         findings.check_addresses();
+        findings.check_overlaps();
         findings.check_references();
         findings.check_hosts();
         findings.check_sharing();
