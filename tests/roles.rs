@@ -122,6 +122,7 @@ const ROUTES: &[(&str, Who)] = &[
     ("POST /users", Admins),
     ("PUT|PATCH /users/{user}", Admins),
     ("DELETE /users/{user}", Admins),
+    ("PUT|PATCH /users/{user}/access", Admins),
     ("POST /users/{user}/password-reset", Admins),
     ("DELETE /users/{user}/two-factor", Admins),
 ];
@@ -350,6 +351,7 @@ async fn an_admin_adds_someone_and_changes_what_they_may_do(app: Application) ->
             "email": "Sari@example.com",
             "role": "viewer",
             "password": "kata sandi aman",
+            "access": { "sees_all_clients": true },
         }))
         .acting_as(&admin)
         .await

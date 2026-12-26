@@ -59,4 +59,4 @@ pub use sync_accounts::{refresh_inventory, sync_accounts};
 pub use two_factor::{
     confirm_two_factor, pass_code, renew_recovery_codes, start_two_factor, turn_off_two_factor, use_recovery_code,
 };
-pub use users::{change_role, remove_user};
+pub use users::{AccessInput, StorageGrant, change_role, remove_user, set_access};
