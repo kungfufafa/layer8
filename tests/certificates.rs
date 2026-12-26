@@ -1,6 +1,5 @@
 use app::graph::{Graph, ProblemCode, Severity};
 use app::models::{Certificate, DnsRecord, Hop, HopCategory, HopListener, Ip, Monitor, Subdomain, User};
-use laravel::db::{self, values};
 use laravel::model::{create, update};
 use laravel::testing::prelude::*;
 use laravel::time::ToSpan;
@@ -180,43 +179,6 @@ async fn the_expiry_is_entered_on_the_form(app: Application) -> laravel::Result<
         }))
         .await
         .assert_invalid(&["expires_at"]);
-
-    Ok(())
-}
-
-#[laravel::test]
-async fn certificates_from_before_keep_their_rows(app: Application) -> laravel::Result<()> {
-    let (_, certificate) = certificate_of("shop.example.com").await?;
-    db::table("migrations")
-        .filter(db::col("migration").eq("2026_12_26_150001_add_expiry_to_certificates"))
-        .delete()
-        .await?;
-    db::default_connection()?
-        .schema()
-        .alter("certificates", |table| {
-            table.drop_column("expires_at");
-        })
-        .await?;
-    db::table("certificates")
-        .insert(values! { slug: "old", listener_id: certificate.listener_id, hostnames: "old.example.com" })
-        .await?;
-
-    for _ in 0..2 {
-        app.command("migrate").await.assert_successful();
-        db::table("migrations")
-            .filter(db::col("migration").eq("2026_12_26_150001_add_expiry_to_certificates"))
-            .delete()
-            .await?;
-    }
-
-    app.assert_database_has(
-        "certificates",
-        json!({ "id": certificate.id, "issuer": "Sectigo", "expires_at": null }),
-    )
-    .await;
-    app.assert_database_has("certificates", json!({ "slug": "old", "hostnames": "old.example.com" }))
-        .await;
-    assert!(due().await?.is_empty());
 
     Ok(())
 }

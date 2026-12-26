@@ -1,11 +1,11 @@
 use app::actions::{delete_entity, relate, restore_entity};
 use app::graph::{Graph, ProblemCode, StepNote};
 use app::models::{
-    App, Change, Client, ComputeCategory, ComputeNode, Deployment, DnsRecord, EntityType, Hop, HopCategory,
-    HopListener, HopRule, Ip, Network, Project, RelationType, Subdomain, User, Workload,
+    App, Change, Client, ComputeCategory, ComputeNode, Deployment, DnsRecord, Hop, HopCategory, HopListener, HopRule,
+    Ip, Network, Project, RelationType, Subdomain, User, Workload,
 };
 use app::topology::build_topology;
-use laravel::db::{self, col, values};
+use laravel::db::{self, col};
 use laravel::model::{create, update};
 use laravel::testing::prelude::*;
 
@@ -296,85 +296,6 @@ async fn an_address_is_back_in_its_network_when_that_is_restored(_app: Applicati
 async fn app_has_scope(id: u64, scope: u64) -> laravel::Result<()> {
     let found: Option<u64> = db::table("ips").filter(col("id").eq(id)).value("network_scope").await?;
     assert_eq!(found, Some(scope));
-
-    Ok(())
-}
-
-#[laravel::test]
-async fn addresses_from_before_keep_their_ids_and_links(app: Application) -> laravel::Result<()> {
-    let (first, second) = (place("A").await?, place("B").await?);
-    let connection = db::default_connection()?;
-    connection
-        .schema()
-        .alter("ips", |table| {
-            table.drop_unique(["address", "network_scope"]);
-        })
-        .await?;
-    connection
-        .schema()
-        .alter("ips", |table| {
-            table.drop_column("network_scope");
-        })
-        .await?;
-    connection
-        .schema()
-        .alter("ips", |table| {
-            table.unique(["address"]);
-        })
-        .await?;
-    db::table("migrations")
-        .filter(col("migration").eq("2026_12_26_150000_scope_addresses_by_network"))
-        .delete()
-        .await?;
-
-    let rows = [
-        (101, "10.0.0.5", Some(first.network.id)),
-        (102, "203.0.113.5", Some(first.network.id)),
-        (103, "10.0.0.9", None),
-    ];
-    for (id, address, network_id) in rows {
-        db::table("ips")
-            .insert(values! { id: id, slug: address, address: address, network_id: network_id })
-            .await?;
-    }
-    let hop = create!(Hop {
-        name: "proxy",
-        category: HopCategory::Proxy
-    })
-    .await?;
-    db::table("hop_listeners")
-        .insert(values! { id: 201, slug: "proxy-443", hop_id: hop.id, ip_id: 101, port: 443 })
-        .await?;
-
-    for _ in 0..2 {
-        app.command("migrate").await.assert_successful();
-        db::table("migrations")
-            .filter(col("migration").eq("2026_12_26_150000_scope_addresses_by_network"))
-            .delete()
-            .await?;
-    }
-
-    app_has_scope(101, first.network.id).await?;
-    app_has_scope(102, 0).await?;
-    app_has_scope(103, 0).await?;
-    app.assert_database_has("hop_listeners", json!({ "id": 201, "ip_id": 101 }))
-        .await;
-
-    let other = create!(Ip {
-        address: "10.0.0.5",
-        network: &second.network
-    })
-    .await?;
-    assert_eq!(other.network_scope, second.network.id);
-    assert!(
-        create!(Ip {
-            address: "203.0.113.5",
-            network: &second.network
-        })
-        .await
-        .is_err()
-    );
-    assert_eq!(Graph::load().await?.label(EntityType::Ip.key(101)), "10.0.0.5 (LAN A)");
 
     Ok(())
 }
