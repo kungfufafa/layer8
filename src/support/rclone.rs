@@ -1,7 +1,10 @@
 //! Keeps files at other places with the `rclone` program, which knows dozens of them.
 
 use std::collections::BTreeMap;
+use std::env::{self, consts};
 use std::fmt::Write;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
 use std::{fs, io};
 
 use laravel::lang;
@@ -10,6 +13,7 @@ use laravel::process::{Process, ProcessResult, ProcessTimedOut};
 use serde::Deserialize;
 use tempfile::{NamedTempFile, TempDir};
 
+use crate::config::services::Rclone;
 use crate::support::ssh::private_file;
 
 /// The options of `rclone`, as the environment variables that it reads them from.
@@ -24,20 +28,38 @@ const OPTIONS: [(&str, &str); 7] = [
     ("RCLONE_S3_CHUNK_SIZE", "16M"),
 ];
 
-/// Remembers how a server identified itself. Only for the first time, because `rclone` would also
-/// accept another kind of key later.
+/// Remembers how a server identified itself. Only when it is first connected and nothing is remembered yet,
+/// because `rclone` would also accept and remember another kind of key later.
 const REMEMBER_HOST: (&str, &str) = ("RCLONE_SFTP_PIN_HOST_KEY", "true");
+
+/// How long a whole check may take. One worker runs every check and every backup one after another, so a place
+/// that swallows what it is sent mustn't hold the others up for minutes.
+const CHECK_LIMIT: Duration = Duration::from_secs(30);
+
+/// The options of a check, which gives up sooner than a backup does.
+const CHECK_OPTIONS: [(&str, &str); 4] = [
+    ("RCLONE_CONTIMEOUT", "10s"),
+    ("RCLONE_TIMEOUT", "15s"),
+    ("RCLONE_RETRIES", "1"),
+    ("RCLONE_LOW_LEVEL_RETRIES", "1"),
+];
+
+/// Deletes the file of a check for good, rather than leaving one in the trash of a Drive or a OneDrive every hour.
+const SKIP_TRASH: [(&str, &str); 2] = [
+    ("RCLONE_DRIVE_USE_TRASH", "false"),
+    ("RCLONE_ONEDRIVE_HARD_DELETE", "true"),
+];
 
 /// Passes what a command prints to `rclone`, and writes down how the command ended.
 const RECEIVE: &str = r#"
-target=$1 notes=$2; shift 2
-{ "$@" 2>"$notes/errors"; echo $? >"$notes/status"; } | rclone rcat "$target"
+rclone=$1 target=$2 notes=$3; shift 3
+{ "$@" 2>"$notes/errors"; echo $? >"$notes/status"; } | "$rclone" rcat "$target"
 "#;
 
 /// Passes a file to a command, and writes down how `rclone` ended.
 const SEND: &str = r#"
-target=$1 notes=$2; shift 2
-{ rclone cat "$target" 2>"$notes/errors"; echo $? >"$notes/status"; } | "$@"
+rclone=$1 target=$2 notes=$3; shift 3
+{ "$rclone" cat "$target" 2>"$notes/errors"; echo $? >"$notes/status"; } | "$@"
 "#;
 
 /// How many bytes are read at a time.
@@ -53,8 +75,46 @@ pub type Sections = BTreeMap<String, BTreeMap<String, String>>;
 
 /// A place that is reached with `rclone`, for as long as this isn't dropped.
 pub struct Storage {
+    program: String,
     config: NamedTempFile,
     root: String,
+    /// Whether the settings already say how an SFTP server identifies itself.
+    knows_host: bool,
+}
+
+/// Whether a place is checked for the first time, which is the only time that an SFTP server is believed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Visit {
+    First,
+    Again,
+}
+
+/// How much space a place has, as far as it tells. What it doesn't tell is unknown, which isn't none.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Usage {
+    pub used: Option<u64>,
+    pub free: Option<u64>,
+    pub total: Option<u64>,
+}
+
+/// What `rclone about` tells. A Drive over its limit has less than nothing free.
+#[derive(Deserialize)]
+struct About {
+    used: Option<i64>,
+    free: Option<i64>,
+    total: Option<i64>,
+}
+
+impl From<About> for Usage {
+    fn from(about: About) -> Self {
+        let bytes = |number: Option<i64>| number.map(|number| u64::try_from(number).unwrap_or(0));
+
+        Self {
+            used: bytes(about.used),
+            free: bytes(about.free),
+            total: bytes(about.total),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -68,19 +128,36 @@ impl Storage {
         let name = remote_name(config).unwrap_or_default();
 
         Ok(Self {
+            program: program(),
             config: private_file(config)?,
             root: format!("{name}:{folder}"),
+            knows_host: sections(config)
+                .values()
+                .any(|settings| settings.contains_key("host_keys")),
         })
     }
 
-    /// Writes, reads, and deletes something, which is everything that backups need.
-    pub async fn check(&self) -> Result<(), String> {
-        let target = self.path(CHECK_FILE);
-        let write = self.rclone(["rcat", &target]).env(REMEMBER_HOST.0, REMEMBER_HOST.1);
+    /// Checks that backups can be kept there, and asks how much space is left. The space is `None` when the
+    /// place didn't answer that this time.
+    pub async fn inspect(&self, visit: Visit) -> Result<Option<Usage>, String> {
+        let deadline = Instant::now() + CHECK_LIMIT;
+        self.check(visit, deadline).await?;
 
-        run(write.input(CHECK_FILE)).await?;
-        let read = run(self.rclone(["cat", &target])).await?;
-        run(self.rclone(["deletefile", &target])).await?;
+        Ok(self.usage(deadline).await)
+    }
+
+    /// Writes, reads, and deletes something, which is everything that backups need.
+    async fn check(&self, visit: Visit, deadline: Instant) -> Result<(), String> {
+        let target = self.path(CHECK_FILE);
+        let mut write = self.step(["rcat", &target], deadline).input(CHECK_FILE);
+
+        if visit == Visit::First && !self.knows_host {
+            write = write.env(REMEMBER_HOST.0, REMEMBER_HOST.1);
+        }
+
+        run(write).await?;
+        let read = run(self.step(["cat", &target], deadline)).await?;
+        run(self.step(["deletefile", &target], deadline).envs(SKIP_TRASH)).await?;
 
         if read.output() == CHECK_FILE {
             Ok(())
@@ -157,6 +234,23 @@ impl Storage {
         Ok(fs::read_to_string(self.config.path())?)
     }
 
+    async fn usage(&self, deadline: Instant) -> Option<Usage> {
+        let about = run(self.step(["about", "--json", &self.root], deadline)).await.ok()?;
+
+        serde_json::from_slice::<About>(about.output_bytes())
+            .ok()
+            .map(Usage::from)
+    }
+
+    /// A step of a check, which only has what is left of the check's time.
+    fn step<const N: usize>(&self, arguments: [&str; N], deadline: Instant) -> Process {
+        let left = deadline
+            .saturating_duration_since(Instant::now())
+            .max(Duration::from_secs(1));
+
+        self.rclone(arguments).envs(CHECK_OPTIONS).timeout(left)
+    }
+
     fn path(&self, path: &str) -> String {
         if self.root.ends_with([':', '/']) {
             format!("{}{path}", self.root)
@@ -166,13 +260,13 @@ impl Storage {
     }
 
     fn rclone<const N: usize>(&self, arguments: [&str; N]) -> Process {
-        self.prepare(Process::new(["rclone"].into_iter().chain(arguments)))
+        self.prepare(Process::new([self.program.as_str()].into_iter().chain(arguments)))
             .timeout(10.minutes())
     }
 
     fn pipeline(&self, script: &str, target: &str, notes: &TempDir, command: Vec<String>) -> Process {
         let notes = notes.path().display().to_string();
-        let arguments = ["sh", "-c", script, "sh", target, &notes].map(str::to_owned);
+        let arguments = ["sh", "-c", script, "sh", &self.program, target, &notes].map(str::to_owned);
 
         self.prepare(Process::new(arguments.into_iter().chain(command)))
             .forever()
@@ -183,6 +277,56 @@ impl Storage {
             .envs(OPTIONS)
             .env("RCLONE_CONFIG", self.config.path().display().to_string())
     }
+}
+
+/// The `rclone` that Layer8 runs: the one that `RCLONE_PATH` names, the one on the `PATH`, or else the copy
+/// that Layer8 installed itself.
+pub fn program() -> String {
+    if let Some(path) = configured_path() {
+        return path;
+    }
+
+    let installed = installed_path();
+
+    if is_on_path() || !installed.is_file() {
+        "rclone".to_owned()
+    } else {
+        installed.display().to_string()
+    }
+}
+
+/// The `rclone` that `RCLONE_PATH` names, which comes before any other.
+pub fn configured_path() -> Option<String> {
+    laravel::config()
+        .section::<Rclone>()
+        .path
+        .clone()
+        .filter(|path| !path.is_empty())
+}
+
+/// Where Layer8 keeps the copy of `rclone` that it installs itself.
+pub fn installed_path() -> PathBuf {
+    laravel::config()
+        .app
+        .storage_path(format!("app/rclone/rclone{}", consts::EXE_SUFFIX))
+}
+
+/// What the `rclone` that Layer8 runs says that it is, or `None` when there's none.
+pub async fn version() -> Option<String> {
+    version_of(&program()).await
+}
+
+/// What a copy of `rclone` says that it is, such as "rclone v1.76.1", or `None` when it doesn't answer.
+pub async fn version_of(program: &str) -> Option<String> {
+    let answer = Process::new([program, "version"])
+        .timeout(30.seconds())
+        .run()
+        .await
+        .ok()?;
+    let output = answer.output();
+    let first = output.lines().next()?.trim();
+
+    (answer.successful() && first.starts_with("rclone ")).then(|| first.to_owned())
 }
 
 /// Writes settings in the format of `rclone`.
@@ -199,7 +343,7 @@ pub fn section(name: &str, settings: &[(&str, &str)]) -> String {
 
 /// Hides a password the way that `rclone` expects it in its settings.
 pub async fn obscure(password: &str) -> Result<String, String> {
-    let process = Process::new(["rclone", "obscure", "-"]).input(password.to_owned());
+    let process = Process::new([program().as_str(), "obscure", "-"]).input(password.to_owned());
 
     Ok(run(process).await?.output().trim().to_owned())
 }
@@ -222,7 +366,7 @@ pub fn remote_name(config: &str) -> Option<String> {
 /// notations than [`sections`] does.
 pub async fn normalize(config: &str) -> Result<String, String> {
     let file = private_file(config).map_err(|error| error.to_string())?;
-    let dump = Process::new(["rclone", "config", "dump"])
+    let dump = Process::new([program().as_str(), "config", "dump"])
         .envs(OPTIONS)
         .env("RCLONE_CONFIG", file.path().display().to_string());
     let unreadable = || lang::get!("These settings couldn't be read.");
@@ -283,6 +427,29 @@ pub fn is_unsafe(config: &str) -> bool {
     })
 }
 
+/// Replaces settings of the only place in them, or adds them.
+pub fn with_settings(config: &str, settings: &[(&str, &str)]) -> String {
+    let keys: Vec<&str> = settings.iter().map(|(key, _)| *key).collect();
+    let added: Vec<String> = settings.iter().map(|(key, value)| format!("{key} = {value}")).collect();
+
+    format!("{}\n{}\n", without_settings(config, &keys).trim_end(), added.join("\n"))
+}
+
+/// The settings of the only place in them without these.
+pub fn without_settings(config: &str, keys: &[&str]) -> String {
+    let is_removed = |line: &&str| keys.iter().any(|key| line.starts_with(&format!("{key} = ")));
+    let kept: Vec<&str> = config.lines().filter(|line| !is_removed(line)).collect();
+
+    format!("{}\n", kept.join("\n"))
+}
+
+/// How the server of these settings identified itself when it was first connected.
+pub fn known_host(config: &str) -> Option<String> {
+    sections(config)
+        .into_values()
+        .find_map(|mut settings| settings.remove("host_keys"))
+}
+
 pub fn sections(config: &str) -> Sections {
     let mut sections = Sections::new();
     let mut current = None;
@@ -331,6 +498,12 @@ fn was_interrupted(notes: &TempDir) -> bool {
     errors.trim().is_empty() || errors.contains("broken pipe")
 }
 
+fn is_on_path() -> bool {
+    let name = format!("rclone{}", consts::EXE_SUFFIX);
+
+    env::var_os("PATH").is_some_and(|paths| env::split_paths(&paths).any(|folder| folder.join(&name).is_file()))
+}
+
 fn is_not_installed(error: &laravel::Error) -> bool {
     error
         .downcast_ref::<io::Error>()
@@ -358,9 +531,16 @@ fn explain(errors: &str) -> String {
     let detail: String = detail.trim().chars().take(300).collect();
     let mentions = |reasons: &[&str]| reasons.iter().any(|reason| line.contains(reason));
 
-    let explanation = if mentions(&["host key mismatch", "Host key verification failed"]) {
-        lang::get!("The server identified itself differently than before.")
-    } else if mentions(&[
+    // What `rclone` advises about a key that changed is for its own command line, and Layer8 has a step for it...
+    if mentions(&[
+        "host key mismatch",
+        "Host key verification failed",
+        "no common algorithm for host key",
+    ]) {
+        return lang::get!("The server identified itself differently than before.");
+    }
+
+    let explanation = if mentions(&[
         "unable to authenticate",
         "Permission denied",
         "530 ",
@@ -376,6 +556,7 @@ fn explain(errors: &str) -> String {
     } else if mentions(&[
         "no such host",
         "connection refused",
+        "actively refused",
         "i/o timeout",
         "Connection timed out",
         "unreachable",

@@ -2,7 +2,9 @@ import { useForm } from '@inertiajs/react';
 import { IconExternalLink } from '@tabler/icons-react';
 import type { ComponentProps, ReactNode, SubmitEvent } from 'react';
 
+import type { Callbacks } from '@/components/backups/destination-row';
 import { GoogleSteps } from '@/components/backups/google-steps';
+import { MicrosoftSteps } from '@/components/backups/microsoft-steps';
 import { Choice, FormField } from '@/components/form-field';
 import { PasswordInput } from '@/components/password-input';
 import { SshKeyCommand } from '@/components/ssh-key-command';
@@ -18,52 +20,66 @@ import {
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
-import { destinationKinds } from '@/lib/backups';
+import {
+    accesses,
+    choiceOf,
+    describeAccess,
+    logins,
+    r2AccountOf,
+    r2Endpoint,
+    type StorageChoice,
+    storageChoices,
+} from '@/lib/backups';
 import { suggestName } from '@/lib/inventory';
-import type { Destination, DestinationKind } from '@/types/backups';
+import type { Access, Destination } from '@/types/backups';
 
 const choices = Object.fromEntries(
-    Object.entries(destinationKinds).map(([kind, { label, icon: Icon }]) => [
-        kind,
-        <span key={kind} className="flex items-center gap-2">
+    Object.entries(storageChoices).map(([choice, { label, icon: Icon }]) => [
+        choice,
+        <span key={choice} className="flex items-center gap-2">
             <Icon className="size-4" /> {label}
         </span>,
     ]),
 );
 
-/** The fields that each kind has besides a name and a folder. */
+/** The fields that each choice has besides a name, a folder, and an access. */
 const fields = {
     drive: ['client_id', 'client_secret'],
+    onedrive: ['client_id', 'client_secret'],
+    r2: ['access_key_id', 'secret_access_key'],
     s3: ['endpoint', 'region', 'access_key_id', 'secret_access_key'],
     sftp: ['host', 'port', 'username', 'password'],
     ftp: ['host', 'port', 'username', 'password', 'uses_tls'],
     other: ['config'],
-} as const satisfies Record<DestinationKind, string[]>;
+} as const satisfies Record<StorageChoice, string[]>;
 
-type TextField = 'name' | 'folder' | Exclude<(typeof fields)[DestinationKind][number], 'uses_tls'>;
+type TextField = 'name' | 'folder' | 'account_id' | Exclude<(typeof fields)[StorageChoice][number], 'uses_tls'>;
+
+const isBucket = (choice: StorageChoice) => choice === 'r2' || choice === 's3';
 
 const unchanged = 'Kosongkan kalau cuma namanya yang diganti.';
 
 interface Props {
     /** The destination to change, or nothing to add one. */
     destination?: Destination;
-    /** The kind that is chosen at first for a new destination. */
-    initialKind?: DestinationKind;
+    /** What is chosen at first for a new destination. */
+    initialChoice?: StorageChoice;
     destinations: Destination[];
-    /** Where Google sends people back to after they log in. */
-    googleCallback: string;
+    callbacks: Callbacks;
     onClose: () => void;
 }
 
-export function DestinationForm({ destination, initialKind = 'drive', destinations, googleCallback, onClose }: Props) {
-    const { data, setData, transform, errors, processing, post, put } = useForm(() => {
-        const kind = destination?.kind ?? initialKind;
+export function DestinationForm({ destination, initialChoice = 'drive', destinations, callbacks, onClose }: Props) {
+    const { data, setData, transform, errors, setError, processing, post, put } = useForm(() => {
+        const choice = destination ? choiceOf(destination) : initialChoice;
         const settings = destination?.settings;
 
         return {
-            kind,
-            name: destination?.name ?? suggestName(destinationKinds[kind].label, destinations),
-            folder: destination?.folder ?? (kind === 's3' ? '' : 'layer8'),
+            choice,
+            access: destination?.access ?? ('backups_only' as Access),
+            name: destination?.name ?? suggestName(storageChoices[choice].label, destinations),
+            folder: destination?.folder ?? (isBucket(choice) ? '' : 'layer8'),
+            account_id: r2AccountOf(settings?.endpoint) ?? '',
             client_id: settings?.client_id ?? '',
             client_secret: '',
             endpoint: settings?.endpoint ?? '',
@@ -78,30 +94,41 @@ export function DestinationForm({ destination, initialKind = 'drive', destinatio
             config: '',
         };
     });
-    const { kind } = data;
-    const messages = errors as Partial<Record<string, string>>;
+    const { choice } = data;
+    const login = logins[choice];
+    const isLoggingIn =
+        login !== undefined && (!destination || data.access !== destination.access || data.client_secret !== '');
+    // Cloudflare R2 is told by its account, which is part of the address that the server checks...
+    const messages: Partial<Record<string, string>> = { ...errors, account_id: errors.account_id ?? errors.endpoint };
 
-    transform((input) => ({
-        kind: input.kind,
+    transform(({ choice, ...input }) => ({
+        kind: choice === 'r2' ? 's3' : choice,
         name: input.name,
         folder: input.folder,
-        ...Object.fromEntries(fields[input.kind].map((field) => [field, input[field]])),
+        access: input.access,
+        ...(choice === 'r2' && { endpoint: r2Endpoint(input.account_id) }),
+        ...Object.fromEntries(fields[choice].map((field) => [field, input[field]])),
     }));
 
-    const changeKind = (kind: DestinationKind) =>
+    const changeChoice = (choice: StorageChoice) =>
         setData((current) => ({
             ...current,
-            kind,
+            choice,
             name:
-                current.name === suggestName(destinationKinds[current.kind].label, destinations)
-                    ? suggestName(destinationKinds[kind].label, destinations)
+                current.name === suggestName(storageChoices[current.choice].label, destinations)
+                    ? suggestName(storageChoices[choice].label, destinations)
                     : current.name,
-            folder: kind === 's3' ? '' : current.folder || 'layer8',
+            folder: isBucket(choice) ? '' : current.folder || 'layer8',
         }));
 
     const save = (event: SubmitEvent<HTMLFormElement>) => {
         event.preventDefault();
         const options = { preserveScroll: true, onSuccess: onClose };
+
+        if (choice === 'r2' && !/^[0-9a-f]{32}$/i.test(data.account_id.trim())) {
+            setError('account_id', 'Isi Account ID dari dasbor Cloudflare: 32 huruf dan angka.');
+            return;
+        }
 
         if (destination) {
             put(`/backup-destinations/${destination.id}`, options);
@@ -144,47 +171,73 @@ export function DestinationForm({ destination, initialKind = 'drive', destinatio
         </div>
     );
 
-    const forms: Record<DestinationKind, ReactNode> = {
+    const r2Token = (
+        <a
+            href="https://dash.cloudflare.com/?to=/:account/r2/api-tokens"
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center gap-0.5 text-xs text-primary hover:underline"
+        >
+            Buat token R2 <IconExternalLink className="size-3.5" />
+        </a>
+    );
+
+    const keys = (
+        <>
+            {field('access_key_id', 'Access key ID')}
+            {field('secret_access_key', 'Secret access key', {
+                isSecret: true,
+                hint: destination ? unchanged : 'Izinnya cukup Object Read & Write untuk bucket itu.',
+            })}
+        </>
+    );
+
+    const forms: Record<StorageChoice, ReactNode> = {
         drive: (
             <>
-                {!destination && <GoogleSteps callback={googleCallback} />}
+                {!destination && <GoogleSteps callback={callbacks.google} />}
                 {field('client_id', 'Client ID', { placeholder: '….apps.googleusercontent.com' })}
                 {field('client_secret', 'Client secret', { isSecret: true, hint: destination && unchanged })}
-                {field('folder', 'Folder', {
-                    hint: 'Dibuat otomatis. Layer8 cuma bisa melihat file yang dibuatnya sendiri di Drive Anda.',
-                })}
+                {field('folder', 'Folder', { hint: 'Dibuat otomatis.' })}
             </>
         ),
-        s3: (
+        onedrive: (
             <>
-                {field('endpoint', 'Endpoint', {
-                    placeholder: 'https://….r2.cloudflarestorage.com',
-                    hint: 'Alamat S3 API dari penyedianya, tanpa nama bucket.',
-                    action: (
-                        <a
-                            href="https://dash.cloudflare.com/?to=/:account/r2/api-tokens"
-                            target="_blank"
-                            rel="noreferrer"
-                            className="inline-flex items-center gap-0.5 text-xs text-primary hover:underline"
-                        >
-                            Buat token R2 <IconExternalLink className="size-3.5" />
-                        </a>
-                    ),
+                {!destination && <MicrosoftSteps callback={callbacks.microsoft} />}
+                {field('client_id', 'Application (client) ID', { placeholder: '00000000-0000-0000-0000-000000000000' })}
+                {field('client_secret', 'Client secret', { isSecret: true, hint: destination && unchanged })}
+                {field('folder', 'Folder', { hint: 'Dibuat otomatis di OneDrive.' })}
+            </>
+        ),
+        r2: (
+            <>
+                {field('account_id', 'Account ID', {
+                    placeholder: '32 huruf dan angka',
+                    hint: 'Ada di dasbor Cloudflare, di halaman R2.',
+                    action: r2Token,
                 })}
                 {field('folder', 'Bucket', {
                     placeholder: 'nama-bucket',
                     hint: 'Harus sudah ada. Boleh ditambah folder, misalnya nama-bucket/layer8.',
                 })}
-                {field('access_key_id', 'Access key ID')}
-                {field('secret_access_key', 'Secret access key', {
-                    isSecret: true,
-                    hint: destination ? unchanged : 'Izinnya cukup Object Read & Write untuk bucket itu.',
+                {keys}
+            </>
+        ),
+        s3: (
+            <>
+                {field('endpoint', 'Endpoint', {
+                    placeholder: 'https://s3.example.com',
+                    hint: 'Alamat S3 API dari penyedianya, tanpa nama bucket.',
                 })}
-                {!data.endpoint.includes('r2.cloudflarestorage.com') &&
-                    field('region', 'Region', {
-                        placeholder: 'us-east-1',
-                        hint: 'Kosongkan kalau penyedianya tidak memakai region.',
-                    })}
+                {field('folder', 'Bucket', {
+                    placeholder: 'nama-bucket',
+                    hint: 'Harus sudah ada. Boleh ditambah folder, misalnya nama-bucket/layer8.',
+                })}
+                {keys}
+                {field('region', 'Region', {
+                    placeholder: 'us-east-1',
+                    hint: 'Kosongkan kalau penyedianya tidak memakai region.',
+                })}
             </>
         ),
         sftp: (
@@ -237,7 +290,7 @@ export function DestinationForm({ destination, initialKind = 'drive', destinatio
                             unchanged
                         ) : (
                             <>
-                                Untuk Dropbox, OneDrive, Backblaze, dan puluhan lainnya. Jalankan{' '}
+                                Untuk Dropbox, Backblaze, dan puluhan lainnya. Jalankan{' '}
                                 <code className="font-mono">rclone config</code>, lalu tempel hasil{' '}
                                 <code className="font-mono">rclone config show nama</code>.
                             </>
@@ -267,28 +320,41 @@ export function DestinationForm({ destination, initialKind = 'drive', destinatio
                 <DialogHeader>
                     <DialogTitle>{destination ? `Ubah ${destination.name}` : 'Tambah penyimpanan'}</DialogTitle>
                     <DialogDescription>
-                        {kind === 'drive'
-                            ? 'Setelah ini Anda masuk di Google untuk memberi izin.'
+                        {login
+                            ? `Setelah ini Anda masuk di ${login} untuk memberi izin.`
                             : 'Langsung dicoba dengan menyimpan lalu menghapus satu file kecil. Password dan kuncinya disimpan terenkripsi.'}
                     </DialogDescription>
                 </DialogHeader>
                 <form noValidate onSubmit={save} className="flex flex-col gap-4">
                     {!destination && (
-                        <FormField id="kind" label="Jenis" error={errors.kind}>
+                        <FormField id="kind" label="Jenis" error={messages.kind}>
                             <Choice
                                 id="kind"
-                                value={kind}
+                                value={choice}
                                 choices={choices}
-                                onChange={(kind) => changeKind(kind as DestinationKind)}
+                                onChange={(choice) => changeChoice(choice as StorageChoice)}
                             />
                         </FormField>
                     )}
                     {field('name', 'Nama')}
-                    {forms[kind]}
+                    {forms[choice]}
+                    <FormField
+                        id="access"
+                        label="Akses"
+                        hint={describeAccess(choice, data.access)}
+                        error={messages.access}
+                    >
+                        <Choice
+                            id="access"
+                            value={data.access}
+                            choices={accesses}
+                            onChange={(access) => setData('access', access as Access)}
+                        />
+                    </FormField>
                     {messages.destination && (
                         <p role="alert" className="text-xs wrap-anywhere text-destructive">
                             {messages.destination}
-                            {kind === 'ftp' &&
+                            {choice === 'ftp' &&
                                 data.uses_tls &&
                                 ' Kalau servernya tidak mendukung TLS, matikan enkripsinya.'}
                         </p>
@@ -298,7 +364,7 @@ export function DestinationForm({ destination, initialKind = 'drive', destinatio
                             Batal
                         </Button>
                         <Button type="submit" disabled={processing}>
-                            {processing ? 'Mencoba...' : kind === 'drive' ? 'Lanjut ke Google' : 'Simpan'}
+                            {processing ? 'Mencoba...' : isLoggingIn ? `Lanjut ke ${login}` : 'Simpan'}
                         </Button>
                     </DialogFooter>
                 </form>

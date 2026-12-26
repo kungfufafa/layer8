@@ -19,6 +19,7 @@ mod mail_check;
 mod monitor;
 mod network;
 mod notification_channel;
+mod password_reset;
 mod policy;
 mod provider;
 mod relation;
@@ -31,7 +32,7 @@ pub use ai_connection::{AiConnection, AiProvider};
 pub use alert::{Alert, AlertKind, Announcement, format_time};
 pub use app::{App, AppFactory, Deployment, DeploymentFactory, Workload};
 pub use backup::{
-    BACKUP_TIMEOUT_HOURS, Backup, BackupDestination, BackupFile, BackupFiles, BackupPlan, BackupStatus,
+    Access, BACKUP_TIMEOUT_HOURS, Backup, BackupDestination, BackupFile, BackupFiles, BackupPlan, BackupStatus,
     DestinationKind, Engine, Frequency,
 };
 pub use catalog::{GraphKind, GraphSetting, StackTemplate};
@@ -56,6 +57,7 @@ pub use mail_check::MailCheck;
 pub use monitor::{Monitor, MonitorHour, MonitorStatus, Outage, start_of_hour};
 pub use network::{Exposure, Ip, Network, address_scope, client_of_projects};
 pub use notification_channel::NotificationChannel;
+pub use password_reset::PasswordReset;
 pub use policy::{Policy, PolicyAttachment};
 pub use provider::{BillingCycle, Provider, ProviderFactory, ServiceKind, Subscription};
 pub use relation::{Relation, RelationType};

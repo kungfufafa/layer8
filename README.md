@@ -15,7 +15,7 @@ Layer8 mencatat semua infrastruktur Anda di satu tempat: domain, DNS, server, ap
 - **Data yang mulai basi:** Beranda, Masalah, dan Telegram memberi tahu kalau Layer8 berhenti memperbarui datanya. Token yang ditolak dan sertifikat atau kunci server yang berganti dikabarkan langsung, sedangkan akun atau server yang tidak menjawab dikabarkan setelah 3 jam.
 - **Email:** rute email tiap domain, dari tempat mengatur DNS sampai ke kotak suratnya, dibaca tiap jam dari DNS publik. Kelihatan kalau email mampir dulu di tempat lain, atau SPF, DKIM, dan DMARC-nya bermasalah. Email yang lambat bisa dilacak tertahan di server mana.
 - **Rapikan DNS:** semua record tiap domain dijelaskan kegunaannya. Yang bentrok, misalnya sisa email cPanel padahal kotak suratnya sudah di Google Workspace, dan yang sudah tidak dipakai bisa dibereskan sekali klik di penyedia DNS-nya. Setiap perubahan bisa dikembalikan.
-- **Backup database:** PostgreSQL, MySQL, dan MariaDB disalin terjadwal ke Google Drive, S3, R2, SFTP, FTP, atau tempat lain yang didukung rclone. Hasilnya dicoba dipulihkan supaya ketahuan kalau rusak.
+- **Backup database:** PostgreSQL, MySQL, dan MariaDB disalin terjadwal ke Google Drive, OneDrive, S3, R2, SFTP, FTP, atau tempat lain yang didukung rclone. Hasilnya dicoba dipulihkan supaya ketahuan kalau rusak. Tiap penyimpanan dicek tiap jam, termasuk sisa ruangnya. Cara menghubungkannya ada di [docs/penyimpanan.md](docs/penyimpanan.md).
 - **Tanya AI:** ngobrol dengan AI dari halaman mana saja. Jawabannya dicari di inventaris, atau langsung ke sumbernya: registry domain dan IP, DNS publik, situsnya, dan akun provider serta server yang terhubung. Langkah mencarinya bisa dilihat. AI juga bisa menyiapkan perubahan atau data baru, yang baru disimpan setelah Anda setujui. Admin mengatur API key dan modelnya dari panel yang sama, dengan mengklik nama model di bawah kotak pesan.
 - **Evaluasi AI:** Claude, Gemini, atau layanan lain yang cocok dengan OpenAI membaca seluruh inventaris, lalu menunjukkan data yang salah, basi, atau belum terhubung, dan saran untuk susunannya. Usulan perbaikannya baru disimpan setelah Anda menekan **Terapkan**.
 - **Masalah dan biaya:** daftar hal yang perlu dibereskan, perpanjangan yang dekat, dan biaya bulanan per proyek. Yang berisiko ikut ketahuan sendiri: database yang terbuka ke internet, backup di mesin yang sama dengan datanya, dan aplikasi penting yang bergantung pada satu firewall, proxy, atau mesin.
@@ -61,7 +61,7 @@ Yang perlu diketahui:
 - [Node.js](https://nodejs.org) 24
 - Salah satu database: PostgreSQL 17 ke atas, MySQL 8.4 ke atas, MariaDB 11.8 ke atas, atau SQLite yang tidak perlu dipasang
 - `ssh`, untuk membaca server dan mem-backup database
-- [rclone](https://rclone.org/install/), hanya untuk backup
+- [rclone](https://rclone.org/install/), hanya untuk backup. Kalau belum ada, admin bisa memasangnya dari halaman **Backup**, atau dengan `rclone:install`. Untuk rclone yang tidak ada di `PATH`, isi `RCLONE_PATH`.
 
 ## Memasang di komputer sendiri
 
@@ -114,41 +114,93 @@ Login dua langkah dinyalakan masing-masing orang lewat menu akunnya, di **Passwo
 
 Kalau HP dan kode cadangannya hilang, atau `APP_KEY` berganti, admin bisa mematikannya di halaman **Pengguna**. Kalau tidak ada admin yang bisa masuk, jalankan `cargo run -- user:reset-two-factor`, atau `./layer8 user:reset-two-factor` di server.
 
+Kalau ada yang lupa password, admin memilih **Buat link ganti password** di menu orang itu di halaman **Pengguna**. Link-nya hanya muncul sekali, berlaku 30 menit, dan hanya bisa dipakai sekali. Kalau admin sendiri yang tidak bisa masuk, jalankan `cargo run -- user:reset-password nama@example.com`, atau `./layer8 user:reset-password nama@example.com` di server, lalu buka link yang ditampilkan.
+
+Link itu juga dikirim lewat email kalau server SMTP diisi di `.env`. Nyalakan ulang Layer8 sesudahnya:
+
+```ini
+MAIL_MAILER=smtp
+MAIL_HOST=smtp.example.com
+MAIL_PORT=587
+MAIL_USERNAME=layer8@example.com
+MAIL_PASSWORD=password-smtp
+MAIL_ENCRYPTION=starttls
+MAIL_FROM_ADDRESS=layer8@example.com
+```
+
+`MAIL_ENCRYPTION` boleh `starttls`, `tls` (biasanya port 465), atau `none`.
+
 ## Memasang di server
 
-Sinkronisasi, backup, dan pemantauan hanya jalan selama Layer8 menyala, jadi pasang di server yang menyala terus.
+Sinkronisasi, backup, dan pemantauan hanya jalan selama Layer8 menyala, jadi pasang di server yang menyala terus. Ada dua cara: Docker, yang paling cepat, atau systemd langsung di servernya.
+
+Apa pun caranya, Layer8 menjalankan tiga proses terus-menerus:
+
+| Proses | Tugasnya |
+| --- | --- |
+| Web | Halaman web, di port 8000 |
+| Queue | Backup, evaluasi AI, dan pekerjaan lain di belakang layar |
+| Scheduler | Pengecekan tiap menit, sinkronisasi, serta jadwal backup dan evaluasi |
+
+Ketiganya saling mengawasi. Yang berhenti lebih dari 5 menit dikabarkan oleh yang masih jalan, di Beranda, Masalah, dan Telegram. Kalau servernya sendiri mati, tidak ada lagi yang bisa mengabari, jadi pantau juga `https://layer8.example.com/up` dari luar, misalnya dengan UptimeRobot.
+
+### Dengan Docker
+
+Butuh Docker dengan Compose di server amd64. Image-nya sudah berisi rclone, `ssh`, dan program dump untuk PostgreSQL, MySQL, dan MariaDB, jadi tidak ada lagi yang perlu dipasang. Isi `.env` dengan kunci, alamat, dan password database:
+
+```shell
+git clone https://github.com/kungfufafa/layer8.git
+cd layer8
+(set -o noclobber; cat > .env <<ENV
+APP_KEY=base64:$(openssl rand -base64 32)
+APP_URL=https://layer8.example.com
+DB_PASSWORD=$(openssl rand -hex 24)
+ENV
+)
+docker compose up -d --build
+```
+
+`.env` yang sudah ada tidak ditimpa, supaya `APP_KEY` yang lama tidak hilang. Kalau memilih `DB_PASSWORD` sendiri, pakai huruf dan angka saja, karena password itu menjadi bagian dari alamat database.
+
+Membangun image pertama kali butuh beberapa menit. Setelah itu PostgreSQL menyala, tabel dan data master disiapkan, lalu web, queue, dan scheduler berjalan. Kalau `APP_KEY`, `APP_URL`, atau `DB_PASSWORD` kosong, Compose berhenti dan menyebut mana yang belum diisi.
+
+Layer8 lalu terbuka di `http://127.0.0.1:8000`, hanya dari server itu sendiri, dan kunjungan pertama membuka halaman penyiapan. Taruh proxy HTTPS di depannya, seperti di [bawah](#https). Kalau proxy-nya di mesin lain, tambahkan `LAYER8_ADDRESS=0.0.0.0:8000` di `.env`. Untuk OneDrive di satu organisasi saja, tambahkan juga `MICROSOFT_TENANT` dengan tenant ID-nya, seperti di [docs/penyimpanan.md](docs/penyimpanan.md).
+
+- Isi database ada di volume `layer8_database`, dan folder `storage` Layer8 di volume `layer8_storage`. Keduanya tetap ada setelah `docker compose down`, kecuali ditambah `-v`.
+- Jangan mengganti `DB_PASSWORD` setelah dijalankan pertama kali. PostgreSQL hanya memakainya saat membuat database-nya.
+- Lihat log dengan `docker compose logs -f`, dan jalankan perintah Layer8 dengan `docker compose exec web layer8`, misalnya `docker compose exec web layer8 user:reset-two-factor`.
+
+### Dengan systemd
+
+Butuh salah satu database, `ssh`, dan rclone dari [Yang dibutuhkan](#yang-dibutuhkan). Bangun Layer8, lalu salin ke `/opt/layer8` bersama folder yang dibacanya saat berjalan:
 
 ```shell
 npm ci && npm run build
 cargo build --release
+
+sudo useradd --system --home-dir /var/lib/layer8 --shell /usr/sbin/nologin layer8
+sudo install -D -m 755 target/release/layer8 /opt/layer8/layer8
+sudo cp -r public lang /opt/layer8/
+sudo install -d /opt/layer8/resources && sudo cp -r resources/views /opt/layer8/resources/
+sudo install -d -o layer8 -g layer8 -m 750 /opt/layer8/storage /opt/layer8/storage/app /opt/layer8/storage/logs
+[ -e /opt/layer8/.env ] || sudo install -o root -g layer8 -m 640 deploy/systemd/layer8.env.example /opt/layer8/.env
 ```
 
-Taruh `target/release/layer8` di satu folder dengan `public/`, `resources/views/`, `lang/`, dan `storage/`. Salin juga `.env.example` ke sana sebagai `.env`, lalu ubah nilai ini:
+Sudah pernah memasang Layer8 di folder lain? Hentikan dulu, lalu pakai `.env` dan folder `storage` yang lama di `/opt/layer8`, jangan contohnya. `key:generate` di bawah tidak mengganti kunci yang sudah ada.
 
-```ini
-APP_ENV=production
-APP_DEBUG=false
-APP_URL=https://layer8.example.com
-DATABASE_URL=postgres://layer8:password@127.0.0.1/layer8
-```
-
-Siapkan kunci, tabel, dan data master. Akun pertama dibuat dari halaman penyiapan saat Layer8 pertama kali dibuka:
+Ubah `APP_URL` dan `DATABASE_URL` di `/opt/layer8/.env`, lalu buat kuncinya dan pasang ketiga unit-nya:
 
 ```shell
-./layer8 key:generate
-./layer8 migrate --force
-./layer8 db:seed --force
+(cd /opt/layer8 && sudo ./layer8 key:generate)
+sudo chown root:layer8 /opt/layer8/.env && sudo chmod 640 /opt/layer8/.env
+sudo cp deploy/systemd/*.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now layer8-web layer8-queue layer8-scheduler
 ```
 
-Lalu jalankan tiga proses ini terus-menerus, misalnya dengan systemd:
+`layer8-web` menyiapkan tabel setiap kali dinyalakan, sebelum mulai melayani. Data master hanya diisi selama belum ada akun, jadi yang Anda ubah atau hapus tidak kembali lagi. Ketiga unit berjalan sebagai pengguna `layer8` dan hanya boleh menulis ke `/opt/layer8/storage`. Lihat log dengan `journalctl -u layer8-web -f`, dan jalankan perintah Layer8 dari `/opt/layer8` dengan `sudo -u layer8 ./layer8`.
 
-| Perintah | Tugasnya |
-| --- | --- |
-| `./layer8` | Halaman web, di `127.0.0.1:8000` |
-| `./layer8 queue:work` | Backup, evaluasi AI, dan pekerjaan lain di belakang layar |
-| `./layer8 schedule:work` | Pengecekan tiap menit, sinkronisasi, serta jadwal backup dan evaluasi |
-
-Ketiganya saling mengawasi. Yang berhenti lebih dari 5 menit dikabarkan oleh yang masih jalan, di Beranda, Masalah, dan Telegram. Kalau servernya sendiri mati, tidak ada lagi yang bisa mengabari, jadi pantau juga `https://layer8.example.com/up` dari luar, misalnya dengan UptimeRobot.
+### HTTPS
 
 Layer8 sendiri tidak mengurus HTTPS. Taruh Nginx, Caddy, atau cloudflared di depannya, di server yang sama atau di jaringan privatnya. Caddy dan cloudflared langsung cocok. Di Nginx, teruskan alamat aslinya, supaya sesudah menyimpan Anda kembali ke halaman yang tadi:
 
@@ -161,8 +213,58 @@ location / {
 }
 ```
 
+### Memperbarui
+
+Cadangkan database dulu, seperti di [bawah](#yang-perlu-disimpan). Tabel disiapkan sendiri sebelum versi baru melayani.
+
+Dengan Docker:
+
+```shell
+git pull
+docker compose up -d --build
+```
+
+Dengan systemd, bangun lagi seperti saat memasang, lalu ganti berkasnya dan nyalakan ulang ketiganya dalam satu perintah, supaya web menyiapkan tabel lebih dulu:
+
+```shell
+sudo install -m 755 target/release/layer8 /opt/layer8/layer8
+sudo rm -rf /opt/layer8/public /opt/layer8/lang /opt/layer8/resources/views
+sudo cp -r public lang /opt/layer8/ && sudo cp -r resources/views /opt/layer8/resources/
+sudo systemctl restart layer8-web layer8-queue layer8-scheduler
+```
+
+Backup yang sedang berjalan diberi waktu 10 menit untuk selesai. Yang lebih lama dihentikan dan tercatat gagal, lalu jalan lagi di jadwal berikutnya.
+
+### Yang perlu disimpan
+
+Tiga hal ini cukup untuk menghidupkan Layer8 lagi di server lain. Simpan salinannya di luar server Layer8, karena pengaturan backup Layer8 sendiri ikut terkunci di dalamnya.
+
+| Yang disimpan | Kenapa | Cara menyalin |
+| --- | --- | --- |
+| `APP_KEY` | Semua token, kunci SSH, pengaturan rclone, dan login dua langkah dienkripsi dengannya | Salin dari `.env` ke password manager, sekali saja |
+| Database | Seluruh inventaris, akun, riwayat, dan pengaturan | Docker: `docker compose exec -T db pg_dump -U layer8 -Fc layer8 > layer8.dump`. systemd: `pg_dump -Fc`, `mysqldump`, atau `mariadb-dump` sesuai database-nya, atau salin berkas SQLite-nya saat Layer8 berhenti |
+| Folder `storage` | Berkas yang ditulis Layer8 sendiri | Docker: `docker run --rm -v layer8_storage:/data -v "$PWD":/out debian:trixie-slim tar czf /out/storage.tgz -C /data .`. systemd: salin `/opt/layer8/storage` |
+
 > [!IMPORTANT]
-> Simpan salinan `APP_KEY` di tempat aman. Semua token dan kunci dienkripsi dengannya, jadi kalau hilang semuanya harus diisi ulang.
+> Tanpa `APP_KEY` yang lama, database yang dipulihkan tetap terbaca, tetapi semua token dan kunci di dalamnya harus diisi ulang, dan login dua langkah harus dimatikan dengan `layer8 user:reset-two-factor`.
+
+### Kalau terjadi bencana
+
+Pasang Layer8 di server baru dengan cara yang sama, tetapi pakai `APP_KEY` yang lama, jangan membuat yang baru. Pulihkan database dan folder `storage` sebelum web, queue, dan scheduler menyala.
+
+Dengan Docker, nyalakan database-nya saja, pulihkan, lalu nyalakan sisanya:
+
+```shell
+docker compose create
+docker compose up -d --wait db
+docker compose exec -T db pg_restore -U layer8 -d layer8 --clean --if-exists --no-owner < layer8.dump
+docker run --rm -v layer8_storage:/data -v "$PWD":/in debian:trixie-slim tar xzf /in/storage.tgz -C /data
+docker compose up -d
+```
+
+Dengan systemd, pulihkan database ke `DATABASE_URL` yang baru dan salin `storage` ke `/opt/layer8/storage` milik pengguna `layer8`, baru nyalakan ketiga unit-nya.
+
+Sesudah menyala, Layer8 menyesuaikan tabelnya kalau versinya lebih baru dari cadangannya, dan sinkronisasi berikutnya mengejar yang berubah selama Layer8 mati. Cara memulihkan database yang di-backup Layer8 ada di [docs/pemulihan.md](docs/pemulihan.md).
 
 ## Mengembangkan
 

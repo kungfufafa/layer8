@@ -30,6 +30,8 @@ const ROUTES: &[(&str, Who)] = &[
     ("POST /login", Outside),
     ("GET /two-factor-challenge", Outside),
     ("POST /two-factor-challenge", Outside),
+    ("GET /reset-password/{token}", Outside),
+    ("PUT /reset-password/{token}", Outside),
     ("GET /api/version", Outside),
     ("POST /broadcasting/auth", Outside),
     ("GET|POST /_workflow/resume", Outside),
@@ -93,6 +95,10 @@ const ROUTES: &[(&str, Who)] = &[
     ("DELETE /backup-destinations/{backup_destination}", Admins),
     ("GET /backup-destinations/{backup_destination}/authorization", Admins),
     ("GET /auth/google/callback", Admins),
+    ("GET /auth/microsoft/callback", Admins),
+    ("POST /backup-destinations/{backup_destination}/check", Admins),
+    ("POST /backup-destinations/{backup_destination}/host-key", Admins),
+    ("POST /rclone-installation", Admins),
     ("POST /backup-plans", Admins),
     ("PUT|PATCH /backup-plans/{backup_plan}", Admins),
     ("DELETE /backup-plans/{backup_plan}", Admins),
@@ -120,6 +126,7 @@ const ROUTES: &[(&str, Who)] = &[
     ("POST /users", Admins),
     ("PUT|PATCH /users/{user}", Admins),
     ("DELETE /users/{user}", Admins),
+    ("POST /users/{user}/password-reset", Admins),
     ("DELETE /users/{user}/two-factor", Admins),
 ];
 

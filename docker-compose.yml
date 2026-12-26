@@ -1,0 +1,78 @@
+name: layer8
+
+x-layer8: &layer8
+    build: .
+    image: layer8:local
+    init: true
+    restart: unless-stopped
+    environment:
+        APP_KEY: ${APP_KEY:?isi APP_KEY di .env, caranya ada di README bagian Docker}
+        APP_URL: ${APP_URL:?isi APP_URL di .env, misalnya https://layer8.example.com}
+        DATABASE_URL: postgres://layer8:${DB_PASSWORD:?isi DB_PASSWORD di .env}@db/layer8
+        MICROSOFT_TENANT: ${MICROSOFT_TENANT:-common}
+        RCLONE_PATH: ${RCLONE_PATH:-}
+        LOG_LEVEL: ${LOG_LEVEL:-info,rustls_platform_verifier=off}
+        MAIL_MAILER: ${MAIL_MAILER:-}
+        MAIL_HOST: ${MAIL_HOST:-}
+        MAIL_PORT: ${MAIL_PORT:-}
+        MAIL_USERNAME: ${MAIL_USERNAME:-}
+        MAIL_PASSWORD: ${MAIL_PASSWORD:-}
+        MAIL_ENCRYPTION: ${MAIL_ENCRYPTION:-}
+        MAIL_FROM_ADDRESS: ${MAIL_FROM_ADDRESS:-}
+    volumes:
+        - storage:/app/storage
+    depends_on:
+        migrate:
+            condition: service_completed_successfully
+
+services:
+    db:
+        image: postgres:18
+        restart: unless-stopped
+        environment:
+            POSTGRES_USER: layer8
+            POSTGRES_PASSWORD: ${DB_PASSWORD:?isi DB_PASSWORD di .env}
+            POSTGRES_DB: layer8
+        volumes:
+            - database:/var/lib/postgresql
+        healthcheck:
+            test: ['CMD-SHELL', 'pg_isready -U layer8 -d layer8']
+            interval: 5s
+            timeout: 5s
+            retries: 30
+
+    migrate:
+        <<: *layer8
+        command: ['sh', '-c', 'layer8 migrate --force && layer8 db:seed --force']
+        restart: 'no'
+        depends_on:
+            db:
+                condition: service_healthy
+
+    web:
+        <<: *layer8
+        command: ['layer8']
+        ports:
+            - ${LAYER8_ADDRESS:-127.0.0.1:8000}:8000
+        healthcheck:
+            test: ['CMD', 'curl', '-fsS', '-o', '/dev/null', 'http://127.0.0.1:8000/up']
+            interval: 10s
+            timeout: 5s
+            retries: 3
+            start_period: 30s
+        # Longer than SERVER_SHUTDOWN_TIMEOUT, so requests that are still running can finish.
+        stop_grace_period: 30s
+
+    queue:
+        <<: *layer8
+        command: ['layer8', 'queue:work']
+        # Lets a short backup finish. A longer one is cut off, then recorded as a failed backup.
+        stop_grace_period: 10m
+
+    scheduler:
+        <<: *layer8
+        command: ['layer8', 'schedule:work']
+
+volumes:
+    database:
+    storage:

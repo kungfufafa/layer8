@@ -1,4 +1,4 @@
-import { destinationKinds, formatHour, frequencies } from '@/lib/backups';
+import { choiceOf, formatHour, frequencies, storageChoices } from '@/lib/backups';
 import { Choice, FormField } from '@/components/form-field';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
@@ -27,8 +27,9 @@ interface Props {
 
 export function ScheduleFields({ schedule, destinations, errors, onChange }: Props) {
     const choices = Object.fromEntries(
-        destinations.map(({ id, name, kind }) => {
-            const { icon: Icon } = destinationKinds[kind];
+        destinations.map((destination) => {
+            const { id, name } = destination;
+            const { icon: Icon } = storageChoices[choiceOf(destination)];
 
             return [
                 String(id),
