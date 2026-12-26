@@ -1,6 +1,7 @@
 pub mod files;
 pub mod test;
 
+use laravel::auth::Auth;
 use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
 use laravel::validation::invalid;
@@ -12,12 +13,17 @@ use crate::graph::Graph;
 use crate::http::handlers::backup_destinations::authorization;
 use crate::http::inventory::toast;
 use crate::models::{
-    Backup, BackupDestination, BackupPlan, BackupStatus, ComputeNode, DataStore, EntityKey, ServerConnection, SshKey,
+    Backup, BackupDestination, BackupPlan, BackupStatus, ComputeNode, DataStore, EntityKey, Role, SelfBackup,
+    ServerConnection, SshKey, User,
 };
 use crate::sources::{FoundStore, find_databases};
+use crate::support::credentials;
 
 /// How many backups of a plan are listed.
 const SHOWN: usize = 30;
+
+/// How many backups of Layer8 itself are listed.
+const SELF_SHOWN: u64 = 10;
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -26,8 +32,9 @@ pub struct BackupInput {
     backup_plan_id: u64,
 }
 
-pub async fn index() -> laravel::Result<Page> {
+pub async fn index(auth: Auth<User>) -> laravel::Result<Page> {
     let graph = Graph::load().await?;
+    let is_admin = auth.user().await?.is_some_and(|user| user.role == Role::Admin);
     let backups = Backup::query().latest(Backup::started_at).get().await?;
     let plans: Vec<Value> = graph
         .backup_plans
@@ -74,8 +81,25 @@ pub async fn index() -> laravel::Result<Page> {
             ssh_key => inertia::optional(SshKey::current),
             found => inertia::optional(found),
             "directory" => graph.directory(),
+            "self_backup" => if is_admin { Some(self_backup(&graph).await?) } else { None },
         },
     ))
+}
+
+/// The backups of Layer8 itself, which only admins see, like the storages that keep them.
+async fn self_backup(graph: &Graph) -> laravel::Result<Value> {
+    let backups = SelfBackup::query()
+        .latest(SelfBackup::started_at)
+        .limit(SELF_SHOWN)
+        .get()
+        .await?;
+
+    Ok(json!({
+        "plan": graph.self_backup_plan,
+        "backups": backups,
+        "is_overdue": graph.is_self_backup_overdue(),
+        "key_fingerprint": credentials::current_fingerprint()?,
+    }))
 }
 
 /// Backs up right now, whatever the schedule says.

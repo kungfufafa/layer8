@@ -1,4 +1,4 @@
-import type { EntityKey, SyncFailure } from '@/types/inventory';
+import type { EntityKey, Problem, Severity, SyncFailure } from '@/types/inventory';
 
 export type DestinationKind = 'drive' | 's3' | 'sftp' | 'ftp' | 'other';
 export type Frequency = 'hourly' | 'daily' | 'weekly';
@@ -63,6 +63,40 @@ export interface Plan extends Schedule {
     is_overdue: boolean;
     /** The latest one first. */
     backups: Backup[];
+}
+
+/** When Layer8 backs up its own database, and where to. */
+export type SelfSchedule = Omit<Schedule, 'tests_restores'>;
+
+/** One copy of Layer8's own database. */
+export interface SelfBackup {
+    id: number;
+    status: Backup['status'];
+    /** Where it's kept, inside the folder of the storage. */
+    path: string | null;
+    size: number | null;
+    /** Of the APP_KEY that the logins and keys in it need, which isn't in it. */
+    key_fingerprint: string;
+    failure: string | null;
+    started_at: string;
+    finished_at: string | null;
+}
+
+/** The backups of Layer8 itself, which only admins get. */
+export interface SelfBackups {
+    plan: SelfSchedule | null;
+    /** The latest one first. */
+    backups: SelfBackup[];
+    is_overdue: boolean;
+    /** Of the APP_KEY that new backups need. */
+    key_fingerprint: string;
+}
+
+/** A problem with the backups of Layer8 itself, which is about nothing in the inventory. */
+export interface SelfBackupProblem {
+    code: 'backup_failed' | 'backup_overdue';
+    severity: Severity;
+    values: Problem['values'];
 }
 
 export interface FoundStore {

@@ -4,7 +4,7 @@ use laravel::model::{row, update};
 use laravel::prelude::*;
 use laravel::time::Timestamp;
 use laravel::{cache, lang};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::graph::{Graph, Interruption, Part, ProblemCode, Target};
 use crate::models::{
@@ -392,25 +392,10 @@ fn conditions(graph: &Graph, timezone: &str) -> laravel::Result<Vec<Condition>> 
                 // A renewed subscription starts over...
                 (ConditionKind::Expiry, format!("{subject}:{date}"), stage, detail)
             }
-            ProblemCode::BackupFailed => (
-                ConditionKind::Backup,
-                subject,
-                "backup_failed",
-                lang::get!("The latest backup failed: :reason", reason = reason),
-            ),
-            ProblemCode::BackupOverdue => {
-                let since: Option<Timestamp> = serde_json::from_value(problem.values["since"].clone())?;
-                let time = since.map(describe).transpose()?.unwrap_or_default();
-                let detail = if problem.values["is_running"] == true {
-                    lang::get!(
-                        "Its backup is running since :time and still isn't finished.",
-                        time = time
-                    )
-                } else {
-                    lang::get!("Its backup is overdue. The latest one is from :time.", time = time)
-                };
+            ProblemCode::BackupFailed | ProblemCode::BackupOverdue => {
+                let (kind, stage, detail) = describe_backup(problem.code, &problem.values, &describe)?;
 
-                (ConditionKind::Overdue, subject, "backup_overdue", detail)
+                (kind, subject, stage, detail)
             }
             ProblemCode::RestoreFailed => (
                 ConditionKind::Backup,
@@ -445,6 +430,18 @@ fn conditions(graph: &Graph, timezone: &str) -> laravel::Result<Vec<Condition>> 
         }
     }
 
+    for problem in graph.self_backup_problems() {
+        let (kind, stage, detail) = describe_backup(problem.code, &problem.values, &describe)?;
+
+        conditions.push(Condition {
+            kind,
+            subject: "layer8:self_backup".to_owned(),
+            stage,
+            name: lang::get!("Layer8's own database"),
+            detail,
+        });
+    }
+
     for Interruption { part, since } in graph.interruptions() {
         let mut condition = Condition::of(part);
 
@@ -461,6 +458,36 @@ fn conditions(graph: &Graph, timezone: &str) -> laravel::Result<Vec<Condition>> 
     }
 
     Ok(conditions)
+}
+
+/// A backup that failed or is overdue, of a client's database or of Layer8's own.
+fn describe_backup(
+    code: ProblemCode,
+    values: &Map<String, Value>,
+    describe: impl Fn(Timestamp) -> laravel::Result<String>,
+) -> laravel::Result<(ConditionKind, &'static str, String)> {
+    if code == ProblemCode::BackupFailed {
+        let reason = values.get("reason").and_then(Value::as_str).unwrap_or_default();
+
+        return Ok((
+            ConditionKind::Backup,
+            "backup_failed",
+            lang::get!("The latest backup failed: :reason", reason = reason),
+        ));
+    }
+
+    let since: Option<Timestamp> = serde_json::from_value(values["since"].clone())?;
+    let time = since.map(describe).transpose()?.unwrap_or_default();
+    let detail = if values["is_running"] == true {
+        lang::get!(
+            "Its backup is running since :time and still isn't finished.",
+            time = time
+        )
+    } else {
+        lang::get!("Its backup is overdue. The latest one is from :time.", time = time)
+    };
+
+    Ok((ConditionKind::Overdue, "backup_overdue", detail))
 }
 
 /// A failure that needs someone is told apart from one that can be over the next time.

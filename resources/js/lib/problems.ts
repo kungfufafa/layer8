@@ -2,6 +2,7 @@ import { describeValue, labelOfField } from '@/lib/differences';
 import { entities } from '@/lib/entities';
 import { formatDateTime, keyOf, stepNotes } from '@/lib/inventory';
 import { hrefOf } from '@/lib/navigation';
+import type { SelfBackupProblem } from '@/types/backups';
 import type { EntityType, Problem } from '@/types/inventory';
 
 interface Text {
@@ -376,6 +377,11 @@ const seeStatus = ({ entity }: Problem) => ({ label: 'Lihat status', href: `/mon
 const seeMail = ({ entity }: Problem) => ({ label: 'Lihat rute email', href: `/mail-checks?domain=${entity.id}` });
 const tidyDns = ({ entity }: Problem) => ({ label: 'Rapikan DNS', href: `/zone-checks?domain=${entity.id}` });
 const seePath = ({ entity }: Problem) => ({ label: 'Lihat jalur', href: hrefOf(entity) });
+/** Words for a problem with the backups of Layer8 itself, in those of clients' backups. */
+export function describeSelfBackupProblem({ code, values }: SelfBackupProblem): Text {
+    return describers[code]('Database Layer8 sendiri', values, 'data_store');
+}
+
 const seeBackups = () => ({ label: 'Buka Backup', href: '/backups' });
 const add = (type: EntityType, query: string) => ({
     label: `Tambah ${entities[type].label}`,

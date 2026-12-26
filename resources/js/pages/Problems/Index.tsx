@@ -1,6 +1,7 @@
 import { IconAlertTriangle, IconCategory, IconCircleCheck, IconLink } from '@tabler/icons-react';
 import { useMemo, useState } from 'react';
 
+import { SelfBackupProblems } from '@/components/backups/self-backup';
 import { ProblemAction } from '@/components/inventory/problem-action';
 import { EntityChip } from '@/components/inventory/entity-chip';
 import { SeverityIcon } from '@/components/inventory/problem-list';
@@ -13,6 +14,7 @@ import { useScope } from '@/hooks/use-scope';
 import { entities } from '@/lib/entities';
 import { severities } from '@/lib/inventory';
 import { describeProblem } from '@/lib/problems';
+import type { SelfBackupProblem } from '@/types/backups';
 import type { Interruption } from '@/types/interruptions';
 import type { Problem, Severity } from '@/types/inventory';
 
@@ -25,9 +27,11 @@ const severityOrder: Record<Severity, number> = {
 interface Props {
     problems: Problem[];
     interruptions: Interruption[];
+    /** Empty for anyone but admins. */
+    self_backup_problems: SelfBackupProblem[];
 }
 
-export default function Index({ problems, interruptions }: Props) {
+export default function Index({ problems, interruptions, self_backup_problems }: Props) {
     const { find } = useDirectory();
     const { scope, includes } = useScope();
     const [shown, setShown] = useState<Severity | 'all'>('all');
@@ -102,9 +106,10 @@ export default function Index({ problems, interruptions }: Props) {
 
     return (
         <Page icon={IconAlertTriangle} title="Masalah">
-            {interruptions.length > 0 && (
-                <div className="max-h-1/2 shrink-0 overflow-y-auto border-b">
-                    <Interruptions interruptions={interruptions} />
+            {(interruptions.length > 0 || self_backup_problems.length > 0) && (
+                <div className="max-h-1/2 shrink-0 divide-y overflow-y-auto border-b">
+                    {self_backup_problems.length > 0 && <SelfBackupProblems problems={self_backup_problems} />}
+                    {interruptions.length > 0 && <Interruptions interruptions={interruptions} />}
                 </div>
             )}
             <DataTable

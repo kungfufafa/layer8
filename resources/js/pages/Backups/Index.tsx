@@ -7,6 +7,7 @@ import { DestinationForm } from '@/components/backups/destination-form';
 import { DestinationRow } from '@/components/backups/destination-row';
 import { PlanPanel } from '@/components/backups/plan-panel';
 import { PlanRow } from '@/components/backups/plan-row';
+import { SelfBackupCard } from '@/components/backups/self-backup';
 import { Page, Section, Sections } from '@/components/page';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardFooter } from '@/components/ui/card';
@@ -14,21 +15,23 @@ import { useConnecting } from '@/hooks/use-connecting';
 import { useRole } from '@/hooks/use-role';
 import { destinationKinds, isBusy } from '@/lib/backups';
 import { connectLinks } from '@/lib/navigation';
-import type { Destination, DestinationKind, Plan } from '@/types/backups';
+import type { Destination, DestinationKind, Plan, SelfBackups } from '@/types/backups';
 
 interface Props {
     plans: Plan[];
     destinations: Destination[];
     has_servers: boolean;
     google_callback: string;
+    /** Only for admins. */
+    self_backup: SelfBackups | null;
 }
 
-export default function Index({ plans, destinations, has_servers, google_callback }: Props) {
+export default function Index({ plans, destinations, has_servers, google_callback, self_backup }: Props) {
     const [openId, setOpenId] = useState<number | null>(null);
     const open = plans.find(({ id }) => id === openId);
     const closePanel = () => setOpenId(null);
-    const isRunning = plans.some(isBusy);
-    const { start, stop } = usePoll(3000, { only: ['plans', 'destinations'] }, { autoStart: false });
+    const isRunning = plans.some(isBusy) || self_backup?.backups[0]?.status === 'running';
+    const { start, stop } = usePoll(3000, { only: ['plans', 'destinations', 'self_backup'] }, { autoStart: false });
 
     useEffect(() => {
         if (isRunning) {
@@ -52,6 +55,14 @@ export default function Index({ plans, destinations, has_servers, google_callbac
                 >
                     <Plans plans={plans} destinations={destinations} hasServers={has_servers} onOpen={setOpenId} />
                 </Section>
+                {self_backup && (
+                    <Section
+                        title="Layer8"
+                        description="Database Layer8 sendiri, supaya semuanya bisa dipulihkan kalau servernya hilang."
+                    >
+                        <SelfBackupCard selfBackup={self_backup} destinations={destinations} />
+                    </Section>
+                )}
                 <Section title="Penyimpanan" description="Tempat menyimpan backup. Bisa lebih dari satu.">
                     <Destinations destinations={destinations} plans={plans} googleCallback={google_callback} />
                 </Section>

@@ -4,7 +4,7 @@ use laravel::{crypt, lang};
 use serde_json::Value;
 
 use crate::actions::backup_plans::describe_plan;
-use crate::models::{BackupDestination, BackupPlan, DestinationKind};
+use crate::models::{BackupDestination, BackupPlan, DestinationKind, SelfBackupPlan};
 use crate::support::rclone::Storage;
 
 /// A place for backups, with settings for `rclone` in its own format.
@@ -90,6 +90,10 @@ pub async fn delete_destination(destination: BackupDestination) -> laravel::Resu
 
     if is_used {
         invalid!(destination => lang::get!("Databases are still backed up here. Move or remove those first."));
+    }
+
+    if SelfBackupPlan::current().await?.is_some_and(|plan| plan.backup_destination_id == destination.id) {
+        invalid!(destination => lang::get!("Layer8 itself is backed up here. Choose another storage for it first."));
     }
 
     destination.delete().await?;

@@ -30,7 +30,7 @@ use crate::models::{
     Deployment, DnsRecord, Domain, EntityKey, EntityType, Environment, ExternalService, FieldMeta, FieldState,
     GraphKind, GraphSetting, Heartbeat, Hop, HopListener, HopRule, IgnoredDifference, Ip, Lifecycle, LinkedAccount,
     MailCheck, Monitor, Network, Person, Policy, PolicyAttachment, Project, Provider, Relation, RelationType,
-    ServerConnection, Subdomain, Subscription, Team, Workload, ZoneCheck, for_each_entity,
+    SelfBackup, SelfBackupPlan, ServerConnection, Subdomain, Subscription, Team, Workload, ZoneCheck, for_each_entity,
 };
 
 pub use billing::{Coverage, DomainCare, ExpiryBucket, ProjectCost, SubscriptionBilling};
@@ -42,7 +42,7 @@ pub use interruptions::{Interruption, Part};
 pub use mail::MailRoute;
 pub use monitoring::Target;
 pub use paths::{Path, PathStatus, Step, StepKind, StepNote, StepStatus};
-pub use problems::{Problem, ProblemCode, Severity};
+pub use problems::{Problem, ProblemCode, SelfBackupProblem, Severity};
 pub use projects::EffectiveProjects;
 pub use suggestions::{CheckedDraft, CheckedSuggestion, Draft, DraftValue, FieldKind, Link, amount, link_of};
 pub use trace::Trace;
@@ -90,6 +90,10 @@ macro_rules! graph {
             pub finished_backups: Vec<Backup>,
             /// The latest backup of every plan that was tried out.
             pub tested_backups: Vec<Backup>,
+            pub self_backup_plan: Option<SelfBackupPlan>,
+            pub latest_self_backup: Option<SelfBackup>,
+            /// The latest backup of Layer8 itself that is over.
+            pub finished_self_backup: Option<SelfBackup>,
             pub monitors: Vec<Monitor>,
             pub mail_checks: Vec<MailCheck>,
             pub zone_checks: Vec<ZoneCheck>,
@@ -138,6 +142,9 @@ macro_rules! graph {
                         .await?,
                     finished_backups: Backup::latest_finished().await?,
                     tested_backups: Backup::latest_tested().await?,
+                    self_backup_plan: SelfBackupPlan::current().await?,
+                    latest_self_backup: SelfBackup::latest().await?,
+                    finished_self_backup: SelfBackup::latest_finished().await?,
                     monitors: Monitor::query().order_by(Monitor::id).get().await?,
                     mail_checks: MailCheck::query().get().await?,
                     zone_checks: ZoneCheck::query().get().await?,
