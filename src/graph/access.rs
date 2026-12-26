@@ -185,8 +185,8 @@ impl Scope<'_> {
         self.shows_by_project(key) && self.graph.parents(key).into_iter().all(|parent| self.shows(parent))
     }
 
-    /// Environments, teams, and people can't belong to a project, and neither can a provider that
-    /// several clients use: they're words that every form needs, not an item of a client.
+    /// Environments, teams, and people can't belong to a project. A provider without a project of its
+    /// own, such as a registrar, is shared the same way: hiding it would hide every item that points at it.
     fn shows_by_project(&self, key: EntityKey) -> bool {
         match key.entity_type {
             EntityType::Client => self.clients.contains(&key.id),
