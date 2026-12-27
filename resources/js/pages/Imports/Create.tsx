@@ -41,7 +41,7 @@ export default function Create() {
             <Sections>
                 <Section
                     title="Impor dari file"
-                    description="Layer8 membaca file dulu dan menunjukkan apa yang akan berubah di setiap baris. Belum ada yang disimpan sampai kamu menyetujuinya."
+                    description="Layer8 membaca file dulu dan menunjukkan apa yang akan berubah di setiap baris. Belum ada yang disimpan sampai Anda menyetujuinya."
                 >
                     <Card>
                         <CardContent>
