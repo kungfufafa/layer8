@@ -39,3 +39,11 @@ export type Ability = 'view' | 'manage';
 export const abilities: Record<Ability, string> = { view: 'Lihat', manage: 'Lihat dan tulis' };
 
 export const abilitiesMeaning = 'Lihat dan tulis juga boleh mengunggah dan menghapus file di sana.';
+
+/** How much a copy of a file or folder would be. */
+export const sizeUrl = (storage: number, path: string) =>
+    `/backup-destinations/${storage}/size?path=${encodeURIComponent(path)}`;
+
+/** The folders in a folder, for choosing where a copy goes. */
+export const foldersUrl = (storage: number, path: string) =>
+    `/backup-destinations/${storage}/folders?path=${encodeURIComponent(path)}`;

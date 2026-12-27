@@ -27,3 +27,54 @@ export type Listing =
     | { entries: StorageEntry[]; total: number; page: number; pages: number; may_upload: boolean }
     | { entries: StorageEntry[]; is_complete: boolean }
     | { failure: string };
+
+/** A storage that someone may copy into, with the room that it had when it was last checked. */
+export interface CopyTarget {
+    id: number;
+    name: string;
+    free_bytes: number | null;
+}
+
+/** How much a copy would be, as far as it was counted. */
+export interface Measured {
+    files: number;
+    bytes: number;
+    /** Files whose size the storage doesn't tell, such as a Google Doc. */
+    unknown: number;
+    is_complete: boolean;
+}
+
+export type TransferStatus = 'waiting' | 'running' | 'succeeded' | 'failed' | 'cancelled';
+
+/** A copy from or to a storage, as its page shows it. */
+export interface Transfer {
+    id: number;
+    source: string;
+    target: string;
+    source_path: string;
+    target_folder: string;
+    is_folder: boolean;
+    replaces: boolean;
+    status: TransferStatus;
+    bytes_done: number;
+    bytes_total: number | null;
+    files_done: number;
+    files_total: number | null;
+    files_skipped: number;
+    /** Bytes a second. */
+    speed: number;
+    failure: string | null;
+    /** What the storages answered, which only admins read. */
+    detail: string | null;
+    left_out: { path: string; reason: string }[];
+    left_out_count: number;
+    is_stopping: boolean;
+    created_at: string;
+    finished_at: string | null;
+}
+
+export interface Transfers {
+    transfers: Transfer[];
+    /** Copies wait for a while because no worker works on them. */
+    waits_for_worker: boolean;
+}
