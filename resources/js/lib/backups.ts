@@ -13,6 +13,7 @@ import { formatDateTime, formatSize } from '@/lib/inventory';
 import type {
     Access,
     Backup,
+    BackupCopy,
     Destination,
     DestinationKind,
     Frequency,
@@ -112,6 +113,47 @@ function spaceOf({ used_bytes, free_bytes, total_bytes }: Destination) {
     }
 
     return 'Sisa ruang tidak diketahui';
+}
+
+/** Where what retention deletes waits until it's emptied, and takes space meanwhile. */
+export const trashes: Partial<Record<DestinationKind, string>> = {
+    drive: 'Backup yang dihapus otomatis masuk tempat sampah Google Drive dan tetap memakai ruang sampai dikosongkan, paling lama 30 hari.',
+    onedrive:
+        'Backup yang dihapus otomatis masuk keranjang sampah OneDrive dan tetap memakai ruang sampai dikosongkan: 30 hari untuk akun pribadi, 93 hari untuk akun kantor atau sekolah.',
+};
+
+const nameAt = (destinations: Destination[], id: number | null) =>
+    destinations.find((destination) => destination.id === id)?.name;
+
+/** Whether new backups are encrypted where a schedule keeps them, at the first storage and the second. */
+export function encryptionOf(
+    { backup_destination_id, copy_destination_id }: Pick<Schedule, 'backup_destination_id' | 'copy_destination_id'>,
+    destinations: Destination[],
+) {
+    const isEncrypted = (id: number | null) =>
+        destinations.find((destination) => destination.id === id)?.encryption_key_id != null;
+    const [first, second] = [isEncrypted(backup_destination_id), isEncrypted(copy_destination_id)];
+
+    if (copy_destination_id === null || first === second) {
+        return first ? 'terenkripsi' : 'tidak terenkripsi';
+    }
+
+    return `terenkripsi di ${nameAt(destinations, first ? backup_destination_id : copy_destination_id)}`;
+}
+
+/** Where the second copy of a backup stands. */
+export function describeCopy(copy: BackupCopy, destinations: Destination[]) {
+    const { status, failure, retry_at, backup_destination_id } = copy;
+    const name = nameAt(destinations, backup_destination_id) ?? 'penyimpanan kedua';
+
+    return {
+        waiting: failure
+            ? `Salinan ke ${name} gagal, dicoba lagi ${retry_at ? formatDateTime(retry_at) : 'nanti'}: ${failure}`
+            : `Menunggu disalin ke ${name}`,
+        running: `Sedang disalin ke ${name}...`,
+        succeeded: `Salinan kedua di ${name}${copy.encryption_key_id ? ', terenkripsi' : ''}`,
+        failed: `Salinan ke ${name} gagal: ${failure}`,
+    }[status];
 }
 
 export const frequencies: Record<Frequency, string> = {

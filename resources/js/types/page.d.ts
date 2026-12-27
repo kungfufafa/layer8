@@ -1,3 +1,4 @@
+import type { DisclosedKey } from '@/types/backups';
 import type { Listing } from '@/types/inventory';
 
 /** What someone may do: everything, keeping the inventory up to date, or only looking. */
@@ -21,6 +22,7 @@ declare module '@inertiajs/core' {
         flashDataType: {
             toast?: { message: string; undo: number | null };
             recovery_codes?: string[];
+            backup_keys?: { backup_destination_id: number; keys: DisclosedKey[] };
             reset_link?: { user_id: number; url: string; is_emailed: boolean; minutes: number };
         };
     }

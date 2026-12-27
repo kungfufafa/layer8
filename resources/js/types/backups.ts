@@ -34,6 +34,8 @@ export interface Destination {
     total_bytes: number | null;
     /** When the space above was read, which can be before the latest check. */
     usage_read_at: string | null;
+    /** The key that new backups are encrypted with there, or nothing while they're kept as they are. */
+    encryption_key_id: number | null;
 }
 
 /** How the installation of rclone that an admin started is going, until it is done. */
@@ -45,8 +47,21 @@ export interface BackupFile {
     size: number;
 }
 
+/** The second copy of a backup, at another storage than the first. */
+export interface BackupCopy {
+    id: number;
+    backup_destination_id: number;
+    status: 'waiting' | 'running' | 'succeeded' | 'failed';
+    /** Why the latest try failed, which a waiting copy keeps until the next one. */
+    failure: string | null;
+    /** When a waiting copy is tried again. */
+    retry_at: string | null;
+    encryption_key_id: number | null;
+}
+
 export interface Backup {
     id: number;
+    backup_destination_id: number;
     status: 'running' | 'succeeded' | 'failed';
     files: BackupFile[];
     failure: string | null;
@@ -55,10 +70,15 @@ export interface Backup {
     is_testing: boolean;
     tested_at: string | null;
     test_failure: string | null;
+    /** Nothing for one that is kept as it is. */
+    encryption_key_id: number | null;
+    copy: BackupCopy | null;
 }
 
 export interface Schedule {
     backup_destination_id: number | null;
+    /** Where every backup that succeeded is copied to as well. */
+    copy_destination_id: number | null;
     frequency: Frequency;
     hour: number;
     timezone: string;
@@ -86,6 +106,7 @@ export type SelfSchedule = Omit<Schedule, 'tests_restores'>;
 /** One copy of Layer8's own database. */
 export interface SelfBackup {
     id: number;
+    backup_destination_id: number;
     status: Backup['status'];
     /** Where it's kept, inside the folder of the storage. */
     path: string | null;
@@ -98,6 +119,16 @@ export interface SelfBackup {
     started_at: string;
     /** Unknown for the one that made the copy that was restored. */
     finished_at: string | null;
+    encryption_key_id: number | null;
+    copy: BackupCopy | null;
+}
+
+/** A key that a storage encrypts backups with, which opens them with rclone alone. */
+export interface DisclosedKey {
+    fingerprint: string;
+    password: string;
+    salt: string;
+    is_current: boolean;
 }
 
 /** The backups of Layer8 itself, which only admins get. */

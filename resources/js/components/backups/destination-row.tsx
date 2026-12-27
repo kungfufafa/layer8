@@ -1,8 +1,18 @@
-import { router } from '@inertiajs/react';
-import { IconDotsVertical, IconHeartbeat, IconKey, IconLogin2, IconPencil, IconTrash } from '@tabler/icons-react';
+import { router, usePage } from '@inertiajs/react';
+import {
+    IconDotsVertical,
+    IconHeartbeat,
+    IconKey,
+    IconLock,
+    IconLockOpen,
+    IconLogin2,
+    IconPencil,
+    IconTrash,
+} from '@tabler/icons-react';
 import { useState } from 'react';
 
 import { DestinationForm } from '@/components/backups/destination-form';
+import { DisclosedKeys, EncryptionDialog, type EncryptionChange, KeysDialog } from '@/components/backups/encryption';
 import {
     AlertDialog,
     AlertDialogAction,
@@ -22,7 +32,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Status } from '@/components/ui/status';
 import { useRole } from '@/hooks/use-role';
-import { accesses, addressOf, choiceOf, healthOf, logins, storageChoices, usageOf } from '@/lib/backups';
+import { accesses, addressOf, choiceOf, healthOf, logins, storageChoices, trashes, usageOf } from '@/lib/backups';
 import { formatDateTime } from '@/lib/inventory';
 import type { Destination, Plan } from '@/types/backups';
 
@@ -42,19 +52,33 @@ export interface Callbacks {
 }
 
 export function DestinationRow({ destination, destinations, hasNewHostKey, plans, callbacks }: Props) {
-    const [action, setAction] = useState<'edit' | 'remove' | 'accept' | null>(null);
+    const [action, setAction] = useState<'edit' | 'remove' | 'accept' | 'keys' | EncryptionChange | null>(null);
     const [isChecking, setIsChecking] = useState(false);
-    const { id, name, kind, access, checked_at, failure, failing_since } = destination;
+    const { id, name, kind, access, checked_at, failure, failing_since, encryption_key_id } = destination;
     const { icon: Icon, label } = storageChoices[choiceOf(destination)];
     const health = healthOf(destination);
     const login = logins[kind];
-    const users = plans.filter((plan) => plan.backup_destination_id === id).map((plan) => plan.name);
+    const users = plans
+        .filter((plan) => plan.backup_destination_id === id || plan.copy_destination_id === id)
+        .map((plan) => plan.name);
     const isReady = checked_at !== null && failure === null;
+    const isEncrypted = encryption_key_id !== null;
+    const keepsEncrypted =
+        isEncrypted ||
+        plans.some(({ backups }) =>
+            backups.some(
+                ({ backup_destination_id, encryption_key_id, copy }) =>
+                    (backup_destination_id === id && encryption_key_id !== null) ||
+                    (copy?.backup_destination_id === id && copy.encryption_key_id !== null),
+            ),
+        );
     const details = [
         accesses[access],
+        isEncrypted ? 'Backup baru terenkripsi' : 'Backup baru tidak terenkripsi',
         checked_at && `Dicek ${formatDateTime(checked_at)}`,
         checked_at && usageOf(destination),
     ].filter((detail) => typeof detail === 'string');
+    const disclosed = usePage().flash.backup_keys;
     const close = () => setAction(null);
     const logIn = () => router.get(`/backup-destinations/${id}/authorization`);
     const checkAt = (url: string) =>
@@ -98,6 +122,7 @@ export function DestinationRow({ destination, destinations, hasNewHostKey, plans
                         </span>
                     ))}
                 </p>
+                {checked_at && trashes[kind] && <p className="text-xs text-muted-foreground">{trashes[kind]}</p>}
             </div>
             <div className="ml-auto flex items-center gap-3">
                 {isAdmin && hasNewHostKey && (
@@ -137,6 +162,25 @@ export function DestinationRow({ destination, destinations, hasNewHostKey, plans
                                     <IconLogin2 /> {isReady ? `Masuk lagi ke ${login}` : `Masuk ke ${login}`}
                                 </DropdownMenuItem>
                             )}
+                            {isEncrypted ? (
+                                <>
+                                    <DropdownMenuItem onClick={() => setAction('renew')}>
+                                        <IconLock /> Ganti kunci enkripsi
+                                    </DropdownMenuItem>
+                                    <DropdownMenuItem onClick={() => setAction('off')}>
+                                        <IconLockOpen /> Berhenti mengenkripsi
+                                    </DropdownMenuItem>
+                                </>
+                            ) : (
+                                <DropdownMenuItem onClick={() => setAction('on')}>
+                                    <IconLock /> Enkripsi backup baru
+                                </DropdownMenuItem>
+                            )}
+                            {keepsEncrypted && (
+                                <DropdownMenuItem onClick={() => setAction('keys')}>
+                                    <IconKey /> Tampilkan kunci
+                                </DropdownMenuItem>
+                            )}
                             <DropdownMenuItem variant="destructive" onClick={() => setAction('remove')}>
                                 <IconTrash /> Hapus
                             </DropdownMenuItem>
@@ -151,6 +195,13 @@ export function DestinationRow({ destination, destinations, hasNewHostKey, plans
                     callbacks={callbacks}
                     onClose={close}
                 />
+            )}
+            {(action === 'on' || action === 'renew' || action === 'off') && (
+                <EncryptionDialog destination={destination} change={action} onClose={close} />
+            )}
+            {action === 'keys' && <KeysDialog destination={destination} onClose={close} />}
+            {disclosed?.backup_destination_id === id && (
+                <DisclosedKeys destination={destination} keys={disclosed.keys} />
             )}
             {action === 'accept' && (
                 <AlertDialog open onOpenChange={(isOpen) => !isOpen && close()}>
@@ -180,6 +231,9 @@ export function DestinationRow({ destination, destinations, hasNewHostKey, plans
                                 {users.length > 0
                                     ? `Pindahkan dulu backup ${users.join(', ')} ke penyimpanan lain, atau hentikan.`
                                     : 'Loginnya dihapus dari Layer8. File backup yang sudah ada di sana tidak dihapus.'}
+                                {users.length === 0 &&
+                                    keepsEncrypted &&
+                                    ' Kunci enkripsinya ikut dihapus, jadi tampilkan dan simpan kuncinya dulu supaya backup terenkripsi di sana tetap bisa dibuka.'}
                             </AlertDialogDescription>
                         </AlertDialogHeader>
                         <AlertDialogFooter>

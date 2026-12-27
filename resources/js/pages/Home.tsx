@@ -170,7 +170,10 @@ function Glances({
     const countStores = (...codes: string[]) =>
         new Set(problems.filter(({ code }) => codes.includes(code)).map(({ entity }) => keyOf(entity))).size;
     const countApart = (code: AdminProblem['code']) => admin_problems.filter((problem) => problem.code === code).length;
-    const failed = countStores('backup_failed', 'restore_failed') + countApart('backup_failed');
+    const failed =
+        countStores('backup_failed', 'backup_copy_failed', 'restore_failed') +
+        countApart('backup_failed') +
+        countApart('backup_copy_failed');
     const overdue = countStores('backup_overdue') + countApart('backup_overdue');
 
     if (stores.length + failed + overdue > 0) {

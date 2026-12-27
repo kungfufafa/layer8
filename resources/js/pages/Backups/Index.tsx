@@ -67,7 +67,7 @@ export default function Index({
         <Page
             icon={IconDatabaseExport}
             title="Backup"
-            panel={open && <PlanPanel plan={open} onClose={closePanel} />}
+            panel={open && <PlanPanel plan={open} destinations={destinations} onClose={closePanel} />}
             onClosePanel={closePanel}
         >
             <Sections>
