@@ -528,8 +528,15 @@ async fn a_backup_that_was_killed_blocks_nothing_once_it_ran_too_long(app: Appli
     Ok(())
 }
 
-#[laravel::test]
+fn app_of_its_own() -> Application {
+    app::testing::on_own_database("backup_stopped", env!("CARGO_TARGET_TMPDIR"))
+}
+
+/// On a database of its own, because the stop drops a query of the backup halfway, which ends the transaction
+/// that the other tests run in.
+#[laravel::test(app = app_of_its_own)]
 async fn a_backup_stopped_on_the_command_line_ends_and_blocks_nothing(app: Application) -> laravel::Result<()> {
+    app.command("migrate:fresh --force").await.assert_successful();
     let storage = storage("Lokal").await?;
     plan(&storage).await?;
     let _programs = working_programs();
