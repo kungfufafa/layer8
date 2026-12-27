@@ -3,6 +3,7 @@ mod apply_template;
 mod assign_project;
 mod back_up;
 mod backup_plans;
+mod channel_messages;
 mod check_mail;
 mod check_monitors;
 mod check_storages;
@@ -11,6 +12,7 @@ mod connect_server;
 mod copy_backup;
 mod create_first_user;
 mod delete_entity;
+mod deliver_alerts;
 mod describe;
 mod edit_zone;
 mod encryption;
@@ -25,6 +27,7 @@ mod read_servers;
 mod record_edit;
 mod relate;
 mod renew_domain;
+mod renewal_calendar;
 mod reset_password;
 mod restore_entity;
 mod revert_edit;
@@ -43,6 +46,7 @@ pub use back_up::{
     Side, back_up, fail_backup, fail_test, kept_at, start_backup, start_due_backups, start_test, test_backup,
 };
 pub use backup_plans::{Schedule, add_backup_plan, describe_plan, remove_backup_plan};
+pub use channel_messages::{WEBHOOK_VERSION, send_email, send_one, send_telegram, send_webhook, webhook_body, words};
 pub use check_mail::{check_mail, check_mail_of};
 pub use check_monitors::{add_monitors, check_monitors, forget_old_checks};
 pub use check_storages::check_storages;
@@ -54,6 +58,10 @@ pub use copy_backup::{
 };
 pub use create_first_user::create_first_user;
 pub use delete_entity::{delete_entities, delete_entity};
+pub use deliver_alerts::{
+    ATTEMPTS, Subject, announce, deliver_due, drop_waiting, drop_what_is_over, heard_down, record_success, send_due,
+    try_again_now,
+};
 pub use describe::{Details, LinkTarget, Links, describe, protect};
 pub use edit_zone::{ZoneWish, edit_zone, undo_zone_edit};
 pub use encryption::{
@@ -74,6 +82,7 @@ pub use read_servers::read_servers;
 pub use record_edit::record_edit;
 pub use relate::{Maker, relate, relate_from};
 pub use renew_domain::{Renewal, renew_domain, set_domain_expiry};
+pub use renewal_calendar::{issue_calendar_feed, open_calendar_feed, renewal_calendar, revoke_calendar_feed};
 pub use reset_password::{RESET_LINK_MINUTES, ResetLink, find_reset_link, make_reset_link, reset_password};
 pub use restore_entity::restore_entity;
 pub use revert_edit::revert_edit;

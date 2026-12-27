@@ -349,7 +349,7 @@ export type ChangeAction =
     | 'copy';
 
 /** Something outside the inventory that a change can be about. */
-export type SubjectType = 'storage' | 'user' | 'relation';
+export type SubjectType = 'storage' | 'user' | 'relation' | 'channel';
 
 export interface FieldChange {
     field: string;
