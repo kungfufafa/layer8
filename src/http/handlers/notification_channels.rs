@@ -7,7 +7,7 @@ use laravel::{crypt, lang};
 
 use crate::actions::try_again_now;
 use crate::http::inventory::toast;
-use crate::models::{ChannelKind, Mailbox, NotificationChannel};
+use crate::models::{Change, ChangeAction, ChannelKind, Mailbox, NotificationChannel};
 use crate::rules::KnownTimezone;
 use crate::support::telegram::{Chat, TelegramError};
 use crate::support::webhook::{self, Webhook};
@@ -109,6 +109,9 @@ pub async fn store(Valid(input): Valid<ChannelInput>) -> laravel::Result<Redirec
         }
     };
 
+    let summary = lang::get!("The alert channel :name was added.", name = channel.name);
+    Change::record_about(&channel, ChangeAction::Create, summary).await?;
+
     toast(&lang::get!(":name was added.", name = channel.name))
 }
 
@@ -132,6 +135,7 @@ pub async fn update(
         })
         .await?;
         try_again_now(notification_channel.id).await?;
+        record_update(&notification_channel).await?;
 
         return toast(&lang::get!(":name was updated.", name = notification_channel.name));
     }
@@ -165,12 +169,22 @@ pub async fn update(
         problem_message: input.problem_message.as_deref().unwrap_or_default(),
     })
     .await?;
+    record_update(&notification_channel).await?;
 
     toast(&lang::get!(":name was updated.", name = notification_channel.name))
 }
 
+async fn record_update(channel: &NotificationChannel) -> laravel::Result<()> {
+    let summary = lang::get!("The alert channel :name was changed.", name = channel.name);
+    Change::record_about(channel, ChangeAction::Update, summary).await?;
+
+    Ok(())
+}
+
 pub async fn destroy(notification_channel: NotificationChannel) -> laravel::Result<Redirect> {
     let name = notification_channel.name.clone();
+    let summary = lang::get!("The alert channel :name was removed.", name = name);
+    Change::record_about(&notification_channel, ChangeAction::Delete, summary).await?;
     notification_channel.delete().await?;
 
     toast(&lang::get!(":name was removed.", name = name))

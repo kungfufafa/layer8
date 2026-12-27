@@ -6,8 +6,8 @@ use app::actions::{announce, deliver_due, send_alerts};
 use app::graph::Graph;
 use app::jobs::DeliverAlerts;
 use app::models::{
-    Alert, AlertKind, AlertSending, Client, EntityKey, NotificationChannel, Project, SendingState, ServiceKind,
-    Subscription, User,
+    Alert, AlertKind, AlertSending, Change, ChangeAction, Client, EntityKey, NotificationChannel, Project,
+    SendingState, ServiceKind, SubjectType, Subscription, User,
 };
 use app::support::webhook::Webhook;
 use laravel::db;
@@ -768,6 +768,56 @@ async fn a_refused_webhook_leaves_its_secret_and_address_in_no_session(app: Appl
         for hidden in [SECRET, "path-key-456"] {
             assert!(!payload.contains(hidden), "{hidden} rests in a session: {payload}");
         }
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn every_change_to_a_channel_is_in_the_history_with_its_author(app: Application) -> laravel::Result<()> {
+    let admin = admin().await?;
+    let receiver = Receiver::start().await;
+    let webhook = add_webhook(&app, &admin, &receiver.url(), Some(SECRET)).await?;
+    let path = format!("/notification-channels/{}", webhook.id);
+    app.put(&path)
+        .json(json!({ "name": "n8n", "timezone": "UTC", "secret": "whsec-new-0123456789" }))
+        .acting_as(&admin)
+        .await
+        .assert_valid(&[]);
+    app.post(format!("{path}/pause"))
+        .acting_as(&admin)
+        .await
+        .assert_redirect();
+    app.delete(format!("{path}/pause"))
+        .acting_as(&admin)
+        .await
+        .assert_redirect();
+    app.delete(&path).acting_as(&admin).await.assert_redirect();
+
+    let changes = Change::query()
+        .filter(Change::subject_type.eq(SubjectType::Channel) & Change::subject_id.eq(webhook.id))
+        .order_by(Change::id)
+        .get()
+        .await?;
+    let told: Vec<(ChangeAction, &str, &str)> = changes
+        .iter()
+        .map(|change| (change.action, change.summary.as_str(), change.changed_by.as_str()))
+        .collect();
+    let by = admin.name.as_str();
+    assert_eq!(
+        told,
+        [
+            (ChangeAction::Create, "Saluran peringatan n8n ditambahkan.", by),
+            (ChangeAction::Update, "Saluran peringatan n8n diubah.", by),
+            (ChangeAction::Update, "Saluran peringatan n8n dijeda.", by),
+            (ChangeAction::Update, "Saluran peringatan n8n aktif lagi.", by),
+            (ChangeAction::Delete, "Saluran peringatan n8n dihapus.", by),
+        ]
+    );
+    let history = app.get("/changes").acting_as(&admin).await;
+    history.assert_ok();
+    for hidden in [SECRET, "whsec-new-0123456789", "path-key-456"] {
+        assert!(!history.text().contains(hidden), "{hidden} reached the history");
     }
 
     Ok(())

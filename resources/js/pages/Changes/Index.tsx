@@ -56,13 +56,19 @@ interface Props {
 
 type Find = ReturnType<typeof useDirectory>['find'];
 
-const outside: Record<SubjectType, string> = { storage: 'Penyimpanan', user: 'Orang', relation: 'Hubungan' };
+const outside: Record<SubjectType, string> = {
+    storage: 'Penyimpanan',
+    user: 'Orang',
+    relation: 'Hubungan',
+    channel: 'Saluran',
+};
 
 const kindChoices: Record<string, string> = {
     ...Object.fromEntries(Object.entries(entities).map(([type, { label }]) => [type, label])),
     storage: outside.storage,
     user: outside.user,
     relation: outside.relation,
+    channel: outside.channel,
 };
 
 const actions = Object.fromEntries(Object.entries(changeActions).map(([action, { label }]) => [action, label]));

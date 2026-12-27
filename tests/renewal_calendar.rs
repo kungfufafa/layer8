@@ -1,8 +1,8 @@
 use std::collections::BTreeSet;
 
 use app::models::{
-    CalendarFeed, Certificate, Client, EntityKey, Hop, HopCategory, HopListener, Ip, Project, ServiceKind,
-    Subscription, User,
+    CalendarFeed, Certificate, Change, ChangeAction, Client, EntityKey, Hop, HopCategory, HopListener, Ip, Project,
+    ServiceKind, SubjectType, Subscription, User,
 };
 use ical::IcalParser;
 use ical::parser::ical::component::IcalEvent;
@@ -157,6 +157,63 @@ async fn an_address_never_rests_in_a_session(app: Application) -> laravel::Resul
     for payload in sessions {
         assert!(!payload.contains(token), "the address rests in a session: {payload}");
     }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn making_and_taking_back_an_address_is_in_the_history_with_its_author(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let viewer = User::factory().viewer().create().await?;
+
+    make_address(&app, &viewer).await;
+    make_address(&app, &viewer).await;
+    app.delete("/calendar-feed").acting_as(&viewer).await.assert_redirect();
+    app.delete("/calendar-feed").acting_as(&viewer).await.assert_redirect();
+    make_address(&app, &viewer).await;
+    app.delete(format!("/users/{}/calendar-feed", viewer.id))
+        .acting_as(&admin)
+        .await
+        .assert_redirect();
+
+    let changes = Change::query()
+        .filter(Change::subject_type.eq(SubjectType::User) & Change::subject_id.eq(viewer.id))
+        .order_by(Change::id)
+        .get()
+        .await?;
+    let told: Vec<(ChangeAction, String, &str)> = changes
+        .iter()
+        .map(|change| {
+            (
+                change.action,
+                change.summary.replace(&viewer.name, "NAME"),
+                change.changed_by.as_str(),
+            )
+        })
+        .collect();
+    let (own, theirs) = (viewer.name.as_str(), admin.name.as_str());
+    assert_eq!(
+        told,
+        [
+            (
+                ChangeAction::Grant,
+                "Alamat kalender dibuat untuk NAME.".to_owned(),
+                own
+            ),
+            (
+                ChangeAction::Grant,
+                "Alamat kalender NAME diganti dengan yang baru.".to_owned(),
+                own
+            ),
+            (ChangeAction::Revoke, "Alamat kalender NAME dicabut.".to_owned(), own),
+            (
+                ChangeAction::Grant,
+                "Alamat kalender dibuat untuk NAME.".to_owned(),
+                own
+            ),
+            (ChangeAction::Revoke, "Alamat kalender NAME dicabut.".to_owned(), theirs),
+        ]
+    );
 
     Ok(())
 }

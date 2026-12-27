@@ -9,7 +9,7 @@ use laravel::url;
 
 use crate::graph::Graph;
 use crate::http::handlers::calendar;
-use crate::models::{CalendarFeed, Clearance, Lifecycle, ServiceKind, User};
+use crate::models::{CalendarFeed, Change, ChangeAction, Clearance, Lifecycle, ServiceKind, User};
 use crate::support::ics;
 use crate::support::tokens::{hash_token, random_token};
 
@@ -25,6 +25,11 @@ struct Renewal {
 /// Gives someone an address of their own, in place of the one they had, which only this answer shows.
 pub async fn issue_calendar_feed(user: &User) -> laravel::Result<String> {
     let token = random_token()?;
+    let is_new = CalendarFeed::query()
+        .filter(CalendarFeed::user_id.eq(user.id))
+        .first()
+        .await?
+        .is_none();
 
     CalendarFeed::update_or_create(
         CalendarFeed::user_id.eq(user.id),
@@ -36,16 +41,29 @@ pub async fn issue_calendar_feed(user: &User) -> laravel::Result<String> {
         }),
     )
     .await?;
+    let summary = match is_new {
+        true => lang::get!("A calendar address was made for :name.", name = user.name),
+        false => lang::get!(
+            "A new calendar address of :name replaced the old one.",
+            name = user.name
+        ),
+    };
+    Change::record_about(user, ChangeAction::Grant, summary).await?;
 
     route!(calendar::show, token = &token)
 }
 
 /// The address stops working, and nothing tells it apart from one that never did.
 pub async fn revoke_calendar_feed(user: &User) -> laravel::Result<()> {
-    CalendarFeed::query()
+    let taken = CalendarFeed::query()
         .filter(CalendarFeed::user_id.eq(user.id))
         .delete()
         .await?;
+
+    if taken > 0 {
+        let summary = lang::get!("The calendar address of :name was taken back.", name = user.name);
+        Change::record_about(user, ChangeAction::Revoke, summary).await?;
+    }
 
     Ok(())
 }
