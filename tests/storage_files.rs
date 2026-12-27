@@ -1464,8 +1464,20 @@ async fn who_is_not_an_admin_is_never_told_where_a_storage_is_or_how_it_failed(
 
     // The same storage twice, with something else in everything that only admins may know...
     for (host, port, user, folder, failure) in [
-        ("files.example", 22, "layer8", "arsip", "dial tcp files.example:22: connect: connection refused"),
-        ("10.0.0.9", 2222, "cadangan", "rahasia/kantor", "ssh: handshake failed: unable to authenticate"),
+        (
+            "files.example",
+            22,
+            "layer8",
+            "arsip",
+            "dial tcp files.example:22: connect: connection refused",
+        ),
+        (
+            "10.0.0.9",
+            2222,
+            "cadangan",
+            "rahasia/kantor",
+            "ssh: handshake failed: unable to authenticate",
+        ),
     ] {
         *answer.lock().expect("the answer can be changed") = format!("ERROR : {failure} ({user}@{host})");
         let config = format!("[fil]\ntype = sftp\nhost = {host}\nport = {port}\nuser = {user}\n");
@@ -1478,7 +1490,10 @@ async fn who_is_not_an_admin_is_never_told_where_a_storage_is_or_how_it_failed(
         })
         .await?;
 
-        told.push((answers(&app, &viewer, &office).await, answers(&app, &admin, &office).await));
+        told.push((
+            answers(&app, &viewer, &office).await,
+            answers(&app, &admin, &office).await,
+        ));
     }
 
     let [(viewer_first, admin_first), (viewer_then, admin_then)] = <[_; 2]>::try_from(told).expect("two answers");
