@@ -80,8 +80,8 @@ const CHANGED: [(&str, &str, &str); 2] = [
 ];
 
 /// Routes that show no page to somebody signed in: the setup that is gone once there is an account, and the ones
-/// that hand over to another service or send a file.
-const NOT_PAGES: [&str; 8] = [
+/// that hand over to another service, send a file, or show a file that only whoever read it has.
+const NOT_PAGES: [&str; 10] = [
     "/setup",
     "/{fallback}",
     "/api/{fallback}",
@@ -89,6 +89,8 @@ const NOT_PAGES: [&str; 8] = [
     "/backup-destinations/{backup_destination}/authorization",
     "/auth/google/callback",
     "/auth/microsoft/callback",
+    "/exports/{export}",
+    "/imports/{import}",
     "/backups/{backup}/files/{file}",
 ];
 
