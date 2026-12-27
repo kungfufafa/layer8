@@ -94,6 +94,7 @@ pub async fn index() -> laravel::Result<Page> {
         props! {
             monitors,
             channels,
+            "can_email" => laravel::config().mail.default != "log",
             "checked_at" => graph.monitors.iter().filter_map(|monitor| monitor.checked_at).max(),
             "directory" => graph.directory(),
         },

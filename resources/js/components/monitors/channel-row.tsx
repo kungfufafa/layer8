@@ -2,14 +2,21 @@ import { router } from '@inertiajs/react';
 import {
     IconBrandTelegram,
     IconDotsVertical,
+    IconMail,
     IconPencil,
     IconPlayerPause,
     IconPlayerPlay,
+    IconSend,
     IconTrash,
+    IconWebhook,
 } from '@tabler/icons-react';
 import { useState } from 'react';
+import { toast } from 'sonner';
 
 import { ChannelForm } from '@/components/monitors/channel-form';
+import { testChannel } from '@/components/monitors/channel-test';
+import { EmailForm } from '@/components/monitors/email-form';
+import { WebhookForm } from '@/components/monitors/webhook-form';
 import {
     AlertDialog,
     AlertDialogAction,
@@ -30,18 +37,31 @@ import {
 import { Status } from '@/components/ui/status';
 import { useRole } from '@/hooks/use-role';
 import { formatDateTime } from '@/lib/inventory';
-import type { Channel } from '@/types/monitors';
+import type { Channel, ChannelKind } from '@/types/monitors';
+
+const kinds = {
+    telegram: { icon: IconBrandTelegram, edit: 'Ubah token dan pesan', removed: 'Token dan pesannya' },
+    webhook: { icon: IconWebhook, edit: 'Ubah alamat', removed: 'Alamat dan secret-nya' },
+    email: { icon: IconMail, edit: 'Ubah alamat email', removed: 'Alamat emailnya' },
+} satisfies Record<ChannelKind, { icon: typeof IconMail; edit: string; removed: string }>;
 
 interface Props {
     channel: Channel;
     channels: Channel[];
+    canEmail: boolean;
 }
 
-export function ChannelRow({ channel, channels }: Props) {
+export function ChannelRow({ channel, channels, canEmail }: Props) {
     const [action, setAction] = useState<'edit' | 'remove' | null>(null);
     const { isAdmin } = useRole();
-    const { id, name, chat_name, is_paused, is_silent, failure, sent_at } = channel;
+    const { id, name, kind, chat_name, is_paused, is_silent, failure, failed_at, sent_at } = channel;
+    const { icon: Icon, edit, removed } = kinds[kind];
     const close = () => setAction(null);
+    const forms = {
+        telegram: <ChannelForm channel={channel} channels={channels} onClose={close} />,
+        webhook: <WebhookForm channel={channel} channels={channels} onClose={close} />,
+        email: <EmailForm channel={channel} channels={channels} canEmail={canEmail} onClose={close} />,
+    };
 
     const togglePause = () => {
         const url = `/notification-channels/${id}/pause`;
@@ -56,10 +76,15 @@ export function ChannelRow({ channel, channels }: Props) {
 
     return (
         <li aria-label={name} className="flex flex-wrap items-center gap-x-3 gap-y-2 py-2.5 pr-2 pl-3">
-            <IconBrandTelegram className="size-5 shrink-0 text-foreground-secondary" />
+            <Icon className="size-5 shrink-0 text-foreground-secondary" />
             <div className="min-w-0 flex-1 basis-48">
                 <p className="truncate font-medium">{name}</p>
-                {failure && <p className="text-xs wrap-anywhere text-destructive">{failure}</p>}
+                {failure && (
+                    <p className="text-xs wrap-anywhere text-destructive">
+                        {failed_at && `${formatDateTime(failed_at)}: `}
+                        {failure}
+                    </p>
+                )}
                 <p className="truncate text-xs text-muted-foreground">
                     {[
                         `Ke ${chat_name}`,
@@ -85,7 +110,14 @@ export function ChannelRow({ channel, channels }: Props) {
                         </DropdownMenuTrigger>
                         <DropdownMenuContent align="end" className="w-auto">
                             <DropdownMenuItem onClick={() => setAction('edit')}>
-                                <IconPencil /> Ubah token dan pesan
+                                <IconPencil /> {edit}
+                            </DropdownMenuItem>
+                            <DropdownMenuItem
+                                onClick={() =>
+                                    testChannel(id, (errors) => toast.error(Object.values(errors).join(' ')))
+                                }
+                            >
+                                <IconSend /> Kirim tes
                             </DropdownMenuItem>
                             <DropdownMenuItem onClick={togglePause}>
                                 {is_paused ? <IconPlayerPlay /> : <IconPlayerPause />}
@@ -98,15 +130,14 @@ export function ChannelRow({ channel, channels }: Props) {
                     </DropdownMenu>
                 )}
             </div>
-            {action === 'edit' && <ChannelForm channel={channel} channels={channels} onClose={close} />}
+            {action === 'edit' && forms[kind]}
             {action === 'remove' && (
                 <AlertDialog open onOpenChange={(isOpen) => !isOpen && close()}>
                     <AlertDialogContent>
                         <AlertDialogHeader>
                             <AlertDialogTitle>Hapus {name}?</AlertDialogTitle>
                             <AlertDialogDescription>
-                                {chat_name} tidak dikabari lagi kalau ada masalah. Token dan pesannya ikut dihapus dari
-                                Layer8.
+                                {chat_name} tidak dikabari lagi kalau ada masalah. {removed} ikut dihapus dari Layer8.
                             </AlertDialogDescription>
                         </AlertDialogHeader>
                         <AlertDialogFooter>
