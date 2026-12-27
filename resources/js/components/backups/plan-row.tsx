@@ -30,7 +30,15 @@ import {
     DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { useRole } from '@/hooks/use-role';
-import { describeCopy, describeSchedule, encryptionOf, isBusy, planStatuses, statusOf } from '@/lib/backups';
+import {
+    describeCopy,
+    describeSchedule,
+    encryptionOf,
+    isBusy,
+    planStatuses,
+    statusOf,
+    storagesOf,
+} from '@/lib/backups';
 import { formatDateTime } from '@/lib/inventory';
 import type { Destination, Plan } from '@/types/backups';
 
@@ -47,7 +55,9 @@ export function PlanRow({ plan, destinations, onOpen }: Props) {
     const newest = backups.find(({ status }) => status === 'succeeded');
     const { label, color } = planStatuses[statusOf(plan)];
     const destination = destinations.find(({ id }) => id === plan.backup_destination_id);
-    const second = destinations.find(({ id }) => id === plan.copy_destination_id);
+    const storages = storagesOf(plan, destinations)
+        .map(({ name }) => name)
+        .join(' dan ');
     const copyFailure = latest?.copy?.status === 'failed' && describeCopy(latest.copy, destinations);
     const canTestCopy = newest?.copy?.status === 'succeeded' && destination?.failure != null;
     const test = (side: 'first' | 'copy') =>
@@ -76,7 +86,7 @@ export function PlanRow({ plan, destinations, onOpen }: Props) {
                 )}
                 <p className="text-xs text-muted-foreground">
                     {[
-                        `${describeSchedule(plan)} ke ${destination?.name}${second ? ` dan ${second.name}` : ''}`,
+                        `${describeSchedule(plan)}${storages && ` ke ${storages}`}`,
                         encryptionOf(plan, destinations),
                         last_succeeded_at && `terakhir berhasil ${formatDateTime(last_succeeded_at)}`,
                     ]

@@ -125,20 +125,32 @@ export const trashes: Partial<Record<DestinationKind, string>> = {
 const nameAt = (destinations: Destination[], id: number | null) =>
     destinations.find((destination) => destination.id === id)?.name;
 
-/** Whether new backups are encrypted where a schedule keeps them, at the first storage and the second. */
-export function encryptionOf(
+/** The storages of a schedule that someone was given, the first one first. */
+export function storagesOf(
     { backup_destination_id, copy_destination_id }: Pick<Schedule, 'backup_destination_id' | 'copy_destination_id'>,
     destinations: Destination[],
 ) {
-    const isEncrypted = (id: number | null) =>
-        destinations.find((destination) => destination.id === id)?.encryption_key_id != null;
-    const [first, second] = [isEncrypted(backup_destination_id), isEncrypted(copy_destination_id)];
+    return [backup_destination_id, copy_destination_id].flatMap(
+        (id) => destinations.find((destination) => destination.id === id) ?? [],
+    );
+}
 
-    if (copy_destination_id === null || first === second) {
-        return first ? 'terenkripsi' : 'tidak terenkripsi';
+/** Whether new backups are encrypted where a schedule keeps them, or nothing for someone not given its storage. */
+export function encryptionOf(
+    schedule: Pick<Schedule, 'backup_destination_id' | 'copy_destination_id'>,
+    destinations: Destination[],
+) {
+    const [first, second] = storagesOf(schedule, destinations);
+    if (first?.id !== schedule.backup_destination_id) {
+        return null;
+    }
+    const isEncrypted = (destination: Destination) => destination.encryption_key_id != null;
+
+    if (!second || isEncrypted(first) === isEncrypted(second)) {
+        return isEncrypted(first) ? 'terenkripsi' : 'tidak terenkripsi';
     }
 
-    return `terenkripsi di ${nameAt(destinations, first ? backup_destination_id : copy_destination_id)}`;
+    return `terenkripsi di ${(isEncrypted(first) ? first : second).name}`;
 }
 
 /** Where the second copy of a backup stands. */
