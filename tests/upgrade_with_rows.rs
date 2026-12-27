@@ -1824,6 +1824,24 @@ async fn assert_destinations_narrow() -> laravel::Result<()> {
     Ok(())
 }
 
+/// The storages, plans, and backups from before stay unencrypted and without a second copy until an admin
+/// chooses one.
+async fn assert_nothing_encrypted_or_copied() -> laravel::Result<()> {
+    for (table, column) in [
+        ("backup_destinations", "encryption_key_id"),
+        ("backups", "encryption_key_id"),
+        ("backup_plans", "copy_destination_id"),
+    ] {
+        let set: Vec<u64> = db::table(table).filter(col(column).is_not_null()).pluck("id").await?;
+        assert!(set.is_empty(), "{table}.{column} is set for {set:?}");
+    }
+    for table in ["backup_keys", "backup_copies"] {
+        assert_eq!(db::table(table).count().await?, 0, "{table}");
+    }
+
+    Ok(())
+}
+
 async fn assert_secrets_open(installed: &Installed) -> laravel::Result<()> {
     for (table, id, column, value) in &installed.secrets {
         let stored: String = db::table(*table)
@@ -1986,6 +2004,7 @@ async fn an_installation_from_before_the_swarm_upgrades_without_losing_anything(
     assert_makers_found(&installed).await?;
     assert_scopes_found(&installed).await?;
     assert_destinations_narrow().await?;
+    assert_nothing_encrypted_or_copied().await?;
     assert_secrets_open(&installed).await?;
     assert_history_times(&installed).await?;
     let shown = assert_pages_answer(&app, &installed).await?;

@@ -3,13 +3,14 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use app::actions::{Aged, back_up, expired, fail_copy, start_due_backups, start_due_copies};
+use app::actions::{Aged, back_up, expired, fail_copy, send_alerts, start_due_backups, start_due_copies};
 use app::graph::{Graph, ProblemCode};
 use app::models::{
     Backup, BackupCopy, BackupDestination, BackupKey, BackupPlan, BackupStatus, Change, ChangeAction, ComputeCategory,
     ComputeNode, CopyStatus, DataStore, KEPT_AT_LEAST, ServerConnection, User,
 };
 use app::support::rclone::sections;
+use laravel::http::client::{self, HttpFake};
 use laravel::model::{create, update};
 use laravel::process::{self, FakeResult, Invocation, ProcessFake};
 use laravel::testing::prelude::*;
@@ -22,6 +23,8 @@ const FOUND: &str = "store\tpostgres\t17.2\ndatabase\t1000\tshop\n";
 const HEADER: &[u8] = b"RCLONE\0\0";
 
 const SHOP: &str = "vps-1/PostgreSQL-vps-1/shop/shop";
+
+const TELEGRAM: &str = "api.telegram.org/*";
 
 /// The files at every storage as `rclone` keeps them, by where they lie, and the places that refuse to keep any.
 #[derive(Clone, Default)]
@@ -135,7 +138,7 @@ impl World {
             };
         }
 
-        let contents = match &command[..] {
+        let contents = match command {
             [ssh, ..] if ssh == "ssh" => b"dump".to_vec(),
             [env, source_config, _, cat, source] if env == "env" && cat == "cat" => {
                 let source_config = source_config.strip_prefix("RCLONE_CONFIG=").expect("its settings");
@@ -304,8 +307,8 @@ async fn a_backup_is_copied_to_the_second_storage_and_tried_out_from_either(app:
     assert_eq!(copy.status, CopyStatus::Succeeded);
     assert_eq!((copy.tries, copy.backup_destination_id), (1, second.id));
     let name = format!("{SHOP}-2026-12-23-100000.dump");
-    assert_eq!(world.at(FIRST), [name.clone()]);
-    assert_eq!(world.at(SECOND), [name.clone()]);
+    assert_eq!(world.at(FIRST), [name.as_str()]);
+    assert_eq!(world.at(SECOND), [name.as_str()]);
 
     app.get("/backups")
         .acting_as(&admin)
@@ -382,6 +385,7 @@ async fn a_copy_that_keeps_failing_is_tried_again_then_a_problem_of_its_own(app:
     let _processes = world.fake();
     app.travel_to(at("2026-12-23T03:00:00Z"));
     let (plan, ..) = plan(&app, &admin).await?;
+    add_channel(&app, &admin).await;
     // The first backup was copied before the second storage broke...
     world.refuse(SECOND);
     start_backup_now(&app, &admin, &plan).await;
@@ -402,6 +406,7 @@ async fn a_copy_that_keeps_failing_is_tried_again_then_a_problem_of_its_own(app:
     let copy = copy_of(&backup).await?;
     assert_eq!((copy.status, copy.tries), (CopyStatus::Waiting, 2));
     assert_eq!(copy.retry_at, Some(at("2026-12-23T04:16:00Z")));
+    assert!(told(&app).await?.iter().all(|text| !text.contains("Salinan kedua")));
 
     app.travel_to(at("2026-12-23T04:16:00Z"));
     start_due_copies().await?;
@@ -410,6 +415,10 @@ async fn a_copy_that_keeps_failing_is_tried_again_then_a_problem_of_its_own(app:
     let found = problems(&plan).await?;
     assert!(found.contains(&ProblemCode::BackupCopyFailed), "{found:?}");
     assert!(!found.contains(&ProblemCode::BackupFailed), "{found:?}");
+    let told = told(&app).await?;
+    let copy_told: Vec<&String> = told.iter().filter(|text| text.contains("Salinan kedua")).collect();
+    assert_eq!(copy_told.len(), 1, "{told:?}");
+    assert!(copy_told[0].contains("Salinan kedua backup terakhir gagal: ") && copy_told[0].contains("403"));
     app.get("/backups")
         .acting_as(&admin)
         .await
@@ -421,6 +430,37 @@ async fn a_copy_that_keeps_failing_is_tried_again_then_a_problem_of_its_own(app:
     assert!(!problems(&plan).await?.contains(&ProblemCode::BackupCopyFailed));
 
     Ok(())
+}
+
+async fn add_channel(app: &Application, admin: &User) {
+    let _http = client::fake().with(
+        TELEGRAM,
+        json!({ "ok": true, "result": { "id": -100200, "title": "Infra", "type": "supergroup" } }),
+    );
+    app.post("/notification-channels")
+        .json(
+            json!({ "name": "Grup infra", "token": "123456:very-secret", "chat_id": "-100200", "is_silent": false,
+            "timezone": "Asia/Jakarta", "down_message": "MATI {nama}", "up_message": "NYALA {nama}",
+            "certificate_message": "SSL {nama}", "problem_message": "MASALAH {nama} | {alasan}\n{daftar}\n{link}" }),
+        )
+        .from("/notification-channels")
+        .acting_as(admin)
+        .await
+        .assert_redirect_back_without_errors();
+}
+
+/// What the alerts that are due now tell the channel.
+async fn told(app: &Application) -> laravel::Result<Vec<String>> {
+    let http: HttpFake = client::fake().with(TELEGRAM, json!({ "ok": true, "result": {} }));
+    send_alerts().await?;
+    app.travel(1.minutes());
+
+    Ok(http
+        .sent()
+        .iter()
+        .filter(|request| request.url().ends_with("/sendMessage"))
+        .map(|request| request.data()["text"].as_str().unwrap_or_default().to_owned())
+        .collect())
 }
 
 async fn start_backup_now(app: &Application, admin: &User, plan: &BackupPlan) {

@@ -27,6 +27,8 @@ const CONFIG: &str = "[lokal]\ntype = local\n";
 const HEADER: &[u8] = b"RCLONE\0\0";
 
 /// A key that the backup doesn't have.
+const OLD_KEY: &str = "base64:AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=";
+const NEW_KEY: &str = "base64:AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=";
 const LOST_KEY: &str = "base64:AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM=";
 
 const LAYER8_MIGRATION: &str = "2026_12_26_130001_create_self_backups_table";
@@ -544,6 +546,77 @@ async fn layer8_comes_back_from_an_encrypted_storage_and_from_its_copy(app: Appl
 
     for copy in previous_copies().difference(&earlier_copies) {
         fs::remove_file(copy)?;
+    }
+
+    Ok(())
+}
+
+/// After APP_KEY was changed, with the old key kept to read what it encrypted.
+fn rotated() -> Application {
+    app::testing::configure()
+        .with_env("APP_KEY", NEW_KEY)
+        .with_env("APP_PREVIOUS_KEYS", OLD_KEY)
+        .create()
+}
+
+/// The key files next to an encrypted backup of Layer8 and next to its copy are written again with the new
+/// APP_KEY, so that the new key alone restores either once the old one is gone.
+#[laravel::test(app = rotated)]
+async fn credentials_reencrypt_writes_the_key_files_again(app: Application) -> laravel::Result<()> {
+    let (first, second) = (TempDir::new()?, TempDir::new()?);
+    let _programs = programs_at(&[("lokal", first.path()), ("kedua", second.path())]);
+    let old = Encrypter::new(OLD_KEY, Cipher::Aes256Cbc).expect("the test key is valid");
+    let path = "layer8/layer8-20261226T190000Z-1a2b3c4d5e6f-k3x9q2.sql.gz";
+    let now = laravel::now().timestamp();
+    let (mut kept, mut files) = (Vec::new(), Vec::new());
+
+    for (name, folder) in [("lokal", first.path()), ("kedua", second.path())] {
+        let storage = create!(BackupDestination {
+            name,
+            kind: DestinationKind::Other,
+            config: old.encrypt_string(&format!("[{name}]\ntype = local\n"))?,
+        })
+        .await?;
+        let key = CryptKey::random()?;
+        let mut row = BackupKey::keep(&storage, &key).await?;
+        let secret = old.encrypt_string(&serde_json::to_string(&key)?)?;
+        update!(row { secret: secret.clone() }).await?;
+        let file = folder.join(format!("{path}.key"));
+        fs::create_dir_all(file.parent().expect("it's in a folder"))?;
+        fs::write(&file, secret)?;
+        kept.push((storage.id, row.id));
+        files.push((file, key));
+    }
+    let backup = create!(SelfBackup {
+        backup_destination_id: kept[0].0,
+        status: BackupStatus::Succeeded,
+        path,
+        size: 1u64,
+        key_fingerprint: "1a2b3c4d5e6f",
+        started_at: now,
+        finished_at: now,
+        encryption_key_id: kept[0].1,
+    })
+    .await?;
+    create!(BackupCopy {
+        self_backup_id: backup.id,
+        backup_destination_id: kept[1].0,
+        encryption_key_id: kept[1].1,
+        status: CopyStatus::Succeeded,
+        finished_at: now,
+        created_at: now,
+    })
+    .await?;
+
+    app.command("credentials:reencrypt")
+        .await
+        .assert_successful()
+        .assert_error_output_contains("2 file kunci di sebelah backup Layer8 yang terenkripsi ditulis ulang.");
+
+    let only_new = Encrypter::new(NEW_KEY, Cipher::Aes256Cbc).expect("the test key is valid");
+    for (file, key) in files {
+        let opened: CryptKey = serde_json::from_str(&only_new.decrypt_string(&fs::read_to_string(&file)?)?)?;
+        assert_eq!(opened, key, "{}", file.display());
     }
 
     Ok(())
