@@ -182,6 +182,8 @@ impl Graph {
         ] {
             backups.retain(|backup| plans.contains(&backup.backup_plan_id));
         }
+        part.finished_copies
+            .retain(|copy| copy.backup_plan_id.is_some_and(|plan| plans.contains(&plan)));
         part.monitors
             .retain(|monitor| whole.watched_by(monitor).is_some_and(sees));
         part.mail_checks
@@ -283,6 +285,12 @@ impl Graph {
 
         for backup in backups.filter(|backup| !access.may_view_storage(backup.backup_destination_id)) {
             backup.hide_failures();
+        }
+
+        for copy in &mut self.finished_copies {
+            if !access.may_view_storage(copy.backup_destination_id) {
+                copy.hide_failure();
+            }
         }
     }
 
@@ -627,6 +635,10 @@ impl Graph {
                 let reason = self.failure_of(*backup, *of_restore)?;
                 Some(Said::failure(*backup, reason, *of_restore))
             }
+            Source::CopyFailure(copy) => {
+                let copy = self.finished_copies.iter().find(|own| own.id == *copy)?;
+                Some(Said::copy_failure(copy.id, copy.failure.as_deref()?))
+            }
             source => self.may_tell(source).then(|| said.clone()),
         }
     }
@@ -653,7 +665,7 @@ impl Graph {
             Source::Items(keys) => keys.iter().all(|key| self.row(*key).is_some()),
             Source::Label(key) => self.row(*key).is_some(),
             Source::Nobody | Source::Reading | Source::Account => true,
-            Source::Failure { .. } => false,
+            Source::Failure { .. } | Source::CopyFailure(_) => false,
         }
     }
 

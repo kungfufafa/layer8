@@ -25,6 +25,7 @@ use crate::support::mail_services::MailService;
 
 mod admin;
 mod certificates;
+mod copies;
 mod hosts;
 mod networks;
 mod self_backup;
@@ -185,6 +186,7 @@ pub enum ProblemCode {
     RestoreUntested,
     RestoreStale,
     BackupFailed,
+    BackupCopyFailed,
     BackupOverdue,
     RestoreFailed,
     StorageUnreachable,
@@ -261,6 +263,7 @@ impl Graph {
         findings.check_resilience(paths);
         findings.check_data();
         findings.check_backups();
+        findings.check_copies();
         findings.check_monitors();
         findings.check_certificates(paths);
         findings.check_people();
