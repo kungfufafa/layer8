@@ -1,6 +1,8 @@
 //! Where `rclone` really is when it looks at a folder, worked out from the settings, so that two storages that
 //! reach one folder are known to, whatever their kind and however their settings spell it.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use super::{Sections, remote_name, sections};
 
 /// How deep settings may lead from one place to another, such as an alias of an alias.
@@ -8,6 +10,10 @@ const MAX_STEPS: usize = 8;
 
 /// Places that join others, whose folders can be anywhere at any of them.
 const JOINING: [&str; 2] = ["union", "combine"];
+
+/// What leads to another place and keeps the names there as they are. Anything else that leads to another place,
+/// a new kind of `rclone` too, may change them on the way, as crypt does.
+const KEEPS_NAMES: [&str; 3] = ["alias", "hasher", "cache"];
 
 /// A folder as `rclone` reaches it: at which computer or account, through which service there, from where, and
 /// by which names from there. Names are in lower case, because Drive, OneDrive, and servers on Windows don't tell
@@ -17,6 +23,19 @@ pub struct Place {
     pub host: Host,
     service: String,
     base: Base,
+    /// Where something on the way changes names, these end at the folder that it keeps its files in.
+    pub names: Vec<String>,
+    /// The keys that a server reached over SSH is pinned to, which tell it from others whatever it's called, or
+    /// `None` for a place that isn't reached over SSH.
+    keys: Option<BTreeSet<String>>,
+    pub through: Option<Through>,
+}
+
+/// What changes names on the way to a place, such as rclone crypt, and the names as they're seen through it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Through {
+    /// What changes them, with its settings, so that two places that change them alike are known.
+    changes: String,
     pub names: Vec<String>,
 }
 
@@ -64,12 +83,26 @@ impl Place {
         }
     }
 
-    /// How this place lies to another one, or `None` when they're apart for certain. `same_computer` tells whether
-    /// two names are of one computer, or `None` when it can't tell.
-    pub fn alignment(&self, other: &Place, same_computer: impl Fn(&str, &str) -> Option<bool>) -> Option<Alignment> {
+    /// Whether names here are the names there, because nothing on the way changes them or both change them alike
+    /// from one folder.
+    pub fn reads_like(&self, other: &Place) -> bool {
+        match (&self.through, &other.through) {
+            (None, None) => true,
+            (Some(mine), Some(theirs)) => mine.changes == theirs.changes && self.names == other.names,
+            _ => false,
+        }
+    }
+
+    /// How this place lies to another one, or `None` when they're apart for certain. `same_address` tells whether
+    /// the addresses of two names overlap, or `None` when it can't tell.
+    pub fn alignment(&self, other: &Place, same_address: impl Fn(&str, &str) -> Option<bool>) -> Option<Alignment> {
         let may_be_same = match (&self.host, &other.host) {
             (Host::Unknown, _) | (_, Host::Unknown) => return Some(Alignment::Unknown),
-            (Host::Computer(one), Host::Computer(other)) => same_computer(one, other) != Some(false),
+            (Host::Computer(one), Host::Computer(two)) => match (&self.keys, &other.keys) {
+                _ if one == two => true,
+                (Some(mine), Some(theirs)) => is_maybe_one_server(mine, theirs),
+                _ => same_address(one, two) != Some(false),
+            },
             (Host::Account(one), Host::Account(other)) => one == other,
             _ => false,
         };
@@ -108,12 +141,10 @@ fn reach(sections: &Sections, name: &str, path: &str, steps: usize) -> Place {
     {
         return match remote.split_once(':') {
             Some((inner, inner_path)) if inner.len() > 1 && steps < MAX_STEPS => {
-                let mut place = reach(sections, inner, &joined(inner_path, path), steps + 1);
-                if kind != "alias" {
-                    place.service = format!("{}+{kind}", place.service);
+                match KEEPS_NAMES.contains(&kind.as_str()) {
+                    true => reach(sections, inner, &joined(inner_path, path), steps + 1),
+                    false => changed(reach(sections, inner, inner_path, steps + 1), &kind, settings, path),
                 }
-
-                place
             }
             // A folder of this computer, or a place described in the value itself...
             _ => unknown(path),
@@ -139,6 +170,8 @@ fn reach(sections: &Sections, name: &str, path: &str, steps: usize) -> Place {
                 service: format!("{kind}:{port}"),
                 base: if is_absolute { Base::Root } else { Base::Home(user) },
                 names,
+                keys: (kind == "sftp").then(|| pinned(setting("host_keys").unwrap_or_default())),
+                through: None,
             }
         }
         "s3" => match setting("endpoint").and_then(address) {
@@ -147,6 +180,8 @@ fn reach(sections: &Sections, name: &str, path: &str, steps: usize) -> Place {
                 host: Host::Computer(host),
                 base: Base::Root,
                 names,
+                keys: None,
+                through: None,
             },
             // Every bucket at Amazon has a name of its own, wherever it's asked for...
             _ => Place {
@@ -154,6 +189,8 @@ fn reach(sections: &Sections, name: &str, path: &str, steps: usize) -> Place {
                 service: "s3".to_owned(),
                 base: Base::Root,
                 names,
+                keys: None,
+                through: None,
             },
         },
         "local" => Place {
@@ -161,6 +198,8 @@ fn reach(sections: &Sections, name: &str, path: &str, steps: usize) -> Place {
             service: "local".to_owned(),
             base: Base::Root,
             names: names_of(&path.replace('\\', "/")),
+            keys: None,
+            through: None,
         },
         kind if JOINING.contains(&kind) => unknown(path),
         kind => match ["url", "endpoint", "host"]
@@ -172,6 +211,8 @@ fn reach(sections: &Sections, name: &str, path: &str, steps: usize) -> Place {
                 host: Host::Computer(host),
                 base: Base::Root,
                 names: [url_names(setting("url").unwrap_or_default()), names].concat(),
+                keys: None,
+                through: None,
             },
             None => {
                 let account = ["drive_id", "team_drive"]
@@ -184,6 +225,8 @@ fn reach(sections: &Sections, name: &str, path: &str, steps: usize) -> Place {
                     service: kind.to_owned(),
                     base: setting("root_folder_id").map_or(Base::Root, |id| Base::Folder(id.to_owned())),
                     names,
+                    keys: None,
+                    through: None,
                 }
             }
         },
@@ -196,7 +239,58 @@ fn unknown(path: &str) -> Place {
         service: String::new(),
         base: Base::Root,
         names: names_of(path),
+        keys: None,
+        through: None,
     }
+}
+
+/// The place that something reaches when it changes the names on the way, where `path` is below it, which also
+/// works through something else that changes them. Where the place below can't be worked out, neither can this.
+fn changed(place: Place, kind: &str, settings: &BTreeMap<String, String>, path: &str) -> Place {
+    if place.host == Host::Unknown {
+        return unknown(path);
+    }
+
+    let own: Vec<String> = settings
+        .iter()
+        .filter(|(key, _)| *key != "remote")
+        .map(|(key, value)| format!("{key}={}", value.trim()))
+        .collect();
+    let below = place
+        .through
+        .as_ref()
+        .map(|through| format!("{}/{}", through.changes, through.names.join("/")))
+        .unwrap_or_default();
+
+    Place {
+        through: Some(Through {
+            changes: format!("{kind}[{}]>{below}", own.join(",")),
+            names: names_of(path),
+        }),
+        ..place
+    }
+}
+
+/// The keys that `host_keys` pins, each as its type and the key, such as `ssh-ed25519 AAAA...`.
+fn pinned(host_keys: &str) -> BTreeSet<String> {
+    host_keys
+        .split(',')
+        .map(|key| key.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|key| !key.is_empty())
+        .collect()
+}
+
+/// Whether two servers reached over SSH may be one. The same key is one server whatever its names, and two keys of
+/// one type are two. Keys of other types, or none, don't tell, and then they may be one, such as a NAS by its private
+/// and its public address.
+fn is_maybe_one_server(mine: &BTreeSet<String>, theirs: &BTreeSet<String>) -> bool {
+    let types = |keys: &BTreeSet<String>| -> BTreeSet<String> {
+        keys.iter()
+            .filter_map(|key| key.split(' ').next().map(str::to_owned))
+            .collect()
+    };
+
+    !mine.is_disjoint(theirs) || types(mine).is_disjoint(&types(theirs))
 }
 
 /// The names of a path as `rclone` goes there, which skips `.` and empty names and goes up for `..`.

@@ -283,7 +283,7 @@ fn saved(destination: &BackupDestination, session: &Session, message: String) ->
 
 /// A storage as the pages show it, with what this person may do there. Where it is, and what it answered when it
 /// failed, can name a server, a login, or its folders, which only the admins who fix it need.
-fn shown(destination: &BackupDestination, access: &Clearance) -> laravel::Result<Value> {
+pub(crate) fn shown(destination: &BackupDestination, access: &Clearance) -> laravel::Result<Value> {
     let mut shown = serde_json::to_value(destination)?;
     shown["may_browse"] = json!(destination.may_be_browsed_by(access));
     shown["may_manage"] = json!(access.may_manage_storage(destination.id));

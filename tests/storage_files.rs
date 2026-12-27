@@ -1235,6 +1235,166 @@ async fn the_backups_of_a_storage_stay_hidden_however_another_one_reaches_them(
     Ok(())
 }
 
+/// What rclone crypt makes of the names of backups, which nobody can tell from other names.
+const SEALED: [&str; 2] = ["rahasia/p0ilq2vb/9vb3ne7k", "rahasia/m4t8xa0r/c1o5re2n/k2r9vd7q"];
+
+/// The settings of a storage that keeps what is in a folder of the office's server encrypted, names too.
+fn sealed_at(remote: &str, folder: &str) -> String {
+    format!(
+        "[nas]\ntype = sftp\nhost = files.example\nuser = layer8\n\n[{remote}]\ntype = crypt\nremote = nas:{folder}\npassword = sandi\n"
+    )
+}
+
+#[laravel::test]
+async fn backups_whose_names_crypt_changes_keep_their_whole_folder_from_others(
+    app: Application,
+) -> laravel::Result<()> {
+    let folder = office();
+    for path in SEALED {
+        let path = folder.path().join(path);
+        fs::create_dir_all(path.parent().expect("a file is in a folder"))?;
+        fs::write(path, "tersegel")?;
+    }
+    let _rclone = server(folder.path());
+    let sealed = create!(BackupDestination {
+        name: "Cadangan tersegel",
+        kind: DestinationKind::Other,
+        config: crypt::encrypt_string(&sealed_at("segel", "rahasia"))?,
+        folder: "",
+        access: Access::BackupsOnly,
+        checked_at: laravel::now().timestamp(),
+    })
+    .await?;
+    let office = storage("Kantor", Access::AllFiles).await?;
+    let manager = given(&office, Role::Editor, StorageAbility::Manage).await?;
+    let admin = User::factory().create().await?;
+
+    // Before anything is backed up there, its folder is the office's like any other...
+    assert_eq!(
+        names(&listing(&app, &manager, &folder_at(&office, "")).await),
+        ["arsip", "rahasia"]
+    );
+
+    BackupPlace::remember(sealed.id, "layer8").await?;
+
+    assert_eq!(
+        names(&listing(&app, &manager, &folder_at(&office, "")).await),
+        ["arsip"]
+    );
+    for path in ["rahasia", "rahasia/p0ilq2vb", "rahasia/m4t8xa0r/c1o5re2n"] {
+        assert_eq!(
+            names(&listing(&app, &manager, &folder_at(&office, path)).await),
+            Vec::<String>::new(),
+            "{path}"
+        );
+    }
+    for words in ["rahasia", "9vb3", "k2r9"] {
+        let searched = listing(&app, &manager, &format!("{}&search={words}", folder_at(&office, ""))).await;
+        assert_eq!(names(&searched), Vec::<String>::new(), "{words}");
+    }
+    for path in SEALED {
+        app.get(file_at(&office, path))
+            .acting_as(&manager)
+            .await
+            .assert_not_found();
+        for replaces in ["", "&replace=true"] {
+            upload_at(&app, &manager, format!("{}{replaces}", file_at(&office, path)))
+                .await
+                .assert_invalid_messages(&[("path", "Ini sudah tidak ada")]);
+        }
+    }
+    upload_at(&app, &manager, file_at(&office, "rahasia/baru.txt"))
+        .await
+        .assert_invalid_messages(&[("path", "Ini sudah tidak ada")]);
+    for path in [SEALED[0], "rahasia/m4t8xa0r", "rahasia"] {
+        delete_at(&app, &manager, file_at(&office, path))
+            .await
+            .assert_invalid_messages(&[("path", "Ini sudah tidak ada")]);
+    }
+    assert_eq!(
+        names(&listing(&app, &admin, &folder_at(&office, "rahasia")).await),
+        ["m4t8xa0r", "p0ilq2vb"]
+    );
+    delete_at(&app, &admin, file_at(&office, "rahasia"))
+        .await
+        .assert_invalid_messages(&[("path", "Di sini tersimpan backup")]);
+
+    for path in SEALED {
+        assert_eq!(fs::read_to_string(folder.path().join(path))?, "tersegel");
+    }
+    assert_eq!(Change::query().count().await?, 0);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_storage_that_changes_names_shows_nothing_where_it_may_reach_other_backups(
+    app: Application,
+) -> laravel::Result<()> {
+    let folder = office();
+    let _rclone = server(folder.path());
+    with_backups_of_web_1(folder.path()).await?;
+
+    for (sealed_folder, shown) in [("", Vec::<&str>::new()), ("kantor", vec!["arsip", "cadangan"])] {
+        let mut sealed = storage_with(
+            &format!("Tersegel {sealed_folder}"),
+            Access::AllFiles,
+            &sealed_at("fil", sealed_folder),
+        )
+        .await?;
+        update!(sealed {
+            kind: DestinationKind::Other
+        })
+        .await?;
+        let manager = given(&sealed, Role::Editor, StorageAbility::Manage).await?;
+        let listed = listing(&app, &manager, &folder_at(&sealed, "")).await;
+
+        assert_eq!(names(&listed), shown, "through crypt at {sealed_folder:?}");
+        assert_eq!(
+            listed["may_upload"],
+            json!(!shown.is_empty()),
+            "through crypt at {sealed_folder:?}"
+        );
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn one_server_by_two_addresses_is_told_by_its_host_key(app: Application) -> laravel::Result<()> {
+    const NAS: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl";
+    const ANOTHER: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKe0Vh3MGx2vDbI3jeQ0y8xYlrcEHnlU5r5jbSLQpQ6M";
+    let folder = office();
+    let _rclone = server(folder.path());
+    let mut backups = with_backups_of_web_1(folder.path()).await?;
+    let private = format!("[fil]\ntype = sftp\nhost = 192.168.1.20\nuser = layer8\nhost_keys = {NAS}\n");
+    update!(backups {
+        config: crypt::encrypt_string(&private)?
+    })
+    .await?;
+
+    // The address that the office reaches it by from outside, with the key that it pinned there...
+    for (key, is_one) in [(NAS, true), (ANOTHER, false)] {
+        let public = format!("[fil]\ntype = sftp\nhost = 203.0.113.7\nuser = layer8\nhost_keys = {key}\n");
+        let office = storage_with(&format!("Kantor {is_one}"), Access::AllFiles, &public).await?;
+        let viewer = given(&office, Role::Viewer, StorageAbility::View).await?;
+        let listed = listing(&app, &viewer, &folder_at(&office, "")).await;
+
+        match is_one {
+            true => {
+                assert_eq!(names(&listed), ["arsip"]);
+                app.get(file_at(&office, DUMP))
+                    .acting_as(&viewer)
+                    .await
+                    .assert_not_found();
+            }
+            false => assert_eq!(names(&listed), ["arsip", "cadangan"]),
+        }
+    }
+
+    Ok(())
+}
+
 #[laravel::test]
 async fn backups_stay_hidden_after_their_plan_server_and_store_are_gone(app: Application) -> laravel::Result<()> {
     let folder = office();
@@ -1553,6 +1713,7 @@ async fn who_is_not_an_admin_is_never_told_where_a_storage_is_or_how_it_failed(
     let mut office = storage("Kantor", Access::AllFiles).await?;
     let failing_since = laravel::now().timestamp();
     let viewer = given(&office, Role::Viewer, StorageAbility::View).await?;
+    let manager = given(&office, Role::Editor, StorageAbility::Manage).await?;
     let admin = User::factory().create().await?;
     let mut told = Vec::new();
 
@@ -1584,25 +1745,39 @@ async fn who_is_not_an_admin_is_never_told_where_a_storage_is_or_how_it_failed(
         })
         .await?;
 
-        told.push((
+        told.push([
             answers(&app, &viewer, &office).await,
+            answers(&app, &manager, &office).await,
             answers(&app, &admin, &office).await,
-        ));
+        ]);
     }
 
-    let [(viewer_first, admin_first), (viewer_then, admin_then)] = <[_; 2]>::try_from(told).expect("two answers");
+    let [
+        [viewer_first, manager_first, admin_first],
+        [viewer_then, manager_then, admin_then],
+    ] = <[_; 2]>::try_from(told).expect("two answers");
     assert_eq!(viewer_first, viewer_then);
+    assert_eq!(manager_first, manager_then);
     assert_ne!(admin_first, admin_then);
     assert!(viewer_first.contains(OUT_OF_REACH), "{viewer_first}");
+    assert!(
+        manager_first.contains("Kantor sedang tidak bisa dihubungi."),
+        "{manager_first}"
+    );
     assert!(admin_first.contains("connection refused"), "{admin_first}");
 
     Ok(())
 }
 
-/// What someone is told of a storage on the list of storages, on its own page, and in what it lists there.
+/// What someone is told of a storage on the lists of storages and of backups, on its own page, in what it lists
+/// there, and when they download, upload, delete, or ask which names are taken.
 async fn answers(app: &Application, user: &User, storage: &BackupDestination) -> String {
     let index = app.get("/backup-destinations").acting_as(user).await.assert_inertia();
     let page = app.get(folder_at(storage, "")).acting_as(user).await.assert_inertia();
+    let backups = app.get("/backups").acting_as(user).await.assert_inertia();
+    let file = file_at(storage, "laporan.pdf");
+    let names = format!("/backup-destinations/{}/names?path=&names[]=laporan.pdf", storage.id);
+    let said = |response: TestResponse| json!([response.status().as_u16(), response.text()]);
 
     json!({
         "storages": index.prop("storages"),
@@ -1610,6 +1785,11 @@ async fn answers(app: &Application, user: &User, storage: &BackupDestination) ->
         "people": page.prop("people"),
         "has_new_host_key": page.prop("has_new_host_key"),
         "listing": listing(app, user, &folder_at(storage, "")).await,
+        "destinations": backups.prop("destinations"),
+        "download": said(app.get(&file).acting_as(user).header("accept", "application/json").await),
+        "upload": said(upload_at(app, user, file.clone()).await),
+        "delete": said(delete_at(app, user, file.clone()).await),
+        "names": said(app.get(names).acting_as(user).header("accept", "application/json").await),
     })
     .to_string()
 }

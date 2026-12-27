@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use crate::actions::start_backup;
 use crate::graph::{Graph, SelfBackupState};
-use crate::http::handlers::backup_destinations::keys;
+use crate::http::handlers::backup_destinations::{keys, shown};
 use crate::http::inventory::toast;
 use crate::models::{
     Backup, BackupCopy, BackupDestination, BackupPlan, BackupStatus, Clearance, ComputeNode, DataStore, EntityKey,
@@ -75,11 +75,14 @@ pub async fn index() -> laravel::Result<Page> {
             })
         })
         .collect();
-    let mut destinations = BackupDestination::query()
+    let destinations = BackupDestination::query()
         .order_by(BackupDestination::name)
         .get()
-        .await?;
-    destinations.retain(|destination| access.may_view_storage(destination.id));
+        .await?
+        .iter()
+        .filter(|destination| access.may_view_storage(destination.id))
+        .map(|destination| shown(destination, &access))
+        .collect::<laravel::Result<Vec<_>>>()?;
     let is_admin = access.role == Role::Admin;
 
     Ok(inertia::render(

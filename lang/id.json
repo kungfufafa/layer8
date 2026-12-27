@@ -570,6 +570,7 @@
     "Part of the folder :path was deleted from :storage before it failed.": "Sebagian isi folder :path terhapus dari :storage sebelum gagal.",
     ":path was deleted from :storage, and the new file couldn't take its place.": ":path terhapus dari :storage, tapi file barunya gagal menggantikannya.",
     "This storage can't be reached right now. Ask an admin to check it.": "Penyimpanan ini sedang tidak bisa dihubungi. Minta admin memeriksanya.",
+    ":storage can't be reached right now. Ask an admin to check it.": ":storage sedang tidak bisa dihubungi. Minta admin memeriksanya.",
     "The upload was interrupted.": "Unggahan terputus.",
     "There's a folder called :name here.": "Sudah ada folder bernama :name di sini.",
     "There's already something called :name here.": "Sudah ada :name di sini.",

@@ -7,6 +7,10 @@
 //! with the folder that someone opened as the folder that `rclone` really reaches, at which computer or account
 //! and from where. When two storages may be at one place but can't be lined up for certain, a path that may be a
 //! backup at some depth is one. And the names that Layer8 gives its backups, which tell those that it forgot.
+//!
+//! Names that something on the way changes, as rclone crypt does, can only be read through the same change. So
+//! where a storage that changes names is used for backups, its whole folder is backups to every other storage, and
+//! a storage that changes names shows nothing where it may reach backups that aren't changed alike.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
@@ -17,6 +21,7 @@ use crate::actions::back_up::{file_name, is_dump};
 use crate::actions::self_backup::is_self_backup;
 use crate::models::{
     Backup, BackupCopy, BackupDestination, BackupPlace, BackupPlan, ComputeNode, DestinationKind, SelfBackup,
+    SelfBackupPlan,
 };
 use crate::support::rclone::{Alignment, ENCRYPTED_SUFFIX, Host, Place, StoragePath, names_of};
 
@@ -33,6 +38,16 @@ pub struct BackupFolders {
     /// Where looking through starts, by its names at its place.
     root: Vec<String>,
     kept: Vec<Kept>,
+    /// Whether everything may be a backup, where the names of a storage can't be compared with those of backups.
+    is_everything: bool,
+}
+
+/// What a storage keeps of backups, below its folder.
+struct Holding {
+    /// The folders that Layer8 puts backups in, and the backups that it knows, with whether each is a file.
+    kept: Vec<(Vec<String>, bool)>,
+    /// Whether a plan, a copy, or Layer8's own schedule uses it, or did as far as Layer8 remembers.
+    is_used: bool,
 }
 
 /// A backup, or a folder of them, by its names at its place.
@@ -66,6 +81,7 @@ pub fn start_folder(destination: &BackupDestination) -> (String, Vec<String>) {
 pub async fn backup_folders(destination: &BackupDestination, config: &str) -> laravel::Result<BackupFolders> {
     let (start, _) = start_folder(destination);
     let looked_through = Place::of(config, &start);
+    let own_plan = SelfBackupPlan::current().await?;
     let mut places = Vec::new();
 
     for storage in BackupDestination::query().get().await? {
@@ -76,39 +92,71 @@ pub async fn backup_folders(destination: &BackupDestination, config: &str) -> la
                 |config| Place::of(&config, &storage.folder),
             ),
         };
-        places.push((place, kept_in(&storage).await?));
+        places.push((place, kept_in(&storage, own_plan.as_ref()).await?));
     }
 
     let addresses = addresses_of(&looked_through, places.iter().map(|(place, _)| place)).await;
-    let same_computer = |one: &str, other: &str| match (addresses.get(one), addresses.get(other)) {
-        _ if one == other => Some(true),
+    let same_address = |one: &str, other: &str| match (addresses.get(one), addresses.get(other)) {
         (Some(Some(one)), Some(Some(other))) => Some(!one.is_disjoint(other)),
         _ => None,
     };
-    let mut kept = Vec::new();
+    let mut folders = BackupFolders {
+        root: match &looked_through.through {
+            Some(through) => through.names.clone(),
+            None => looked_through.names.clone(),
+        },
+        ..BackupFolders::default()
+    };
 
-    for (place, backups) in places {
-        let Some(alignment) = looked_through.alignment(&place, same_computer) else {
+    for (place, holding) in places {
+        let Some(alignment) = looked_through.alignment(&place, same_address) else {
             continue;
         };
-
-        kept.extend(backups.into_iter().map(|(names, is_file)| Kept {
-            names: [place.names.clone(), names].concat(),
-            is_file,
+        let kept_at = |names: &[String]| -> Vec<Kept> {
+            holding
+                .kept
+                .iter()
+                .map(|(kept, is_file)| Kept {
+                    names: [names, kept].concat(),
+                    is_file: *is_file,
+                    alignment,
+                })
+                .collect()
+        };
+        let whole = || Kept {
+            names: place.names.clone(),
+            is_file: false,
             alignment,
-        }));
+        };
+
+        match (&looked_through.through, &place.through) {
+            (None, None) => folders.kept.extend(kept_at(&place.names)),
+            (Some(_), Some(theirs)) if alignment == Alignment::Same && looked_through.reads_like(&place) => {
+                folders.kept.extend(kept_at(&theirs.names));
+            }
+            _ if !holding.is_used => {}
+            // Below where names change, backups may be under any name...
+            (None, Some(_)) => folders.kept.push(whole()),
+            // Names seen through a change can't be told from backups that aren't changed alike...
+            (Some(_), theirs) => {
+                let at_place = match theirs {
+                    None => kept_at(&place.names),
+                    Some(_) => vec![whole()],
+                };
+                folders.is_everything |= at_place
+                    .iter()
+                    .any(|kept| kept.holds(&looked_through.names) || kept.is_below(&looked_through.names));
+            }
+        }
     }
 
-    Ok(BackupFolders {
-        root: looked_through.names,
-        kept,
-    })
+    Ok(folders)
 }
 
 /// Where a storage keeps backups, below its folder: the folders that Layer8 puts them in, and the backups and the
 /// second copies that it knows are there, which lie at the same path as the first. Whether each is a file. Another
 /// kind of backup adds its folders or its files here.
-async fn kept_in(destination: &BackupDestination) -> laravel::Result<Vec<(Vec<String>, bool)>> {
+async fn kept_in(destination: &BackupDestination, own_plan: Option<&SelfBackupPlan>) -> laravel::Result<Holding> {
     let id = destination.id;
     let copies = BackupCopy::query()
         .filter(BackupCopy::backup_destination_id.eq(id))
@@ -131,8 +179,7 @@ async fn kept_in(destination: &BackupDestination) -> laravel::Result<Vec<(Vec<St
         .map(|file| file.path)
         .chain(own.into_iter().filter_map(|backup| backup.path))
         .collect();
-    let folders = [
-        vec![SELF_BACKUP_FOLDER.to_owned()],
+    let used = [
         server_folders(id).await?,
         BackupPlace::query()
             .filter(BackupPlace::backup_destination_id.eq(id))
@@ -144,14 +191,20 @@ async fn kept_in(destination: &BackupDestination) -> laravel::Result<Vec<(Vec<St
             .collect(),
     ]
     .concat();
-    let kept: BTreeSet<(Vec<String>, bool)> = folders
+    let uses_own_plan =
+        own_plan.is_some_and(|plan| plan.backup_destination_id == id || plan.copy_destination_id == Some(id));
+    let kept: BTreeSet<(Vec<String>, bool)> = [SELF_BACKUP_FOLDER.to_owned()]
         .iter()
+        .chain(&used)
         .map(|folder| (names_of(folder), false))
         .chain(files.iter().map(|path| (names_of(path), true)))
         .filter(|(names, _)| !names.is_empty())
         .collect();
 
-    Ok(kept.into_iter().collect())
+    Ok(Holding {
+        kept: kept.into_iter().collect(),
+        is_used: !used.is_empty() || uses_own_plan,
+    })
 }
 
 /// The folders of the servers whose databases are backed up at a storage, or copied there.
@@ -210,7 +263,8 @@ impl BackupFolders {
             *name = backup_name(name).to_owned();
         }
 
-        is_named_like_one(path)
+        self.is_everything
+            || is_named_like_one(path)
             || self
                 .kept
                 .iter()
@@ -221,7 +275,7 @@ impl BackupFolders {
     pub fn are_below(&self, path: &StoragePath) -> bool {
         let names = self.names_of(path);
 
-        self.kept.iter().any(|kept| kept.is_below(&names))
+        self.is_everything || self.kept.iter().any(|kept| kept.is_below(&names))
     }
 
     fn names_of(&self, path: &StoragePath) -> Vec<String> {
@@ -238,7 +292,7 @@ impl Kept {
     /// the name of a backup itself.
     fn holds(&self, path: &[String]) -> bool {
         let names = self.names.as_slice();
-        let contains = || path.windows(names.len()).any(|part| part == names);
+        let contains = || names.is_empty() || path.windows(names.len()).any(|part| part == names);
         let starts_with_end = || {
             (1..names.len())
                 .filter(|&cut| self.is_file || names.len() - cut > 1)

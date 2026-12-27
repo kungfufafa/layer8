@@ -20,7 +20,7 @@ use crate::config::services::Rclone;
 use crate::models::CryptKey;
 use crate::support::ssh::private_file;
 
-pub use files::{FileEntry, Found, StoragePath, too_large};
+pub use files::{Failure, FileEntry, Found, StoragePath, too_large};
 pub use place::{Alignment, Host, Place, names_of};
 
 /// The options of `rclone`, as the environment variables that it reads them from.

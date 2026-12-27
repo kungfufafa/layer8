@@ -12,7 +12,7 @@ use serde::Serialize;
 use crate::actions::{BackupFolders, backup_folders, start_folder};
 use crate::config::services::Rclone;
 use crate::models::{BackupDestination, Change, ChangeAction, Clearance, Role};
-use crate::support::rclone::{self, FileEntry, Storage, StoragePath};
+use crate::support::rclone::{self, Failure, FileEntry, Storage, StoragePath};
 
 /// How many results a search below a folder finds at most.
 const SEARCH_LIMIT: usize = 200;
@@ -50,7 +50,7 @@ pub struct Searched {
     pub is_complete: bool,
 }
 
-type Answer<'a, T> = Pin<Box<dyn Future<Output = Result<T, String>> + Send + 'a>>;
+type Answer<'a, T> = Pin<Box<dyn Future<Output = Result<T, Failure>> + Send + 'a>>;
 
 impl Files {
     /// Opens a storage for someone who may look through it, or says in words why its files can't be shown.
@@ -80,7 +80,7 @@ impl Files {
 
     /// Whether a folder is one of backups, which nobody uploads into.
     pub fn is_backup_folder(&self, folder: &StoragePath) -> bool {
-        !folder.is_root() && self.backups.hold(folder)
+        self.backups.hold(folder)
     }
 
     /// What is in a folder, or `None` when there's no such folder for this person.
@@ -92,7 +92,7 @@ impl Files {
         let listed = match self.storage.entries(folder).await {
             Ok(Some(entries)) => entries,
             Ok(None) => return Ok(Ok(None)),
-            Err(failure) => return Ok(Err(failure)),
+            Err(failure) => return Ok(Err(self.told(failure))),
         };
         for entry in listed.iter().filter(|entry| entry.is_left_behind()) {
             if let Some(path) = entry.at(folder) {
@@ -103,7 +103,7 @@ impl Files {
         let shown = self.shown(folder, listed).await;
         self.keep_login().await?;
 
-        Ok(shown.map(Some))
+        Ok(shown.map(Some).map_err(|failure| self.told(failure)))
     }
 
     /// What has one of these names in a folder, as this person sees it.
@@ -136,15 +136,17 @@ impl Files {
         };
         let found = match self.storage.search(folder, matches, SEARCH_LIMIT, SEARCH_TIME).await {
             Ok(found) => found,
-            Err(failure) => return Ok(Err(failure)),
+            Err(failure) => return Ok(Err(self.told(failure))),
         };
         let shown = self.shown(folder, found.entries).await;
         self.keep_login().await?;
 
-        Ok(shown.map(|entries| Searched {
-            entries,
-            is_complete: found.is_complete,
-        }))
+        Ok(shown
+            .map(|entries| Searched {
+                entries,
+                is_complete: found.is_complete,
+            })
+            .map_err(|failure| self.told(failure)))
     }
 
     /// The file at a path, or `None` when there's no such file for this person.
@@ -156,7 +158,9 @@ impl Files {
         let found = self.storage.entry(path).await;
         self.keep_login().await?;
 
-        Ok(found.map(|entry| entry.filter(|entry| !entry.is_folder)))
+        Ok(found
+            .map(|entry| entry.filter(|entry| !entry.is_folder))
+            .map_err(|failure| self.told(failure)))
     }
 
     /// The contents of a file as they're read. Dropping them stops reading.
@@ -165,7 +169,9 @@ impl Files {
         path: &StoragePath,
         size: Option<u64>,
     ) -> Result<impl Stream<Item = laravel::Result<Bytes>> + Send + 'static, String> {
-        self.storage.fetch(path, size)
+        let refused = |failure| told(failure, &self.destination, self.sees_backups);
+
+        self.storage.fetch(path, size).map_err(refused)
     }
 
     /// Keeps what someone uploads at a path, and writes down that they did.
@@ -184,7 +190,7 @@ impl Files {
 
         let existing = match self.storage.entry(path).await {
             Ok(existing) => existing,
-            Err(failure) => return Ok(Err(failure)),
+            Err(failure) => return Ok(Err(self.told(failure))),
         };
         if existing.as_ref().is_some_and(|entry| entry.is_folder) {
             let name = path.name().unwrap_or_default();
@@ -204,7 +210,7 @@ impl Files {
                     Change::record_about(&self.destination, ChangeAction::Delete, summary).await?;
                 }
 
-                return Ok(Err(failure));
+                return Ok(Err(self.told(failure)));
             }
         };
         self.keep_login().await?;
@@ -228,7 +234,7 @@ impl Files {
         let entry = match self.storage.entry(path).await {
             Ok(Some(entry)) => entry,
             Ok(None) => return Ok(Err(gone())),
-            Err(failure) => return Ok(Err(failure)),
+            Err(failure) => return Ok(Err(self.told(failure))),
         };
         let deleted = match entry.is_folder {
             true => self.delete_folder(path).await,
@@ -258,7 +264,7 @@ impl Files {
             Change::record_about(&self.destination, ChangeAction::Delete, summary).await?;
         }
 
-        Ok(deleted.map_err(|unfinished| unfinished.failure))
+        Ok(deleted.map_err(|unfinished| self.told(unfinished.failure)))
     }
 
     /// Whether what is at a path is kept from this person, as backups are from whoever isn't an admin.
@@ -277,7 +283,7 @@ impl Files {
         }
     }
 
-    async fn shown(&self, folder: &StoragePath, entries: Vec<FileEntry>) -> Result<Vec<Shown>, String> {
+    async fn shown(&self, folder: &StoragePath, entries: Vec<FileEntry>) -> Result<Vec<Shown>, Failure> {
         let mut shown = Vec::new();
 
         for entry in entries.into_iter().filter(|entry| !entry.is_uploading()) {
@@ -359,10 +365,10 @@ impl Files {
             .collect();
 
         if deleted.is_empty() {
-            return Err(Unfinished::untouched(match self.sees_backups {
+            return Err(Unfinished::untouched(Failure::Refused(match self.sees_backups {
                 true => keeps_backups(),
                 false => gone(),
-            }));
+            })));
         }
 
         for (index, (path, is_folder)) in deleted.iter().enumerate() {
@@ -373,8 +379,8 @@ impl Files {
 
             if let Err(failure) = result {
                 let was_inside = inside.iter().filter(|(inner, _)| inner.is_inside(path)).count();
-                let is_partly =
-                    index > 0 || (*is_folder && self.unfinished(path, was_inside, String::new()).await.is_partly);
+                let is_partly = index > 0
+                    || (*is_folder && self.unfinished(path, was_inside, String::new().into()).await.is_partly);
 
                 return Err(Unfinished { failure, is_partly });
             }
@@ -384,11 +390,15 @@ impl Files {
     }
 
     /// Why deleting a folder failed, and whether some of what was in it went anyway.
-    async fn unfinished(&self, folder: &StoragePath, before: usize, failure: String) -> Unfinished {
+    async fn unfinished(&self, folder: &StoragePath, before: usize, failure: Failure) -> Unfinished {
         let left = self.storage.everything_in(folder).await;
         let is_partly = !matches!(left, Ok(Some(left)) if left.len() == before);
 
         Unfinished { failure, is_partly }
+    }
+
+    fn told(&self, failure: Failure) -> String {
+        told(failure, &self.destination, self.sees_backups)
     }
 
     /// Keeps a login that `rclone` renewed, unless someone saved newer settings meanwhile.
@@ -405,6 +415,19 @@ pub fn upload_limit() -> u64 {
         .saturating_mul(1024 * 1024)
 }
 
+/// What someone reads of a failure. An admin reads what the storage answered, and anyone else only that it can't
+/// be reached, which tells nothing of where it is or how it's reached. What Layer8 refused, everyone reads.
+fn told(failure: Failure, destination: &BackupDestination, is_admin: bool) -> String {
+    match failure {
+        Failure::Refused(refusal) => refusal,
+        Failure::Answered(answer) if is_admin => answer,
+        Failure::Answered(_) => lang::get!(
+            ":storage can't be reached right now. Ask an admin to check it.",
+            storage = destination.name.clone()
+        ),
+    }
+}
+
 fn gone() -> String {
     lang::get!("This isn't there anymore.")
 }
@@ -415,12 +438,12 @@ fn keeps_backups() -> String {
 
 /// Why a deletion stopped, and whether something went before it did.
 struct Unfinished {
-    failure: String,
+    failure: Failure,
     is_partly: bool,
 }
 
 impl Unfinished {
-    fn untouched(failure: String) -> Self {
+    fn untouched(failure: Failure) -> Self {
         Self {
             failure,
             is_partly: false,

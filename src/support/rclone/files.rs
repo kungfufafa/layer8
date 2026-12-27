@@ -73,6 +73,21 @@ pub struct FileEntry {
     pub is_folder: bool,
 }
 
+/// Why something couldn't be done with the files of a place.
+#[derive(Debug)]
+pub enum Failure {
+    /// What Layer8 refused, which whoever asked may read.
+    Refused(String),
+    /// What the place or `rclone` answered, which may tell where the place is and how it's reached.
+    Answered(String),
+}
+
+impl From<String> for Failure {
+    fn from(answer: String) -> Self {
+        Self::Answered(answer)
+    }
+}
+
 /// What a search below a folder found, and whether it stopped before it looked everywhere.
 pub struct Found {
     pub entries: Vec<FileEntry>,
@@ -185,21 +200,21 @@ impl FileEntry {
 
 impl Storage {
     /// What is directly in a folder, or `None` when it doesn't exist.
-    pub async fn entries(&self, folder: &StoragePath) -> Result<Option<Vec<FileEntry>>, String> {
+    pub async fn entries(&self, folder: &StoragePath) -> Result<Option<Vec<FileEntry>>, Failure> {
         let listing = self.browse(["lsjson", "--no-mimetype", "--", &self.at(folder)]);
 
-        told(listing.timeout(LIST_LIMIT)).await
+        Ok(told(listing.timeout(LIST_LIMIT)).await?)
     }
 
     /// Everything below a folder at any depth, or `None` when it doesn't exist.
-    pub async fn everything_in(&self, folder: &StoragePath) -> Result<Option<Vec<FileEntry>>, String> {
+    pub async fn everything_in(&self, folder: &StoragePath) -> Result<Option<Vec<FileEntry>>, Failure> {
         let listing = self.browse(["lsjson", "-R", "--no-mimetype", "--", &self.at(folder)]);
 
-        told(listing.timeout(DEEP_LIST_LIMIT)).await
+        Ok(told(listing.timeout(DEEP_LIST_LIMIT)).await?)
     }
 
     /// The file or folder at a path, or `None` when there's nothing there.
-    pub async fn entry(&self, path: &StoragePath) -> Result<Option<FileEntry>, String> {
+    pub async fn entry(&self, path: &StoragePath) -> Result<Option<FileEntry>, Failure> {
         let stat = self.browse(["lsjson", "--stat", "--no-mimetype", "--", &self.at(path)]);
         let Some(entry) = told::<FileEntry>(stat.timeout(LIST_LIMIT)).await? else {
             return Ok(None);
@@ -229,7 +244,7 @@ impl Storage {
         matches: impl Fn(&FileEntry) -> bool,
         limit: usize,
         time: Duration,
-    ) -> Result<Found, String> {
+    ) -> Result<Found, Failure> {
         let listing = self.browse(["lsjson", "-R", "--no-mimetype", "--", &self.at(folder)]);
         let mut process = listing
             .timeout(time)
@@ -276,13 +291,15 @@ impl Storage {
                 is_complete: true,
             }),
             // A place that never said anything wasn't looked through at all...
-            Err(error) if error.is::<ProcessTimedOut>() && !has_answered => Err(lang::get!("It took too long.")),
+            Err(error) if error.is::<ProcessTimedOut>() && !has_answered => {
+                Err(Failure::Refused(lang::get!("It took too long.")))
+            }
             Err(error) if error.is::<ProcessTimedOut>() => Ok(Found {
                 entries,
                 is_complete: false,
             }),
-            Ok(ended) => Err(explain(&ended.error_output())),
-            Err(error) => Err(error.to_string()),
+            Ok(ended) => Err(explain(&ended.error_output()).into()),
+            Err(error) => Err(error.to_string().into()),
         }
     }
 
@@ -292,7 +309,7 @@ impl Storage {
         self,
         path: &StoragePath,
         size: Option<u64>,
-    ) -> Result<impl Stream<Item = laravel::Result<Bytes>> + Send + 'static, String> {
+    ) -> Result<impl Stream<Item = laravel::Result<Bytes>> + Send + 'static, Failure> {
         let mut rclone = self
             .piped(["cat", "--", &self.at(path)])
             .stdout(Stdio::piped())
@@ -332,7 +349,7 @@ impl Storage {
     /// Keeps what a stream holds as a file, and returns its size. It goes under a name of its own first, so
     /// that nothing is at `path` unless all of it arrived. More than `limit` bytes, or a file that someone else
     /// put at `path` meanwhile when `replaces` is false, ends it without a trace.
-    pub async fn keep<S, E>(&self, path: &StoragePath, contents: S, limit: u64, replaces: bool) -> Result<u64, String>
+    pub async fn keep<S, E>(&self, path: &StoragePath, contents: S, limit: u64, replaces: bool) -> Result<u64, Failure>
     where
         S: Stream<Item = Result<Bytes, E>> + Unpin,
     {
@@ -357,13 +374,13 @@ impl Storage {
         kept
     }
 
-    pub async fn delete_file(&self, path: &StoragePath) -> Result<(), String> {
+    pub async fn delete_file(&self, path: &StoragePath) -> Result<(), Failure> {
         run(self.browse(["deletefile", "--", &self.at(path)]).forever()).await?;
 
         Ok(())
     }
 
-    pub async fn delete_folder(&self, path: &StoragePath) -> Result<(), String> {
+    pub async fn delete_folder(&self, path: &StoragePath) -> Result<(), Failure> {
         run(self.browse(["purge", "--", &self.at(path)]).forever()).await?;
 
         Ok(())
@@ -371,10 +388,10 @@ impl Storage {
 
     /// Gives a file that arrived whole its name, unless something took that name meanwhile and mustn't be replaced.
     /// `rclone` looks once more as it moves the file, which leaves it where it was when the name was taken.
-    async fn put_in_place(&self, partial: &StoragePath, path: &StoragePath, replaces: bool) -> Result<(), String> {
+    async fn put_in_place(&self, partial: &StoragePath, path: &StoragePath, replaces: bool) -> Result<(), Failure> {
         let taken = || {
             let name = path.name().unwrap_or_default();
-            lang::get!("There's already something called :name here.", name = name)
+            Failure::Refused(lang::get!("There's already something called :name here.", name = name))
         };
 
         if replaces {
@@ -394,7 +411,7 @@ impl Storage {
         }
     }
 
-    async fn receive_stream<S, E>(&self, partial: &StoragePath, mut contents: S, limit: u64) -> Result<u64, String>
+    async fn receive_stream<S, E>(&self, partial: &StoragePath, mut contents: S, limit: u64) -> Result<u64, Failure>
     where
         S: Stream<Item = Result<Bytes, E>> + Unpin,
     {
@@ -415,12 +432,12 @@ impl Storage {
             let piece = match tokio::time::timeout(IDLE_LIMIT, contents.next()).await {
                 Ok(Some(Ok(piece))) => piece,
                 Ok(None) => break,
-                Ok(Some(Err(_))) | Err(_) => return Err(lang::get!("The upload was interrupted.")),
+                Ok(Some(Err(_))) | Err(_) => return Err(Failure::Refused(lang::get!("The upload was interrupted."))),
             };
             received += piece.len() as u64;
 
             if received > limit {
-                return Err(too_large(limit));
+                return Err(Failure::Refused(too_large(limit)));
             }
             // A closed input means that `rclone` stopped, which says why below...
             if input.write_all(&piece).await.is_err() {
@@ -433,7 +450,7 @@ impl Storage {
 
         match ended.success() {
             true => Ok(received),
-            false => Err(explain(&errors.await.unwrap_or_default())),
+            false => Err(explain(&errors.await.unwrap_or_default()).into()),
         }
     }
 
