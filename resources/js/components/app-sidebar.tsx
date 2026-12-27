@@ -134,10 +134,10 @@ export function AppSidebar() {
                     <DropdownMenuContent side="top" className="w-52">
                         <DropdownMenuGroup>
                             <DropdownMenuLabel className="truncate">{props.user?.email}</DropdownMenuLabel>
-                            <DropdownMenuItem onClick={() => router.visit('/password/edit')}>
+                            <DropdownMenuItem render={<Link href="/password/edit" onClick={() => setOpenMobile(false)} />}>
                                 <IconKey /> Password dan login dua langkah
                             </DropdownMenuItem>
-                            <DropdownMenuItem onClick={() => router.visit('/api-tokens')}>
+                            <DropdownMenuItem render={<Link href="/api-tokens" onClick={() => setOpenMobile(false)} />}>
                                 <IconApi /> Token API
                             </DropdownMenuItem>
                             <DropdownMenuItem onClick={() => router.post('/logout')}>
