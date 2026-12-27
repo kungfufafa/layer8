@@ -631,12 +631,36 @@ async fn a_backup_of_an_older_layer8_is_restored(app: Application) -> laravel::R
     let earlier_copies = previous_copies();
 
     for older in [
+        "before encrypting and copying backups",
         "before backing up Layer8",
         "before access per client",
         "before logging in in two steps",
     ] {
         app.command("migrate:fresh --force").await.assert_successful();
         User::factory().create().await?;
+
+        if matches!(
+            older,
+            "before encrypting and copying backups" | "before backing up Layer8"
+        ) {
+            for statement in [
+                "DROP TABLE backup_copies",
+                "DROP TABLE backup_keys",
+                "ALTER TABLE backup_destinations DROP COLUMN encryption_key_id",
+                "ALTER TABLE backups DROP COLUMN encryption_key_id",
+                "ALTER TABLE self_backups DROP COLUMN encryption_key_id",
+                "ALTER TABLE backup_plans DROP COLUMN copy_destination_id",
+                "ALTER TABLE self_backup_plans DROP COLUMN copy_destination_id",
+            ] {
+                db::default_connection()?
+                    .query(AssertSqlSafe(statement))
+                    .statement()
+                    .await?;
+            }
+            db::query!("DELETE FROM migrations WHERE migration LIKE '2026_12_27_11%'")
+                .statement()
+                .await?;
+        }
 
         if older == "before backing up Layer8" {
             db::query!("DROP TABLE self_backups").statement().await?;
@@ -660,7 +684,7 @@ async fn a_backup_of_an_older_layer8_is_restored(app: Application) -> laravel::R
             db::query!("DELETE FROM migrations WHERE migration LIKE '2026_12_26_1201%'")
                 .statement()
                 .await?;
-        } else {
+        } else if older == "before logging in in two steps" {
             for column in [
                 "two_factor_secret",
                 "two_factor_confirmed_at",
