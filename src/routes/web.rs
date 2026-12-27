@@ -4,15 +4,15 @@ use laravel::prelude::*;
 use laravel::routing::{Action, resource};
 
 use crate::http::handlers::{
-    ai_connections, ai_models, applied_differences, apps, backup_destinations, backup_plans, backups, certificates,
-    changes, clients, compute_nodes, conversations, data_resources, data_stores, deletions, deployments, dns_records,
-    domains, environments, evaluations, external_services, findings, home, hop_listeners, hop_rules, hops,
-    ignored_differences, ips, kept_records, kinds, linked_accounts, login, mail_checks, monitors, networks,
-    notification_channels, password, password_resets, people, policies, problems, project_assignments, projects,
-    providers, published_differences, rclone_installation, removed_storage_keys, renewals, self_backup_plan,
-    self_backups, server_connections, settings, setup, subdomains, subscriptions, syncs, teams, telegram_chats,
-    telegram_messages, templates, topology, two_factor, two_factor_challenge, users, verifications, workloads,
-    zone_checks, zone_edits,
+    ai_connections, ai_models, applied_differences, apps, backup_destinations, backup_plans, backups, calendar_feed,
+    certificates, changes, channel_tests, clients, compute_nodes, conversations, data_resources, data_stores,
+    deletions, deployments, dns_records, domains, environments, evaluations, external_services, findings, home,
+    hop_listeners, hop_rules, hops, ignored_differences, ips, kept_records, kinds, linked_accounts, login, mail_checks,
+    monitors, networks, notification_channels, password, password_resets, people, policies, problems,
+    project_assignments, projects, providers, published_differences, rclone_installation, removed_storage_keys,
+    renewals, self_backup_plan, self_backups, server_connections, settings, setup, subdomains, subscriptions, syncs,
+    teams, telegram_chats, telegram_messages, templates, topology, two_factor, two_factor_challenge, users,
+    verifications, workloads, zone_checks, zone_edits,
 };
 use crate::http::middleware::{authorize_storage, reject_secrets, remember_author};
 use crate::models::StorageAbility;
@@ -35,6 +35,7 @@ pub fn routes(route: &mut Router) {
         resource!(password).single();
         resource!(two_factor).single();
         route.post("/two-factor/recovery-codes", two_factor::recovery_codes::store);
+        resource!(calendar_feed).single();
         resource!(linked_accounts);
         resource!(backup_destinations).middleware_for([Action::Show], authorize_storage(StorageAbility::View));
         resource!(backup_destinations::files)
@@ -79,11 +80,13 @@ pub fn routes(route: &mut Router) {
         resource!(notification_channels::pause).single();
         resource!(telegram_chats);
         resource!(telegram_messages);
+        resource!(channel_tests);
         resource!(ai_connections);
         resource!(ai_models);
         // Who gives or takes a storage is written down at it...
         resource!(users).middleware(remember_author);
         resource!(users::access).single().middleware(remember_author);
+        resource!(users::calendar_feed).single();
         resource!(users::password_reset).single();
         resource!(users::two_factor).single();
     });

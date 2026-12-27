@@ -8,7 +8,7 @@ use laravel::{context, crypt, lang};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::models::{BackupDestination, EntityKey, EntityType, Relation, User};
+use crate::models::{BackupDestination, EntityKey, EntityType, NotificationChannel, Relation, User};
 use crate::support::secrets;
 
 /// What happened to an entity of the inventory, or to something outside it, such as a storage.
@@ -67,6 +67,8 @@ pub enum SubjectType {
     User,
     /// A link that starts at the entity of the change.
     Relation,
+    /// Where alerts go, which only admins change.
+    Channel,
 }
 
 /// Where a change came from.
@@ -479,6 +481,16 @@ impl From<&BackupDestination> for Subject {
             subject_type: SubjectType::Storage,
             id: destination.id,
             name: destination.name.clone(),
+        }
+    }
+}
+
+impl From<&NotificationChannel> for Subject {
+    fn from(channel: &NotificationChannel) -> Self {
+        Self {
+            subject_type: SubjectType::Channel,
+            id: channel.id,
+            name: channel.name.clone(),
         }
     }
 }

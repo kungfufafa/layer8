@@ -1,11 +1,13 @@
 import { usePage, usePoll } from '@inertiajs/react';
-import { IconAlertTriangle, IconHeartbeat, IconPlus } from '@tabler/icons-react';
+import { IconAlertTriangle, IconBrandTelegram, IconHeartbeat, IconMail, IconWebhook } from '@tabler/icons-react';
 import { useState } from 'react';
 
 import { ChannelForm } from '@/components/monitors/channel-form';
 import { ChannelRow } from '@/components/monitors/channel-row';
+import { EmailForm } from '@/components/monitors/email-form';
 import { MonitorPanel } from '@/components/monitors/monitor-panel';
 import { MonitorsTable } from '@/components/monitors/monitors-table';
+import { WebhookForm } from '@/components/monitors/webhook-form';
 import { Page, Section, Sections } from '@/components/page';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardFooter } from '@/components/ui/card';
@@ -20,10 +22,11 @@ import type { Channel, WatchedMonitor } from '@/types/monitors';
 interface Props {
     monitors: WatchedMonitor[];
     channels: Channel[];
+    can_email: boolean;
     checked_at: string | null;
 }
 
-export default function Index({ monitors, channels, checked_at }: Props) {
+export default function Index({ monitors, channels, can_email, checked_at }: Props) {
     const { url } = usePage();
     const [openId, setOpenId] = useState(() => {
         const query = queryOf(url);
@@ -60,9 +63,9 @@ export default function Index({ monitors, channels, checked_at }: Props) {
                 </Section>
                 <Section
                     title="Notifikasi"
-                    description="Dikirim ke Telegram saat ada yang mati, nyala lagi, atau SSL-nya hampir habis, juga saat langganan hampir habis, backup gagal atau terlambat, tunnel kehilangan sambungan, akun atau server tidak bisa dibaca, atau Layer8 sendiri berhenti bekerja. Kalau satu server mati, pesannya cuma satu."
+                    description="Dikirim ke Telegram, webhook, atau email saat ada yang mati, nyala lagi, atau SSL-nya hampir habis, juga saat langganan hampir habis, backup gagal atau terlambat, penyimpanan hampir penuh atau tidak bisa dihubungi, tunnel kehilangan sambungan, akun atau server tidak bisa dibaca, atau Layer8 sendiri berhenti bekerja. Kalau satu server mati, pesannya cuma satu. Kalau satu saluran gagal, yang lain tetap dikabari, dan yang gagal dicoba lagi beberapa kali."
                 >
-                    <Channels channels={channels} />
+                    <Channels channels={channels} canEmail={can_email} />
                 </Section>
             </Sections>
         </Page>
@@ -95,9 +98,11 @@ function describeCounts(monitors: WatchedMonitor[]) {
     return [...counts, 'dicek tiap menit'].join(' · ');
 }
 
-function Channels({ channels }: { channels: Channel[] }) {
-    const [isAdding, setIsAdding] = useConnecting('telegram');
+function Channels({ channels, canEmail }: { channels: Channel[]; canEmail: boolean }) {
+    const [isAddingTelegram, setIsAddingTelegram] = useConnecting('telegram');
+    const [adding, setAdding] = useState<'webhook' | 'email' | null>(null);
     const { isAdmin } = useRole();
+    const close = () => setAdding(null);
 
     return (
         <Card>
@@ -105,7 +110,7 @@ function Channels({ channels }: { channels: Channel[] }) {
                 {channels.length > 0 ? (
                     <ul className="divide-y">
                         {channels.map((channel) => (
-                            <ChannelRow key={channel.id} channel={channel} channels={channels} />
+                            <ChannelRow key={channel.id} channel={channel} channels={channels} canEmail={canEmail} />
                         ))}
                     </ul>
                 ) : (
@@ -113,13 +118,21 @@ function Channels({ channels }: { channels: Channel[] }) {
                 )}
             </CardContent>
             {isAdmin && (
-                <CardFooter className="px-2 py-1.5">
-                    <Button variant="ghost" size="sm" onClick={() => setIsAdding(true)}>
-                        <IconPlus /> Tambah Telegram
+                <CardFooter className="flex-wrap gap-1 px-2 py-1.5">
+                    <Button variant="ghost" size="sm" onClick={() => setIsAddingTelegram(true)}>
+                        <IconBrandTelegram /> Tambah Telegram
+                    </Button>
+                    <Button variant="ghost" size="sm" onClick={() => setAdding('webhook')}>
+                        <IconWebhook /> Tambah webhook
+                    </Button>
+                    <Button variant="ghost" size="sm" onClick={() => setAdding('email')}>
+                        <IconMail /> Tambah email
                     </Button>
                 </CardFooter>
             )}
-            {isAdding && <ChannelForm channels={channels} onClose={() => setIsAdding(false)} />}
+            {isAddingTelegram && <ChannelForm channels={channels} onClose={() => setIsAddingTelegram(false)} />}
+            {adding === 'webhook' && <WebhookForm channels={channels} onClose={close} />}
+            {adding === 'email' && <EmailForm channels={channels} canEmail={canEmail} onClose={close} />}
         </Card>
     );
 }

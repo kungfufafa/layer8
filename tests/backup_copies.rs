@@ -6,8 +6,9 @@ use std::sync::{Arc, Mutex};
 use app::actions::{Aged, back_up, copy_told, expired, fail_copy, send_alerts, start_due_backups, start_due_copies};
 use app::graph::{Graph, ProblemCode};
 use app::models::{
-    Backup, BackupCopy, BackupDestination, BackupKey, BackupPlace, BackupPlan, BackupStatus, Change, ChangeAction,
-    ComputeCategory, ComputeNode, CopyStatus, DataStore, KEPT_AT_LEAST, SelfBackup, ServerConnection, User,
+    AlertSending, Backup, BackupCopy, BackupDestination, BackupKey, BackupPlace, BackupPlan, BackupStatus, Change,
+    ChangeAction, ComputeCategory, ComputeNode, CopyStatus, DataStore, KEPT_AT_LEAST, SelfBackup, SendingState,
+    ServerConnection, User,
 };
 use app::support::rclone::sections;
 use app::testing::{stored_sessions, with_stored_sessions};
@@ -625,6 +626,69 @@ async fn a_copy_that_keeps_failing_is_tried_again_then_a_problem_of_its_own(app:
     world.accept();
     start_backup_now(&app, &admin, &plan).await;
     assert!(!problems(&plan).await?.contains(&ProblemCode::BackupCopyFailed));
+
+    Ok(())
+}
+
+/// A failed copy is told for as long as no copy arrived, also to a chat that was away for hours, and dropped
+/// unsent once a copy arrives.
+#[laravel::test]
+async fn a_failed_copy_is_told_while_no_copy_arrived(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let world = World::default();
+    let _processes = world.fake();
+    app.travel_to(at("2026-12-23T03:00:00Z"));
+    let (plan, ..) = plan(&app, &admin).await?;
+    add_channel(&app, &admin).await;
+    let fail_every_try = async || -> laravel::Result<()> {
+        world.refuse(SECOND);
+        start_backup_now(&app, &admin, &plan).await;
+        for _ in 0..2 {
+            app.travel(1.hours());
+            start_due_copies().await?;
+        }
+        assert!(problems(&plan).await?.contains(&ProblemCode::BackupCopyFailed));
+
+        Ok(())
+    };
+    let away_for = async |hours: i64| -> laravel::Result<()> {
+        let _http = client::fake().with(
+            TELEGRAM,
+            client::response()
+                .status(502)
+                .json(json!({ "ok": false, "error_code": 502, "description": "Bad Gateway" })),
+        );
+        for _ in 0..hours {
+            send_alerts().await?;
+            app.travel(1.hours());
+        }
+
+        Ok(())
+    };
+    let copy_told = |told: &[String]| told.iter().filter(|text| text.contains("Salinan kedua")).count();
+
+    fail_every_try().await?;
+    away_for(2).await?;
+    world.accept();
+    start_backup_now(&app, &admin, &plan).await;
+    assert!(!problems(&plan).await?.contains(&ProblemCode::BackupCopyFailed));
+    away_for(1).await?;
+    let after_a_copy = told(&app).await?;
+    assert_eq!(copy_told(&after_a_copy), 0, "{after_a_copy:?}");
+
+    fail_every_try().await?;
+    away_for(6).await?;
+    let after_hours = told(&app).await?;
+    assert_eq!(copy_told(&after_hours), 1, "{after_hours:?}");
+    let states: Vec<SendingState> = AlertSending::query()
+        .order_by(AlertSending::id)
+        .get()
+        .await?
+        .iter()
+        .map(|sending| sending.state)
+        .collect();
+    assert!(states.contains(&SendingState::Dropped), "{states:?}");
+    assert!(!states.contains(&SendingState::Failed), "{states:?}");
 
     Ok(())
 }

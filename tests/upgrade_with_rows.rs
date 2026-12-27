@@ -81,8 +81,9 @@ const CHANGED: [(&str, &str, &str); 2] = [
 
 /// Routes that show no page to somebody signed in: the setup that is gone once there is an account, and the ones
 /// that hand over to another service, send a file, or tell an upload which names are taken.
-const NOT_PAGES: [&str; 11] = [
+const NOT_PAGES: [&str; 12] = [
     "/setup",
+    "/calendar.ics",
     "/{fallback}",
     "/api/{fallback}",
     "/_workflow/resume",
@@ -1827,6 +1828,22 @@ async fn assert_destinations_narrow() -> laravel::Result<()> {
     Ok(())
 }
 
+/// fbbf5d94 only knew Telegram, so its channels stay Telegram channels with nothing else to read.
+async fn assert_channels_on_telegram() -> laravel::Result<()> {
+    let kinds: Vec<String> = db::table("notification_channels").pluck("kind").await?;
+    assert!(
+        !kinds.is_empty() && kinds.iter().all(|kind| kind == "telegram"),
+        "{kinds:?}"
+    );
+    let settings = db::table("notification_channels")
+        .filter(col("settings").is_not_null())
+        .count()
+        .await?;
+    assert_eq!(settings, 0);
+
+    Ok(())
+}
+
 /// The storages, plans, and backups from before stay unencrypted and without a second copy until an admin
 /// chooses one.
 async fn assert_nothing_encrypted_or_copied() -> laravel::Result<()> {
@@ -2007,6 +2024,7 @@ async fn an_old_installation_upgrades_without_losing_anything(app: Application) 
     assert_makers_found(&installed).await?;
     assert_scopes_found(&installed).await?;
     assert_destinations_narrow().await?;
+    assert_channels_on_telegram().await?;
     assert_nothing_encrypted_or_copied().await?;
     assert_secrets_open(&installed).await?;
     assert_history_times(&installed).await?;

@@ -18,6 +18,7 @@ import { CostText, Unknown } from '@/components/inventory/attributes';
 import { EntityChip, EntityChips } from '@/components/inventory/entity-chip';
 import { ExpiryBadge } from '@/components/inventory/item-facts';
 import { Empty, Page, Toolbar } from '@/components/page';
+import { CalendarDialog, type CalendarFeed, type CalendarHolder } from '@/components/renewals/calendar-dialog';
 import { Button } from '@/components/ui/button';
 import {
     createActionsColumn,
@@ -364,13 +365,18 @@ export default function Index({
     subscriptions,
     certificates,
     costs,
+    calendar_feed,
+    calendar_feeds,
 }: {
     subscriptions: Renewal[];
     certificates: CertificateRenewal[];
     costs: ProjectCost[];
+    calendar_feed: CalendarFeed | null;
+    calendar_feeds: CalendarHolder[];
 }) {
     const { scope, includes } = useScope();
     const [view, setView] = useState('renewals');
+    const [isCalendarOpen, setIsCalendarOpen] = useState(false);
 
     const renewals = useMemo(
         () => subscriptions.filter(({ id }) => includes({ entity_type: 'subscription', id })),
@@ -399,10 +405,25 @@ export default function Index({
     );
 
     return (
-        <Page icon={IconCalendarDue} title="Segera habis">
+        <Page
+            icon={IconCalendarDue}
+            title="Segera habis"
+            actions={
+                <Button size="sm" variant="outline" onClick={() => setIsCalendarOpen(true)}>
+                    <IconCalendar /> Kalender
+                </Button>
+            }
+        >
             {view === 'renewals' && <Renewals renewals={renewals} toolbarControls={tabs} />}
             {view === 'certificates' && <Certificates certificates={ownCertificates} toolbarControls={tabs} />}
             {view === 'costs' && <Costs costs={projects} toolbarControls={tabs} />}
+            {isCalendarOpen && (
+                <CalendarDialog
+                    feed={calendar_feed}
+                    holders={calendar_feeds}
+                    onClose={() => setIsCalendarOpen(false)}
+                />
+            )}
         </Page>
     );
 }
