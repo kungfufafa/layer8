@@ -1,0 +1,48 @@
+import type { MaintenanceWindow } from '@/types/maintenance';
+
+const pad = (number: number) => String(number).padStart(2, '0');
+
+/** A moment as the value of a date and time field, in the reader's time zone. */
+export function localValue(at: Date) {
+    const date = `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}`;
+
+    return `${date}T${pad(at.getHours())}:${pad(at.getMinutes())}`;
+}
+
+/**
+ * The moment that someone means with a date and time typed in their own time zone. On the night that the
+ * clocks go forward an hour doesn't exist, which the browser moves on by an hour, so that is said.
+ */
+export function momentOf(local: string) {
+    const at = new Date(local);
+    if (!local || Number.isNaN(at.getTime())) {
+        return null;
+    }
+
+    return { at, isMoved: localValue(at) !== local.slice(0, 16) };
+}
+
+export type WindowState = 'open' | 'planned' | 'over';
+
+/** Open from its start until just before its end. */
+export function stateOf({ starts_at, ends_at }: MaintenanceWindow, now: number): WindowState {
+    if (Date.parse(ends_at) <= now) {
+        return 'over';
+    }
+
+    return Date.parse(starts_at) <= now ? 'open' : 'planned';
+}
+
+export const targetLabel = ({ target }: MaintenanceWindow) => target?.label ?? 'Semua';
+
+const momentFormat = new Intl.DateTimeFormat('id', {
+    weekday: 'short',
+    day: 'numeric',
+    month: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+    timeZoneName: 'short',
+});
+
+/** A moment with its day and the name of its time zone, which tells an hour that happens twice apart. */
+export const formatMoment = (at: Date) => momentFormat.format(at);

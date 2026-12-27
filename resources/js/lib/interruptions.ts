@@ -17,6 +17,18 @@ const processes = {
     },
 };
 
+/** What it's about, as the page's marks of what is muted know it. */
+export function keyOfInterruption(interruption: Interruption) {
+    switch (interruption.kind) {
+        case 'process':
+            return `process:${interruption.process}`;
+        case 'account':
+            return `linked_account:${interruption.id}`;
+        case 'server':
+            return `compute_node:${interruption.id}`;
+    }
+}
+
 export function describeInterruption(interruption: Interruption) {
     const { since } = interruption;
 

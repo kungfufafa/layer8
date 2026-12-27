@@ -16,6 +16,8 @@ declare module '@inertiajs/core' {
                 closed: string[];
             } | null;
             directory?: Listing[];
+            /** Until when what the page lists is muted, by what it's about, such as `compute_node:5`. */
+            muted?: Record<string, string>;
             status?: string | null;
         };
         flashDataType: {

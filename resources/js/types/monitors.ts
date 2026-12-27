@@ -27,6 +27,8 @@ export interface Outage {
     reason: string;
     started_at: string;
     ended_at: string | null;
+    /** Whether it began in a maintenance window. */
+    is_planned: boolean;
 }
 
 export interface WatchedMonitor extends Monitor {
