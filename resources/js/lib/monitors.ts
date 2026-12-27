@@ -73,8 +73,18 @@ export const daysUntil = (time: string, now: number) => Math.floor((Date.parse(t
 
 const timeFormat = new Intl.DateTimeFormat('id', { timeStyle: 'short' });
 
+/** A channel fails while something waits for it that it didn't take. Once nothing waits, its last try is history. */
+export function isFailing({ failure, is_paused, is_waiting }: Channel) {
+    return Boolean(failure) && is_waiting && !is_paused;
+}
+
 /** Since when a channel fails, when what failed is tried again, and why the last try failed. */
-export function describeFailure({ failure, failed_at, failing_since, retry_at }: Channel) {
+export function describeFailure(channel: Channel) {
+    const { failure, failed_at, failing_since, retry_at } = channel;
+    if (!isFailing(channel)) {
+        return failed_at ? `Terakhir gagal ${formatDateTime(failed_at)}. ${failure}` : failure;
+    }
+
     const since = failing_since ?? failed_at;
     const when = [
         since && `Gagal sejak ${formatDateTime(since)}`,

@@ -101,14 +101,31 @@ async fn run(
     }
 
     Ok(match is_telegram_up {
-        true => http
-            .sent()
-            .iter()
-            .filter(|request| request.url().ends_with("/sendMessage"))
-            .map(|request| request.data()["text"].as_str().unwrap_or_default().to_owned())
-            .collect(),
+        true => told(&http),
         false => Vec::new(),
     })
+}
+
+fn told(http: &HttpFake) -> Vec<String> {
+    http.sent()
+        .iter()
+        .filter(|request| request.url().ends_with("/sendMessage"))
+        .map(|request| request.data()["text"].as_str().unwrap_or_default().to_owned())
+        .collect()
+}
+
+/// Pauses or resumes a channel, and returns what Telegram took meanwhile.
+async fn pause(app: &Application, channel: &NotificationChannel, is_paused: bool) -> laravel::Result<Vec<String>> {
+    let admin = User::factory().create().await?;
+    let http = world(200, true);
+    let path = format!("/notification-channels/{}/pause", channel.id);
+    let response = match is_paused {
+        true => app.post(&path).acting_as(&admin).await,
+        false => app.delete(&path).acting_as(&admin).await,
+    };
+    response.assert_redirect();
+
+    Ok(told(&http))
 }
 
 const MINUTE: i64 = 1;
@@ -386,16 +403,16 @@ async fn add_webhook(app: &Application, admin: &User, url: &str) -> laravel::Res
         .await
 }
 
-/// What a worker left when it was killed while sending doesn't go out after its only channel was paused for a
-/// day and resumed.
+/// What a worker left when it was killed while sending goes out once after its only channel was paused for a
+/// day and resumed, because it's still true.
 #[laravel::test]
-async fn nothing_that_waited_for_a_paused_channel_goes_out_when_it_resumes(app: Application) -> laravel::Result<()> {
+async fn what_waited_for_a_paused_channel_goes_out_once_when_it_resumes(app: Application) -> laravel::Result<()> {
     let admin = User::factory().create().await?;
     let receiver = Receiver::start().await;
     let webhook = add_webhook(&app, &admin, &receiver.url()).await?;
     app.travel_to(at("2026-12-24T03:00:00Z"));
     subscription("alfa.example").await?;
-    let _queue = queue::fake();
+    let queue = queue::fake();
     send_alerts().await?;
     let mut sending = AlertSending::query().first_or_fail().await?;
     update!(sending {
@@ -414,6 +431,8 @@ async fn nothing_that_waited_for_a_paused_channel_goes_out_when_it_resumes(app: 
         app.travel(8.hours());
         send_alerts().await?;
     }
+    assert_eq!(receiver.heard(), Vec::<u64>::new());
+    drop(queue);
     app.delete(format!("/notification-channels/{}/pause", webhook.id))
         .acting_as(&admin)
         .await
@@ -423,8 +442,63 @@ async fn nothing_that_waited_for_a_paused_channel_goes_out_when_it_resumes(app: 
         app.travel(3.minutes());
     }
 
-    assert_eq!(receiver.heard(), Vec::<u64>::new());
-    assert_eq!(states().await?, [(SendingState::Dropped, 1)]);
+    assert_eq!(receiver.heard(), [sending.id]);
+    assert_eq!(states().await?, [(SendingState::Sent, 2)]);
+
+    Ok(())
+}
+
+/// A chat that was paused hears once what began meanwhile and is still true, and nothing that began and ended
+/// meanwhile, also not while Telegram takes everything.
+#[laravel::test]
+async fn a_resumed_chat_hears_what_began_meanwhile_and_is_still_true(app: Application) -> laravel::Result<()> {
+    let telegram = add_telegram(&app, &User::factory().create().await?).await?;
+    shop().await?;
+    app.travel_to(at("2026-12-24T03:00:00Z"));
+    run(&app, 1, MINUTE, 200, true).await?;
+    pause(&app, &telegram, true).await?;
+
+    subscription("beta.example").await?;
+    let mut heard = run(&app, 5, MINUTE, 502, true).await?;
+    let mut gamma = subscription("gamma.example").await?;
+    heard.extend(run(&app, 1, MINUTE, 502, true).await?);
+    update!(gamma { expires_on: on(LATER) }).await?;
+    heard.extend(run(&app, 24, HOUR, 502, true).await?);
+    assert_eq!(heard, Vec::<String>::new());
+
+    heard.extend(pause(&app, &telegram, false).await?);
+    heard.extend(run(&app, 3, HOUR, 502, true).await?);
+
+    assert_eq!(heard, ["MASALAH beta.example", "MATI shop.example.com"]);
+    assert_eq!(
+        states().await?.iter().map(|(state, _)| *state).collect::<Vec<_>>(),
+        [SendingState::Sent, SendingState::Sent, SendingState::Dropped]
+    );
+
+    Ok(())
+}
+
+/// A chat that heard that the shop is down, and was paused while it came back, hears that it's up once it's
+/// resumed. One that was paused while the shop went down and came back hears nothing about it.
+#[laravel::test]
+async fn a_resumed_chat_hears_the_last_word_about_a_site(app: Application) -> laravel::Result<()> {
+    let telegram = add_telegram(&app, &User::factory().create().await?).await?;
+    shop().await?;
+    app.travel_to(at("2026-12-24T03:00:00Z"));
+    let mut heard = run(&app, 1, MINUTE, 200, true).await?;
+    heard.extend(run(&app, 5, MINUTE, 502, true).await?);
+
+    pause(&app, &telegram, true).await?;
+    heard.extend(run(&app, 30, MINUTE, 200, true).await?);
+    heard.extend(pause(&app, &telegram, false).await?);
+    heard.extend(run(&app, 3, MINUTE, 200, true).await?);
+    assert_eq!(heard, ["MATI shop.example.com", "NYALA shop.example.com"]);
+
+    pause(&app, &telegram, true).await?;
+    run(&app, 5, MINUTE, 502, true).await?;
+    run(&app, 30, MINUTE, 200, true).await?;
+    let after = [pause(&app, &telegram, false).await?, run(&app, 3, HOUR, 200, true).await?].concat();
+    assert_eq!(after, Vec::<String>::new());
 
     Ok(())
 }

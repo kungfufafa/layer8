@@ -6,7 +6,7 @@ use laravel::time::Timestamp;
 use laravel::{cache, db, lang};
 use serde_json::{Map, Value};
 
-use crate::actions::{Subject, announce, drop_what_is_over, heard_down, send_due};
+use crate::actions::{Subject, announce, drop_what_is_over, hand_out_due, heard_down, send_overdue};
 use crate::graph::{AdminProblem, Graph, Interruption, Part, ProblemCode, Target, admin_problems};
 use crate::models::{
     Alert, AlertItem, AlertKind, Announcement, Monitor, MonitorStatus, NotificationChannel, Outage, Process,
@@ -19,15 +19,22 @@ const RECENT_HOURS: i64 = 24;
 /// Tells every channel what went down, came back, is about to expire, or is otherwise wrong until
 /// someone solves it. Each channel gets each alert once, and one that fails is tried again on its own.
 pub async fn send_alerts() -> laravel::Result<()> {
+    decide_alerts().await?;
+
+    send_overdue().await
+}
+
+/// Decides what to tell and hands it to the queue, without waiting for any channel.
+pub async fn decide_alerts() -> laravel::Result<()> {
     // The scheduler and the processes that watch it can do this at the same moment...
-    cache::lock("send-alerts", 5.minutes())?.get(send_new).await?;
+    cache::lock("send-alerts", 5.minutes())?.get(decide).await?;
 
     Ok(())
 }
 
-async fn send_new() -> laravel::Result<()> {
+/// A paused channel is told too, and hears what is still true of it once it's resumed.
+async fn decide() -> laravel::Result<()> {
     let channels = NotificationChannel::query()
-        .filter(NotificationChannel::is_paused.eq(false))
         .order_by(NotificationChannel::id)
         .get()
         .await?;
@@ -87,7 +94,7 @@ async fn send_new() -> laravel::Result<()> {
     warn_about_certificates(&channels, &graph, &targets).await?;
     warn_about_problems(&channels, &graph).await?;
 
-    send_due(&graph.heartbeats).await
+    hand_out_due().await
 }
 
 /// Outages that belong together, because they're on the same server.

@@ -128,6 +128,13 @@ export function formatDateTime(time: string) {
     return dateTimeFormat.format(new Date(time));
 }
 
+/** The short name of the reader's time zone, such as WIB, which every time on a page is in. */
+export function zoneName() {
+    const parts = new Intl.DateTimeFormat('id', { timeZoneName: 'short' }).formatToParts(new Date());
+
+    return parts.find(({ type }) => type === 'timeZoneName')?.value ?? '';
+}
+
 export function formatMoney(amount: string, currency = 'IDR') {
     try {
         return new Intl.NumberFormat('id', {

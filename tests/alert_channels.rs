@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use app::actions::{announce, deliver_due, send_alerts};
+use app::actions::{announce, decide_alerts, deliver_due, send_alerts, send_overdue};
 use app::graph::Graph;
 use app::jobs::DeliverAlerts;
 use app::models::{
@@ -407,6 +407,11 @@ async fn a_webhook_that_keeps_failing_is_tried_every_hour_while_the_problem_last
 
     assert_eq!(receiver.heard().len(), 6);
     assert_eq!(sendings().await?[0].state, SendingState::Dropped);
+    app.get("/monitors")
+        .acting_as(&admin)
+        .await
+        .assert_inertia()
+        .equals("channels.0.is_waiting", false);
 
     Ok(())
 }
@@ -602,6 +607,28 @@ async fn the_scheduler_sends_what_the_queue_did_not_take_in_time(app: Applicatio
     Ok(())
 }
 
+/// Deciding never waits for a channel, so that the checks of the next minute don't either. What the queue
+/// didn't take is sent by a task of its own.
+#[laravel::test]
+async fn deciding_never_waits_for_a_channel(app: Application) -> laravel::Result<()> {
+    let receiver = Receiver::start().await;
+    add_webhook(&app, &admin().await?, &receiver.url(), None).await?;
+    app.travel_to(at("2026-12-24T03:00:00Z"));
+    let _queue = queue::fake();
+    subscription("alfa.example", "2027-01-10").await?;
+    decide_alerts().await?;
+    app.travel(3.minutes());
+    subscription("beta.example", "2027-01-11").await?;
+
+    decide_alerts().await?;
+    assert!(receiver.heard().is_empty());
+    send_overdue().await?;
+
+    assert_eq!(receiver.heard().len(), 2);
+
+    Ok(())
+}
+
 #[laravel::test]
 async fn what_a_dead_process_was_sending_is_sent_again(app: Application) -> laravel::Result<()> {
     let receiver = Receiver::start().await;
@@ -692,36 +719,109 @@ async fn what_happened_once_and_died_on_its_last_try_is_told_as_failed(app: Appl
     Ok(())
 }
 
+/// Nothing goes out to a paused channel. Once it's resumed, it hears at once what is still true, what waited
+/// before and what began meanwhile, and never what was solved meanwhile.
 #[laravel::test]
-async fn a_paused_channel_drops_what_waits_for_it(app: Application) -> laravel::Result<()> {
+async fn a_resumed_channel_hears_at_once_what_is_still_true(app: Application) -> laravel::Result<()> {
     let admin = admin().await?;
     let receiver = Receiver::start().await;
     let webhook = add_webhook(&app, &admin, &receiver.url(), None).await?;
+    let path = format!("/notification-channels/{}/pause", webhook.id);
     app.travel_to(at("2026-12-24T03:00:00Z"));
-    subscription("alfa.example", "2027-01-10").await?;
+    let mut alfa = subscription("alfa.example", "2027-01-10").await?;
     receiver.answer_with([Answer::Status(500)]);
     send_alerts().await?;
 
-    app.post(format!("/notification-channels/{}/pause", webhook.id))
-        .acting_as(&admin)
-        .await
-        .assert_redirect();
-    app.travel(1.minutes());
+    app.post(&path).acting_as(&admin).await.assert_redirect();
+    for (minute, name) in [(1, "beta.example"), (2, "gamma.example")] {
+        app.travel_to(at(&format!("2026-12-24T03:0{minute}:00Z")));
+        subscription(name, "2027-01-11").await?;
+        send_alerts().await?;
+    }
+    let mut gamma = Subscription::query()
+        .filter(Subscription::plan_name.eq("gamma.example"))
+        .first_or_fail()
+        .await?;
+    update!(gamma { expires_on: on("2028-06-01") }).await?;
+    update!(alfa { expires_on: on("2028-06-01") }).await?;
+    app.travel(1.days());
     send_alerts().await?;
-    app.delete(format!("/notification-channels/{}/pause", webhook.id))
+    assert_eq!(receiver.heard().len(), 1);
+    app.get("/monitors")
         .acting_as(&admin)
         .await
-        .assert_redirect();
+        .assert_inertia()
+        .equals("channels.0.is_waiting", true);
+
+    app.delete(&path).acting_as(&admin).await.assert_redirect();
     app.travel(1.hours());
     send_alerts().await?;
 
-    assert_eq!(receiver.heard().len(), 1);
-    let [sending] = sendings().await?.try_into().expect("one sending");
-    assert_eq!(sending.state, SendingState::Dropped);
+    let heard = receiver.heard();
+    assert_eq!(heard.len(), 2);
+    assert!(heard[1].body.contains("beta.example"), "{}", heard[1].body);
+    assert_eq!(
+        sendings().await?.iter().map(|sending| sending.state).collect::<Vec<_>>(),
+        [SendingState::Dropped, SendingState::Sent, SendingState::Dropped]
+    );
+    app.get("/monitors")
+        .acting_as(&admin)
+        .await
+        .assert_inertia()
+        .equals("channels.0.is_waiting", false)
+        .equals("channels.0.failure", serde_json::Value::Null);
 
     Ok(())
 }
 
+/// A channel that comes back hears what waited for it at once and in its order, whether a sending or "Kirim tes"
+/// arrived first. While it fails, it's tried with its oldest sending alone, so that it costs one time limit.
+#[laravel::test]
+async fn a_channel_that_works_again_hears_what_waited_at_once_and_in_its_order(
+    app: Application,
+) -> laravel::Result<()> {
+    let admin = admin().await?;
+    let receiver = Receiver::start().await;
+    let webhook = add_webhook(&app, &admin, &receiver.url(), None).await?;
+    app.travel_to(at("2026-12-24T03:00:00Z"));
+    receiver.answer_with([Answer::Status(503); 6]);
+    for (minutes, name) in [(0, "alfa.example"), (1, "beta.example"), (5, "gamma.example"), (15, "delta.example")] {
+        app.travel(minutes.minutes());
+        subscription(name, "2027-01-10").await?;
+        send_alerts().await?;
+    }
+    assert_eq!(receiver.heard().len(), 4);
+    assert!(receiver.heard().iter().all(|heard| heard.body.contains("alfa.example")));
+
+    app.travel(1.minutes());
+    subscription("epsilon.example", "2027-01-10").await?;
+    send_alerts().await?;
+    app.post("/channel-tests")
+        .json(json!({ "notification_channel_id": webhook.id }))
+        .acting_as(&admin)
+        .await
+        .assert_invalid(&["test"]);
+    app.post("/channel-tests")
+        .json(json!({ "notification_channel_id": webhook.id }))
+        .acting_as(&admin)
+        .await
+        .assert_valid(&[]);
+
+    let order: Vec<String> = receiver.heard()[6..]
+        .iter()
+        .map(|heard| heard.headers["x-layer8-delivery"].clone())
+        .collect();
+    let sent: Vec<String> = sendings().await?.iter().map(|sending| sending.id.to_string()).collect();
+    assert_eq!(order, ["test".to_owned()].into_iter().chain(sent).collect::<Vec<_>>());
+    assert!(
+        sendings()
+            .await?
+            .iter()
+            .all(|sending| sending.state == SendingState::Sent && sending.sent_at == Some(laravel::now().timestamp()))
+    );
+
+    Ok(())
+}
 #[laravel::test(app = with_stored_sessions)]
 async fn a_refused_webhook_leaves_its_secret_and_address_in_no_session(app: Application) -> laravel::Result<()> {
     let admin = admin().await?;

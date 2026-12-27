@@ -106,22 +106,27 @@ pub async fn index() -> laravel::Result<Page> {
     ))
 }
 
-/// The channels, each with when it's tried again after it failed.
+/// The channels, each with whether anything waits for it, and when it's tried again after it failed.
 async fn with_retries(channels: Vec<NotificationChannel>) -> laravel::Result<Vec<Value>> {
-    let retries = AlertSending::query()
-        .filter(AlertSending::state.eq(SendingState::Queued) & AlertSending::attempts.gt(0))
+    let waiting = AlertSending::query()
+        .filter(AlertSending::state.is_in([SendingState::Queued, SendingState::Sending]))
         .get()
         .await?;
 
     Ok(channels
         .into_iter()
         .map(|channel| {
-            let retry_at = retries
+            let theirs: Vec<&AlertSending> = waiting
                 .iter()
                 .filter(|sending| sending.notification_channel_id == channel.id)
+                .collect();
+            let retry_at = theirs
+                .iter()
+                .filter(|sending| sending.state == SendingState::Queued && sending.attempts > 0)
                 .map(|sending| sending.next_try_at)
                 .min();
             let mut shown = json!(channel);
+            shown["is_waiting"] = json!(!theirs.is_empty());
             shown["retry_at"] = json!(retry_at);
 
             shown

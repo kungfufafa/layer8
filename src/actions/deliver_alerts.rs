@@ -116,8 +116,8 @@ pub async fn announce(
     about: &[Subject],
     told: impl AsyncFnOnce() -> laravel::Result<()>,
 ) -> laravel::Result<()> {
-    let payload = crypt::encrypt_string(&serde_json::to_string(&with_clients(alert, graph))?)?;
     let subjects: Vec<String> = about.iter().map(Subject::to_string).collect();
+    let payload = crypt::encrypt_string(&serde_json::to_string(&with_clients(alert, graph))?)?;
     let now = laravel::now().timestamp();
     let rows = channels.iter().map(|channel| {
         row!(AlertSending {
@@ -155,82 +155,98 @@ pub async fn heard_down(
         .collect())
 }
 
-/// Starts what is due: new sendings, tries again, and what a dead process left. The queue sends them, unless it
-/// didn't take them in time or its worker is known to have stopped, when this sends them itself.
-pub async fn send_due(heartbeats: &[Heartbeat]) -> laravel::Result<()> {
+/// Hands what is due to the queue: new sendings, tries again, and what a dead process left. It never waits for a
+/// channel, so that the checks of the next minute don't wait either.
+pub async fn hand_out_due() -> laravel::Result<()> {
     let now = laravel::now().timestamp();
     drop_what_is_over().await?;
     give_up_on_the_dead(now).await?;
     forget_old(now).await?;
 
-    let mut channels: BTreeMap<u64, Vec<Option<Timestamp>>> = BTreeMap::new();
-    for sending in AlertSending::query().filter(is_due(now)).get().await? {
-        channels
-            .entry(sending.notification_channel_id)
-            .or_default()
-            .push(sending.dispatched_at);
-    }
-
-    let is_worker_stopped = Process::stopped(heartbeats).contains(&Process::Worker);
-    let overdue = now - PATIENCE_MINUTES.minutes();
-    let mut here = Vec::new();
-
-    for (channel_id, dispatched) in channels {
-        let Some(channel) = NotificationChannel::find(channel_id).await? else {
-            continue;
-        };
-
-        // The oldest that the queue was given decides, so that new alerts don't keep the scheduler waiting...
-        if is_worker_stopped || dispatched.iter().flatten().any(|at| *at < overdue) {
-            here.push(channel);
-        } else if dispatched.iter().any(Option::is_none) {
+    for (channel, dispatched) in due_by_channel(now).await? {
+        if dispatched.iter().any(Option::is_none) {
             dispatch(channel, now).await?;
         }
     }
+
+    Ok(())
+}
+
+/// Sends what the queue didn't take in time, or everything due when its worker is known to have stopped.
+pub async fn send_overdue() -> laravel::Result<()> {
+    let now = laravel::now().timestamp();
+    let heartbeats = Heartbeat::query().get().await?;
+    let is_worker_stopped = Process::stopped(&heartbeats).contains(&Process::Worker);
+    let overdue = now - PATIENCE_MINUTES.minutes();
+
+    // The oldest that the queue was given decides, so that new alerts don't keep the scheduler waiting...
+    let here: Vec<NotificationChannel> = due_by_channel(now)
+        .await?
+        .into_iter()
+        .filter(|(_, dispatched)| is_worker_stopped || dispatched.iter().flatten().any(|at| *at < overdue))
+        .map(|(channel, _)| channel)
+        .collect();
 
     task::map(here, 4, async |channel| deliver_due(&channel).await).await?;
 
     Ok(())
 }
 
-/// Sends what is due for one channel, a few at a time, until nothing is left or its time is up. Email takes all
-/// of them at once, so that several problems make one message.
+/// The channels that something is due for, which aren't paused, with when the queue was given each of it.
+async fn due_by_channel(now: Timestamp) -> laravel::Result<Vec<(NotificationChannel, Vec<Option<Timestamp>>)>> {
+    let due = AlertSending::query().filter(is_due(now)).get().await?;
+    let mut dispatched: BTreeMap<u64, Vec<Option<Timestamp>>> = BTreeMap::new();
+    for sending in &due {
+        dispatched
+            .entry(sending.notification_channel_id)
+            .or_default()
+            .push(sending.dispatched_at);
+    }
+
+    let channels = NotificationChannel::query()
+        .filter(NotificationChannel::id.is_in(dispatched.keys().copied().collect::<Vec<_>>()))
+        .filter(NotificationChannel::is_paused.eq(false))
+        .get()
+        .await?;
+
+    Ok(channels
+        .into_iter()
+        .filter_map(|channel| Some((dispatched.remove(&channel.id)?, channel)))
+        .map(|(dispatched, channel)| (channel, dispatched))
+        .collect())
+}
+
+/// Sends what is due for one channel, oldest first, until nothing is left or its time is up. Email takes all of
+/// it at once, so that several problems make one message.
 pub async fn deliver_due(channel: &NotificationChannel) -> laravel::Result<()> {
     let started = laravel::now().timestamp();
 
-    loop {
-        let claim = claim(channel).await?;
+    // The job carries the channel as it was when it was handed out...
+    while let Some(channel) = NotificationChannel::find(channel.id).await? {
+        let claim = claim(&channel).await?;
         if claim.sendings.is_empty() {
             return Ok(());
         }
 
-        if channel.is_paused {
-            return drop_waiting(channel.id).await;
-        }
-
-        claim.deliver(channel).await?;
+        claim.deliver(&channel).await?;
 
         if laravel::now().timestamp() > started + BUDGET_SECONDS.seconds() {
             return Ok(());
         }
     }
-}
-
-/// Nothing goes out to a paused channel, also nothing that was waiting for it or that a process is sending now.
-pub async fn drop_waiting(channel_id: u64) -> laravel::Result<()> {
-    update!(AlertSending::query().filter(
-        AlertSending::notification_channel_id.eq(channel_id) & AlertSending::state.is_in(WAITING)
-    ) {
-        state: SendingState::Dropped,
-        claim: None,
-    })
-    .await?;
 
     Ok(())
 }
 
-/// What waits for a channel whose settings changed is tried at the next minute, not after what the old settings
-/// made it wait.
+/// Hands a channel to the queue at once, for what waits for it to go out without waiting for the next minute.
+pub async fn send_soon(channel: NotificationChannel) -> laravel::Result<()> {
+    try_again_now(channel.id).await?;
+
+    dispatch(channel, laravel::now().timestamp()).await
+}
+
+/// What waits for a channel that works again, or whose settings changed, is tried at once, not after what its
+/// failures made it wait.
 pub async fn try_again_now(channel_id: u64) -> laravel::Result<()> {
     update!(AlertSending::query().filter(
         AlertSending::notification_channel_id.eq(channel_id) & AlertSending::state.eq(SendingState::Queued)
@@ -450,25 +466,48 @@ struct Claim {
     sendings: Vec<AlertSending>,
 }
 
-/// Takes what is due for a channel, which no other process can take until the lease is up. An "up" waits while
-/// the "down" that it follows still waits for the same channel, so that a channel never hears them the wrong way
-/// round.
+/// Takes what waits for a channel, oldest first, as soon as any of it is due, so that a channel hears everything
+/// in its order. No other process can take it until the lease is up. A channel that fails is tried with one
+/// sending, and the rest follow once that arrived. An "up" waits while the "down" that it follows still waits for
+/// the same channel, so that a channel never hears them the wrong way round. Nothing is taken for a paused
+/// channel, which hears what is still true once it's resumed.
 async fn claim(channel: &NotificationChannel) -> laravel::Result<Claim> {
     drop_what_is_over().await?;
 
     let now = laravel::now().timestamp();
+    let token = random_token()?;
+    let mine = AlertSending::notification_channel_id.eq(channel.id);
+    let ready = match channel.is_paused {
+        true => Vec::new(),
+        false => {
+            AlertSending::query()
+                .filter(mine.clone() & is_ready(now))
+                .order_by(AlertSending::id)
+                .get()
+                .await?
+        }
+    };
+    let ready: Vec<&AlertSending> = ready.iter().collect();
+    let is_due = |sending: &&AlertSending| sending.state != SendingState::Queued || sending.next_try_at <= now;
+    // A channel that fails is tried when its oldest sending's turn comes, so that what is new for it doesn't
+    // make it be tried each minute.
+    let is_its_turn = match channel.failing_since {
+        Some(_) => ready.first().is_some_and(is_due),
+        None => ready.iter().any(is_due),
+    };
+    if !is_its_turn {
+        return Ok(Claim {
+            token,
+            sendings: Vec::new(),
+        });
+    }
+
     let waiting = AlertSending::query()
-        .filter(AlertSending::notification_channel_id.eq(channel.id) & AlertSending::state.is_in(WAITING))
-        .order_by(AlertSending::id)
+        .filter(mine & AlertSending::state.is_in(WAITING))
         .get()
         .await?;
     let unheard: BTreeSet<&String> = waiting.iter().flat_map(|sending| sending.subjects.iter()).collect();
-    let due = AlertSending::query()
-        .filter(AlertSending::notification_channel_id.eq(channel.id) & is_due(now))
-        .order_by(AlertSending::id)
-        .get()
-        .await?;
-    let ids: Vec<u64> = due
+    let ids: Vec<u64> = ready
         .iter()
         .filter(|sending| {
             !sending.subjects.iter().any(|text| match Subject::parse(text) {
@@ -477,17 +516,16 @@ async fn claim(channel: &NotificationChannel) -> laravel::Result<Claim> {
             })
         })
         .map(|sending| sending.id)
-        .take(if channel.kind == ChannelKind::Email {
-            usize::MAX
-        } else {
-            BATCH
+        .take(match channel.kind {
+            ChannelKind::Email => usize::MAX,
+            _ if channel.failing_since.is_some() => 1,
+            _ => BATCH,
         })
         .collect();
-    let token = random_token()?;
 
     if !ids.is_empty() {
         // The condition is read again in the update, so of two processes only one takes each row...
-        update!(AlertSending::query().filter(AlertSending::id.is_in(ids) & is_due(now)) {
+        update!(AlertSending::query().filter(AlertSending::id.is_in(ids) & is_ready(now)) {
             state: SendingState::Sending,
             claim: &token,
             claimed_at: now,
@@ -542,7 +580,26 @@ impl Claim {
         for (sending, alert) in &alerts {
             let outcome = send_one(channel, &destination, &sending.id.to_string(), alert).await;
             self.record(channel, sending, &outcome, false).await?;
+
+            // What comes after waits behind it, rather than each taking the channel's time limit...
+            if outcome.is_err() {
+                return self.release().await;
+            }
         }
+
+        Ok(())
+    }
+
+    /// Gives back what this claim didn't try, as it was before.
+    async fn release(&self) -> laravel::Result<()> {
+        update!(AlertSending::query().filter(
+            AlertSending::claim.eq(&self.token) & AlertSending::state.eq(SendingState::Sending)
+        ) {
+            state: SendingState::Queued,
+            claim: None,
+            attempts -= 1,
+        })
+        .await?;
 
         Ok(())
     }
@@ -599,7 +656,7 @@ fn wait_after(attempts: i32) -> i64 {
         .unwrap_or(LASTING_MINUTES)
 }
 
-/// A channel that took something works again.
+/// A channel that took something works again, so what waits for it is due at once.
 pub async fn record_success(channel_id: u64) -> laravel::Result<()> {
     update!(NotificationChannel::query().filter(NotificationChannel::id.eq(channel_id)) {
         sent_at: laravel::now().timestamp(),
@@ -609,7 +666,7 @@ pub async fn record_success(channel_id: u64) -> laravel::Result<()> {
     })
     .await?;
 
-    Ok(())
+    try_again_now(channel_id).await
 }
 
 async fn record_failure(channel_id: u64, reason: &str) -> laravel::Result<()> {
@@ -631,12 +688,18 @@ async fn record_failure(channel_id: u64, reason: &str) -> laravel::Result<()> {
 
 /// Queued and waiting for its turn, or claimed by a process that died, while it may be tried again.
 fn is_due(now: Timestamp) -> db::Condition {
-    let lease = now - LEASE_MINUTES.minutes();
+    (AlertSending::state.eq(SendingState::Queued) & AlertSending::next_try_at.le(now)) | is_dead_and_triable(now)
+}
 
-    (AlertSending::state.eq(SendingState::Queued) & AlertSending::next_try_at.le(now))
-        | (AlertSending::state.eq(SendingState::Sending)
-            & AlertSending::claimed_at.lt(lease)
-            & (AlertSending::attempts.lt(ATTEMPTS) | AlertSending::lasts.eq(true)))
+/// Queued, whether its turn came or not, or claimed by a process that died, while it may be tried again.
+fn is_ready(now: Timestamp) -> db::Condition {
+    AlertSending::state.eq(SendingState::Queued) | is_dead_and_triable(now)
+}
+
+fn is_dead_and_triable(now: Timestamp) -> db::Condition {
+    AlertSending::state.eq(SendingState::Sending)
+        & AlertSending::claimed_at.lt(now - LEASE_MINUTES.minutes())
+        & (AlertSending::attempts.lt(ATTEMPTS) | AlertSending::lasts.eq(true))
 }
 
 /// A process that died on the last try of something that happened once may have sent it, so it's told as failed

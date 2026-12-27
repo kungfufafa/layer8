@@ -67,6 +67,8 @@ export interface Channel {
     failing_since: string | null;
     /** When what failed is tried again. */
     retry_at: string | null;
+    /** Whether anything waits to go out to it. */
+    is_waiting: boolean;
 }
 
 export interface KnownChat {

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vite-plus/test';
 
 import { formatDateTime } from '@/lib/inventory';
-import { describeFailure } from '@/lib/monitors';
+import { describeFailure, isFailing } from '@/lib/monitors';
 import type { Channel } from '@/types/monitors';
 
 const failing = {
@@ -9,6 +9,8 @@ const failing = {
     failed_at: '2026-12-24T05:21:00Z',
     failing_since: '2026-12-24T03:00:00Z',
     retry_at: '2026-12-24T06:21:00Z',
+    is_waiting: true,
+    is_paused: false,
 } as Channel;
 
 describe('describeFailure', () => {
@@ -30,5 +32,18 @@ describe('describeFailure', () => {
         expect(describeFailure({ ...failing, failing_since: null, retry_at: null })).toBe(
             `Gagal sejak ${formatDateTime('2026-12-24T05:21:00Z')}. ${failing.failure}`,
         );
+    });
+
+    it('tells the last failure as past once nothing waits, also for a paused channel', () => {
+        const past = `Terakhir gagal ${formatDateTime('2026-12-24T05:21:00Z')}. ${failing.failure}`;
+
+        for (const channel of [
+            { ...failing, is_waiting: false },
+            { ...failing, is_paused: true },
+        ]) {
+            expect(isFailing(channel)).toBe(false);
+            expect(describeFailure(channel)).toBe(past);
+        }
+        expect(isFailing(failing)).toBe(true);
     });
 });
