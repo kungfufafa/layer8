@@ -51,6 +51,7 @@ export function AdminProblems({ problems }: { problems: AdminProblem[] }) {
         <ul aria-label="Di luar inventaris" className="divide-y">
             {problems.map((problem) => {
                 const { title, hint } = describeAdminProblem(problem);
+                const storage = problem.subject.match(/^backup_destination:(\d+)$/)?.[1];
 
                 return (
                     <li key={`${problem.code}:${problem.subject}`} className="flex items-center gap-2 px-3 py-2.5">
@@ -66,9 +67,9 @@ export function AdminProblems({ problems }: { problems: AdminProblem[] }) {
                             size="sm"
                             className="shrink-0"
                             nativeButton={false}
-                            render={<Link href="/backups" />}
+                            render={<Link href={storage ? `/backup-destinations/${storage}` : '/backups'} />}
                         >
-                            Buka Backup
+                            {storage ? 'Buka Penyimpanan' : 'Buka Backup'}
                         </Button>
                     </li>
                 );

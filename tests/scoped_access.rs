@@ -743,7 +743,7 @@ async fn nothing_of_another_client_can_be_changed_through_any_route(app: Applica
 /// as `<kind>_id`, `<kind>_ids`, `ids`, `entities`, `items`, `relations`, or `entity_type` with `id`.
 /// The walk refuses a route that is open to them and neither here nor in `ITEMS_ELSEWHERE`, so that
 /// whoever adds one decides.
-const USUAL_FIELDS: [&str; 45] = [
+const USUAL_FIELDS: [&str; 46] = [
     "/setup",
     "/logout",
     "/password",
@@ -753,6 +753,7 @@ const USUAL_FIELDS: [&str; 45] = [
     "/calendar-feed",
     "/conversations",
     "/conversations/{conversation}/messages",
+    "/backup-destinations/{backup_destination}/files",
     "/domains",
     "/subdomains",
     "/dns-records",
@@ -4992,10 +4993,16 @@ async fn how_a_storage_and_its_backups_are_is_told_only_to_whoever_has_it(app: A
     .await?;
     let text = page_text(&app.get("/backups").acting_as(&limited).await);
     assert!(
-        ["kunci-alfa", "akun-alfa", "4200000000"]
-            .iter()
-            .all(|told| text.contains(told))
+        [
+            "kunci-alfa",
+            "4200000000",
+            "Penyimpanan ini sedang tidak bisa dihubungi."
+        ]
+        .iter()
+        .all(|told| text.contains(told))
     );
+    // Where the storage is, and what it answered, stay with the admins who fix it...
+    assert!(!text.contains("akun-alfa"));
 
     Ok(())
 }

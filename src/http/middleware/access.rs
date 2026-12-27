@@ -42,6 +42,9 @@ const NOT_ITEMS: [&str; 8] = [
 /// Input that names something besides an item, which everyone may name.
 const NOT_ITEM_IDS: [&str; 1] = ["ai_connection_id"];
 
+/// Routes whose body is a file, streamed by the handler as it comes.
+const FILE_BODIES: [&str; 1] = ["/backup-destinations/{backup_destination}/files"];
+
 #[middleware]
 pub async fn authorize_access(auth: Auth<User>, request: Request, next: Next) -> laravel::Result<Response> {
     let (request, graph) = within_access(auth, request).await?;
@@ -116,7 +119,7 @@ fn within_access(
             }
         }
 
-        if !is_read {
+        if !is_read && carries_input(&request) {
             request.load_input().await?;
             let input: HashMap<String, Value> = request.parse()?;
             let check = Check {
@@ -128,6 +131,27 @@ fn within_access(
 
         Ok((request, Some(Arc::clone(&graph))))
     })
+}
+
+/// Whether a body is input that names items, as JSON or a form. Any other body, such as a file that is
+/// uploaded, is left for the handler to stream, and holds no input to read anyway. A route that only takes
+/// files is never read here, whatever the body calls itself, because it has no limit for its size, and
+/// its handler refuses whoever may not send there before it reads anything.
+pub(super) fn carries_input(request: &Request) -> bool {
+    let takes_files = request
+        .current_route()
+        .is_some_and(|route| FILE_BODIES.contains(&route.uri()));
+    if takes_files {
+        return false;
+    }
+
+    let kind = request.header("content-type").unwrap_or_default().to_ascii_lowercase();
+    let kind = kind.split(';').next().unwrap_or_default().trim();
+
+    matches!(
+        kind,
+        "application/json" | "application/x-www-form-urlencoded" | "multipart/form-data"
+    ) || kind.ends_with("+json")
 }
 
 /// The item that a route parameter names. A parameter that this doesn't know names nothing, so that

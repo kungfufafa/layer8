@@ -6,7 +6,7 @@ use std::path::Path;
 use app::actions::{begin_self_backup, send_alerts, start_due_self_backup};
 use app::graph::{Graph, ProblemCode, SelfBackupState};
 use app::models::{
-    Access, BackupDestination, BackupStatus, DestinationKind, Frequency, Heartbeat, Process, SelfBackup,
+    Access, BackupDestination, BackupPlace, BackupStatus, DestinationKind, Frequency, Heartbeat, Process, SelfBackup,
     SelfBackupPlan, User,
 };
 use app::support::credentials;
@@ -453,6 +453,13 @@ async fn a_schedule_starts_the_first_backup_with_the_fingerprint_of_the_key(app:
         "{path}"
     );
     assert_eq!(backup.size, Some(120));
+    let remembered: Vec<_> = BackupPlace::query()
+        .get()
+        .await?
+        .into_iter()
+        .map(|place| (place.backup_destination_id, place.path))
+        .collect();
+    assert_eq!(remembered, [(storage.id, "layer8".to_owned())]);
 
     app.delete("/self-backup-plan")
         .acting_as(&admin)
@@ -872,7 +879,7 @@ async fn a_backup_needs_a_storage(app: Application) -> laravel::Result<()> {
     app.command("db:backup")
         .await
         .assert_exit_code(1)
-        .assert_error_output_contains("Belum ada penyimpanan");
+        .assert_error_output_contains("Belum ada penyimpanan. Tambahkan dulu di halaman Penyimpanan.");
 
     storage("Lokal").await?;
     storage("R2").await?;

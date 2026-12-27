@@ -9,8 +9,8 @@ use laravel::time::Timestamp;
 use crate::actions::{crypt_key, open_storage, storage_of};
 use crate::jobs::CopyBackup;
 use crate::models::{
-    Backup, BackupCopy, BackupDestination, BackupPlan, BackupStatus, COPY_TRIES, CopyStatus, CryptKey, KEPT_AT_LEAST,
-    SelfBackup,
+    Backup, BackupCopy, BackupDestination, BackupPlace, BackupPlan, BackupStatus, COPY_TRIES, CopyStatus, CryptKey,
+    KEPT_AT_LEAST, SelfBackup,
 };
 use crate::support::rclone::{Storage, stored};
 
@@ -340,6 +340,13 @@ async fn try_copy(copy: &BackupCopy, mut target: BackupDestination) -> laravel::
         Ok(storage) => storage,
         Err(failure) => return Ok(Err(failure)),
     };
+
+    // Remembered before anything is written, so that the copy stays hidden after its backup is gone...
+    for (path, _) in &original.files {
+        if let Some(folder) = path.split('/').next() {
+            BackupPlace::remember(target.id, folder).await?;
+        }
+    }
 
     let mut copied = Ok(());
     for (path, size) in &original.files {

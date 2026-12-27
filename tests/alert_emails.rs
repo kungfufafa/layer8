@@ -1,7 +1,9 @@
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use app::actions::send_alerts;
+use app::config::services::Smtp;
 use app::models::{
     AlertSending, LinkedAccount, Mailbox, NotificationChannel, SendingState, ServiceKind, Source, Subscription,
     SyncFailure, User,
@@ -22,12 +24,15 @@ fn on(date: &str) -> Date {
     date.parse().expect("the date is valid")
 }
 
-static SMTP_SERVER: Mutex<Option<std::net::TcpListener>> = Mutex::new(None);
+/// The mail servers of the apps that tests made, by their port, so that tests running side by side never take each
+/// other's.
+static SMTP_SERVERS: Mutex<BTreeMap<u16, std::net::TcpListener>> = Mutex::new(BTreeMap::new());
 
 fn app_with_smtp() -> Application {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
-    let port = listener.local_addr().expect("an address").port().to_string();
-    *SMTP_SERVER.lock().expect("the server") = Some(listener);
+    let port = listener.local_addr().expect("an address").port();
+    SMTP_SERVERS.lock().expect("the servers").insert(port, listener);
+    let port = port.to_string();
 
     app::testing::configure()
         .with_envs([
@@ -54,9 +59,15 @@ enum Mood {
     Silent,
 }
 
-/// A mail server that answers each connection in the next of its moods, and keeps every line of each.
-fn serve_smtp(moods: Vec<Mood>) -> Arc<Mutex<Vec<Vec<String>>>> {
-    let listener = SMTP_SERVER.lock().expect("the server").take().expect("a listener");
+/// The mail server of this test's app, which answers each connection in the next of its moods, and keeps every
+/// line of each.
+fn serve_smtp(app: &Application, moods: Vec<Mood>) -> Arc<Mutex<Vec<Vec<String>>>> {
+    let port = app.config().section::<Smtp>().port;
+    let listener = SMTP_SERVERS
+        .lock()
+        .expect("the servers")
+        .remove(&port)
+        .expect("the app's listener");
     listener.set_nonblocking(true).expect("a listener that doesn't block");
     let listener = tokio::net::TcpListener::from_std(listener).expect("a listener");
     let heard = Arc::new(Mutex::new(Vec::new()));
@@ -150,13 +161,16 @@ async fn subscription(name: &str, expires_on: &str) -> laravel::Result<Subscript
 
 #[laravel::test(app = app_with_smtp)]
 async fn problems_are_emailed_once_each_and_several_at_once_in_one_message(app: Application) -> laravel::Result<()> {
-    let heard = serve_smtp(vec![
-        Mood::Takes,
-        Mood::Takes,
-        Mood::Takes,
-        Mood::RefusesRecipients,
-        Mood::Silent,
-    ]);
+    let heard = serve_smtp(
+        &app,
+        vec![
+            Mood::Takes,
+            Mood::Takes,
+            Mood::Takes,
+            Mood::RefusesRecipients,
+            Mood::Silent,
+        ],
+    );
     let admin = User::factory().create().await?;
     let channel = add_email(&app, &admin).await?;
     assert_eq!(channel.chat_name, "ops@example.com, oncall@example.com");
@@ -254,7 +268,7 @@ async fn problems_are_emailed_once_each_and_several_at_once_in_one_message(app: 
 /// due, so that a busy minute makes one message.
 #[laravel::test(app = app_with_smtp)]
 async fn more_than_five_alerts_make_one_email(app: Application) -> laravel::Result<()> {
-    let heard = serve_smtp(vec![Mood::Takes, Mood::Takes]);
+    let heard = serve_smtp(&app, vec![Mood::Takes, Mood::Takes]);
     add_email(&app, &User::factory().create().await?).await?;
     app.travel_to(at("2026-12-24T03:00:00Z"));
     let _queue = queue::fake();
