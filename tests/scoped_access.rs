@@ -2,18 +2,18 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use app::actions::{AccessInput, add_monitors, change_role, mark_checked, record_edit, relate, set_access};
 use app::ai::agents::Assistant;
-use app::graph::{FieldKind, Graph, StepNote};
+use app::graph::{FieldKind, Graph, Problem, Step, StepNote, StepStatus};
 use app::models::{
     AiConnection, AiProvider, App, Backup, BackupDestination, BackupPlan, BackupStatus, Certificate, Change,
     ChangeAction, Clearance, Client, ComputeCategory, ComputeNode, Conversation, ConversationMessage, DataResource,
-    DataStore, Deployment, DestinationKind, DnsRecord, Domain, Engine, EntityKey, EntityType, Environment,
-    ExternalService, Frequency, GraphSetting, Hop, HopCategory, HopListener, HopRule, Ip, Limits, LinkedAccount,
-    MailCheck, Monitor, MonitorStatus, Network, Outage, Person, Policy, PolicyAttachment, Project, Provider, Relation,
-    RelationType, Role, SelfBackup, SelfBackupPlan, ServerConnection, ServiceKind, StorageAbility, StoragePermission,
-    Subdomain, Subscription, Team, User, Workload, ZoneCheck,
+    DataStore, Deployment, DestinationKind, DnsRecord, Domain, Engine, EntityKey, EntityType, Environment, Exposure,
+    ExternalService, Frequency, GraphSetting, Hop, HopCategory, HopListener, HopRule, Ip, Lifecycle, Limits,
+    LinkedAccount, MailCheck, Monitor, MonitorStatus, Network, Outage, Person, Policy, PolicyAttachment, Project,
+    Provider, Relation, RelationType, Role, SelfBackup, SelfBackupPlan, ServerConnection, ServiceKind, StorageAbility,
+    StoragePermission, Subdomain, Subscription, Team, User, Workload, ZoneCheck,
 };
 use app::seeders;
-use app::sources::{Observation, ObservedDomain, ObservedRecord, ObservedServer, ServerDiscovery, Specs};
+use app::sources::{MailRecords, Observation, ObservedDomain, ObservedRecord, ObservedServer, ServerDiscovery, Specs};
 use laravel::ai::Agent as _;
 use laravel::db::{self, Values, col, values};
 use laravel::http::Method;
@@ -2071,6 +2071,21 @@ async fn everything_read(alfa: &Alfa) -> laravel::Result<Vec<EntityKey>> {
         .first_or_fail()
         .await?;
     let mut touched = Vec::new();
+    let their_name = create!(Subdomain {
+        hostname: format!("{MARK}-induk.{}", zone.name),
+        domain: &zone
+    })
+    .await?;
+    let dangling = item_of(
+        create!(DnsRecord {
+            subdomain: &their_name,
+            record_type: "CNAME",
+            target: "hilang.alfa.example"
+        }),
+        own,
+    )
+    .await?;
+    touched.push(EntityKey::from(&dangling));
     // A holds the address of their server itself, which is what its tunnel's rule sends to.
     for (hostname, record_type, target) in [
         ("kosong.alfa.example", "A", "198.18.0.161".to_owned()),
@@ -2147,6 +2162,16 @@ async fn everything_read(alfa: &Alfa) -> laravel::Result<Vec<EntityKey>> {
         .await?;
         tunnels.push(EntityKey::from(&tunnel));
     }
+    let former = item_of(
+        create!(ComputeNode {
+            name: format!("{MARK}-bekas"),
+            category: ComputeCategory::Host,
+            environment_id: production,
+        }),
+        &portal,
+    )
+    .await?;
+    relate(tunnels[0], RelationType::RunsOn, &former).await?;
     let entrance = create!(HopListener {
         hop_id: tunnels[0].id,
         protocol: "tcp"
@@ -2279,6 +2304,15 @@ async fn everything_read(alfa: &Alfa) -> laravel::Result<Vec<EntityKey>> {
         username: format!("{MARK}-ssh"),
         specs: serde_json::from_value::<Specs>(specs.clone())?,
         discovery: serde_json::from_value::<ServerDiscovery>(found.clone())?,
+        read_at: laravel::now().timestamp(),
+    })
+    .await?;
+    create!(ServerConnection {
+        compute_node_id: former.id,
+        host: "198.18.0.163",
+        port: 22,
+        username: format!("{MARK}-ssh-bekas"),
+        discovery: serde_json::from_value::<ServerDiscovery>(json!({ "scanned": true }))?,
         read_at: laravel::now().timestamp(),
     })
     .await?;
@@ -2479,32 +2513,41 @@ async fn what_is_read_of_their_items_names_the_other_clients(_app: Application) 
     everything_read(&alfa).await?;
     let graph = Graph::load().await?;
     let scope = graph.scope(&limits_of(&alfa.client));
-    let crossing: BTreeSet<(String, &str)> = graph
-        .compare()
-        .differences
-        .into_iter()
-        .filter(|difference| difference.entity.is_some_and(|key| scope.sees(key)))
-        .filter(|difference| {
-            [&difference.source, &difference.recorded, &difference.observed]
-                .iter()
-                .any(|side| side.from.items().iter().any(|key| !scope.sees(*key)))
-        })
-        .map(|difference| (difference.label, difference.field.unwrap_or_default()))
-        .collect();
-    for (label, field) in [
-        ("alfa-vm", "runs_on"),
-        ("Alfa Paket", "covers"),
-        ("alfa-terowongan-alamat", "runs_on"),
-        ("alfa-terowongan-baca", "runs_on"),
-        ("tamu.alfa.example/x @ alfa-terowongan-baca", "target_workload_id"),
-        ("alfa-kluster", "runs_on"),
-        ("alfa-nginx-tamu", "tls_mode"),
-        ("alfa-nginx-tamu :8443", "ip_id"),
-        ("alfa-tamu (Production) web", "socket"),
+    let mut crossing: BTreeSet<(String, &str, &str)> = BTreeSet::new();
+    for difference in graph.compare().differences {
+        if !difference.entity.is_some_and(|key| scope.sees(key)) {
+            continue;
+        }
+        let sides = [
+            ("source", &difference.source),
+            ("recorded", &difference.recorded),
+            ("observed", &difference.observed),
+        ];
+        for (side, said) in sides {
+            if said.from.items().iter().any(|key| !scope.sees(*key)) {
+                crossing.insert((difference.label.clone(), difference.field.unwrap_or_default(), side));
+            }
+        }
+    }
+    for (label, field, side) in [
+        ("alfa-vm", "runs_on", "observed"),
+        ("Alfa Paket", "covers", "observed"),
+        ("alfa-terowongan-alamat", "runs_on", "observed"),
+        ("alfa-terowongan-baca", "runs_on", "recorded"),
+        ("alfa-terowongan-baca", "runs_on", "observed"),
+        (
+            "tamu.alfa.example/x @ alfa-terowongan-baca",
+            "target_workload_id",
+            "observed",
+        ),
+        ("alfa-kluster", "runs_on", "observed"),
+        ("alfa-nginx-tamu", "tls_mode", "source"),
+        ("alfa-nginx-tamu :8443", "ip_id", "observed"),
+        ("alfa-tamu (Production) web", "socket", "source"),
     ] {
         assert!(
-            crossing.contains(&(label.to_owned(), field)),
-            "{label} {field} isn't read across: {crossing:#?}"
+            crossing.contains(&(label.to_owned(), field, side)),
+            "the {side} side of {label} {field} isn't read across: {crossing:#?}"
         );
     }
 
@@ -2676,8 +2719,17 @@ async fn plan(app: &Application, alfa: &Alfa, crossed: &Crossed) -> laravel::Res
     pages.dedup();
 
     let keys: Vec<String> = crossed.touched.iter().map(ToString::to_string).collect();
-    let own_hosts: Vec<String> = Graph::load()
-        .await?
+    let graph = Graph::load().await?;
+    let read_rule = graph.rules.iter().find(|rule| rule.match_path.as_deref() == Some("/x"));
+    let read_workload = graph
+        .workloads
+        .iter()
+        .find(|workload| graph.label(EntityKey::from(*workload)).starts_with("alfa-tamu ("));
+    let objected = [
+        json!({ "item": read_rule.map(|rule| EntityKey::from(rule).to_string()), "field": "target_workload_id", "action": "set", "value": EntityKey::from(&alfa.workload).to_string() }),
+        json!({ "item": read_workload.map(|workload| EntityKey::from(workload).to_string()), "field": "socket", "action": "set", "value": "/run/lain.sock" }),
+    ];
+    let own_hosts: Vec<String> = graph
         .subdomains
         .iter()
         .filter(|subdomain| crossed.hosts.contains(&subdomain.hostname))
@@ -2699,6 +2751,7 @@ async fn plan(app: &Application, alfa: &Alfa, crossed: &Crossed) -> laravel::Res
         ("list_backups", json!({})),
         ("list_changes", json!({})),
         ("look_up_registrations", json!({ "names": [] })),
+        ("propose_changes", json!({ "changes": objected })),
         (
             "list_fields",
             json!({ "item_types": EntityType::all().take(24).collect::<Vec<_>>() }),
@@ -3058,6 +3111,12 @@ async fn nothing_that_their_items_point_at_or_that_points_at_theirs_shows_in_a_r
     walk(&app, Part::Refusals).await
 }
 
+fn worst(steps: &[Step]) -> Option<StepStatus> {
+    [StepStatus::Problem, StepStatus::Unknown, StepStatus::Ok]
+        .into_iter()
+        .find(|status| steps.iter().any(|step| step.status == *status))
+}
+
 /// The paths of A's hosts that are aliases of the other client's names, made from a seed, read the same
 /// whatever the other client's items hold, while the whole paths don't.
 #[laravel::test]
@@ -3415,6 +3474,636 @@ async fn every_problem_on_their_item_is_told_once_as_to_an_admin(app: Applicatio
     assert_eq!(codes.iter().filter(|code| **code == "differs_from_provider").count(), 2);
     assert_eq!(codes.iter().filter(|code| **code == "pic_inactive").count(), 2);
     assert_eq!(read(&viewer).await, truth);
+
+    Ok(())
+}
+
+/// The problems that A's items have with the other client's, by their code and A's item: the ones told with
+/// none of their values, and the ones whose values A sees anyway, such as a provider that A's domain uses.
+struct Across {
+    hidden: Vec<(&'static str, EntityKey)>,
+    named: Vec<(&'static str, EntityKey)>,
+}
+
+/// Problems of A's items that the other client's items cause or share, one of every kind whose values
+/// come from items, with each value the other client's alone in one of them.
+async fn problems_across(alfa: &Alfa) -> laravel::Result<Across> {
+    let portal = Project::query()
+        .filter(Project::name.eq("Portal"))
+        .first_or_fail()
+        .await?;
+    let staging = Environment::query()
+        .filter(Environment::name.eq("Staging"))
+        .first_or_fail()
+        .await?;
+    let production = alfa.server.environment_id;
+    let own = &alfa.project;
+    let mut expected = Vec::new();
+    let mut named = Vec::new();
+
+    // A proxy of A's with rules of both clients at its port, two ports of A's at the other client's address,
+    // and a port of theirs beside one of A's at another address of A's.
+    let gate = item_of(
+        create!(Hop {
+            name: "alfa-gerbang",
+            category: HopCategory::Proxy
+        }),
+        own,
+    )
+    .await?;
+    relate(&gate, RelationType::RunsOn, &alfa.server).await?;
+    let address = item_of(
+        create!(Ip {
+            address: "203.0.113.150",
+            exposure: Exposure::Public
+        }),
+        own,
+    )
+    .await?;
+    let door = create!(HopListener {
+        hop: &gate,
+        ip: &address,
+        port: 443u16
+    })
+    .await?;
+    create!(Certificate {
+        listener: &door,
+        hostnames: "lain.alfa.example"
+    })
+    .await?;
+    let twice = item_of(
+        create!(HopRule {
+            listener: &door,
+            match_host: "ganda.alfa.example",
+            match_path: "/"
+        }),
+        own,
+    )
+    .await?;
+    item_of(
+        create!(HopRule {
+            listener: &door,
+            match_host: "ganda.alfa.example",
+            match_path: "/"
+        }),
+        &portal,
+    )
+    .await?;
+    expected.push(("duplicate_match", EntityKey::from(&twice)));
+    let domain = Domain::query()
+        .filter(Domain::name.eq("alfa.example"))
+        .first_or_fail()
+        .await?;
+    let uncovered = create!(Subdomain {
+        hostname: "ganda.alfa.example",
+        domain: &domain
+    })
+    .await?;
+    create!(DnsRecord {
+        subdomain: &uncovered,
+        record_type: "A",
+        target: "203.0.113.150"
+    })
+    .await?;
+    expected.push(("cert_hostname", EntityKey::from(&uncovered)));
+
+    let their_address = item_of(
+        create!(Ip {
+            address: "198.18.0.170"
+        }),
+        &portal,
+    )
+    .await?;
+    let their_gate = item_of(
+        create!(Hop {
+            name: format!("{MARK}-gerbang"),
+            category: HopCategory::Proxy
+        }),
+        &portal,
+    )
+    .await?;
+    let second = item_of(
+        create!(Hop {
+            name: "alfa-gerbang-dua",
+            category: HopCategory::Proxy
+        }),
+        own,
+    )
+    .await?;
+    let clash = item_of(
+        create!(HopListener {
+            hop: &gate,
+            ip: &their_address,
+            port: 9000u16
+        }),
+        own,
+    )
+    .await?;
+    item_of(
+        create!(HopListener {
+            hop: &second,
+            ip: &their_address,
+            port: 9000u16
+        }),
+        own,
+    )
+    .await?;
+    expected.push(("listener_conflict", EntityKey::from(&clash)));
+    let shared = item_of(
+        create!(Ip {
+            address: "203.0.113.152"
+        }),
+        own,
+    )
+    .await?;
+    let crowded = create!(HopListener {
+        hop: &gate,
+        ip: &shared,
+        port: 9001u16
+    })
+    .await?;
+    create!(HopListener {
+        hop: &their_gate,
+        ip: &shared,
+        port: 9001u16
+    })
+    .await?;
+    expected.push(("listener_conflict", EntityKey::from(&crowded)));
+
+    // A critical app of A's beside an app of theirs on a server of theirs, depending on theirs, and running
+    // on two servers of theirs that are both on one of A's.
+    let their_server = item_of(
+        create!(ComputeNode {
+            name: format!("{MARK}-lintas"),
+            category: ComputeCategory::Host,
+            environment_id: production,
+        }),
+        &portal,
+    )
+    .await?;
+    let our_app = item_of(
+        create!(App {
+            service_name: "alfa-lintas",
+            tier: 1u8
+        }),
+        own,
+    )
+    .await?;
+    let our_deployment = create!(Deployment {
+        app: &our_app,
+        environment_id: production.unwrap_or_default(),
+    })
+    .await?;
+    let ours = create!(Workload {
+        deployment: &our_deployment,
+        role: "web",
+        listen_address: "0.0.0.0",
+        listen_port: 9200u16,
+    })
+    .await?;
+    relate(&ours, RelationType::RunsOn, &their_server).await?;
+    let their_app = item_of(
+        create!(App {
+            service_name: format!("{MARK}-lintas"),
+            tier: 2u8
+        }),
+        &portal,
+    )
+    .await?;
+    let their_deployment = create!(Deployment {
+        app: &their_app,
+        environment_id: production.unwrap_or_default(),
+    })
+    .await?;
+    let theirs = create!(Workload {
+        deployment: &their_deployment,
+        role: "web",
+        listen_address: "0.0.0.0",
+        listen_port: 9200u16,
+    })
+    .await?;
+    relate(&theirs, RelationType::RunsOn, &their_server).await?;
+    expected.push(("listen_conflict", EntityKey::from(&ours)));
+    expected.push(("spof_host", EntityKey::from(&ours)));
+    let mother = item_of(
+        create!(ComputeNode {
+            name: "alfa-induk",
+            category: ComputeCategory::Host,
+            environment_id: production,
+        }),
+        own,
+    )
+    .await?;
+    let worker = create!(Workload {
+        deployment: &our_deployment,
+        role: "worker"
+    })
+    .await?;
+    for name in ["mesin-1", "mesin-2"] {
+        let machine = item_of(
+            create!(ComputeNode {
+                name: format!("{MARK}-{name}"),
+                category: ComputeCategory::Host,
+                environment_id: production,
+            }),
+            &portal,
+        )
+        .await?;
+        relate(&machine, RelationType::RunsOn, &mother).await?;
+        relate(&worker, RelationType::RunsOn, &machine).await?;
+    }
+    expected.push(("spof_host", EntityKey::from(&worker)));
+    let wrong_port = item_of(
+        create!(HopRule {
+            listener: &door,
+            match_host: "port.alfa.example",
+            target_workload: &theirs,
+            target_port: 9300u16,
+        }),
+        own,
+    )
+    .await?;
+    expected.push(("port_mismatch", EntityKey::from(&wrong_port)));
+    let to_theirs = create!(Subdomain {
+        hostname: "port.alfa.example",
+        domain: &domain
+    })
+    .await?;
+    create!(DnsRecord {
+        subdomain: &to_theirs,
+        record_type: "A",
+        target: "203.0.113.150"
+    })
+    .await?;
+    let mut depends = relate(&our_deployment, RelationType::DependsOn, &their_deployment).await?;
+    update!(depends {
+        fields: json!({ "strength": "hard" })
+    })
+    .await?;
+    expected.push(("tier_inversion", EntityKey::from(&our_deployment)));
+
+    // A critical app of theirs that only A's proxy leads to, away from the server of their other one.
+    let their_zone = item_of(
+        create!(Domain {
+            name: format!("{MARK}-lintas.example")
+        }),
+        &portal,
+    )
+    .await?;
+    let their_name = create!(Subdomain {
+        hostname: format!("jalan.{MARK}-lintas.example"),
+        domain: &their_zone
+    })
+    .await?;
+    create!(DnsRecord {
+        subdomain: &their_name,
+        record_type: "A",
+        target: "203.0.113.150"
+    })
+    .await?;
+    let critical = item_of(
+        create!(App {
+            service_name: format!("{MARK}-utama"),
+            tier: 1u8
+        }),
+        &portal,
+    )
+    .await?;
+    let critical = create!(Deployment {
+        app: &critical,
+        environment_id: production.unwrap_or_default(),
+    })
+    .await?;
+    let critical = create!(Workload {
+        deployment: &critical,
+        role: "web"
+    })
+    .await?;
+    relate(&critical, RelationType::RunsOn, &alfa.server).await?;
+    item_of(
+        create!(HopRule {
+            listener: &door,
+            match_host: their_name.hostname.as_str(),
+            target_workload: &critical,
+        }),
+        &portal,
+    )
+    .await?;
+    expected.push(("spof_hop", EntityKey::from(&gate)));
+
+    // Stores of A's on servers of theirs: one keeps its backup there and is open to anyone, one's server is
+    // decommissioned.
+    let store = item_of(
+        create!(DataStore {
+            name: "alfa-gudang-lintas",
+            kind: "postgresql",
+            backup_target: "lokal",
+        }),
+        own,
+    )
+    .await?;
+    relate(&store, RelationType::RunsOn, &their_server).await?;
+    expected.push(("backup_same_server", EntityKey::from(&store)));
+    let open = json!({ "stores": [{ "kind": "postgresql", "container": null, "resources": [], "open_port": 5432 }] });
+    create!(ServerConnection {
+        compute_node_id: their_server.id,
+        host: "198.18.0.190",
+        port: 22,
+        username: format!("{MARK}-ssh-lintas"),
+        discovery: serde_json::from_value::<ServerDiscovery>(open)?,
+        read_at: laravel::now().timestamp(),
+    })
+    .await?;
+    expected.push(("database_exposed", EntityKey::from(&store)));
+    let retired = item_of(
+        create!(ComputeNode {
+            name: format!("{MARK}-pensiun"),
+            category: ComputeCategory::Host,
+            lifecycle: Lifecycle::Decommissioned,
+        }),
+        &portal,
+    )
+    .await?;
+    let old_store = item_of(
+        create!(DataStore {
+            name: "alfa-gudang-lama",
+            kind: "postgresql"
+        }),
+        own,
+    )
+    .await?;
+    relate(&old_store, RelationType::RunsOn, &retired).await?;
+    expected.push(("refs_decommissioned", EntityKey::from(&old_store)));
+
+    // A router of A's that a rule of theirs passes on to a database port.
+    let router = item_of(
+        create!(Hop {
+            name: "alfa-penerus",
+            category: HopCategory::Forwarding
+        }),
+        own,
+    )
+    .await?;
+    let public = item_of(
+        create!(Ip {
+            address: "203.0.113.151",
+            exposure: Exposure::Public
+        }),
+        own,
+    )
+    .await?;
+    let forwarded = create!(HopListener {
+        hop: &router,
+        ip: &public,
+        port: 8081u16
+    })
+    .await?;
+    item_of(
+        create!(HopRule {
+            listener: &forwarded,
+            target_port: 5432u16
+        }),
+        &portal,
+    )
+    .await?;
+    expected.push(("database_exposed", EntityKey::from(&forwarded)));
+
+    // A production host of A's at the address of a staging server of theirs.
+    let prod = item_of(
+        create!(App {
+            service_name: "prod.alfa.example"
+        }),
+        own,
+    )
+    .await?;
+    let prod = create!(Deployment {
+        app: &prod,
+        environment_id: production.unwrap_or_default(),
+    })
+    .await?;
+    create!(Workload {
+        deployment: &prod,
+        role: "web"
+    })
+    .await?;
+    let prod_host = create!(Subdomain {
+        hostname: "prod.alfa.example",
+        domain: &domain
+    })
+    .await?;
+    create!(DnsRecord {
+        subdomain: &prod_host,
+        record_type: "A",
+        target: "198.18.0.175"
+    })
+    .await?;
+    item_of(
+        create!(ComputeNode {
+            name: format!("{MARK}-uji"),
+            category: ComputeCategory::Host,
+            environment: &staging,
+            attributes: json!({ "recorded_public_ip": "198.18.0.175" }),
+        }),
+        &portal,
+    )
+    .await?;
+    expected.push(("prod_dns_other_env", EntityKey::from(&prod_host)));
+    // And one whose address record is theirs, at the address of a staging server of A's.
+    let other_prod = item_of(
+        create!(App {
+            service_name: "produksi.alfa.example"
+        }),
+        own,
+    )
+    .await?;
+    let other_prod = create!(Deployment {
+        app: &other_prod,
+        environment_id: production.unwrap_or_default(),
+    })
+    .await?;
+    create!(Workload {
+        deployment: &other_prod,
+        role: "web"
+    })
+    .await?;
+    let their_record_host = create!(Subdomain {
+        hostname: "produksi.alfa.example",
+        domain: &domain
+    })
+    .await?;
+    item_of(
+        create!(DnsRecord {
+            subdomain: &their_record_host,
+            record_type: "A",
+            target: "203.0.113.176"
+        }),
+        &portal,
+    )
+    .await?;
+    item_of(
+        create!(ComputeNode {
+            name: "alfa-uji",
+            category: ComputeCategory::Host,
+            environment: &staging,
+            attributes: json!({ "recorded_public_ip": "203.0.113.176" }),
+        }),
+        own,
+    )
+    .await?;
+    expected.push(("prod_dns_other_env", EntityKey::from(&their_record_host)));
+
+    // Domains of A's whose DNS host and mailbox are providers of theirs, and whose mail arrives at a server
+    // of theirs.
+    let their_dns = item_of(
+        create!(Provider::factory() {
+            name: format!("{MARK}-dns"),
+            ns_hint: format!("ns.{MARK}-dns.example"),
+        }),
+        &portal,
+    )
+    .await?;
+    let their_mail = item_of(create!(Provider::factory() { name: format!("{MARK}-surat") }), &portal).await?;
+    let google = item_of(create!(Provider::factory() { name: "Google Workspace Alfa" }), own).await?;
+    let elsewhere = item_of(
+        create!(Domain {
+            name: "alfa-lintas.example",
+            nameservers: "ns1.alfa-dns.example"
+        }),
+        own,
+    )
+    .await?;
+    relate(&elsewhere, RelationType::DnsHostedAt, &their_dns).await?;
+    relate(&elsewhere, RelationType::MailAt, &their_mail).await?;
+    named.push(("domain_ns_mismatch", EntityKey::from(&elsewhere)));
+    named.push(("mail_undeliverable", EntityKey::from(&elsewhere)));
+    item_of(
+        create!(ComputeNode {
+            name: format!("{MARK}-surat-mesin"),
+            category: ComputeCategory::Host,
+            attributes: json!({ "recorded_public_ip": "198.18.0.160" }),
+        }),
+        &portal,
+    )
+    .await?;
+    let mailed = item_of(
+        create!(Domain {
+            name: "alfa-surat.example"
+        }),
+        own,
+    )
+    .await?;
+    relate(&mailed, RelationType::MailAt, &google).await?;
+    let mail_servers = [
+        json!({ "host": format!("mx.{MARK}-lintas.example"), "addresses": ["198.18.0.160"] }),
+        json!({ "host": "aspmx.l.google.com", "addresses": ["142.250.4.26"] }),
+    ];
+    for (checked, servers) in [(&mailed, json!(mail_servers)), (&elsewhere, json!([]))] {
+        create!(MailCheck {
+            domain_id: checked.id,
+            records: serde_json::from_value::<MailRecords>(json!({ "servers": servers }))?,
+            checked_at: laravel::now().timestamp(),
+        })
+        .await?;
+    }
+    expected.push(("mail_detour", EntityKey::from(&mailed)));
+    expected.push(("mail_split", EntityKey::from(&mailed)));
+
+    // A subscription of A's that a project of theirs shares, and one of theirs that A's host runs on.
+    let shared = item_of(
+        create!(Subscription {
+            plan_name: "Alfa Bersama",
+            service_kind: ServiceKind::SharedHosting,
+        }),
+        own,
+    )
+    .await?;
+    relate(&shared, RelationType::BelongsToProject, &portal).await?;
+    expected.push(("subscription_split_missing", EntityKey::from(&shared)));
+    let their_plan = item_of(
+        create!(Subscription {
+            plan_name: format!("{MARK} Paket"),
+            service_kind: ServiceKind::Vps,
+            expires_on: laravel::now().date().saturating_add(5.days()),
+        }),
+        &portal,
+    )
+    .await?;
+    relate(&their_plan, RelationType::Covers, &their_server).await?;
+    let through = create!(Subdomain {
+        hostname: "lintas.alfa.example",
+        domain: &domain
+    })
+    .await?;
+    create!(DnsRecord {
+        subdomain: &through,
+        record_type: "A",
+        target: "203.0.113.150"
+    })
+    .await?;
+    item_of(
+        create!(HopRule {
+            listener: &door,
+            match_host: "lintas.alfa.example",
+            target_workload: &ours,
+        }),
+        own,
+    )
+    .await?;
+    expected.push(("prod_subscription_expiring", EntityKey::from(&through)));
+
+    Ok(Across {
+        hidden: expected,
+        named,
+    })
+}
+
+/// A problem of A's item that the other client's items cause or share is told once, with none of its
+/// values: not what those items are called, how many there are, or what they hold. One whose values A
+/// sees anyway is told as it is.
+#[laravel::test]
+async fn a_problem_that_their_items_cause_or_share_tells_none_of_its_values(_app: Application) -> laravel::Result<()> {
+    let alfa = two_clients().await?;
+    let across = problems_across(&alfa).await?;
+    let whole = Graph::load().await?;
+    let found = whole.problems(&whole.paths());
+    let part = Graph::load_for(&access_of(&alfa.client, Role::Viewer)).await?;
+    let told = part.problems(&part.paths());
+    let on = |problems: &[Problem], code: &str, key: EntityKey| -> Vec<Problem> {
+        problems
+            .iter()
+            .filter(|problem| json!(problem.code) == code && problem.entity == key)
+            .cloned()
+            .collect()
+    };
+
+    for (code, key) in across.hidden {
+        let truth = on(&found, code, key);
+        assert!(
+            truth.iter().any(|problem| !problem.values.to_map().is_empty()),
+            "{code} isn't found on {key}"
+        );
+        let told = on(&told, code, key);
+        assert_eq!(told.len(), 1, "{code} on {key} is told {} times", told.len());
+        assert!(
+            told[0].has_hidden_cause && told[0].values.to_map().is_empty(),
+            "{code} on {key} tells {:?}",
+            told[0].values
+        );
+    }
+    for (code, key) in across.named {
+        let truth = on(&found, code, key);
+        let told = on(&told, code, key);
+        assert_eq!(told.len(), 1, "{code} on {key} is told {} times", told.len());
+        assert!(
+            !told[0].has_hidden_cause
+                && !told[0].values.to_map().is_empty()
+                && truth
+                    .iter()
+                    .any(|problem| problem.values.to_map() == told[0].values.to_map()),
+            "{code} on {key} tells {:?}",
+            told[0].values
+        );
+    }
 
     Ok(())
 }
@@ -3894,9 +4583,27 @@ async fn their_record_works_at_an_address_they_dont_see_and_shows_nothing_behind
 #[laravel::test]
 async fn a_path_through_another_clients_items_tells_its_true_status(_app: Application) -> laravel::Result<()> {
     let alfa = two_clients().await?;
+    everything_read(&alfa).await?;
+    problems_across(&alfa).await?;
     let whole = Graph::load().await?;
     let part = Graph::load_for(&access_of(&alfa.client, Role::Viewer)).await?;
     let truth = whole.paths();
+    let to_theirs = truth
+        .iter()
+        .find(|path| path.host == "port.alfa.example")
+        .expect("a path");
+    let theirs = to_theirs.workload_id.map(|id| EntityType::Workload.key(id));
+    assert!(
+        theirs.is_some_and(|key| part.row(key).is_none()),
+        "{:?}",
+        to_theirs.steps
+    );
+    assert!(
+        to_theirs
+            .servers
+            .iter()
+            .any(|id| part.row(EntityType::ComputeNode.key(*id)).is_none())
+    );
 
     for path in part.paths() {
         let true_path = truth
@@ -3906,7 +4613,20 @@ async fn a_path_through_another_clients_items_tells_its_true_status(_app: Applic
         let sees = |key: EntityKey| part.row(key).is_some();
 
         assert_eq!(path.status, true_path.status, "{}", path.host);
+        assert_eq!(worst(&path.steps), worst(&true_path.steps), "{}", path.host);
         assert!(path.steps.iter().all(|step| step.entity.is_none_or(sees)));
+        let ends = path
+            .workload_id
+            .map(|id| EntityType::Workload.key(id))
+            .into_iter()
+            .chain(path.listeners.iter().map(|id| EntityType::HopListener.key(*id)))
+            .chain(path.servers.iter().map(|id| EntityType::ComputeNode.key(*id)))
+            .chain(path.reached.iter().copied());
+        assert!(
+            ends.into_iter().all(sees),
+            "{} ends at another client's item",
+            path.host
+        );
         assert!(path.steps.len() <= true_path.steps.len());
     }
 
@@ -4341,6 +5061,21 @@ async fn what_they_see_but_may_not_change_tells_them_to_ask_an_admin(app: Applic
     let servers = props_of(&app.get("/compute-nodes").acting_as(&editor).await);
     assert_eq!(item(&servers, "hypervisor-1")["changeable"], json!(false));
     assert_eq!(item(&servers, "alfa-vm")["changeable"], json!(true));
+    let retired = create!(ComputeNode {
+        name: "rak-lama",
+        category: ComputeCategory::Host,
+        lifecycle: Lifecycle::Decommissioned,
+    })
+    .await?;
+    relate(&alfa.hypervisor, RelationType::RunsOn, &retired).await?;
+    let problems = props_of(&app.get("/problems").acting_as(&editor).await)["problems"].clone();
+    let asks_of = |label: &str| -> Vec<bool> {
+        let rows = problems.as_array().into_iter().flatten();
+        let rows = rows.filter(|problem| problem["label"] == label);
+        rows.map(|problem| problem["is_unchangeable"] == true).collect()
+    };
+    assert!(!asks_of("hypervisor-1").is_empty() && asks_of("hypervisor-1").iter().all(|asks| *asks));
+    assert!(asks_of("alfa-vm").iter().all(|asks| !asks));
 
     for target in [
         format!("/compute-nodes/{}", alfa.hypervisor.id),
