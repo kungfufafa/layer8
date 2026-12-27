@@ -816,6 +816,70 @@ async fn every_change_to_a_channel_is_in_the_history_with_its_author(app: Applic
     Ok(())
 }
 
+/// Settings that were written with another APP_KEY are entered again, and then saved.
+#[laravel::test]
+async fn channels_that_this_key_can_not_read_take_new_settings(app: Application) -> laravel::Result<()> {
+    let admin = admin().await?;
+    let receiver = Receiver::start().await;
+    let mut webhook = add_webhook(&app, &admin, &receiver.url(), Some(SECRET)).await?;
+    update!(webhook {
+        settings: "written-with-a-key-that-is-gone"
+    })
+    .await?;
+    let path = format!("/notification-channels/{}", webhook.id);
+    let url = receiver.url();
+
+    for (body, refused) in [
+        (json!({ "name": "n8n", "timezone": "UTC" }), Some("url")),
+        (json!({ "name": "n8n", "timezone": "UTC", "url": url }), Some("secret")),
+        (
+            json!({ "name": "n8n", "timezone": "UTC", "url": url, "secret": "whsec-new-0123456789" }),
+            None,
+        ),
+    ] {
+        let response = app.put(&path).json(body).acting_as(&admin).await;
+        match refused {
+            Some(field) => response.assert_invalid(&[field]),
+            None => response.assert_valid(&[]),
+        };
+    }
+    let saved: Webhook = channel(webhook.id).await?.read_settings()?;
+    assert_eq!(saved.secret.as_deref(), Some("whsec-new-0123456789"));
+
+    add_telegram(&app, &admin).await?;
+    let mut telegram = NotificationChannel::query()
+        .filter(NotificationChannel::name.eq("Grup infra"))
+        .first_or_fail()
+        .await?;
+    update!(telegram {
+        token: "written-with-a-key-that-is-gone"
+    })
+    .await?;
+    let _http = client::fake().with(
+        TELEGRAM,
+        json!({ "ok": true, "result": { "id": -100200, "title": "Infra", "type": "supergroup" } }),
+    );
+    let fields = json!({ "name": "Grup infra", "chat_id": "-100200", "is_silent": false, "timezone": "Asia/Jakarta",
+        "down_message": "MATI {nama}", "up_message": "NYALA {nama}", "certificate_message": "SSL {nama}",
+        "problem_message": "MASALAH {nama}" });
+    let path = format!("/notification-channels/{}", telegram.id);
+    app.put(&path)
+        .json(fields.clone())
+        .acting_as(&admin)
+        .await
+        .assert_invalid(&["token"]);
+    let mut with_token = fields;
+    with_token["token"] = json!("123456:another-secret");
+    app.put(&path)
+        .json(with_token)
+        .acting_as(&admin)
+        .await
+        .assert_valid(&[]);
+    assert_eq!(channel(telegram.id).await?.chat()?.token, "123456:another-secret");
+
+    Ok(())
+}
+
 #[laravel::test]
 async fn a_removed_channel_takes_what_waits_for_it_along(app: Application) -> laravel::Result<()> {
     let admin = admin().await?;
