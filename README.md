@@ -259,7 +259,7 @@ sudo cp -r public lang /opt/layer8/ && sudo cp -r resources/views /opt/layer8/re
 sudo systemctl restart layer8-web layer8-queue layer8-scheduler
 ```
 
-Saat dihentikan, web tidak menerima permintaan baru dan menyelesaikan yang sedang berjalan, scheduler tidak memulai tugas baru, dan queue tidak mengambil pekerjaan baru. Backup yang sedang berjalan diberi waktu 10 menit untuk selesai. Yang lebih lama dihentikan dan tercatat gagal begitu queue menyala lagi, lalu jalan lagi di jadwal berikutnya. `db:backup` yang dihentikan dengan Ctrl+C langsung tercatat gagal.
+Saat dihentikan, web tidak menerima permintaan baru dan menyelesaikan yang sedang berjalan, scheduler tidak memulai tugas baru, dan queue tidak mengambil pekerjaan baru. Backup yang sedang berjalan diberi waktu 10 menit untuk selesai. Yang lebih lama dihentikan dan tercatat gagal begitu queue menyala lagi, lalu jalan lagi di jadwal berikutnya. `db:backup` yang dihentikan dengan Ctrl+C, SIGTERM, atau karena sesi SSH-nya tertutup langsung tercatat gagal.
 
 ### Yang perlu disimpan
 
