@@ -1,6 +1,6 @@
 # Penyimpanan
 
-Penyimpanan adalah tempat Layer8 menaruh backup: Google Drive, OneDrive, Cloudflare R2, S3 lain, SFTP, FTP, atau tempat lain yang dikenal rclone. Semuanya diatur di halaman **Backup**, bagian **Penyimpanan**, dan hanya admin yang bisa menambah atau mengubahnya.
+Penyimpanan adalah tempat Layer8 menaruh backup: Google Drive, OneDrive, Cloudflare R2, S3 lain, SFTP, FTP, atau tempat lain yang dikenal rclone. Semuanya diatur di halaman **Penyimpanan**, dan hanya admin yang bisa menambah atau mengubahnya. Penyimpanan dengan mode **Semua file** juga bisa dibuka isinya dari halaman itu, lihat [Membuka isi penyimpanan](#membuka-isi-penyimpanan).
 
 Login, kunci, token, dan pengaturan rclone disimpan terenkripsi dengan `APP_KEY`. Isinya tidak pernah tampil di halaman, log, atau riwayat perubahan.
 
@@ -14,7 +14,7 @@ Layer8 menyimpan dan membaca file lewat [rclone](https://rclone.org). Layer8 men
 
 Salinan ketiga dipasang dengan salah satu cara ini:
 
-- Tombol **Pasang rclone** di halaman Backup, yang muncul untuk admin kalau rclone belum ada. Pemasangannya berjalan sebagai job di queue, jadi `queue:work` harus jalan. Halaman Backup mengikutinya sampai selesai atau gagal, lalu menampilkan sebabnya kalau gagal. Selama job-nya belum diambil worker, halaman itu menyebut bahwa pemasangannya menunggu queue. Kalau worker mati di tengah pemasangan, worker berikutnya menandainya berhenti, dan pemasangan bisa langsung dicoba lagi.
+- Tombol **Pasang rclone** di halaman Penyimpanan, yang muncul untuk admin kalau rclone belum ada. Pemasangannya berjalan sebagai job di queue, jadi `queue:work` harus jalan. Halaman Penyimpanan mengikutinya sampai selesai atau gagal, lalu menampilkan sebabnya kalau gagal. Selama job-nya belum diambil worker, halaman itu menyebut bahwa pemasangannya menunggu queue. Kalau worker mati di tengah pemasangan, worker berikutnya menandainya berhenti, dan pemasangan bisa langsung dicoba lagi.
 - Perintah `laravel rclone:install`, atau `./layer8 rclone:install` dengan binary Layer8 di server.
 
 Image Docker Layer8 sudah berisi rclone di `PATH`, jadi tidak perlu dipasang lagi.
@@ -42,6 +42,20 @@ Hanya Google Drive yang membatasi izinnya di sisi penyedia. Di tempat lain, logi
 OneDrive punya izin `Files.ReadWrite.AppFolder` yang hanya membuka satu folder aplikasi. Layer8 tidak memakainya. Dokumentasi Microsoft sendiri tidak sepakat apakah izin itu berlaku untuk akun kerja dan sekolah, dan izin itu masih berlabel preview. rclone juga tidak punya mode folder aplikasi: ia memakai satu drive utuh lewat ID-nya. Karena itu, mode **Hanya backup** di OneDrive tidak bisa dijamin oleh Microsoft, dan form-nya mengatakan begitu.
 
 Mengubah mode, client ID, client secret, atau folder Google Drive dan OneDrive meminta login ulang. Kalau hanya mode yang diganti, client secret tidak perlu diisi lagi. Sampai login baru berhasil, semua pengaturan, mode, dan login lama tetap dipakai, termasuk kalau client secret diisi ulang. Membatalkan login di tengah jalan tidak memutus backup. Hanya nama yang langsung berubah. Penyimpanan yang belum pernah berhasil login tidak punya login lama untuk dijaga, jadi mode barunya langsung disimpan dan dipakai saat login berikutnya, juga kalau login itu dimulai belakangan dari barisnya.
+
+## Membuka isi penyimpanan
+
+Penyimpanan dengan mode **Semua file** yang sudah berhasil dicek bisa dibuka dari halamannya: folder demi folder, 200 isi per halaman, dengan saringan untuk folder yang terbuka dan pencarian di semua subfolder.
+
+- **Admin** membuka semua penyimpanan.
+- Pengguna lain hanya membuka penyimpanan yang diberikan admin, di halaman **Pengguna** atau lewat tombol **Akses** di halaman penyimpanan itu. **Lihat** berarti boleh melihat isi dan mengunduh. **Lihat dan tulis** juga boleh mengunggah dan menghapus file, dan hanya untuk peran Editor. Peran Hanya melihat hanya bisa diberi **Lihat**. Tiap pemberian dan pencabutan tercatat di riwayat penyimpanan itu, dari halaman mana pun.
+- Menghapus di Google Drive dan OneDrive memindahkan file ke sampah penyedianya. Di S3, R2, SFTP, dan FTP, file langsung hilang. Kalau penghapusan folder gagal di tengah jalan, bagian yang sudah terhapus tetap tercatat di riwayat.
+- Unggahan dikirim langsung ke penyimpanan, tidak pernah utuh di server Layer8, dan paling besar `STORAGE_UPLOAD_LIMIT_MB`, default 1024. Sebelum byte pertama dikirim, Layer8 menanyakan nama mana yang sudah dipakai di folder itu, juga yang tidak tampil karena saringan atau halaman lain, lalu menawarkan **Ganti**. Selama dikirim, file bisa dibatalkan, dan yang dibatalkan tidak meninggalkan apa pun. Setelah byte terakhir terkirim, barisnya bertuliskan **Menyimpan...** dan tidak bisa dibatalkan lagi. Unggahan yang 2 menit tidak mengirim apa pun dihentikan.
+- Selama diunggah, file sementara bernama `.layer8-upload-...partial` ada di folder tujuan. File itu tidak ditampilkan, dan yang tertinggal lebih dari sehari dihapus saat foldernya dibuka lagi.
+
+Backup tidak pernah tampil untuk selain admin, dari penyimpanan mana pun yang mencapainya, juga kalau pengaturannya ditulis lain, misalnya lewat alias, alamat IP alih-alih nama host, atau jenis **Lainnya**. Yang termasuk backup: folder `layer8` di folder tiap penyimpanan, folder tiap server yang database-nya di-backup ke sana, folder yang pernah diisi backup walaupun rencana, server, atau database-nya sudah dihapus, dan file yang namanya seperti backup buatan Layer8. Admin melihatnya, tapi tidak ada yang bisa mengunggah, mengganti, atau menghapusnya dari sini. Folder yang isinya hanya backup tidak dihapus. Kalau Layer8 tidak bisa memastikan dua penyimpanan menunjuk ke tempat yang sama, misalnya SFTP dan FTP di satu server, atau dua penyimpanan Google Drive, folder yang jalurnya berakhir dengan jalur folder backup ikut disembunyikan.
+
+Komputer tempat Layer8 berjalan tidak pernah dibuka dari sini.
 
 ## Mendaftarkan aplikasi Google
 
@@ -90,9 +104,9 @@ Satu pemeriksaan paling lama 30 detik. Tiap langkah menunggu koneksi paling lama
 
 Kunci server SFTP diingat hanya saat penyimpanan pertama kali dihubungkan. Pemeriksaan berikutnya hanya menerima kunci itu, begitu juga menyimpan ulang pengaturan untuk host dan port yang sama. Server yang mengenalkan diri dengan kunci lain, termasuk kunci jenis lain, gagal dicek dengan pesan **Kunci servernya berbeda dari sebelumnya.**, dan tidak ada yang disimpan.
 
-Kalau servernya memang dipasang ulang atau diganti, admin menekan **Terima kunci baru** di baris penyimpanan itu, lalu mengonfirmasinya. Tombol itu hanya berlaku selama cek terakhirnya gagal karena kunci yang berbeda. Layer8 melupakan kunci lama, langsung mengecek, dan mengingat kunci yang dikenalkan server saat itu. Ini berlaku untuk login dengan password maupun dengan kunci SSH Layer8. Kalau pengecekan itu gagal, kunci lama tetap dipakai. Kalau tidak ada yang tahu soal perubahan servernya, jangan diterima: bisa jadi server lain yang menjawab.
+Kalau servernya memang dipasang ulang atau diganti, admin menekan **Terima kunci baru** di kartu penyimpanan itu, lalu mengonfirmasinya. Tombol itu hanya berlaku selama cek terakhirnya gagal karena kunci yang berbeda. Layer8 melupakan kunci lama, langsung mengecek, dan mengingat kunci yang dikenalkan server saat itu. Ini berlaku untuk login dengan password maupun dengan kunci SSH Layer8. Kalau pengecekan itu gagal, kunci lama tetap dipakai. Kalau tidak ada yang tahu soal perubahan servernya, jangan diterima: bisa jadi server lain yang menjawab.
 
-Admin juga bisa menekan **Cek sekarang** di menu penyimpanan. Satu penyimpanan hanya dicek satu kali dalam satu waktu. Kalau pemeriksaan tiap jam sedang berjalan, **Cek sekarang** menunggu hasilnya. Menyimpan pengaturan, menyelesaikan login, dan **Terima kunci baru** juga menunggu pemeriksaan itu selesai, paling lama satu menit. Di halaman Backup, tiap penyimpanan menunjukkan modenya, waktu cek terakhir, dan sisa ruangnya. Penyimpanan yang cek terakhirnya gagal bertanda **Gagal dicek**, dengan alasan dan sejak kapan.
+Admin juga bisa menekan **Cek sekarang** di menu penyimpanan. Satu penyimpanan hanya dicek satu kali dalam satu waktu. Kalau pemeriksaan tiap jam sedang berjalan, **Cek sekarang** menunggu hasilnya. Menyimpan pengaturan, menyelesaikan login, dan **Terima kunci baru** juga menunggu pemeriksaan itu selesai, paling lama satu menit. Di halaman Penyimpanan, tiap penyimpanan menunjukkan modenya, waktu cek terakhir, dan sisa ruangnya. Penyimpanan yang cek terakhirnya gagal bertanda **Gagal dicek**, dengan alasan dan sejak kapan. Halaman penyimpanan itu sendiri, yang dibuka dari **Buka Penyimpanan** di halaman Masalah, menunjukkan hal yang sama, dan admin bisa langsung menekan **Cek sekarang**, **Masuk lagi**, atau **Ubah** di sana. Pengguna lain hanya membaca bahwa penyimpanan itu sedang tidak bisa dihubungi, tanpa alamat, nama user, atau pesan aslinya.
 
 Dua masalah bisa muncul:
 
@@ -109,4 +123,6 @@ Notifikasi untuk satu masalah hanya dikirim sekali, dan baru dikirim lagi kalau 
 - Migrasi juga menambahkan `usage_read_at`, waktu sisa ruang terakhir dibaca. Penyimpanan yang sudah punya data ruang memakai waktu cek terakhirnya.
 - Pemeriksaan pertama berjalan di jam berikutnya. Penyimpanan yang 90% atau lebih sudah terpakai diberitahukan sekali setelah pemeriksaan itu, jadi dalam jam pertama setelah pembaruan. Ini disengaja. Masalah "tidak bisa dihubungi" baru muncul setelah gagal selama 3 jam.
 - Penyimpanan SFTP yang sebelum pembaruan sudah gagal karena kuncinya berbeda juga mendapat **Terima kunci baru**.
+- Migrasi membuat tabel `backup_places` dan mengisinya dari backup yang sudah tercatat, supaya folder backup tetap dikenali setelah rencana, server, atau database-nya dihapus. Backup dari rencana yang dihapus sebelum pembaruan dikenali dari namanya.
+- Akses **Lihat dan tulis** yang diberikan sebelum pembaruan kini juga berarti boleh mengunggah dan menghapus file di penyimpanan itu.
 - Variabel lingkungan baru: `RCLONE_PATH`, opsional. `MICROSOFT_TENANT` dari Laravel for Rust ikut dipakai untuk OneDrive, dan defaultnya `common`. Docker Compose meneruskan keduanya dari `.env`.
