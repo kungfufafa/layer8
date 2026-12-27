@@ -1,6 +1,7 @@
 mod access;
 mod ai_connection;
 mod alert;
+mod alert_sending;
 mod app;
 mod backup;
 mod catalog;
@@ -32,7 +33,8 @@ mod zone;
 
 pub use access::{Clearance, Limits, StorageAbility, StoragePermission, may_manage_storage, may_view_storage};
 pub use ai_connection::{AiConnection, AiProvider};
-pub use alert::{Alert, AlertKind, Announcement, format_time};
+pub use alert::{Alert, AlertItem, AlertKind, Announcement, format_time};
+pub use alert_sending::{AlertSending, SendingState};
 pub use app::{App, AppFactory, Deployment, DeploymentFactory, Workload};
 pub use backup::{
     Access, BACKUP_TIMEOUT_HOURS, Backup, BackupDestination, BackupFile, BackupFiles, BackupPlan, BackupStatus,
@@ -59,7 +61,7 @@ pub use linked_account::{IgnoredDifference, LinkedAccount, Source, SyncFailure};
 pub use mail_check::MailCheck;
 pub use monitor::{Monitor, MonitorHour, MonitorStatus, Outage, start_of_hour};
 pub use network::{Exposure, Ip, Network, address_scope, client_of_projects};
-pub use notification_channel::NotificationChannel;
+pub use notification_channel::{ChannelKind, Destination, Mailbox, NotificationChannel};
 pub use password_reset::PasswordReset;
 pub use policy::{Policy, PolicyAttachment};
 pub use provider::{BillingCycle, Provider, ProviderFactory, ServiceKind, Subscription};

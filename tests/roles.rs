@@ -116,6 +116,7 @@ const ROUTES: &[(&str, Who)] = &[
     ("DELETE /notification-channels/{notification_channel}/pause", Admins),
     ("POST /telegram-chats", Admins),
     ("POST /telegram-messages", Admins),
+    ("POST /channel-tests", Admins),
     ("POST /ai-connections", Admins),
     ("PUT|PATCH /ai-connections/{ai_connection}", Admins),
     ("DELETE /ai-connections/{ai_connection}", Admins),

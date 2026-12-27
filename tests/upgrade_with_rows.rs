@@ -1824,6 +1824,22 @@ async fn assert_destinations_narrow() -> laravel::Result<()> {
     Ok(())
 }
 
+/// fbbf5d94 only knew Telegram, so its channels stay Telegram channels with nothing else to read.
+async fn assert_channels_on_telegram() -> laravel::Result<()> {
+    let kinds: Vec<String> = db::table("notification_channels").pluck("kind").await?;
+    assert!(
+        !kinds.is_empty() && kinds.iter().all(|kind| kind == "telegram"),
+        "{kinds:?}"
+    );
+    let settings = db::table("notification_channels")
+        .filter(col("settings").is_not_null())
+        .count()
+        .await?;
+    assert_eq!(settings, 0);
+
+    Ok(())
+}
+
 async fn assert_secrets_open(installed: &Installed) -> laravel::Result<()> {
     for (table, id, column, value) in &installed.secrets {
         let stored: String = db::table(*table)
@@ -1986,6 +2002,7 @@ async fn an_installation_from_before_the_swarm_upgrades_without_losing_anything(
     assert_makers_found(&installed).await?;
     assert_scopes_found(&installed).await?;
     assert_destinations_narrow().await?;
+    assert_channels_on_telegram().await?;
     assert_secrets_open(&installed).await?;
     assert_history_times(&installed).await?;
     let shown = assert_pages_answer(&app, &installed).await?;

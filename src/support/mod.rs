@@ -12,4 +12,5 @@ pub mod telegram;
 pub mod tokens;
 pub mod totp;
 pub mod urls;
+pub mod webhook;
 pub mod zones;

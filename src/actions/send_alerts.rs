@@ -6,18 +6,18 @@ use laravel::time::Timestamp;
 use laravel::{cache, lang};
 use serde_json::{Map, Value};
 
+use crate::actions::{announce, send_due};
 use crate::graph::{AdminProblem, Graph, Interruption, Part, ProblemCode, Target, admin_problems};
 use crate::models::{
-    Alert, AlertKind, Announcement, Monitor, MonitorStatus, NotificationChannel, Outage, Process, Subscription,
-    SyncFailure, format_time,
+    Alert, AlertItem, AlertKind, Announcement, Monitor, MonitorStatus, NotificationChannel, Outage, Process,
+    Subscription, SyncFailure, format_time,
 };
-use crate::support::telegram::TelegramError;
 
 /// After this long, nobody needs to hear anymore that something came back.
 const RECENT_HOURS: i64 = 24;
 
 /// Tells every channel what went down, came back, is about to expire, or is otherwise wrong until
-/// someone solves it. What couldn't be sent to any of them is tried again the next time.
+/// someone solves it. Each channel gets each alert once, and one that fails is tried again on its own.
 pub async fn send_alerts() -> laravel::Result<()> {
     // The scheduler and the processes that watch it can do this at the same moment...
     cache::lock("send-alerts", 5.minutes())?.get(send_new).await?;
@@ -48,9 +48,11 @@ async fn send_new() -> laravel::Result<()> {
         .await?;
 
     for group in group(&targets, fallen) {
-        if deliver(&channels, &group.alert(AlertKind::Down, &targets)).await? {
+        announce(&channels, &graph, group.alert(AlertKind::Down, &targets), async || {
             update!(Outage::query().filter(Outage::id.is_in(group.ids())) { is_announced: true }).await?;
-        }
+            Ok(())
+        })
+        .await?;
     }
 
     let recovered = Outage::query()
@@ -62,14 +64,17 @@ async fn send_new() -> laravel::Result<()> {
         .await?;
 
     for group in group(&targets, recovered) {
-        if deliver(&channels, &group.alert(AlertKind::Up, &targets)).await? {
+        announce(&channels, &graph, group.alert(AlertKind::Up, &targets), async || {
             update!(Outage::query().filter(Outage::id.is_in(group.ids())) { is_end_announced: true }).await?;
-        }
+            Ok(())
+        })
+        .await?;
     }
 
-    warn_about_certificates(&channels, &targets).await?;
+    warn_about_certificates(&channels, &graph, &targets).await?;
+    warn_about_problems(&channels, &graph).await?;
 
-    warn_about_problems(&channels, &graph).await
+    send_due(&graph.heartbeats).await
 }
 
 /// Outages that belong together, because they're on the same server.
@@ -103,11 +108,13 @@ impl Group<'_> {
     fn alert(&self, kind: AlertKind, targets: &[Target<'_>]) -> Alert {
         let place = self.members[0].0.place.clone();
         let mut names: Vec<String> = Vec::new();
+        let mut items: Vec<AlertItem> = Vec::new();
         let mut reasons: Vec<&str> = Vec::new();
 
         for (target, outage) in &self.members {
             if !names.contains(&target.name) {
                 names.push(target.name.clone());
+                items.push(AlertItem::new(subject_of(target), &target.name, ""));
             }
 
             if !reasons.contains(&outage.reason.as_str()) {
@@ -136,16 +143,27 @@ impl Group<'_> {
             kind,
             name,
             reason: reasons.join(" "),
-            items: if count > 1 { names } else { Vec::new() },
+            items,
             place,
             since: self.members.iter().map(|(_, outage)| outage.started_at).min(),
             until: self.members.iter().filter_map(|(_, outage)| outage.ended_at).max(),
-            link: "/monitors",
+            link: "/monitors".to_owned(),
         }
     }
 }
 
-async fn warn_about_certificates(channels: &[NotificationChannel], targets: &[Target<'_>]) -> laravel::Result<()> {
+/// The item that a monitor watches, or the monitor itself when it only has an address.
+fn subject_of(target: &Target<'_>) -> String {
+    target
+        .entity
+        .map_or_else(|| format!("monitor:{}", target.monitor.id), |entity| entity.to_string())
+}
+
+async fn warn_about_certificates(
+    channels: &[NotificationChannel],
+    graph: &Graph,
+    targets: &[Target<'_>],
+) -> laravel::Result<()> {
     let now = laravel::now().timestamp();
     let mut expiring: Vec<(&Target, Timestamp)> = targets
         .iter()
@@ -181,30 +199,27 @@ async fn warn_about_certificates(channels: &[NotificationChannel], targets: &[Ta
         } else {
             String::new()
         },
-        items: if is_alone {
-            Vec::new()
-        } else {
-            expiring
-                .iter()
-                .map(|(target, expiry)| Ok(format!("{}: {}", target.name, describe(expiry)?)))
-                .collect::<laravel::Result<_>>()?
-        },
+        items: expiring
+            .iter()
+            .map(|(target, expiry)| Ok(AlertItem::new(subject_of(target), &target.name, describe(expiry)?)))
+            .collect::<laravel::Result<_>>()?,
         place: first.place.clone().filter(|_| is_alone),
         since: None,
         until: None,
-        link: "/monitors",
+        link: "/monitors".to_owned(),
     };
 
-    if deliver(channels, &alert).await? {
+    announce(channels, graph, alert, async || {
         for (target, expiry) in expiring {
             update!(Monitor::query().filter(Monitor::id.eq(target.monitor.id)) {
                 certificate_announced: expiry
             })
             .await?;
         }
-    }
 
-    Ok(())
+        Ok(())
+    })
+    .await
 }
 
 /// Tells once about every problem that lasts, and again only after it was over and came back.
@@ -246,21 +261,29 @@ async fn warn_about_problems(channels: &[NotificationChannel], graph: &Graph) ->
         ConditionKind::Tunnel,
         ConditionKind::Token,
         ConditionKind::Unread,
+        ConditionKind::Other,
     ] {
         let new: Vec<&Condition> = conditions
             .iter()
             .filter(|condition| condition.kind == kind && !is_told(condition))
             .collect();
 
-        if !new.is_empty() && deliver(channels, &kind.alert(&new)).await? {
+        if new.is_empty() {
+            continue;
+        }
+
+        announce(channels, graph, kind.alert(&new), async || {
             let rows = new.iter().map(|condition| {
                 row!(Announcement {
                     subject: &condition.subject,
-                    stage: condition.stage,
+                    stage: &condition.stage,
                 })
             });
             Announcement::insert(rows).await?;
-        }
+
+            Ok(())
+        })
+        .await?;
     }
 
     Ok(())
@@ -269,8 +292,11 @@ async fn warn_about_problems(channels: &[NotificationChannel], graph: &Graph) ->
 /// Something wrong that lasts, in the same words for a message of its own and in a list.
 struct Condition {
     kind: ConditionKind,
+    /// What it is remembered as told by, which changes when it starts over.
     subject: String,
-    stage: &'static str,
+    /// What it is about, such as `subscription:5`.
+    item: String,
+    stage: String,
     name: String,
     detail: String,
 }
@@ -285,6 +311,8 @@ enum ConditionKind {
     Tunnel,
     Token,
     Unread,
+    /// A problem apart from the inventory that has no words of its own here yet.
+    Other,
 }
 
 impl Condition {
@@ -316,7 +344,8 @@ impl Condition {
                 Self {
                     kind: ConditionKind::Process,
                     subject: format!("process:{command}"),
-                    stage: "stopped",
+                    item: format!("process:{command}"),
+                    stage: "stopped".to_owned(),
                     name,
                     detail,
                 }
@@ -333,14 +362,16 @@ impl Condition {
                     ConditionKind::Unread
                 },
                 subject: format!("linked_account:{id}"),
-                stage: stage_of(failure),
+                item: format!("linked_account:{id}"),
+                stage: stage_of(failure).to_owned(),
                 name: name.to_owned(),
                 detail: explain_account(failure, source.name()),
             },
             Part::Server { id, name, failure } => Self {
                 kind: ConditionKind::Unread,
                 subject: format!("server_connection:{id}"),
-                stage: stage_of(failure),
+                item: format!("server_connection:{id}"),
+                stage: stage_of(failure).to_owned(),
                 name: name.to_owned(),
                 detail: match failure {
                     Some(failure) => failure.explain_server(name),
@@ -425,7 +456,8 @@ fn conditions(graph: &Graph, apart: &[AdminProblem], timezone: &str) -> laravel:
             conditions.push(Condition {
                 kind,
                 subject,
-                stage,
+                item: problem.entity.to_string(),
+                stage: stage.to_owned(),
                 name: problem.label,
                 detail,
             });
@@ -438,6 +470,7 @@ fn conditions(graph: &Graph, apart: &[AdminProblem], timezone: &str) -> laravel:
         conditions.push(Condition {
             kind,
             subject: problem.subject.clone(),
+            item: problem.subject.clone(),
             stage,
             name: problem.label.clone(),
             detail,
@@ -462,11 +495,12 @@ fn conditions(graph: &Graph, apart: &[AdminProblem], timezone: &str) -> laravel:
     Ok(conditions)
 }
 
-/// What is wrong apart from the inventory: Layer8's own backup, or a storage.
+/// What is wrong apart from the inventory: Layer8's own backup, a storage, or a problem that has no words of its
+/// own here yet, which is still told under its code.
 fn describe_apart(
     problem: &AdminProblem,
     describe: impl Fn(Timestamp) -> laravel::Result<String>,
-) -> laravel::Result<(ConditionKind, &'static str, String)> {
+) -> laravel::Result<(ConditionKind, String, String)> {
     let values = &problem.values;
 
     match problem.code {
@@ -479,18 +513,31 @@ fn describe_apart(
                 reason = reason
             );
 
-            Ok((ConditionKind::Storage, "storage_unreachable", detail))
+            Ok((ConditionKind::Storage, "storage_unreachable".to_owned(), detail))
         }
         ProblemCode::StorageNearlyFull => {
             let percent = values["used_percent"].as_u64().unwrap_or_default();
 
             Ok((
                 ConditionKind::Storage,
-                "storage_nearly_full",
+                "storage_nearly_full".to_owned(),
                 lang::get!(":percent% of its space is used.", percent = percent),
             ))
         }
-        code => describe_backup(code, values, describe),
+        ProblemCode::BackupFailed | ProblemCode::BackupOverdue => {
+            let (kind, stage, detail) = describe_backup(problem.code, values, describe)?;
+
+            Ok((kind, stage.to_owned(), detail))
+        }
+        code => {
+            let stage = serde_json::to_value(code)?.as_str().unwrap_or("problem").to_owned();
+            let detail = match values.get("reason").and_then(Value::as_str) {
+                Some(reason) => reason.to_owned(),
+                None => lang::get!("The Problems page says what to do about it."),
+            };
+
+            Ok((ConditionKind::Other, stage, detail))
+        }
     }
 }
 
@@ -568,62 +615,25 @@ impl ConditionKind {
                 "/syncs",
                 lang::get!(":count accounts and servers can't be read", count = count),
             ),
+            Self::Other => ("/problems", lang::get!(":count problems need attention", count = count)),
         };
-        let (name, reason, items) = match conditions {
-            [condition] => (condition.name.clone(), condition.detail.clone(), Vec::new()),
-            _ => (
-                name,
-                String::new(),
-                conditions
-                    .iter()
-                    .map(|condition| format!("{}: {}", condition.name, condition.detail))
-                    .collect(),
-            ),
+        let (name, reason) = match conditions {
+            [condition] => (condition.name.clone(), condition.detail.clone()),
+            _ => (name, String::new()),
         };
 
         Alert {
             kind: AlertKind::Problem,
             name,
             reason,
-            items,
+            items: conditions
+                .iter()
+                .map(|condition| AlertItem::new(&condition.item, &condition.name, &condition.detail))
+                .collect(),
             place: None,
             since: None,
             until: None,
-            link,
+            link: link.to_owned(),
         }
     }
-}
-
-/// Sends an alert to every channel, and returns whether any of them got it.
-async fn deliver(channels: &[NotificationChannel], alert: &Alert) -> laravel::Result<bool> {
-    let mut is_delivered = false;
-
-    for channel in channels {
-        let failure = send(channel, alert).await?.err();
-        is_delivered |= failure.is_none();
-
-        let mut channel = channel.clone();
-        let sent_at = match failure {
-            None => Some(laravel::now().timestamp()),
-            Some(_) => channel.sent_at,
-        };
-        update!(channel {
-            sent_at,
-            failure: failure.map(|failure| failure.explain()),
-        })
-        .await?;
-    }
-
-    Ok(is_delivered)
-}
-
-async fn send(channel: &NotificationChannel, alert: &Alert) -> laravel::Result<Result<(), TelegramError>> {
-    let chat = channel.chat()?;
-    let text = |is_html| alert.text(channel.message(alert.kind), &channel.timezone, is_html);
-
-    Ok(match chat.send(&text(true)?, true).await {
-        // A message that looks odd is better than none...
-        Err(TelegramError::Markup(_)) => chat.send(&text(false)?, false).await,
-        result => result,
-    })
 }

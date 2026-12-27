@@ -7,6 +7,7 @@ pub mod backup_plans;
 pub mod backups;
 pub mod certificates;
 pub mod changes;
+pub mod channel_tests;
 pub mod clients;
 pub mod compute_nodes;
 pub mod conversations;
