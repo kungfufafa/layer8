@@ -3,6 +3,7 @@
 
 use std::fs;
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 use app::models::{
     Access, Backup, BackupDestination, BackupFile, BackupFiles, BackupPlace, BackupPlan, BackupStatus, Change,
@@ -1042,6 +1043,16 @@ async fn with_backups_of_web_1(folder: &Path) -> laravel::Result<BackupDestinati
     })
     .await?;
     plan_of_web_1(&backups).await?;
+    // The backup of Layer8 failed after its file got a name, and the file stays until it's too old...
+    create!(SelfBackup {
+        backup_destination_id: backups.id,
+        status: BackupStatus::Failed,
+        path: OWN_BACKUP.strip_prefix("cadangan/"),
+        key_fingerprint: "0123456789ab",
+        failure: "The connection was lost.",
+        started_at: laravel::now().timestamp(),
+    })
+    .await?;
 
     Ok(backups)
 }
@@ -1360,13 +1371,14 @@ async fn a_deletion_that_fails_halfway_is_written_down(app: Application) -> lara
         .get()
         .await?
         .into_iter()
-        .map(|change| (change.action, change.summary))
+        .map(|change| (change.action, change.summary, change.changed_by))
         .collect();
     assert_eq!(
         told,
         [(
             ChangeAction::Delete,
-            "Sebagian isi folder arsip/laporan terhapus dari Kantor sebelum gagal.".to_owned()
+            "Sebagian isi folder arsip/laporan terhapus dari Kantor sebelum gagal.".to_owned(),
+            manager.name
         )]
     );
     assert!(folder.path().join("arsip/lain/a.txt").is_file());
@@ -1434,66 +1446,63 @@ async fn a_search_at_a_storage_that_never_answers_is_not_an_empty_one(app: Appli
 async fn who_is_not_an_admin_is_never_told_where_a_storage_is_or_how_it_failed(
     app: Application,
 ) -> laravel::Result<()> {
-    let failing = "dial tcp files.example:22: connect: connection refused";
+    let answer = Arc::new(Mutex::new(String::new()));
     let _rclone = process::fake()
-        .with(
-            "rclone *",
-            process::result()
-                .exit_code(1)
-                .error_output(format!("ERROR : {failing}")),
-        )
+        .with("rclone *", {
+            let answer = Arc::clone(&answer);
+            move |_: &Invocation| {
+                let said = answer.lock().expect("the answer can be read").clone();
+                process::result().exit_code(1).error_output(said)
+            }
+        })
         .prevent_stray_processes();
     let mut office = storage("Kantor", Access::AllFiles).await?;
-    update!(office {
-        settings: json!({ "host": "files.example", "port": 22, "username": "layer8" }),
-        failure: Some(failing.to_owned()),
-        failing_since: laravel::now().timestamp(),
-    })
-    .await?;
+    let failing_since = laravel::now().timestamp();
     let viewer = given(&office, Role::Viewer, StorageAbility::View).await?;
     let admin = User::factory().create().await?;
+    let mut told = Vec::new();
 
-    let index = app
-        .get("/backup-destinations")
-        .acting_as(&viewer)
-        .await
-        .assert_inertia();
-    let page = app
-        .get(folder_at(&office, ""))
-        .acting_as(&viewer)
-        .await
-        .assert_inertia();
-    let listed = listing(&app, &viewer, &folder_at(&office, "")).await;
-    for storage in [
-        &index.prop("storages").cloned().unwrap_or_default()[0],
-        page.prop("storage").unwrap_or(&Value::Null),
+    // The same storage twice, with something else in everything that only admins may know...
+    for (host, port, user, folder, failure) in [
+        ("files.example", 22, "layer8", "arsip", "dial tcp files.example:22: connect: connection refused"),
+        ("10.0.0.9", 2222, "cadangan", "rahasia/kantor", "ssh: handshake failed: unable to authenticate"),
     ] {
-        assert_eq!(storage["settings"], json!({}));
-        assert_eq!(storage["folder"], "");
-        assert_eq!(storage["failure"], OUT_OF_REACH);
-    }
-    assert_eq!(listed, json!({ "failure": OUT_OF_REACH }));
-    assert_eq!(page.prop("people"), Some(&Value::Null));
-    for shown in [
-        index.prop("storages").cloned().unwrap_or_default(),
-        page.prop("storage").cloned().unwrap_or_default(),
-        listed,
-    ] {
-        let shown = shown.to_string();
-        assert!(
-            !shown.contains("files.example") && !shown.contains("refused"),
-            "{shown}"
-        );
+        *answer.lock().expect("the answer can be changed") = format!("ERROR : {failure} ({user}@{host})");
+        let config = format!("[fil]\ntype = sftp\nhost = {host}\nport = {port}\nuser = {user}\n");
+        update!(office {
+            config: crypt::encrypt_string(&config)?,
+            settings: json!({ "host": host, "port": port, "username": user }),
+            folder: folder.to_owned(),
+            failure: Some(failure.to_owned()),
+            failing_since,
+        })
+        .await?;
+
+        told.push((answers(&app, &viewer, &office).await, answers(&app, &admin, &office).await));
     }
 
-    let page = app.get(folder_at(&office, "")).acting_as(&admin).await.assert_inertia();
-    let storage = page.prop("storage").cloned().unwrap_or_default();
-    assert_eq!(storage["settings"]["host"], "files.example");
-    assert_eq!(storage["failure"], failing);
-    let listed = listing(&app, &admin, &folder_at(&office, "")).await;
-    assert_ne!(listed["failure"], OUT_OF_REACH);
+    let [(viewer_first, admin_first), (viewer_then, admin_then)] = <[_; 2]>::try_from(told).expect("two answers");
+    assert_eq!(viewer_first, viewer_then);
+    assert_ne!(admin_first, admin_then);
+    assert!(viewer_first.contains(OUT_OF_REACH), "{viewer_first}");
+    assert!(admin_first.contains("connection refused"), "{admin_first}");
 
     Ok(())
+}
+
+/// What someone is told of a storage on the list of storages, on its own page, and in what it lists there.
+async fn answers(app: &Application, user: &User, storage: &BackupDestination) -> String {
+    let index = app.get("/backup-destinations").acting_as(user).await.assert_inertia();
+    let page = app.get(folder_at(storage, "")).acting_as(user).await.assert_inertia();
+
+    json!({
+        "storages": index.prop("storages"),
+        "storage": page.prop("storage"),
+        "people": page.prop("people"),
+        "has_new_host_key": page.prop("has_new_host_key"),
+        "listing": listing(app, user, &folder_at(storage, "")).await,
+    })
+    .to_string()
 }
 
 #[laravel::test]
@@ -1872,14 +1881,42 @@ esac
             .get()
             .await?
             .into_iter()
-            .map(|change| (change.action, change.summary))
+            .map(|change| (change.action, change.summary, change.changed_by))
             .collect();
         assert_eq!(
             told,
             [(
                 ChangeAction::Delete,
-                "arsip/gagal.txt terhapus dari Kantor, tapi file barunya gagal menggantikannya.".to_owned()
+                "arsip/gagal.txt terhapus dari Kantor, tapi file barunya gagal menggantikannya.".to_owned(),
+                manager.name
             )]
+        );
+
+        Ok(())
+    }
+
+    #[laravel::test(app = with_script)]
+    async fn an_upload_cut_off_as_the_app_stops_is_neither_under_its_name_nor_said_to_be_done(
+        _app: Application,
+    ) -> laravel::Result<()> {
+        let (folder, office, manager) = office().await?;
+        let access = Clearance::of(&manager).await?;
+        let mut files = Files::open(office, &access).await?.map_err(laravel::Error::msg)?;
+        let path = StoragePath::parse("arsip/terpotong.bin").expect("a path");
+        // A browser that is still sending when the app stops waiting for it...
+        let contents = stream::iter([Ok::<_, std::io::Error>(Bytes::from_static(b"separuh"))]).chain(stream::pending());
+
+        let cut = tokio::time::timeout(std::time::Duration::from_secs(2), files.upload(&path, contents, false)).await;
+
+        assert!(cut.is_err());
+        assert_eq!(Change::query().count().await?, 0);
+        // What arrived waits under a name that is never listed, and is cleared after a day...
+        let left = left_in(folder.path());
+        assert!(!left.contains(&"terpotong.bin".to_owned()));
+        assert!(
+            left.iter()
+                .all(|name| name == "catatan.txt" || name.starts_with(".layer8-upload-")),
+            "{left:?}"
         );
 
         Ok(())

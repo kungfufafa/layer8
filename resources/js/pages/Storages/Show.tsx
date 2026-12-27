@@ -142,11 +142,19 @@ function Trouble({ storage, has_new_host_key, google_callback, microsoft_callbac
 
 /** Who besides the admins may look through a storage or write to it, which an admin changes here. */
 function People({ storage, people, onClose }: { storage: Storage; people: Person[]; onClose: () => void }) {
+    const [refusal, setRefusal] = useState<{ person: number; message: string } | null>(null);
+
     const choose = (person: Person, ability: string) =>
         router.put(
             `/backup-destinations/${storage.id}/access`,
             { user_id: person.id, ability: ability || null },
-            { preserveScroll: true, preserveState: true, only: ['people'] },
+            {
+                preserveScroll: true,
+                preserveState: true,
+                only: ['people'],
+                onSuccess: () => setRefusal(null),
+                onError: (errors) => setRefusal({ person: person.id, message: Object.values(errors).join(' ') }),
+            },
         );
 
     return (
@@ -161,19 +169,26 @@ function People({ storage, people, onClose }: { storage: Storage; people: Person
                 {people.length > 0 ? (
                     <ul className="flex flex-col gap-2">
                         {people.map((person) => (
-                            <li key={person.id} className="flex items-center justify-between gap-3">
-                                <div className="min-w-0">
-                                    <p className="truncate">{person.name}</p>
-                                    <p className="truncate text-xs text-muted-foreground">{person.email}</p>
+                            <li key={person.id} className="flex flex-col gap-1">
+                                <div className="flex items-center justify-between gap-3">
+                                    <div className="min-w-0">
+                                        <p className="truncate">{person.name}</p>
+                                        <p className="truncate text-xs text-muted-foreground">{person.email}</p>
+                                    </div>
+                                    <Choice
+                                        aria-label={`Akses ${person.name}`}
+                                        className="w-40"
+                                        value={person.ability ?? ''}
+                                        blank="Tidak boleh"
+                                        choices={person.role === 'viewer' ? { view: abilities.view } : abilities}
+                                        onChange={(ability) => choose(person, ability)}
+                                    />
                                 </div>
-                                <Choice
-                                    aria-label={`Akses ${person.name}`}
-                                    className="w-40"
-                                    value={person.ability ?? ''}
-                                    blank="Tidak boleh"
-                                    choices={person.role === 'viewer' ? { view: abilities.view } : abilities}
-                                    onChange={(ability) => choose(person, ability)}
-                                />
+                                {refusal?.person === person.id && (
+                                    <p role="alert" className="text-xs wrap-anywhere text-destructive">
+                                        {refusal.message}
+                                    </p>
+                                )}
                             </li>
                         ))}
                     </ul>
