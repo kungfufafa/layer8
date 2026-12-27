@@ -1,22 +1,25 @@
+pub mod check;
 pub mod confirmation;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use laravel::auth::Authenticated;
 use laravel::http::UploadedFile;
 use laravel::inertia::{self, Page, props};
 use laravel::lang;
 use laravel::prelude::*;
-use laravel::session::Session;
 use laravel::validation::invalid;
 use serde_json::{Value, json};
 
-use crate::http::import::{self, Mode};
+use crate::graph::Cell;
 use crate::http::inventory::notify;
-use crate::models::{EntityType, ImportDraft, Sheet, SheetColumn, SheetRow, User};
+use crate::models::{EntityType, ImportDraft, Outcome, RowResult, Sheet, SheetColumn, SheetRow, User};
 use crate::rules::HostName;
 use crate::sources::read_zone_file;
 use crate::support::csv::{self, MAX_ROWS};
+
+/// The longest file name that every database keeps.
+const LONGEST_FILE_NAME: usize = 255;
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -24,8 +27,9 @@ pub struct ImportInput {
     #[validate(
         required,
         file,
-        extensions("csv", "txt", "zone", "db"),
-        max_kilobytes(5120),
+        extensions("csv", "txt", "zone", "db")
+            .message("Upload a CSV file or a zone file. Save a spreadsheet as CSV UTF-8 first."),
+        max_kilobytes(5120).message("The file can be at most 5 MB."),
         label = "file"
     )]
     file: UploadedFile,
@@ -49,8 +53,28 @@ pub struct ChoiceInput {
     columns: Vec<Option<String>>,
 }
 
-pub async fn create() -> Page {
-    inertia::render("Imports/Create", props! {})
+pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
+    let mut drafts = Vec::new();
+    for draft in ImportDraft::open(&user).await? {
+        let sheet = draft.contents()?;
+        drafts.push(json!({
+            "id": draft.id,
+            "file_name": draft.file_name,
+            "kind": sheet.kind,
+            "rows": sheet.rows.len(),
+            "saved": sheet.saved(),
+            "unsaved": sheet.unsaved(),
+            "created_at": draft.created_at,
+        }));
+    }
+
+    Ok(inertia::render(
+        "Imports/Create",
+        props! {
+            drafts,
+            "order" => EntityType::import_order(),
+        },
+    ))
 }
 
 pub async fn store(
@@ -66,25 +90,19 @@ pub async fn store(
         Ok(sheet) => sheet,
         Err(message) => invalid!(file => message),
     };
-    let draft = ImportDraft::keep(&user, input.file.client_name(), &sheet).await?;
+    let draft = ImportDraft::keep(&user, &file_name_of(input.file.client_name()), &sheet).await?;
 
     Ok(Redirect::to(format!("/imports/{}", draft.id)))
 }
 
-pub async fn show(
-    Authenticated(user): Authenticated<User>,
-    Params(id): Params<u64>,
-    session: Session,
-) -> laravel::Result<Page> {
+/// What a file holds and what became of each row, as the last check or save left it.
+pub async fn show(Authenticated(user): Authenticated<User>, Params(id): Params<u64>) -> laravel::Result<Page> {
     let draft = ImportDraft::of(&user, id).await?;
     let sheet = draft.contents()?;
-    let results = import::run(&session, &sheet, &BTreeMap::new(), Mode::Preview).await?;
-
     let rows: Vec<Value> = sheet
         .rows
         .iter()
-        .zip(results)
-        .map(|(row, result)| json!({ "cells": row.cells, "result": result }))
+        .map(|row| json!({ "line": row.line, "cells": row.cells, "result": row.result }))
         .collect();
 
     Ok(inertia::render(
@@ -93,23 +111,30 @@ pub async fn show(
             "draft" => json!({
                 "id": draft.id,
                 "file_name": draft.file_name,
+                "name": draft.name(),
                 "kind": sheet.kind,
                 "origin": sheet.origin,
+                "is_saving": sheet.is_saving,
+                "saved": sheet.saved(),
+                "unsaved": sheet.unsaved(),
             }),
-            "columns" => sheet.columns,
+            "columns" => &sheet.columns,
             "fields" => fields_of(sheet.kind),
+            "left_out" => &sheet.left_out,
             rows,
         },
     ))
 }
 
+/// Chooses the fields of the columns and the rows to leave out. Rows are checked again only when a column
+/// fills another field than before.
 pub async fn update(
     Authenticated(user): Authenticated<User>,
     Params(id): Params<u64>,
     Valid(input): Valid<ChoiceInput>,
 ) -> laravel::Result<Redirect> {
-    let mut draft = ImportDraft::of(&user, id).await?;
-    let mut sheet = draft.contents()?;
+    let draft = ImportDraft::of(&user, id).await?;
+    let sheet = draft.contents()?;
     let fields: BTreeSet<&str> = sheet.kind.form_columns().iter().map(|column| column.field).collect();
     let chosen: Vec<&String> = input.columns.iter().flatten().collect();
 
@@ -123,22 +148,50 @@ pub async fn update(
         invalid!(columns => lang::get!("Each field can only come from one column."));
     }
 
-    for (column, field) in sheet.columns.iter_mut().zip(input.columns) {
-        column.field = field;
-    }
-    sheet.left_out = input.left_out.into_iter().collect();
-    draft.change(&sheet).await?;
+    draft
+        .change(|sheet| {
+            let is_changed = sheet
+                .columns
+                .iter()
+                .zip(&input.columns)
+                .any(|(column, field)| column.field != *field);
+            if is_changed {
+                for (column, field) in sheet.columns.iter_mut().zip(&input.columns) {
+                    column.field.clone_from(field);
+                }
+                for row in &mut sheet.rows {
+                    if !row.result.as_ref().is_some_and(is_lasting) {
+                        row.result = None;
+                    }
+                }
+                sheet.is_saving = false;
+            }
+            sheet.left_out = input.left_out.iter().copied().collect();
+        })
+        .await?;
 
     Ok(Redirect::back())
 }
 
 pub async fn destroy(Authenticated(user): Authenticated<User>, Params(id): Params<u64>) -> laravel::Result<Redirect> {
     let draft = ImportDraft::of(&user, id).await?;
-    let kind = draft.contents()?.kind;
+    let sheet = draft.contents()?;
     draft.delete().await?;
-    notify(&lang::get!("The file was put away without saving anything."))?;
+    let message = match sheet.saved() {
+        0 => lang::get!("The file was put away without saving anything."),
+        saved => lang::get!(
+            "The file was put away. :count of its rows were saved.",
+            count = csv::thousands(saved)
+        ),
+    };
+    notify(&message)?;
 
-    Ok(Redirect::to(list_of(kind)))
+    Ok(Redirect::to(list_of(sheet.kind)))
+}
+
+/// What stays of a row whatever a column fills: that it's saved, or that Layer8 doesn't keep it.
+fn is_lasting(result: &RowResult) -> bool {
+    matches!(result.outcome, Outcome::Saved | Outcome::Skipped { .. })
 }
 
 /// A spreadsheet as a sheet of one kind, with each column given the field whose form word heads it.
@@ -169,6 +222,7 @@ fn sheet_of_table(kind: EntityType, table: csv::Table) -> Sheet {
         .map(|line| SheetRow {
             line: line.number,
             cells: line.cells.iter().map(|cell| csv::unguarded(cell).to_owned()).collect(),
+            result: None,
         })
         .collect();
 
@@ -178,23 +232,33 @@ fn sheet_of_table(kind: EntityType, table: csv::Table) -> Sheet {
         columns,
         rows,
         left_out: BTreeSet::new(),
+        is_saving: false,
     }
 }
 
-/// A zone file as a sheet of DNS records, each under the subdomain that its name is.
+/// A zone file as a sheet of DNS records, each under the subdomain that its name is. What Layer8 doesn't keep
+/// is there too, with why it's left out.
 fn sheet_of_zone(bytes: &[u8], origin: Option<String>) -> Result<Sheet, String> {
     let text = std::str::from_utf8(bytes).map_err(|_| lang::get!("Save the file as UTF-8, then upload it again."))?;
+    csv::refuse_nul(text)?;
     let lines = read_zone_file(text.trim_start_matches(csv::BOM), origin.as_deref())?;
     if lines.len() > MAX_ROWS {
         return Err(lang::get!(
             "The file has :count rows. Split it into files of at most :max rows.",
-            count = lines.len().to_string(),
-            max = MAX_ROWS.to_string()
+            count = csv::thousands(lines.len()),
+            max = csv::thousands(MAX_ROWS)
         ));
     }
 
     let fields = ["subdomain_id", "record_type", "target", "proxied"];
     let form_columns = EntityType::DnsRecord.form_columns();
+    let kept_types = form_columns
+        .iter()
+        .find_map(|column| match column.cell {
+            Cell::Choice(choices) if column.field == "record_type" => Some(choices),
+            _ => None,
+        })
+        .unwrap_or_default();
     let columns = fields
         .iter()
         .filter_map(|field| form_columns.iter().find(|column| column.field == *field))
@@ -211,9 +275,23 @@ fn sheet_of_zone(bytes: &[u8], origin: Option<String>) -> Result<Sheet, String> 
                 Some(false) => lang::get!("No"),
                 None => String::new(),
             };
+            let is_kept = kept_types.iter().any(|(kept, _)| *kept == line.record.record_type);
+            let skipped = if line.is_outside {
+                Some(lang::get!(
+                    "This record is outside the zone of the file, so it's left out."
+                ))
+            } else if !is_kept {
+                Some(lang::get!(
+                    "Layer8 doesn't keep :kind records.",
+                    kind = line.record.record_type.clone()
+                ))
+            } else {
+                None
+            };
             SheetRow {
                 line: line.number,
                 cells: vec![line.record.name, line.record.record_type, line.record.content, proxied],
+                result: skipped.map(|reason| RowResult::of(Outcome::Skipped { reason })),
             }
         })
         .collect();
@@ -224,7 +302,27 @@ fn sheet_of_zone(bytes: &[u8], origin: Option<String>) -> Result<Sheet, String> 
         columns,
         rows,
         left_out: BTreeSet::new(),
+        is_saving: false,
     })
+}
+
+/// The name of the uploaded file without what no database keeps, and short enough for every one.
+fn file_name_of(name: &str) -> String {
+    let name: String = name.chars().filter(|character| !character.is_control()).collect();
+    if name.chars().count() <= LONGEST_FILE_NAME {
+        return name;
+    }
+
+    match name.rsplit_once('.') {
+        Some((stem, extension)) if extension.chars().count() < 10 => {
+            let stem: String = stem
+                .chars()
+                .take(LONGEST_FILE_NAME - 1 - extension.chars().count())
+                .collect();
+            format!("{stem}.{extension}")
+        }
+        _ => name.chars().take(LONGEST_FILE_NAME).collect(),
+    }
 }
 
 /// The page that lists a kind.

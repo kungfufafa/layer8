@@ -21,7 +21,7 @@ const OWN: [&str; 6] = [
 
 /// What editors may change besides: the inventory, and what Layer8 finds out about it. None of it
 /// changes anything outside Layer8 or shows a login that Layer8 keeps.
-const INVENTORY: [&str; 41] = [
+const INVENTORY: [&str; 42] = [
     "/domains",
     "/subdomains",
     "/dns-records",
@@ -52,6 +52,7 @@ const INVENTORY: [&str; 41] = [
     "/verifications",
     "/templates/{template}/applications",
     "/imports",
+    "/imports/{import}/check",
     "/imports/{import}/confirmation",
     "/syncs",
     "/applied-differences",
@@ -68,6 +69,9 @@ const INVENTORY: [&str; 41] = [
 /// What only admins may open, although it's read: a backup holds a whole database, a login at Google
 /// opens where backups are kept, and the people who can log in are managed there.
 const ADMIN_PAGES: [&str; 4] = ["/backups/{backup}/files", "/backup-destinations", "/auth", "/users"];
+
+/// What viewers may not open, although it's read: a file to import is only of use to someone who may save it.
+const EDITOR_PAGES: [&str; 1] = ["/imports"];
 
 #[laravel::input]
 struct PublishInput {
@@ -107,6 +111,7 @@ impl Role {
     fn may(self, is_read: bool, uri: &str) -> bool {
         match self {
             Role::Admin => true,
+            Role::Viewer if is_read && EDITOR_PAGES.iter().any(|page| is_under(uri, page)) => false,
             _ if is_read => !ADMIN_PAGES.iter().any(|page| is_under(uri, page)),
             Role::Editor => is_one_of(uri, &INVENTORY) || is_one_of(uri, &OWN),
             Role::Viewer => is_one_of(uri, &OWN),

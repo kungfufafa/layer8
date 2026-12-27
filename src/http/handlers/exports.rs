@@ -9,7 +9,7 @@ use laravel::lang;
 use laravel::prelude::*;
 use serde_json::{Map, Value};
 
-use crate::graph::{Column, Graph, cell_text};
+use crate::graph::{Column, Graph, Names, cell_text};
 use crate::models::{EntityKey, EntityType};
 use crate::support::csv;
 
@@ -42,9 +42,10 @@ fn csv_of(graph: Arc<Graph>, entity_type: EntityType) -> Streamed {
         let columns = entity_type.form_columns();
         let header = columns.iter().map(|column| lang::get!(column.label));
         sender.send(format!("{}{}", csv::BOM, csv::row(header))).await?;
+        let names = graph.names();
 
         for key in keys_of(&graph, entity_type) {
-            let cells = cells_of(&graph, key, &columns);
+            let cells = cells_of(&graph, &names, key, &columns);
             let texts = columns.iter().zip(&cells).map(|(column, cell)| cell_text(column, cell));
             sender.send(csv::row(texts)).await?;
         }
@@ -55,6 +56,7 @@ fn csv_of(graph: Arc<Graph>, entity_type: EntityType) -> Streamed {
 
 fn json_of_everything(graph: Arc<Graph>) -> Streamed {
     Streamed::channel(async move |sender| {
+        let names = graph.names();
         for (index, entity_type) in EntityType::all().enumerate() {
             let opening = if index == 0 { "{" } else { "," };
             sender
@@ -65,7 +67,7 @@ fn json_of_everything(graph: Arc<Graph>) -> Streamed {
             let labels: Vec<String> = columns.iter().map(|column| lang::get!(column.label)).collect();
 
             for (index, key) in keys_of(&graph, entity_type).enumerate() {
-                let cells = cells_of(&graph, key, &columns);
+                let cells = cells_of(&graph, &names, key, &columns);
                 let item: Map<String, Value> = labels.iter().cloned().zip(cells).collect();
                 let separator = if index == 0 { "" } else { "," };
                 sender.send(format!("{separator}{}", Value::Object(item))).await?;
@@ -87,10 +89,10 @@ fn keys_of(graph: &Graph, entity_type: EntityType) -> impl Iterator<Item = Entit
         .filter_map(move |row| Some(entity_type.key(row["id"].as_u64()?)))
 }
 
-fn cells_of(graph: &Graph, key: EntityKey, columns: &[Column]) -> Vec<Value> {
+fn cells_of(graph: &Graph, names: &Names, key: EntityKey, columns: &[Column]) -> Vec<Value> {
     let form = graph.form_of(key);
 
-    columns.iter().map(|column| graph.cell(column, &form)).collect()
+    columns.iter().map(|column| graph.cell(names, column, &form)).collect()
 }
 
 fn attachment(body: Streamed, name: &str) -> Response {

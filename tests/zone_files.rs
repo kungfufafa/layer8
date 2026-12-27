@@ -193,6 +193,24 @@ fn reads_windows_line_ends_and_a_byte_order_mark() {
     );
 }
 
+#[test]
+fn reads_old_mac_line_ends_and_tells_what_lies_outside_the_zone() {
+    let zone = "$TTL 3600\rwww IN A 192.0.2.1\rwww.lain.example. IN A 192.0.2.2\rWWW.Contoh.Example. IN A 192.0.2.3\r";
+
+    let lines = read_zone_file(zone, Some("contoh.example")).unwrap();
+
+    assert_eq!(
+        records(&lines),
+        [
+            (2, "www.contoh.example", "A", "192.0.2.1"),
+            (3, "www.lain.example", "A", "192.0.2.2"),
+            (4, "www.contoh.example", "A", "192.0.2.3"),
+        ]
+    );
+    let outside: Vec<bool> = lines.iter().map(|line| line.is_outside).collect();
+    assert_eq!(outside, [false, true, false]);
+}
+
 #[laravel::test]
 async fn refuses_what_it_cannot_read_by_name(_app: Application) {
     let refusals = [
@@ -204,6 +222,10 @@ async fn refuses_what_it_cannot_read_by_name(_app: Application) {
         ("@ SOA ns1 host (\n 1 2 3\n", "Baris 1: Ada kurung buka"),
         ("@ TXT \"never closed\n", "Baris 1: Ada tanda kutip"),
         ("\tA 192.0.2.1\n", "Baris 1: Record ini tidak punya nama."),
+        (
+            "$ORIGIN\nwww IN A 192.0.2.1\n",
+            "Baris 1: $ORIGIN perlu diikuti nama domain.",
+        ),
     ];
 
     for (zone, message) in refusals {

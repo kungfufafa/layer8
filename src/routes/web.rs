@@ -1,7 +1,6 @@
 use laravel::auth::{Authenticate, RedirectIfAuthenticated};
-use laravel::http::middleware::Timeout;
 use laravel::prelude::*;
-use laravel::routing::{Action, resource};
+use laravel::routing::resource;
 
 use crate::http::handlers::{
     ai_connections, ai_models, applied_differences, apps, backup_destinations, backup_plans, backups, certificates,
@@ -139,10 +138,9 @@ pub fn routes(route: &mut Router) {
             resource!(templates);
             resource!(templates::applications);
             resource!(exports);
-            resource!(imports).middleware_for([Action::Show], Timeout::after(2.minutes()));
-            resource!(imports::confirmation)
-                .single()
-                .middleware(Timeout::after(2.minutes()));
+            resource!(imports);
+            resource!(imports::check).single();
+            resource!(imports::confirmation).single();
             resource!(settings).single();
             resource!(kinds);
 

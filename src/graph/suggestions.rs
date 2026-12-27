@@ -250,7 +250,7 @@ impl EntityType {
     }
 
     /// What tells an entity apart from others of its type.
-    fn identity(self) -> &'static [&'static str] {
+    pub fn identity(self) -> &'static [&'static str] {
         match self {
             Self::Subdomain => &["hostname"],
             Self::DnsRecord => &["subdomain_id", "record_type", "target"],
@@ -265,6 +265,12 @@ impl EntityType {
             Self::Subscription => &["plan_name", "provider_id"],
             _ => &["name"],
         }
+    }
+
+    /// Whether its form refuses a second entity with the same identity, so that the identity alone finds an
+    /// entity wherever it belongs.
+    pub fn is_one_of_a_name(self) -> bool {
+        matches!(self, Self::Domain | Self::Subdomain | Self::Environment)
     }
 
     /// What tells apart the ones that share an identity, which only has to be given when several do.
@@ -514,7 +520,7 @@ impl Graph {
     }
 
     /// What is recorded now, or the first of several links.
-    fn current_value(&self, entity: EntityKey, field: &str) -> Value {
+    pub fn current_value(&self, entity: EntityKey, field: &str) -> Value {
         if let Some(rel_type) = RelationType::named(field) {
             return json!(self.related(entity, rel_type).next());
         }

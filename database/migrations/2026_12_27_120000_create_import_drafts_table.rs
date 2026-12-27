@@ -10,6 +10,7 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
             table.foreign_id("user_id").constrained().cascade_on_delete();
             table.string("file_name");
             table.long_text("sheet");
+            table.timestamp_tz("working_until").nullable();
             table.timestamp_tz("created_at");
 
             table.index(["created_at"]);

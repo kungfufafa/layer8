@@ -4,7 +4,7 @@
 use laravel::lang;
 use serde_json::{Map, Value, json};
 
-use crate::graph::{Graph, key_of};
+use crate::graph::{Graph, Names, key_of};
 use crate::models::{EntityKey, EntityType, RelationType};
 
 /// One field of a form as a column, with the English words that `lang/id.json` turns into those of the
@@ -346,6 +346,36 @@ impl EntityType {
     }
 }
 
+impl EntityType {
+    /// The kinds in an order that imports each one after the kinds its columns point at, as far as they
+    /// don't point at each other.
+    pub fn import_order() -> Vec<&'static str> {
+        let targets = |kind: Self| -> Vec<Self> {
+            kind.form_columns()
+                .iter()
+                .flat_map(|column| match column.cell {
+                    Cell::Item(target) => vec![target],
+                    Cell::Items(targets) => targets.to_vec(),
+                    _ => Vec::new(),
+                })
+                .filter(|target| *target != kind)
+                .collect()
+        };
+        let mut left: Vec<(Self, Vec<Self>)> = Self::all().map(|kind| (kind, targets(kind))).collect();
+        let mut order = Vec::new();
+
+        while !left.is_empty() {
+            let ready = left
+                .iter()
+                .position(|(_, targets)| targets.iter().all(|target| order.contains(target)))
+                .unwrap_or(0);
+            order.push(left.remove(ready).0);
+        }
+
+        order.into_iter().map(Self::name).collect()
+    }
+}
+
 impl Column {
     /// The relation that this column links with, if it does.
     pub fn relation(&self) -> Option<RelationType> {
@@ -398,8 +428,18 @@ impl Graph {
 }
 
 impl Graph {
-    /// What a column says about an item whose form holds `form`: a text, a number, yes or no, or names.
-    pub fn cell(&self, column: &Column, form: &Map<String, Value>) -> Value {
+    /// What a column says about an item whose form holds `form`: a text, a number, yes or no, or the names
+    /// that `names` writes for what it links to.
+    pub fn cell(&self, names: &Names, column: &Column, form: &Map<String, Value>) -> Value {
+        self.cell_naming(column, form, &|key| names.of(self, key))
+    }
+
+    pub(super) fn cell_naming(
+        &self,
+        column: &Column,
+        form: &Map<String, Value>,
+        name: &dyn Fn(EntityKey) -> String,
+    ) -> Value {
         let value = value_in(form, column);
 
         match column.cell {
@@ -417,33 +457,33 @@ impl Graph {
                 json!(kinds.map(|kind| self.name_of_kind(category, &kind)).collect::<Vec<_>>())
             }
             Cell::Item(entity_type) => match value.as_u64() {
-                Some(id) => json!(self.label(entity_type.key(id))),
+                Some(id) => json!(name(entity_type.key(id))),
                 None => Value::Null,
             },
             Cell::Items(_) => {
                 let targets = value.as_array().into_iter().flatten();
-                json!(targets.filter_map(|target| self.link_text(target)).collect::<Vec<_>>())
+                json!(targets.filter_map(|target| link_text(target, name)).collect::<Vec<_>>())
             }
             Cell::Text | Cell::Number | Cell::Amount | Cell::Date | Cell::YesNo => value,
         }
     }
+}
 
-    /// The name of what a link leads to, with what the link carries besides: a share, whether it's needed,
-    /// or the address where DNS is managed.
-    fn link_text(&self, target: &Value) -> Option<String> {
-        let name = self.label(key_of(target)?);
-        let extra = match (&target["share_pct"], &target["strength"], &target["dns_url"]) {
-            (share, _, _) if !share.is_null() => Some(format!("{}%", text_of(share))),
-            (_, strength, _) if strength == "hard" => Some(lang::get!("needed")),
-            (_, _, url) if url.is_string() => Some(text_of(url)),
-            _ => None,
-        };
+/// The name of what a link leads to, with what the link carries besides: a share, whether it's needed, or the
+/// address where DNS is managed.
+fn link_text(target: &Value, name: &dyn Fn(EntityKey) -> String) -> Option<String> {
+    let name = name(key_of(target)?);
+    let extra = match (&target["share_pct"], &target["strength"], &target["dns_url"]) {
+        (share, _, _) if !share.is_null() => Some(format!("{}%", text_of(share))),
+        (_, strength, _) if strength == "hard" => Some(lang::get!("needed")),
+        (_, _, url) if url.is_string() => Some(text_of(url)),
+        _ => None,
+    };
 
-        Some(match extra {
-            Some(extra) => format!("{name}{LINK_EXTRA}{extra}"),
-            None => name,
-        })
-    }
+    Some(match extra {
+        Some(extra) => format!("{name}{LINK_EXTRA}{extra}"),
+        None => name,
+    })
 }
 
 /// What every form keeps with the links, apart from its own fields.
@@ -517,7 +557,7 @@ fn empty_form(not_applicable: Value) -> Map<String, Value> {
     Map::from_iter([("details".to_owned(), details)])
 }
 
-fn value_in(form: &Map<String, Value>, column: &Column) -> Value {
+pub fn value_in(form: &Map<String, Value>, column: &Column) -> Value {
     let details = form.get("details").unwrap_or(&Value::Null);
 
     if let Some(rel_type) = column.relation() {

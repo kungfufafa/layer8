@@ -265,8 +265,7 @@ function Inventory({ type, items, problems }: Props) {
         <span className="flex justify-center gap-2">
             <DropdownMenu>
                 <DropdownMenuTrigger render={<Button variant="outline" size="sm" />}>
-                    <IconFiles />
-                    <span className={labelClass}>File</span>
+                    <IconFiles /> File
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="w-64">
                     <DropdownMenuItem render={<a href={`/exports/${type}`} download />}>

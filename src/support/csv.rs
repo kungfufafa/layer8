@@ -6,9 +6,12 @@ use laravel::lang;
 /// What tells Excel that a file is UTF-8.
 pub const BOM: &str = "\u{feff}";
 
-/// The most rows that one file may hold. Every new row goes through its form, which reads the whole
-/// inventory, so a preview of this many takes seconds, and of five times as many takes minutes.
+/// The most rows that one file may hold. Every row is checked and saved through its form, which reads the
+/// whole inventory, so this many take a few minutes over a big one.
 pub const MAX_ROWS: usize = 1_000;
+
+/// The most columns that one file may hold, which is more than any form has fields.
+pub const MAX_COLUMNS: usize = 200;
 
 /// What cells are written apart with. Excel opens it where a comma is the decimal sign, as in Indonesia.
 pub const SEPARATOR: &str = ";";
@@ -32,8 +35,14 @@ pub struct Line {
 /// Reads a file in UTF-8, with or without a byte order mark, whose cells are separated by commas or by
 /// semicolons, as Excel writes them where a comma is the decimal sign.
 pub fn read(bytes: &[u8]) -> Result<Table, String> {
-    let text = std::str::from_utf8(bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes))
-        .map_err(|_| lang::get!("Save the file as CSV UTF-8, then upload it again."))?;
+    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+    let save_as_utf8 = || lang::get!("Save the file as CSV UTF-8, then upload it again.");
+    // UTF-16 without a byte order mark reads as UTF-8 with a NUL beside every letter, so it asks for UTF-8.
+    if bytes.iter().take(2).any(|byte| *byte == 0) {
+        return Err(save_as_utf8());
+    }
+    let text = std::str::from_utf8(bytes).map_err(|_| save_as_utf8())?;
+    refuse_nul(text)?;
     let separator = separator_of(text);
     let mut lines = records(text, separator)?
         .into_iter()
@@ -43,11 +52,30 @@ pub fn read(bytes: &[u8]) -> Result<Table, String> {
     };
     let rows: Vec<Line> = lines.collect();
 
+    if header.cells.len() > MAX_COLUMNS {
+        return Err(lang::get!(
+            "The file has :count columns. Keep at most :max, one for each field of the form.",
+            count = thousands(header.cells.len()),
+            max = thousands(MAX_COLUMNS)
+        ));
+    }
     if rows.len() > MAX_ROWS {
         return Err(lang::get!(
             "The file has :count rows. Split it into files of at most :max rows.",
-            count = rows.len().to_string(),
-            max = MAX_ROWS.to_string()
+            count = thousands(rows.len()),
+            max = thousands(MAX_ROWS)
+        ));
+    }
+    let wide = rows.iter().find(|row| {
+        row.cells
+            .iter()
+            .skip(header.cells.len())
+            .any(|cell| !cell.trim().is_empty())
+    });
+    if let Some(row) = wide {
+        return Err(lang::get!(
+            "Line :line has more cells than the file has columns. Put quotes around a cell that holds a comma or a semicolon.",
+            line = row.number.to_string()
         ));
     }
 
@@ -55,6 +83,35 @@ pub fn read(bytes: &[u8]) -> Result<Table, String> {
         header: header.cells.into_iter().map(|cell| cell.trim().to_owned()).collect(),
         rows,
     })
+}
+
+/// Refuses a NUL character, which no database keeps in a text, with the line that holds it.
+pub fn refuse_nul(text: &str) -> Result<(), String> {
+    let Some(at) = text.find('\0') else {
+        return Ok(());
+    };
+    let before = &text[..at];
+    let line = before.matches('\n').count() + before.matches('\r').count() - before.matches("\r\n").count() + 1;
+
+    Err(lang::get!(
+        "Line :line holds a NUL character, which can't be saved. Take it out, then upload the file again.",
+        line = line.to_string()
+    ))
+}
+
+/// A number as the pages write it, with dots between thousands.
+pub fn thousands(number: usize) -> String {
+    let digits = number.to_string();
+    let mut grouped = String::new();
+
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            grouped.push('.');
+        }
+        grouped.push(digit);
+    }
+
+    grouped
 }
 
 /// Writes one row, with a line end. A file begins with `BOM`, so that Excel reads it as UTF-8.
@@ -118,6 +175,8 @@ fn records(text: &str, separator: char) -> Result<Vec<Line>, String> {
     let mut lines = Vec::new();
     let mut cells = Vec::new();
     let mut cell = String::new();
+    // Kept as the cell grows, since trimming it at every character takes time with the square of its size.
+    let mut is_blank = true;
     let mut in_quotes = false;
     let mut line_number = 1;
     let mut starts_on = 1;
@@ -131,8 +190,9 @@ fn records(text: &str, separator: char) -> Result<Vec<Line>, String> {
                 cell.push('"');
             }
             '"' if in_quotes => in_quotes = false,
-            '"' if cell.trim().is_empty() => {
+            '"' if is_blank => {
                 cell.clear();
+                is_blank = false;
                 in_quotes = true;
                 quote_opened_on = line_number;
             }
@@ -148,6 +208,7 @@ fn records(text: &str, separator: char) -> Result<Vec<Line>, String> {
                     characters.next();
                 }
                 cells.push(std::mem::take(&mut cell));
+                is_blank = true;
                 lines.push(Line {
                     number: starts_on,
                     cells: std::mem::take(&mut cells),
@@ -155,8 +216,14 @@ fn records(text: &str, separator: char) -> Result<Vec<Line>, String> {
                 line_number += 1;
                 starts_on = line_number;
             }
-            _ if character == separator && !in_quotes => cells.push(std::mem::take(&mut cell)),
-            _ => cell.push(character),
+            _ if character == separator && !in_quotes => {
+                cells.push(std::mem::take(&mut cell));
+                is_blank = true;
+            }
+            _ => {
+                is_blank &= character.is_whitespace();
+                cell.push(character);
+            }
         }
     }
 

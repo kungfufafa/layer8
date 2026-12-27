@@ -60,7 +60,7 @@ pub use evaluation::{
 pub use field_meta::{FieldMeta, FieldState};
 pub use heartbeat::{Heartbeat, Process};
 pub use hop::{Certificate, Hop, HopCategory, HopListener, HopRule, TlsMode};
-pub use import_draft::{ImportDraft, Sheet, SheetColumn, SheetRow};
+pub use import_draft::{CellChange, ImportDraft, Outcome, Reason, RowResult, Sheet, SheetColumn, SheetRow};
 pub use linked_account::{IgnoredDifference, LinkedAccount, Source, SyncFailure};
 pub use mail_check::MailCheck;
 pub use monitor::{Monitor, MonitorHour, MonitorStatus, Outage, start_of_hour};

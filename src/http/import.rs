@@ -1,10 +1,12 @@
-//! Saving the rows of a file through the form of their kind, so that a row keeps every rule and derived
-//! value that the form keeps. A preview saves them too, in a transaction that it then takes back, so that
-//! it tells exactly what a save would do.
+//! Checking and saving the rows of a file through the form of their kind, so that a row keeps every rule and
+//! derived value that the form keeps. A row is checked by saving it in a transaction of its own that is taken
+//! back, and saved in one of its own that stays, so that no row holds the database longer than it needs, and
+//! what is saved stays saved.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeSet, HashMap};
 use std::pin::Pin;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use laravel::axum::body::Body;
 use laravel::db;
@@ -14,293 +16,436 @@ use laravel::prelude::*;
 use laravel::session::Session;
 use laravel::validation::{InvalidInput, ValidatesRequest, invalid};
 use laravel::{inertia, lang};
-use serde::Serialize;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::graph::{Cell, Column, Draft, DraftValue, Graph, LINK_EXTRA, cell_text, fill};
+use crate::graph::{Cell, Column, Graph, LINK_EXTRA, Names, PLACES, cell_text, fill, key_of, value_in};
 use crate::http::handlers;
 use crate::http::inventory::Editing;
 use crate::http::middleware::{check_input, ensure_changeable, refuse_secrets};
 use crate::models::{
-    App, Certificate, Clearance, Client, ComputeNode, DataResource, DataStore, Deployment, DnsRecord, Domain,
-    EntityKey, EntityType, Environment, ExternalService, Hop, HopListener, HopRule, Ip, Network, Person, Policy,
-    Project, Provider, Sheet, SheetRow, Subdomain, Subscription, Team, Workload,
+    App, CellChange, Certificate, Clearance, Client, ComputeNode, DataResource, DataStore, Deployment, DnsRecord,
+    Domain, EntityKey, EntityType, Environment, ExternalService, Hop, HopListener, HopRule, Ip, Network, Outcome,
+    Person, Policy, Project, Provider, Reason, RowResult, Sheet, SheetRow, Subdomain, Subscription, Team, Workload,
 };
+use crate::support::csv;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Mode {
-    /// Tells what each row would do, and keeps nothing.
-    Preview,
-    /// Keeps every chosen row, or none of them when one can't be saved.
-    Save,
+/// How long one request checks or saves rows before it tells what is left.
+pub const WORK_PER_REQUEST: Duration = Duration::from_secs(8);
+
+/// The most characters that a form takes in one field, which keeps a row within what a request may send.
+const LONGEST_CELL: usize = 5_000;
+
+/// Checks the rows that aren't checked yet, in the order of the file, until the time is up. Tells the lines
+/// that it checked.
+pub async fn check(session: &Session, sheet: &mut Sheet, until: Instant) -> laravel::Result<Vec<usize>> {
+    let access = Clearance::current()?;
+    let view = View::load(sheet.kind, &access).await?;
+    let file = File::read(&view, sheet);
+    let mut checked = Vec::new();
+
+    for index in 0..sheet.rows.len() {
+        if sheet.rows[index].result.is_some() {
+            continue;
+        }
+        if Instant::now() >= until && !checked.is_empty() {
+            break;
+        }
+        let result = Box::pin(file.check(session, &view, &access, sheet, index)).await?;
+        sheet.rows[index].result = Some(result);
+        checked.push(sheet.rows[index].line);
+    }
+    inertia::flash("toast", Value::Null)?;
+
+    Ok(checked)
 }
 
-/// What became of one row of a file.
-#[derive(Clone, Debug, Serialize)]
-pub struct RowResult {
-    pub line: usize,
-    #[serde(flatten)]
-    pub outcome: Outcome,
-    /// The item as the row found it, which a save must find the same.
-    pub seen: String,
-    /// What is added before the row, such as the subdomain of a record.
-    pub adds: Vec<String>,
-    pub warnings: Vec<String>,
+/// Saves the chosen rows that are still due, in the order of the file and then once more those that wait
+/// for an item that a later row adds, until the time is up. Tells the lines that it saved or refused.
+pub async fn save(session: &Session, sheet: &mut Sheet, until: Instant) -> laravel::Result<Vec<usize>> {
+    let access = Clearance::current()?;
+    let mut view = View::load(sheet.kind, &access).await?;
+    let mut done = Vec::new();
+
+    'passes: loop {
+        let due: Vec<usize> = (0..sheet.rows.len())
+            .filter(|index| sheet.is_due(&sheet.rows[*index]))
+            .collect();
+        if due.is_empty() {
+            break;
+        }
+        let mut waiting = Vec::new();
+        for &index in &due {
+            if Instant::now() >= until && !done.is_empty() {
+                break 'passes;
+            }
+            match Box::pin(save_row(session, &mut view, &access, sheet, index)).await? {
+                Some(result) => {
+                    sheet.rows[index].result = Some(result);
+                    done.push(sheet.rows[index].line);
+                }
+                None => waiting.push(index),
+            }
+        }
+        if waiting.len() == due.len() {
+            for index in waiting {
+                let read = read_row(&view, sheet, &sheet.rows[index], About::Found(&BTreeSet::new()));
+                let result = sheet.rows[index].result.take().map(|previous| RowResult {
+                    outcome: Outcome::Refused { reasons: read.reasons },
+                    adds: Vec::new(),
+                    ..previous
+                });
+                sheet.rows[index].result = result;
+                done.push(sheet.rows[index].line);
+            }
+            break;
+        }
+    }
+    inertia::flash("toast", Value::Null)?;
+
+    Ok(done)
 }
 
-#[derive(Clone, Debug, Serialize)]
-#[serde(tag = "status", rename_all = "snake_case")]
-pub enum Outcome {
-    New,
-    Changes { changes: Vec<CellChange> },
-    Same,
-    Refused { reasons: Vec<Reason> },
-    LeftOut,
-}
+/// Saves one row, unless it waits for an item that a later row adds.
+async fn save_row(
+    session: &Session,
+    view: &mut View,
+    access: &Clearance,
+    sheet: &Sheet,
+    index: usize,
+) -> laravel::Result<Option<RowResult>> {
+    let row = &sheet.rows[index];
+    let Some(previous) = row.result.clone() else {
+        return Ok(None);
+    };
+    let about = match previous.outcome {
+        Outcome::New | Outcome::After { is_new: true, .. } => About::New,
+        _ => About::Found(&BTreeSet::new()),
+    };
+    let read = read_row(view, sheet, row, about);
+    let result = |outcome: Outcome| RowResult {
+        outcome,
+        ..previous.clone()
+    };
 
-/// A column that a row changes, in the words of the file.
-#[derive(Clone, Debug, Serialize)]
-pub struct CellChange {
-    pub column: String,
-    pub from: String,
-    pub to: String,
-}
+    if read.is_waiting {
+        return Ok(None);
+    }
+    if !read.reasons.is_empty() {
+        return Ok(Some(result(Outcome::Refused { reasons: read.reasons })));
+    }
+    if read.item.is_some_and(|item| view.graph.form_of(item) == read.form) {
+        return Ok(Some(result(Outcome::Same)));
+    }
+    if fingerprint(&view.graph, read.item) != previous.seen {
+        let message = lang::get!("This item was changed after the file was checked. Check the file again.");
+        return Ok(Some(result(refused(None, message))));
+    }
 
-/// Why a row can't be saved, with the column at fault when there is one.
-#[derive(Clone, Debug, Serialize)]
-pub struct Reason {
-    pub column: Option<String>,
-    pub message: String,
-}
+    let mut form = read.form.clone();
+    let saved = db::transaction(async |_| {
+        let (local, read) = with_adds(session, access, sheet, row, read.clone(), about).await?;
+        form = read.form.clone();
+        guard(local.as_ref().unwrap_or(&*view), access, &read)?;
 
-impl RowResult {
-    pub fn is_refused(&self) -> bool {
-        matches!(self.outcome, Outcome::Refused { .. })
+        save_with_form(session, sheet.kind, &read.form, read.item, Act::Save).await
+    })
+    .await;
+
+    match saved {
+        Ok(()) => {
+            *view = View::load(sheet.kind, access).await?;
+            Ok(Some(result(Outcome::Saved)))
+        }
+        Err(error) if error.status().is_client_error() => Ok(Some(result(Outcome::Refused {
+            reasons: reasons_of(&error, sheet, &form),
+        }))),
+        Err(error) => Err(error),
     }
 }
 
-/// Runs the chosen rows of a sheet in the order of the file, and then once more those that name an item
-/// that a later row adds. `seen` holds what a preview found of each line's item, which a save must find
-/// again. The toasts of the forms go with whatever is taken back.
-pub async fn run(
+/// Adds the subdomains that a record needs, and reads the row again with them. Gives the inventory as it is
+/// then, when it added any.
+async fn with_adds(
     session: &Session,
+    access: &Clearance,
     sheet: &Sheet,
-    seen: &BTreeMap<usize, String>,
-    mode: Mode,
-) -> laravel::Result<Vec<RowResult>> {
-    let mut results: BTreeMap<usize, RowResult> = sheet
-        .rows
-        .iter()
-        .filter(|row| sheet.left_out.contains(&row.line))
-        .map(|row| (row.line, left_out(row.line)))
-        .collect();
-    let mut is_taken_back = false;
-    let access = Clearance::current()?;
-    let view = View::load(&access).await?;
-    let mut run = Run {
-        session,
-        sheet,
-        mode,
-        access,
-        known: view.whole.keys().collect(),
-        claimed: BTreeSet::new(),
-        view,
-    };
+    row: &SheetRow,
+    read: Read,
+    about: About<'_>,
+) -> laravel::Result<(Option<View>, Read)> {
+    if read.adds.is_empty() {
+        return Ok((None, read));
+    }
+    for hostname in &read.adds {
+        let mut form = EntityType::Subdomain.blank_form();
+        form.insert("hostname".to_owned(), json!(hostname));
+        save_with_form(session, EntityType::Subdomain, &form, None, Act::Save).await?;
+    }
+    let local = View::load(sheet.kind, access).await?;
+    let read = read_row(&local, sheet, row, about);
+    if let Some(reason) = read.reasons.first() {
+        invalid!("item" => reason.message.clone());
+    }
 
-    let ran = db::transaction(async |_| {
-        let mut waiting: Vec<&SheetRow> = sheet
-            .rows
-            .iter()
-            .filter(|row| !sheet.left_out.contains(&row.line))
-            .collect();
+    Ok((Some(local), read))
+}
 
-        while !waiting.is_empty() {
-            let mut still = Vec::new();
-            for row in &waiting {
-                let (result, is_waiting) = Box::pin(run.saved(row, seen.get(&row.line))).await?;
-                if is_waiting {
-                    still.push(*row);
+/// What only someone without limits may write: secrets nowhere, and items of other clients not at all.
+fn guard(view: &View, access: &Clearance, read: &Read) -> laravel::Result<()> {
+    refuse_secrets(&Value::Object(read.form.clone()))?;
+    if let Some(limits) = &access.limits {
+        let whole = &view.whole;
+        let scope = whole.scope(limits);
+        if let Some(item) = read.item {
+            ensure_changeable(&scope, Some(item), "item")?;
+        }
+        check_input(
+            &scope,
+            read.item.and_then(|item| whole.row(item)),
+            &Value::Object(read.form.clone()),
+        )?;
+    }
+
+    Ok(())
+}
+
+/// Every row of a file read at once, which tells which rows are about one item, and which name what another
+/// row adds.
+struct File {
+    reads: Vec<Read>,
+    /// The first line that is about each item.
+    first_about: HashMap<String, usize>,
+    /// The line of the row that adds an item of the file's kind, by the label of that item in lowercase.
+    adds: HashMap<String, usize>,
+    /// The first line that adds each subdomain that records need, which the later ones find added.
+    first_adding: HashMap<String, usize>,
+}
+
+impl File {
+    fn read(view: &View, sheet: &Sheet) -> Self {
+        let mut claimed = BTreeSet::new();
+        let mut reads = Vec::new();
+        let mut first_about = HashMap::new();
+        let mut adds = HashMap::new();
+        let mut first_adding = HashMap::new();
+
+        for row in &sheet.rows {
+            let read = read_row(view, sheet, row, About::Found(&claimed));
+            let outcome = row.result.as_ref().map(|result| &result.outcome);
+            let may_be_saved = (read.reasons.is_empty() || read.is_waiting)
+                && !matches!(outcome, Some(Outcome::Refused { .. } | Outcome::Skipped { .. }));
+            if !matches!(outcome, Some(Outcome::Skipped { .. })) {
+                claimed.extend(read.item);
+            }
+            if may_be_saved && let Some(about) = &read.about {
+                first_about.entry(about.clone()).or_insert(row.line);
+            }
+            if may_be_saved {
+                for hostname in &read.adds {
+                    first_adding.entry(hostname.clone()).or_insert(row.line);
                 }
-                results.insert(row.line, result);
             }
-            if still.len() == waiting.len() {
-                break;
+            if may_be_saved
+                && read.item.is_none()
+                && let Some(label) = view.graph.label_of_form(sheet.kind, &read.form)
+            {
+                adds.entry(label.to_lowercase()).or_insert(row.line);
             }
-            waiting = still;
+            reads.push(read);
         }
 
-        if mode == Mode::Save && !results.values().any(RowResult::is_refused) {
-            return Ok(());
+        Self {
+            reads,
+            first_about,
+            adds,
+            first_adding,
         }
-        is_taken_back = true;
+    }
+
+    /// What saving a row would do, found out by saving it and taking that back.
+    async fn check(
+        &self,
+        session: &Session,
+        view: &View,
+        access: &Clearance,
+        sheet: &Sheet,
+        index: usize,
+    ) -> laravel::Result<RowResult> {
+        let row = &sheet.rows[index];
+        let read = &self.reads[index];
+        let result = |outcome: Outcome| RowResult {
+            adds: if matches!(outcome, Outcome::Refused { .. }) {
+                Vec::new()
+            } else {
+                let is_first = |hostname: &&String| self.first_adding.get(*hostname) == Some(&row.line);
+                read.adds.iter().filter(is_first).cloned().collect()
+            },
+            outcome,
+            seen: fingerprint(&view.graph, read.item),
+            warnings: warnings(view, sheet, row),
+        };
+
+        let is_repeated = read
+            .about
+            .as_ref()
+            .is_some_and(|about| self.first_about.get(about).is_some_and(|line| *line != row.line));
+        if is_repeated {
+            let message = lang::get!("This item is on another row of the file already.");
+            return Ok(result(refused(None, message)));
+        }
+        if read.is_waiting {
+            let lines: Option<Vec<usize>> = read
+                .missing
+                .iter()
+                .map(|name| {
+                    self.adds
+                        .get(&name.to_lowercase())
+                        .copied()
+                        .filter(|line| *line != row.line)
+                })
+                .collect();
+            if let Some(line) = lines.and_then(|lines| lines.into_iter().max()) {
+                return Ok(result(Outcome::After {
+                    line,
+                    is_new: read.item.is_none(),
+                }));
+            }
+        }
+        if !read.reasons.is_empty() {
+            let mut reasons = read.reasons.clone();
+            let validated = save_with_form(session, sheet.kind, &read.form, read.item, Act::Validate).await;
+            if let Err(error) = validated
+                && error.downcast_ref::<InvalidInput>().is_some()
+            {
+                let named: BTreeSet<Option<String>> = reasons.iter().map(|reason| reason.column.clone()).collect();
+                let more = reasons_of(&error, sheet, &read.form);
+                reasons.extend(more.into_iter().filter(|reason| !named.contains(&reason.column)));
+            }
+            return Ok(result(Outcome::Refused { reasons }));
+        }
+        if read.item.is_some_and(|item| view.graph.form_of(item) == read.form) {
+            return Ok(result(Outcome::Same));
+        }
+
+        Ok(result(try_row(session, view, access, sheet, row, read).await?))
+    }
+}
+
+/// Saves a row in a transaction that is then taken back, and tells what the save did.
+async fn try_row(
+    session: &Session,
+    view: &View,
+    access: &Clearance,
+    sheet: &Sheet,
+    row: &SheetRow,
+    read: &Read,
+) -> laravel::Result<Outcome> {
+    let mut outcome = None;
+    let mut form = read.form.clone();
+    let tried = db::transaction(async |_| {
+        let (local, read) = with_adds(
+            session,
+            access,
+            sheet,
+            row,
+            read.clone(),
+            About::Found(&BTreeSet::new()),
+        )
+        .await?;
+        let before = local.as_ref().unwrap_or(view);
+        form = read.form.clone();
+        guard(before, access, &read)?;
+        save_with_form(session, sheet.kind, &read.form, read.item, Act::Save).await?;
+
+        outcome = Some(match read.item {
+            None => Outcome::New,
+            Some(item) => {
+                let after = View::load(sheet.kind, access).await?;
+                match changes(before, &after, sheet, item) {
+                    changes if changes.is_empty() => Outcome::Same,
+                    changes => Outcome::Changes { changes },
+                }
+            }
+        });
 
         Err(laravel::abort(409))
     })
     .await;
 
-    match ran {
-        Err(_) if is_taken_back => inertia::flash("toast", Value::Null)?,
-        ran => ran?,
-    }
-
-    Ok(results.into_values().collect())
-}
-
-/// One run through the rows of a file.
-struct Run<'a> {
-    session: &'a Session,
-    sheet: &'a Sheet,
-    mode: Mode,
-    access: Clearance,
-    /// The items that were there before the file.
-    known: BTreeSet<EntityKey>,
-    /// The items that an earlier row is about.
-    claimed: BTreeSet<EntityKey>,
-    /// Loaded again only when a row changed something, which keeps a long file from reading the
-    /// inventory once for every row.
-    view: View,
-}
-
-impl Run<'_> {
-    /// What a row became, and whether it waits for an item that another row may add.
-    async fn saved(&mut self, row: &SheetRow, seen: Option<&String>) -> laravel::Result<(RowResult, bool)> {
-        let Self {
-            session, sheet, mode, ..
-        } = *self;
-        let mut read = read_row(&self.view, sheet, row);
-        let fingerprint = fingerprint(&self.view.graph, read.item);
-        let warnings = warnings(&self.view.whole, sheet, row, self.access.limits.is_none());
-        let adds = read.adds.clone();
-        let result = |outcome: Outcome| RowResult {
-            line: row.line,
-            adds: if matches!(outcome, Outcome::Refused { .. }) {
-                Vec::new()
-            } else {
-                adds.clone()
-            },
-            outcome,
-            seen: fingerprint.clone(),
-            warnings: warnings.clone(),
-        };
-
-        if mode == Mode::Save && seen.is_some_and(|seen| *seen != fingerprint) {
-            let message = lang::get!("This item was changed after the file was checked. Check the file again.");
-            return Ok((result(refused(None, message)), false));
-        }
-        if !read.reasons.is_empty() {
-            let is_waiting = read.is_waiting;
-            return Ok((result(Outcome::Refused { reasons: read.reasons }), is_waiting));
-        }
-        if let Some(item) = read.item
-            && (!self.known.contains(&item) || !self.claimed.insert(item))
-        {
-            let message = lang::get!("Another row of the file is about this item already.");
-            return Ok((result(refused(None, message)), false));
-        }
-        if read.item.is_some_and(|item| self.view.graph.form_of(item) == read.form) {
-            return Ok((result(Outcome::Same), false));
-        }
-
-        let before = read.item.map(|item| self.view.graph.form_of(item));
-        let checked = db::transaction(async |_| {
-            if !read.adds.is_empty() {
-                for hostname in &read.adds {
-                    let mut form = EntityType::Subdomain.blank_form();
-                    form.insert("hostname".to_owned(), json!(hostname));
-                    save_with_form(session, EntityType::Subdomain, &form, None).await?;
-                }
-                self.view = View::load(&self.access).await?;
-                read = read_row(&self.view, sheet, row);
-                if let Some(reason) = read.reasons.first() {
-                    invalid!("item" => reason.message.clone());
-                }
-            }
-
-            refuse_secrets(&Value::Object(read.form.clone()))?;
-            if let Some(limits) = &self.access.limits {
-                let whole = &self.view.whole;
-                let scope = whole.scope(limits);
-                if let Some(item) = read.item {
-                    ensure_changeable(&scope, Some(item), "item")?;
-                }
-                check_input(
-                    &scope,
-                    read.item.and_then(|item| whole.row(item)),
-                    &Value::Object(read.form.clone()),
-                )?;
-                drop(scope);
-            }
-
-            save_with_form(session, sheet.kind, &read.form, read.item).await
-        })
-        .await;
-
-        let outcome = match checked {
-            Err(error) if error.status().is_client_error() => {
-                if !adds.is_empty() {
-                    self.view = View::load(&self.access).await?;
-                }
-                Outcome::Refused {
-                    reasons: reasons_of(&error, sheet, &read.form),
-                }
-            }
-            Err(error) => return Err(error),
-            Ok(()) => {
-                let previous = std::mem::replace(&mut self.view, View::load(&self.access).await?);
-                match read.item {
-                    None => Outcome::New,
-                    Some(item) if mode == Mode::Preview => {
-                        let changes = changes(&previous.graph, &self.view.graph, sheet, before.as_ref(), item);
-                        if changes.is_empty() {
-                            Outcome::Same
-                        } else {
-                            Outcome::Changes { changes }
-                        }
-                    }
-                    Some(_) => Outcome::Changes { changes: Vec::new() },
-                }
-            }
-        };
-
-        Ok((result(outcome), false))
+    match (outcome, tried) {
+        (Some(outcome), _) => Ok(outcome),
+        (None, Err(error)) if error.status().is_client_error() => Ok(Outcome::Refused {
+            reasons: reasons_of(&error, sheet, &form),
+        }),
+        (None, Err(error)) => Err(error),
+        (None, Ok(())) => Err(laravel::abort(500)),
     }
 }
 
-/// The graph as the person of the import sees it, whole and in part, with the names they may point at.
+/// The inventory as the person of the import sees it, whole and in part, with the names they may point at,
+/// and the items of the file's kind by what tells them apart.
 struct View {
     whole: Arc<Graph>,
     graph: Graph,
     names: Names,
+    alike: HashMap<String, Vec<EntityKey>>,
 }
 
 impl View {
-    async fn load(access: &Clearance) -> laravel::Result<Self> {
+    async fn load(kind: EntityType, access: &Clearance) -> laravel::Result<Self> {
         let whole = Arc::new(Graph::load().await?);
         let graph = Graph::seen_by(Arc::clone(&whole), access);
-        let names = Names::of(&graph);
+        let names = graph.names();
+        let mut alike: HashMap<String, Vec<EntityKey>> = HashMap::new();
+        for key in graph.keys().filter(|key| key.entity_type == kind) {
+            let values = kind.identity().iter().map(|field| graph.current_value(key, field));
+            if let Some(identity) = identity_key(values) {
+                alike.entry(identity).or_default().push(key);
+            }
+        }
 
-        Ok(Self { whole, graph, names })
+        Ok(Self {
+            whole,
+            graph,
+            names,
+            alike,
+        })
     }
 }
 
 /// A row read into the form of its kind.
+#[derive(Clone)]
 struct Read {
     /// The item that the row is about, when one exists already.
     item: Option<EntityKey>,
     form: Map<String, Value>,
     reasons: Vec<Reason>,
-    /// Whether every reason is a name that names nothing yet.
+    /// Whether every reason is a name of the file's kind that names nothing yet.
     is_waiting: bool,
+    missing: Vec<String>,
     /// The hostnames of the subdomains that a record needs and that don't exist yet.
     adds: Vec<String>,
+    /// What tells whether two rows are about one item: the item, or for a new one all that the row says.
+    about: Option<String>,
 }
 
-fn read_row(view: &View, sheet: &Sheet, row: &SheetRow) -> Read {
+/// Which item a row may be about.
+#[derive(Clone, Copy)]
+enum About<'a> {
+    /// One that exists, preferring among those that equal the row the ones that no other row is about.
+    Found(&'a BTreeSet<EntityKey>),
+    /// A new one, because the check found the row new: saving it adds an item, as an empty form does, also
+    /// when an earlier row of the file added one like it.
+    New,
+}
+
+fn read_row(view: &View, sheet: &Sheet, row: &SheetRow, about: About<'_>) -> Read {
     let View { graph, names, .. } = view;
     let columns = sheet.kind.form_columns();
     let mut cells: Vec<(&Column, &str, Value)> = Vec::new();
     let mut reasons = Vec::new();
+    let mut missing = Vec::new();
     let mut is_waiting = true;
     let mut adds = Vec::new();
 
@@ -310,126 +455,186 @@ fn read_row(view: &View, sheet: &Sheet, row: &SheetRow) -> Read {
             continue;
         };
         let cell = cell.trim();
+        let reason = |message: String| Reason {
+            column: Some(sheet_column.header.clone()),
+            message,
+        };
+        if cell.chars().count() > LONGEST_CELL {
+            is_waiting = false;
+            reasons.push(reason(lang::get!(
+                "At most :max characters fit into this column.",
+                max = csv::thousands(LONGEST_CELL)
+            )));
+            continue;
+        }
         match value_of(graph, names, column, cell) {
             Ok(value) => cells.push((column, cell, value)),
-            Err(Unread::Missing(_)) if sheet.kind == EntityType::DnsRecord && column.field == "subdomain_id" => {
+            Err(Unread::Missing { .. }) if sheet.kind == EntityType::DnsRecord && column.field == "subdomain_id" => {
                 adds.push(cell.to_lowercase());
             }
-            Err(unread) => {
-                let (message, waits) = match unread {
-                    Unread::Missing(message) => (message, true),
-                    Unread::Wrong(message) => (message, false),
-                };
-                is_waiting &= waits;
-                reasons.push(Reason {
-                    column: Some(sheet_column.header.clone()),
-                    message,
-                });
+            Err(Unread::Missing { message, name, kinds }) => {
+                is_waiting &= kinds.contains(&sheet.kind);
+                missing.push(name);
+                reasons.push(reason(message));
+            }
+            Err(Unread::Wrong(message)) => {
+                is_waiting = false;
+                reasons.push(reason(message));
             }
         }
     }
 
-    let identity = Draft {
-        name: None,
-        entity_type: sheet.kind,
-        values: cells
-            .iter()
-            .flat_map(|(column, _, value)| identity_values(column, value))
-            .collect(),
-    };
-    let item = if adds.is_empty() {
-        graph.find_same(&identity)
-    } else {
-        None
-    };
-    if let Some(place) = graph.unclear_place(&identity) {
-        is_waiting = false;
-        let column = columns.iter().find(|column| column.field == place);
-        reasons.push(Reason {
-            column: column.map(|column| lang::get!(column.label)),
-            message: lang::get!("Several items fit this row. Fill in this column to tell them apart."),
-        });
-    }
-
-    let current = item.map(|item| graph.form_of(item));
-    let mut form = current.clone().unwrap_or_else(|| sheet.kind.blank_form());
-    for (column, cell, value) in cells {
-        let is_unchanged = current
-            .as_ref()
-            .is_some_and(|current| same_text(column, &cell_text(column, &graph.cell(column, current)), cell));
-        let is_blank_on_new = item.is_none() && cell.is_empty();
-        if !is_unchanged && !is_blank_on_new {
-            fill(&mut form, column, value);
+    let identity = identity_of(sheet.kind, &cells, &adds);
+    let places: Vec<&(&Column, &str, Value)> = cells
+        .iter()
+        .filter(|(column, ..)| {
+            PLACES.contains(&column.field)
+                && !sheet.kind.identity().contains(&column.field)
+                && !sheet.kind.is_one_of_a_name()
+        })
+        .collect();
+    let (candidates, claimed) = match (about, &identity, adds.is_empty()) {
+        (About::Found(claimed), Some(identity), true) => {
+            (view.alike.get(identity).cloned().unwrap_or_default(), claimed)
         }
-    }
+        (About::Found(claimed), ..) => (Vec::new(), claimed),
+        (About::New, ..) => (Vec::new(), &BTreeSet::new()),
+    };
+    let candidates: Vec<EntityKey> = candidates
+        .into_iter()
+        .filter(|key| {
+            let form = graph.form_of(*key);
+            places
+                .iter()
+                .all(|(column, _, value)| linked(column, &value_in(&form, column)) == linked(column, value))
+        })
+        .collect();
+    let item = match candidates.as_slice() {
+        [] => None,
+        [key] => Some(*key),
+        several => {
+            let equal: Vec<EntityKey> = several
+                .iter()
+                .copied()
+                .filter(|key| form_for(graph, names, sheet.kind, &cells, Some(*key)) == graph.form_of(*key))
+                .collect();
+            let unclaimed = equal.iter().find(|key| !claimed.contains(key));
+            match unclaimed.or(equal.first()) {
+                Some(key) => Some(*key),
+                None => {
+                    is_waiting = false;
+                    let written: Vec<String> = several.iter().map(|key| names.of(graph, *key)).collect();
+                    reasons.push(Reason {
+                        column: None,
+                        message: lang::get!(
+                            "Several items fit this row: :items. Fill in the column that tells them apart, or give them names of their own first.",
+                            items = written.join("; ")
+                        ),
+                    });
+                    None
+                }
+            }
+        }
+    };
+
+    let form = form_for(graph, names, sheet.kind, &cells, item);
+    let about = match item {
+        Some(item) => Some(item.to_string()),
+        None if reasons.iter().all(|reason| reason.column.is_some()) => {
+            identity.map(|identity| format!("{identity}|{}", Value::Object(form.clone())))
+        }
+        None => None,
+    };
 
     Read {
         item,
         form,
         is_waiting: is_waiting && !reasons.is_empty(),
         reasons,
+        missing,
         adds,
+        about,
     }
 }
 
-/// What a cell tells about which item a row is, in the shape that finding the same item compares: the
-/// items that a field points at by key, and what a subscription covers one by one.
-fn identity_values(column: &Column, value: &Value) -> Vec<DraftValue> {
-    let draft = |field: &str, value: Value| DraftValue {
-        field: field.to_owned(),
-        value,
-    };
+/// The form of a row: what the item has now, or what a new one begins with, and every cell that says
+/// something else.
+fn form_for(
+    graph: &Graph,
+    names: &Names,
+    kind: EntityType,
+    cells: &[(&Column, &str, Value)],
+    item: Option<EntityKey>,
+) -> Map<String, Value> {
+    let current = item.map(|item| graph.form_of(item));
+    let mut form = current.clone().unwrap_or_else(|| kind.blank_form());
 
-    match column.cell {
-        _ if value.is_null() => Vec::new(),
-        Cell::Item(entity_type) => vec![draft(column.field, json!(value.as_u64().map(|id| entity_type.key(id))))],
-        Cell::Items(_) if column.field == "links.covers" => value
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|target| {
-                draft(
-                    "covers",
-                    json!({ "entity_type": target["entity_type"], "id": target["id"] }),
-                )
-            })
-            .collect(),
-        Cell::Items(_) => Vec::new(),
-        _ => vec![draft(column.field, value.clone())],
-    }
-}
-
-/// The items that someone may point at, by kind and by name in lowercase.
-struct Names(BTreeMap<(EntityType, String), Vec<EntityKey>>);
-
-impl Names {
-    fn of(graph: &Graph) -> Self {
-        let mut names: BTreeMap<(EntityType, String), Vec<EntityKey>> = BTreeMap::new();
-        for listing in graph.directory() {
-            let key = listing.entity_type.key(listing.id);
-            names
-                .entry((listing.entity_type, listing.label.to_lowercase()))
-                .or_default()
-                .push(key);
+    for (column, cell, value) in cells {
+        let is_unchanged = current
+            .as_ref()
+            .is_some_and(|current| same_text(column, &cell_text(column, &graph.cell(names, column, current)), cell));
+        let is_blank_on_new = item.is_none() && cell.is_empty();
+        if !is_unchanged && !is_blank_on_new {
+            fill(&mut form, column, value.clone());
         }
-
-        Self(names)
     }
 
-    fn find(&self, entity_types: &[EntityType], name: &str) -> Vec<EntityKey> {
-        let name = name.to_lowercase();
+    form
+}
 
-        entity_types
-            .iter()
-            .flat_map(|entity_type| self.0.get(&(*entity_type, name.clone())).into_iter().flatten().copied())
-            .collect()
+/// What tells the items of a kind apart, as a key: the fields of its identity, with letters in lowercase.
+/// `None` when the row gives none of them.
+fn identity_of(kind: EntityType, cells: &[(&Column, &str, Value)], adds: &[String]) -> Option<String> {
+    let values = kind.identity().iter().map(|field| {
+        if *field == "subdomain_id"
+            && let Some(hostname) = adds.first()
+        {
+            return json!({ "new": hostname });
+        }
+        let given = cells.iter().find(|(column, ..)| column.field == *field);
+        match given {
+            Some((column, _, value)) => match column.cell {
+                Cell::Item(entity_type) => json!(value.as_u64().map(|id| entity_type.key(id))),
+                _ => value.clone(),
+            },
+            None => Value::Null,
+        }
+    });
+
+    identity_key(values)
+}
+
+fn identity_key(values: impl Iterator<Item = Value>) -> Option<String> {
+    let values: Vec<Value> = values
+        .map(|value| match value {
+            Value::String(text) if text.is_empty() => Value::Null,
+            Value::String(text) => Value::String(text.to_ascii_lowercase()),
+            value => value,
+        })
+        .collect();
+
+    values
+        .iter()
+        .any(|value| !value.is_null())
+        .then(|| json!(values).to_string())
+}
+
+/// The items that a field of a form points at.
+fn linked(column: &Column, value: &Value) -> BTreeSet<EntityKey> {
+    match column.cell {
+        Cell::Item(entity_type) => value.as_u64().map(|id| entity_type.key(id)).into_iter().collect(),
+        _ => value.as_array().into_iter().flatten().filter_map(key_of).collect(),
     }
 }
 
 /// Why a cell can't be read.
 enum Unread {
-    /// It names an item that doesn't exist, which a later row may add.
-    Missing(String),
+    /// It names an item that doesn't exist, which a later row or another file may add.
+    Missing {
+        message: String,
+        name: String,
+        kinds: Vec<EntityType>,
+    },
     Wrong(String),
 }
 
@@ -470,12 +675,12 @@ fn value_of(graph: &Graph, names: &Names, column: &Column, cell: &str) -> Result
                     .collect::<Result<Vec<_>, _>>()?
             )
         }
-        Cell::Item(entity_type) => json!(named(names, &[entity_type], cell)?.id),
+        Cell::Item(entity_type) => json!(named(graph, names, &[entity_type], cell)?.id),
         Cell::Items(entity_types) => {
             let parts = cell.split(['\n', ';']).map(str::trim).filter(|part| !part.is_empty());
             json!(
                 parts
-                    .map(|text| target(names, entity_types, text))
+                    .map(|text| target(graph, names, entity_types, text))
                     .collect::<Result<Vec<_>, _>>()?
             )
         }
@@ -483,12 +688,12 @@ fn value_of(graph: &Graph, names: &Names, column: &Column, cell: &str) -> Result
 }
 
 /// A link with what it carries besides its name, as the export writes it.
-fn target(names: &Names, entity_types: &[EntityType], text: &str) -> Result<Value, Unread> {
+fn target(graph: &Graph, names: &Names, entity_types: &[EntityType], text: &str) -> Result<Value, Unread> {
     let (name, extra) = match text.rsplit_once(LINK_EXTRA.trim()) {
         Some((name, extra)) if names.find(entity_types, text).is_empty() => (name.trim(), Some(extra.trim())),
         _ => (text, None),
     };
-    let key = named(names, entity_types, name)?;
+    let key = named(graph, names, entity_types, name)?;
     let mut target = json!({ "entity_type": key.entity_type, "id": key.id });
 
     match extra {
@@ -510,30 +715,44 @@ fn target(names: &Names, entity_types: &[EntityType], text: &str) -> Result<Valu
 }
 
 /// The item of one of these kinds that someone may point at by this name.
-fn named(names: &Names, entity_types: &[EntityType], name: &str) -> Result<EntityKey, Unread> {
+fn named(graph: &Graph, names: &Names, entity_types: &[EntityType], name: &str) -> Result<EntityKey, Unread> {
     if name.eq_ignore_ascii_case(&lang::get!("Another client's item")) {
         return Err(Unread::Wrong(lang::get!(
             "This row points at another client's item, so only someone who sees that client can import it."
         )));
     }
     let found = names.find(entity_types, name);
-    let kind = entity_types
-        .first()
-        .map(|entity_type| entity_type.label())
-        .unwrap_or_default();
 
     match found.as_slice() {
         [key] => Ok(*key),
-        [] => Err(Unread::Missing(lang::get!(
-            "No :kind is called :name.",
-            kind = kind,
-            name = name
-        ))),
-        _ => Err(Unread::Wrong(lang::get!(
-            "Several of the :kind are called :name. Give them names of their own first.",
-            kind = kind,
-            name = name
-        ))),
+        [] => Err(Unread::Missing {
+            message: lang::get!(
+                "No :kinds is called :name.",
+                kinds = kinds_text(entity_types),
+                name = name
+            ),
+            name: name.to_owned(),
+            kinds: entity_types.to_vec(),
+        }),
+        several => {
+            let written: Vec<String> = several.iter().map(|key| names.of(graph, *key)).collect();
+            Err(Unread::Wrong(lang::get!(
+                "Several items are called :name. Write one of these instead: :names.",
+                name = name,
+                names = written.join("; ")
+            )))
+        }
+    }
+}
+
+/// The kinds that a column takes, as a sentence says them.
+fn kinds_text(entity_types: &[EntityType]) -> String {
+    let labels: Vec<String> = entity_types.iter().map(|entity_type| entity_type.label()).collect();
+
+    match labels.split_last() {
+        Some((last, [])) => last.clone(),
+        Some((last, others)) => lang::get!(":kinds or :kind", kinds = others.join(", "), kind = last),
+        None => String::new(),
     }
 }
 
@@ -605,17 +824,9 @@ fn same_text(column: &Column, current: &str, cell: &str) -> bool {
 }
 
 /// What a save of the row changed in the columns of the file.
-fn changes(
-    before: &Graph,
-    after: &Graph,
-    sheet: &Sheet,
-    form: Option<&Map<String, Value>>,
-    item: EntityKey,
-) -> Vec<CellChange> {
-    let Some(form) = form else {
-        return Vec::new();
-    };
-    let now = after.form_of(item);
+fn changes(before: &View, after: &View, sheet: &Sheet, item: EntityKey) -> Vec<CellChange> {
+    let was = before.graph.form_of(item);
+    let now = after.graph.form_of(item);
     let columns = sheet.kind.form_columns();
 
     sheet
@@ -625,8 +836,8 @@ fn changes(
             let column = columns
                 .iter()
                 .find(|column| Some(column.field) == sheet_column.field.as_deref())?;
-            let from = cell_text(column, &before.cell(column, form));
-            let to = cell_text(column, &after.cell(column, &now));
+            let from = cell_text(column, &before.graph.cell(&before.names, column, &was));
+            let to = cell_text(column, &after.graph.cell(&after.names, column, &now));
 
             (from != to).then(|| CellChange {
                 column: sheet_column.header.clone(),
@@ -637,9 +848,9 @@ fn changes(
         .collect()
 }
 
-/// What a row should know before it's saved: that a sync reads the zone of its record again. Only someone who
-/// sees every client is told which zone and account, because a zone can be another client's domain.
-fn warnings(whole: &Graph, sheet: &Sheet, row: &SheetRow, sees_accounts: bool) -> Vec<String> {
+/// What a row should know before it's saved: that a sync reads the zone of its record again. Nobody hears
+/// of a zone whose domain they don't see, and only someone who sees every client hears which account.
+fn warnings(view: &View, sheet: &Sheet, row: &SheetRow) -> Vec<String> {
     if sheet.kind != EntityType::DnsRecord {
         return Vec::new();
     }
@@ -649,40 +860,35 @@ fn warnings(whole: &Graph, sheet: &Sheet, row: &SheetRow, sees_accounts: bool) -
         .zip(&row.cells)
         .find(|(column, _)| column.field.as_deref() == Some("subdomain_id"))
         .map(|(_, cell)| cell.trim().to_lowercase());
+    let Some(hostname) = hostname else {
+        return Vec::new();
+    };
+    let Some(zone) = view.whole.dns_zone_of(&hostname) else {
+        return Vec::new();
+    };
 
-    hostname
-        .and_then(|hostname| Some((whole.dns_zone_of(&hostname)?, whole.dns_host_of(&hostname)?)))
-        .map(|(zone, account)| {
-            if sees_accounts {
-                lang::get!(
-                    "A sync reads :zone from :account, and changes this record back to what it finds there.",
-                    zone = zone,
-                    account = account.name.clone()
-                )
-            } else {
-                lang::get!("A sync reads the zone of this record, and changes it back to what it finds there.")
-            }
-        })
-        .into_iter()
-        .collect()
+    if view.graph.sees_everything() {
+        let account = view.whole.dns_host_of(&hostname).map(|account| account.name.clone());
+        vec![lang::get!(
+            "A sync reads :zone from :account, and changes this record back to what it finds there.",
+            zone = zone,
+            account = account.unwrap_or_default()
+        )]
+    } else if !view.names.find(&[EntityType::Domain], zone).is_empty() {
+        vec![lang::get!(
+            "A sync reads the zone of this record, and changes it back to what it finds there."
+        )]
+    } else {
+        Vec::new()
+    }
 }
 
-/// What the item of a row is like now, which a save compares with what the preview found.
+/// What the item of a row is like now, which a save compares with what the check found.
 fn fingerprint(graph: &Graph, item: Option<EntityKey>) -> String {
     let form = item.map(|item| graph.form_of(item));
     let digest = Sha256::digest(json!(form).to_string());
 
     digest.iter().take(12).map(|byte| format!("{byte:02x}")).collect()
-}
-
-fn left_out(line: usize) -> RowResult {
-    RowResult {
-        line,
-        outcome: Outcome::LeftOut,
-        seen: String::new(),
-        adds: Vec::new(),
-        warnings: Vec::new(),
-    }
 }
 
 fn refused(column: Option<String>, message: String) -> Outcome {
@@ -734,6 +940,13 @@ fn column_of(sheet: &Sheet, form: &Map<String, Value>, field: &str) -> Option<St
         .map(|column| column.header.clone())
 }
 
+/// What a form does with a row: only check it, or save it as well.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Act {
+    Validate,
+    Save,
+}
+
 type Saving<'a> = Pin<Box<dyn Future<Output = laravel::Result<()>> + Send + 'a>>;
 
 /// Validates a form as its route does, and saves it with the handler of its kind. Each kind saves in a
@@ -744,14 +957,23 @@ fn save_with_form<'a>(
     entity_type: EntityType,
     form: &'a Map<String, Value>,
     item: Option<EntityKey>,
+    act: Act,
 ) -> Saving<'a> {
     macro_rules! save {
         ($($kind:ident: $module:ident),* $(,)?) => {
             match entity_type {
                 $(EntityType::$kind => {
-                    fn saving<'a>(session: &'a Session, form: &'a Map<String, Value>, item: Option<EntityKey>) -> Saving<'a> {
+                    fn saving<'a>(
+                        session: &'a Session,
+                        form: &'a Map<String, Value>,
+                        item: Option<EntityKey>,
+                        act: Act,
+                    ) -> Saving<'a> {
                         Box::pin(async move {
                             let input = validated(session, form, item).await?;
+                            if act == Act::Validate {
+                                return Ok(());
+                            }
                             let saved = match item {
                                 Some(item) => {
                                     let model = $kind::find(item.id).await?.ok_or_else(|| laravel::abort(404))?;
@@ -764,7 +986,7 @@ fn save_with_form<'a>(
                         })
                     }
 
-                    saving(session, form, item)
+                    saving(session, form, item, act)
                 })*
             }
         };

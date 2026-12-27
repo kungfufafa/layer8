@@ -10,6 +10,8 @@ use crate::sources::zone::ZoneRecord;
 pub struct ZoneLine {
     pub number: usize,
     pub record: ZoneRecord,
+    /// Whether the name is outside the zone of the file: the domain given for it, or else its first `$ORIGIN`.
+    pub is_outside: bool,
 }
 
 #[derive(Debug, Default)]
@@ -25,11 +27,14 @@ struct Entry {
 /// `$ORIGIN` that the file sets.
 pub fn read_zone_file(text: &str, origin: Option<&str>) -> Result<Vec<ZoneLine>, String> {
     let mut origin = origin.map(clean).filter(|origin| !origin.is_empty());
+    let mut zone = origin.clone();
     let mut default_ttl = None;
     let mut owner: Option<String> = None;
     let mut lines = Vec::new();
+    // Old Macs end a line with a carriage return alone, which would otherwise read as one long line.
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
 
-    for entry in entries(text.strip_prefix('\u{feff}').unwrap_or(text))? {
+    for entry in entries(text.strip_prefix('\u{feff}').unwrap_or(&text))? {
         let at = |message: String| on_line(entry.number, &message);
         let mut words = entry.words.iter().map(String::as_str);
 
@@ -38,7 +43,11 @@ pub fn read_zone_file(text: &str, origin: Option<&str>) -> Result<Vec<ZoneLine>,
 
             match first.to_uppercase().as_str() {
                 "$ORIGIN" => {
-                    origin = Some(name_in(words.next().unwrap_or_default(), origin.as_deref()).map_err(at)?);
+                    let Some(name) = words.next() else {
+                        return Err(at(lang::get!("$ORIGIN needs the domain that follows it.")));
+                    };
+                    origin = Some(name_in(name, origin.as_deref()).map_err(at)?);
+                    zone = zone.or_else(|| origin.clone());
                     continue;
                 }
                 "$TTL" => {
@@ -74,9 +83,14 @@ pub fn read_zone_file(text: &str, origin: Option<&str>) -> Result<Vec<ZoneLine>,
             ..record
         };
 
+        let is_outside = zone.as_deref().map(str::to_lowercase).is_some_and(|zone| {
+            let name = record.name.to_lowercase();
+            name != zone && !name.ends_with(&format!(".{zone}"))
+        });
         lines.push(ZoneLine {
             number: entry.number,
             record: record.with_ttl(ttl.or(default_ttl)),
+            is_outside,
         });
     }
 

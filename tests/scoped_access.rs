@@ -712,7 +712,7 @@ async fn nothing_of_another_client_can_be_changed_through_any_route(app: Applica
 /// as `<kind>_id`, `<kind>_ids`, `ids`, `entities`, `items`, `relations`, or `entity_type` with `id`.
 /// The walk refuses a route that is open to them and neither here nor in `ITEMS_ELSEWHERE`, so that
 /// whoever adds one decides.
-const USUAL_FIELDS: [&str; 42] = [
+const USUAL_FIELDS: [&str; 43] = [
     "/setup",
     "/logout",
     "/password",
@@ -750,6 +750,7 @@ const USUAL_FIELDS: [&str; 42] = [
     "/verifications",
     "/templates/{template}/applications",
     "/imports",
+    "/imports/{import}/check",
     "/imports/{import}/confirmation",
     "/mail-checks",
     "/zone-checks",
@@ -2619,7 +2620,7 @@ async fn crossed_fixture(app: &Application, alfa: &Alfa, editor: &User) -> larav
     })
 }
 
-/// The editor's own file of every kind, as the export gives it, read for an import. Its preview saves each
+/// The editor's own file of every kind, as the export gives it, read for an import. Its check saves each
 /// row through its form against what the editor may see, and takes it back.
 async fn their_files_read(app: &Application, editor: &User) -> laravel::Result<Vec<String>> {
     let mut previews = Vec::new();
@@ -2636,7 +2637,24 @@ async fn their_files_read(app: &Application, editor: &User) -> laravel::Result<V
             .await
             .assert_redirect();
         let draft = ImportDraft::query().latest(ImportDraft::id).first_or_fail().await?;
-        previews.push(format!("/imports/{}", draft.id));
+        let preview = format!("/imports/{}", draft.id);
+        while ImportDraft::query()
+            .filter(ImportDraft::id.eq(draft.id))
+            .first_or_fail()
+            .await?
+            .contents()?
+            .rows
+            .iter()
+            .any(|row| row.result.is_none())
+        {
+            app.post(format!("{preview}/check"))
+                .acting_as(editor)
+                .from(&preview)
+                .json(json!({}))
+                .await
+                .assert_redirect();
+        }
+        previews.push(preview);
     }
 
     Ok(previews)
