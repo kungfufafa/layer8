@@ -202,6 +202,27 @@ impl BackupFile {
     }
 }
 
+/// A folder of a storage that Layer8 kept backups in. Their files stay there when their plan, server, or store
+/// is removed and their rows go with it, so Layer8 remembers where it put them.
+#[model]
+pub struct BackupPlace {
+    pub id: u64,
+    pub backup_destination_id: u64,
+    /// Inside the folder of the destination.
+    pub path: String,
+}
+
+impl BackupPlace {
+    /// Remembers a folder, also when two backups that write there at once both do.
+    pub async fn remember(backup_destination_id: u64, path: &str) -> laravel::Result<()> {
+        db::table("backup_places")
+            .insert_or_ignore(db::values! { backup_destination_id: backup_destination_id, path: path })
+            .await?;
+
+        Ok(())
+    }
+}
+
 impl BackupDestination {
     pub fn decrypted(&self) -> laravel::Result<String> {
         crypt::decrypt_string(&self.config)

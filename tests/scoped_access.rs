@@ -4,8 +4,8 @@ use app::actions::{AccessInput, add_monitors, change_role, mark_checked, record_
 use app::ai::agents::Assistant;
 use app::graph::{FieldKind, Graph, Problem, Step, StepNote, StepStatus};
 use app::models::{
-    AiConnection, AiProvider, App, Backup, BackupCopy, BackupDestination, BackupPlan, BackupSource, BackupStatus,
-    Certificate, Change, ChangeAction, Clearance, Client, ComputeCategory, ComputeNode, Conversation,
+    AiConnection, AiProvider, ApiToken, App, Backup, BackupCopy, BackupDestination, BackupPlan, BackupSource,
+    BackupStatus, Certificate, Change, ChangeAction, Clearance, Client, ComputeCategory, ComputeNode, Conversation,
     ConversationMessage, CopyStatus, DataResource, DataStore, Deployment, DestinationKind, DnsRecord, Domain, Engine,
     EntityKey, EntityType, Environment, Exposure, ExternalService, Frequency, GraphSetting, Hop, HopCategory,
     HopListener, HopRule, Ip, Lifecycle, Limits, LinkedAccount, MailCheck, Monitor, MonitorStatus, Network, Outage,
@@ -453,6 +453,25 @@ fn page_text(response: &laravel::testing::TestResponse) -> String {
         .replace(r"\/", "/")
 }
 
+/// A page as someone reads it: with their login, or the API with a token of their own, which it
+/// mustn't refuse.
+async fn read_page(app: &Application, page: &str, user: &User) -> laravel::Result<laravel::testing::TestResponse> {
+    if !page.starts_with("/api/v1/") {
+        return Ok(app.get(page).acting_as(user).await);
+    }
+    let (walk, token) = ApiToken::issue(user, "walk", None, None).await?;
+    let response = app.get(page).token(&token).await;
+    walk.delete().await?;
+    let status = response.status().as_u16();
+    assert!(
+        !matches!(status, 401 | 403 | 429),
+        "{page} refused the token of {:?}",
+        user.role
+    );
+
+    Ok(response)
+}
+
 /// Every route, as its method and URI, from the router itself, so that a new one is walked too.
 fn routes(app: &Application) -> Vec<(Method, String)> {
     app.routes()
@@ -540,6 +559,18 @@ async fn pages_to_walk(app: &Application, alfa: &Alfa) -> laravel::Result<Vec<St
         "/changes?kind=relation".to_owned(),
         "/changes?kind=storage".to_owned(),
         "/changes?kind=user".to_owned(),
+        format!("/api/v1/inventory?client={}", ids["client"]),
+        "/api/v1/inventory?per_page=1000".to_owned(),
+        format!(
+            "/api/v1/inventory?client={}&kind=compute_node&per_page=1&page=2",
+            alfa.client.id
+        ),
+        format!("/api/v1/problems?client={}", alfa.client.id),
+        format!("/api/v1/topology?client={}", alfa.client.id),
+        format!("/api/v1/renewals?client={}", ids["client"]),
+        format!("/api/v1/ansible?client={}", alfa.client.id),
+        "/api/v1/terraform?kind=compute_node&name=alfa-vm".to_owned(),
+        format!("/api/v1/terraform?kind=client&id={}", ids["client"]),
     ]);
 
     Ok(pages)
@@ -553,7 +584,7 @@ async fn assert_no_page_shows_b(app: &Application, alfa: &Alfa, secrets: &Secret
 
     for user in [&viewer, &editor] {
         for page in &pages {
-            let response = app.get(page).acting_as(user).await;
+            let response = read_page(app, page, user).await?;
             // The page repeats its own address, which names what was asked for...
             let found = secrets.found_in(&page_text(&response).replace(page.as_str(), ""));
 
@@ -699,15 +730,17 @@ async fn nothing_of_another_client_can_be_changed_through_any_route(app: Applica
 /// as `<kind>_id`, `<kind>_ids`, `ids`, `entities`, `items`, `relations`, or `entity_type` with `id`.
 /// The walk refuses a route that is open to them and neither here nor in `ITEMS_ELSEWHERE`, so that
 /// whoever adds one decides.
-const USUAL_FIELDS: [&str; 41] = [
+const USUAL_FIELDS: [&str; 43] = [
     "/setup",
     "/logout",
     "/password",
     "/two-factor",
     "/two-factor/recovery-codes",
+    "/api-tokens",
     "/calendar-feed",
     "/conversations",
     "/conversations/{conversation}/messages",
+    "/backup-destinations/{backup_destination}/files",
     "/domains",
     "/subdomains",
     "/dns-records",
@@ -2895,7 +2928,7 @@ async fn read_all(
     let mut reads = BTreeMap::new();
     for ask in asks {
         let read = match ask {
-            Ask::Page(role, page) => read_of(&app.get(page).acting_as(people.of(*role)).await, page),
+            Ask::Page(role, page) => read_of(&read_page(app, page, people.of(*role)).await?, page),
             Ask::Tool(role, tool, arguments) => {
                 let answer = tool_answer(app, people.of(*role), tool, arguments.clone()).await?;
                 call.replace_all(&answer, "").into_owned()
@@ -4880,8 +4913,14 @@ async fn how_a_storage_and_its_backups_are_is_told_only_to_whoever_has_it(app: A
     .await?;
 
     for user in [&limited, &everyone] {
-        for page in ["/backups", "/problems", "/data-stores"] {
-            let text = page_text(&app.get(page).acting_as(user).await);
+        for page in [
+            "/backups",
+            "/problems",
+            "/data-stores",
+            "/api/v1/problems",
+            "/api/v1/inventory?kind=data_store",
+        ] {
+            let text = page_text(&read_page(&app, page, user).await?);
             for secret in ["kunci-alfa", "akun-alfa", "4200000000"] {
                 assert!(!text.contains(secret), "{page} tells {} {secret}", user.email);
             }
@@ -4897,10 +4936,16 @@ async fn how_a_storage_and_its_backups_are_is_told_only_to_whoever_has_it(app: A
     .await?;
     let text = page_text(&app.get("/backups").acting_as(&limited).await);
     assert!(
-        ["kunci-alfa", "akun-alfa", "4200000000"]
-            .iter()
-            .all(|told| text.contains(told))
+        [
+            "kunci-alfa",
+            "4200000000",
+            "Penyimpanan ini sedang tidak bisa dihubungi."
+        ]
+        .iter()
+        .all(|told| text.contains(told))
     );
+    // Where the storage is, and what it answered, stay with the admins who fix it...
+    assert!(!text.contains("akun-alfa"));
 
     Ok(())
 }
@@ -5449,7 +5494,7 @@ async fn layer8s_own_backups_stay_with_the_admins_whoever_has_their_storage(app:
 
     for (user, _) in &people {
         for page in &pages {
-            let text = page_text(&app.get(page).acting_as(user).await);
+            let text = page_text(&read_page(&app, page, user).await?);
             assert!(
                 !text.contains("layer8-rahasia"),
                 "{page} shows Layer8's own backups to {:?}",

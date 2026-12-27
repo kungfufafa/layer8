@@ -6,7 +6,8 @@ use laravel::validation::invalid;
 use laravel::{cache, db, lang};
 
 use crate::models::{
-    BackupDestination, Clearance, Client, Conversation, Project, Role, StorageAbility, StoragePermission, User,
+    BackupDestination, Change, ChangeAction, Clearance, Client, Conversation, Project, Role, StorageAbility,
+    StoragePermission, User,
 };
 
 /// Which clients and storages someone besides the admins may use.
@@ -66,6 +67,7 @@ pub async fn remove_user(user: &User) -> laravel::Result<()> {
         for conversation in conversations {
             conversation.delete_with_messages().await?;
         }
+        record_storages(&user, &given(&user).await?, &BTreeMap::new()).await?;
 
         user.delete().await
     })
@@ -119,6 +121,40 @@ pub async fn set_access(user: &User, access: &AccessInput, field: &str) -> larav
     .await
 }
 
+/// Gives someone one storage to look through or to manage, or takes it from them, and leaves the rest of what they
+/// may do as it was.
+pub async fn set_storage_ability(
+    user: &User,
+    storage: &BackupDestination,
+    ability: Option<StorageAbility>,
+) -> laravel::Result<()> {
+    narrowing(user, async |user| {
+        if user.role == Role::Admin {
+            invalid!(ability => lang::get!(":name is an admin, who opens every storage.", name = user.name));
+        }
+        if user.role == Role::Viewer && ability == Some(StorageAbility::Manage) {
+            invalid!(ability => lang::get!("A viewer may only look at a storage."));
+        }
+
+        StoragePermission::query()
+            .filter(StoragePermission::user_id.eq(user.id))
+            .filter(StoragePermission::backup_destination_id.eq(storage.id))
+            .delete()
+            .await?;
+        if let Some(ability) = ability {
+            create!(StoragePermission {
+                user_id: user.id,
+                backup_destination_id: storage.id,
+                ability,
+            })
+            .await?;
+        }
+
+        Ok(())
+    })
+    .await
+}
+
 /// Changes what someone may do with their row locked, so that a role and an access saved at the same
 /// time are decided one after the other, each from what the other left. When it takes something away,
 /// that moment is kept...
@@ -130,9 +166,15 @@ async fn narrowing(user: &User, change: impl AsyncFnOnce(User) -> laravel::Resul
                 .lock_for_update()
                 .first_or_fail()
         };
-        let before = Clearance::of(&locked().await?).await?;
+        let was = locked().await?;
+        let before = Clearance::of(&was).await?;
+        let storages = given(&was).await?;
         change(locked().await?).await?;
         let mut user = locked().await?;
+        // An admin opens every storage without being given one...
+        if user.role != Role::Admin {
+            record_storages(&user, &storages, &given(&user).await?).await?;
+        }
 
         if Clearance::of(&user).await?.takes_away_from(&before) {
             update!(user {
@@ -144,6 +186,65 @@ async fn narrowing(user: &User, change: impl AsyncFnOnce(User) -> laravel::Resul
         Ok(())
     })
     .await
+}
+
+/// What someone may do with each storage they were given, by its id. A viewer only ever looks.
+async fn given(user: &User) -> laravel::Result<BTreeMap<u64, StorageAbility>> {
+    let may = |ability| match user.role {
+        Role::Viewer => StorageAbility::View,
+        _ => ability,
+    };
+
+    Ok(StoragePermission::query()
+        .filter(StoragePermission::user_id.eq(user.id))
+        .get()
+        .await?
+        .into_iter()
+        .map(|permission| (permission.backup_destination_id, may(permission.ability)))
+        .collect())
+}
+
+/// Writes down at each storage what someone was given of it, or that they lost it, by their name.
+async fn record_storages(
+    user: &User,
+    before: &BTreeMap<u64, StorageAbility>,
+    after: &BTreeMap<u64, StorageAbility>,
+) -> laravel::Result<()> {
+    let changed: Vec<u64> = before
+        .keys()
+        .chain(after.keys())
+        .copied()
+        .filter(|id| before.get(id) != after.get(id))
+        .collect();
+    if changed.is_empty() {
+        return Ok(());
+    }
+
+    let storages = BackupDestination::query()
+        .filter(BackupDestination::id.is_in(changed))
+        .order_by(BackupDestination::id)
+        .get()
+        .await?;
+    for storage in &storages {
+        let (person, name) = (user.name.clone(), storage.name.clone());
+        let (action, summary) = match after.get(&storage.id) {
+            Some(StorageAbility::View) => (
+                ChangeAction::Grant,
+                lang::get!(":person may look through :storage.", person = person, storage = name),
+            ),
+            Some(StorageAbility::Manage) => (
+                ChangeAction::Grant,
+                lang::get!(":person may manage :storage.", person = person, storage = name),
+            ),
+            None => (
+                ChangeAction::Revoke,
+                lang::get!(":person may no longer open :storage.", person = person, storage = name),
+            ),
+        };
+        Change::record_about(storage, action, summary).await?;
+    }
+
+    Ok(())
 }
 
 async fn keeping_an_admin(

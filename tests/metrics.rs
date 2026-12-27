@@ -352,6 +352,7 @@ async fn requests_are_counted_by_the_class_of_their_answer(app: Application) {
 
     app.get("/api/nowhere").await.assert_not_found();
     app.get("/metrics").await.assert_status(401);
+    app.get("/api/v1/inventory").token("l8_wrong").await.assert_status(401);
 
-    assert!(scrape(&app).await[not_found] >= before + 2.0);
+    assert!(scrape(&app).await[not_found] >= before + 3.0);
 }

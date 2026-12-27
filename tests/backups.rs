@@ -4,8 +4,8 @@ use std::sync::{Arc, Mutex};
 use app::actions::start_due_backups;
 use app::graph::{Graph, ProblemCode};
 use app::models::{
-    Backup, BackupDestination, BackupPlan, BackupStatus, ComputeCategory, ComputeNode, DataResource, DataStore,
-    DnsRecord, ServerConnection, Subdomain, User,
+    Backup, BackupDestination, BackupPlace, BackupPlan, BackupStatus, ComputeCategory, ComputeNode, DataResource,
+    DataStore, DnsRecord, ServerConnection, Subdomain, User,
 };
 use app::sources::Specs;
 use laravel::auth::social::{self, Provider};
@@ -215,9 +215,11 @@ async fn a_destination_must_work_and_keeps_its_secrets(app: Application) -> lara
     assert!(destination.decrypted()?.contains("provider = Cloudflare"));
     assert!(files.lock().unwrap().is_empty());
 
-    let page = app.get("/backups").acting_as(&user).await;
-    page.assert_ok();
-    assert!(!page.text().contains("very-secret"));
+    for page in ["/backups", "/backup-destinations"] {
+        let page = app.get(page).acting_as(&user).await;
+        page.assert_ok();
+        assert!(!page.text().contains("very-secret"));
+    }
 
     // A new name doesn't need the secret again, but another address does...
     let mut change = bucket();
@@ -363,12 +365,19 @@ async fn databases_are_backed_up_and_the_backup_is_tried_out(app: Application) -
         .await
         .assert_not_found();
 
-    // The files stay when it's no longer backed up...
+    // The files stay when it's no longer backed up, and so does where they are...
     app.delete(format!("/backup-plans/{}", plan.id))
         .acting_as(&user)
         .await
         .assert_redirect();
     assert_eq!(files.lock().unwrap().len(), 2);
+    let remembered: Vec<_> = BackupPlace::query()
+        .get()
+        .await?
+        .into_iter()
+        .map(|place| (place.backup_destination_id, place.path))
+        .collect();
+    assert_eq!(remembered, [(plan.backup_destination_id, "vps-1".to_owned())]);
     assert_eq!(DataStore::find_or_fail(store.id).await?.backup_target, None);
 
     Ok(())
@@ -514,7 +523,7 @@ async fn google_drive_is_ready_after_logging_in(app: Application) -> laravel::Re
             .acting_as(&user)
             .with_cookies_from(&started)
             .await
-            .assert_redirect_to("/backups");
+            .assert_redirect_to("/backup-destinations");
     }
     let mut destination = BackupDestination::query().first_or_fail().await?;
     assert_eq!(destination.checked_at, None);
@@ -528,7 +537,7 @@ async fn google_drive_is_ready_after_logging_in(app: Application) -> laravel::Re
         .acting_as(&user)
         .with_cookies_from(&again)
         .await
-        .assert_redirect_to("/backups");
+        .assert_redirect_to("/backup-destinations");
     destination.refresh().await?;
     assert!(destination.checked_at.is_some());
     assert!(destination.decrypted()?.contains("\ntoken = {\"access_token\":"));

@@ -674,7 +674,10 @@ impl ConditionKind {
             ),
             Self::Backup => ("/backups", lang::get!(":count backups failed", count = count)),
             Self::Overdue => ("/backups", lang::get!(":count backups are overdue", count = count)),
-            Self::Storage => ("/backups", lang::get!(":count storages need attention", count = count)),
+            Self::Storage => (
+                "/backup-destinations",
+                lang::get!(":count storages need attention", count = count),
+            ),
             Self::Tunnel => ("/hops", lang::get!(":count tunnels lost connections", count = count)),
             Self::Token => (
                 "/syncs",
@@ -690,6 +693,14 @@ impl ConditionKind {
             [condition] => (condition.name.clone(), condition.detail.clone()),
             _ => (name, String::new()),
         };
+        // One storage is fixed on its own page, which Masalah opens too...
+        let link = match conditions {
+            [condition] => condition
+                .item
+                .strip_prefix("backup_destination:")
+                .map_or_else(|| link.to_owned(), |id| format!("/backup-destinations/{id}")),
+            _ => link.to_owned(),
+        };
 
         Alert {
             kind: AlertKind::Problem,
@@ -702,7 +713,7 @@ impl ConditionKind {
             place: None,
             since: None,
             until: None,
-            link: link.to_owned(),
+            link,
         }
     }
 }

@@ -1,6 +1,9 @@
+use std::sync::LazyLock;
+
 use laravel::lang;
 use laravel::model::{create, update};
 use laravel::prelude::*;
+use regex::Regex;
 
 use crate::actions::backup_plans::describe_plan;
 use crate::actions::{
@@ -8,8 +11,9 @@ use crate::actions::{
 };
 use crate::jobs::{BackUp, TestBackup};
 use crate::models::{
-    Backup, BackupCopy, BackupDestination, BackupFile, BackupFiles, BackupPlan, BackupSource, BackupStatus, Change,
-    ChangeAction, ComputeNode, CopyStatus, DataResource, DataStore, FileRestore, ServerConnection, SshKey,
+    Backup, BackupCopy, BackupDestination, BackupFile, BackupFiles, BackupPlace, BackupPlan, BackupSource,
+    BackupStatus, Change, ChangeAction, ComputeNode, CopyStatus, DataResource, DataStore, Engine, FileRestore,
+    ServerConnection, SshKey,
 };
 use crate::sources::{
     COUNT_SCRIPT, FoundDatabase, Place, archive_failure, as_root, dump_script, entries, find_databases,
@@ -20,6 +24,18 @@ use crate::support::ssh::{Login, Session, quote};
 
 /// How often a plan's backups are tried out.
 const TEST_EVERY_DAYS: i64 = 30;
+
+/// The name that a backup of a database gets in its folder: the database, when it began, and a number when two
+/// names would be one, as [`Route::copy`] writes it.
+static DUMP_NAME: LazyLock<Regex> = LazyLock::new(|| {
+    let extensions = [Engine::Postgres, Engine::Mysql].map(|engine| regex::escape(engine.extension()));
+
+    Regex::new(&format!(
+        r"(?i)^(.+)-\d{{4}}-\d{{2}}-\d{{2}}-\d{{6}}(?:-\d+)?\.(?:{})$",
+        extensions.join("|")
+    ))
+    .expect("the pattern is valid")
+});
 
 /// What it takes to copy between a server and a destination.
 struct Route {
@@ -318,6 +334,8 @@ impl Route {
 
         if self.databases.is_empty() {
             failures.push(lang::get!("There are no databases to back up."));
+        } else {
+            self.remember_folder().await?;
         }
 
         for database in &self.databases {
@@ -343,6 +361,7 @@ impl Route {
             self.moment(backup)?
         );
         let command = self.command(&as_root(script));
+        self.remember_folder().await?;
         let received = self
             .storage
             .receive(command, &path, |status, said| {
@@ -375,6 +394,14 @@ impl Route {
 
                 Ok(Some(nothing_to_archive(&self.server)))
             }
+        }
+    }
+
+    /// Remembers the folder of the server at the storage, which is about to hold a backup.
+    async fn remember_folder(&self) -> laravel::Result<()> {
+        match self.folder.split('/').next() {
+            Some(server) => BackupPlace::remember(self.destination.id, server).await,
+            None => Ok(()),
         }
     }
 
@@ -602,8 +629,16 @@ async fn is_test_due(plan: &BackupPlan) -> laravel::Result<bool> {
     Ok(!was_tested)
 }
 
+/// Whether a file has the name that a backup of a database gets, in the folder of that database. It tells a
+/// backup that Layer8 forgot about, such as of a plan that was removed before Layer8 remembered its folders.
+pub(crate) fn is_dump(folder: &str, name: &str) -> bool {
+    DUMP_NAME
+        .captures(name)
+        .is_some_and(|found| found[1].eq_ignore_ascii_case(folder))
+}
+
 /// Makes a name safe to use as a file's, at every kind of destination.
-fn file_name(name: &str) -> String {
+pub(crate) fn file_name(name: &str) -> String {
     let words: Vec<&str> = name
         .split(|character: char| !character.is_alphanumeric() && !matches!(character, '_' | '.'))
         .filter(|word| !word.is_empty())

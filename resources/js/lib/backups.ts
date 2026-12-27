@@ -258,8 +258,9 @@ export function addressOf({ kind, settings, folder }: Destination) {
         drive: '',
         onedrive: '',
         s3: r2AccountOf(settings.endpoint) ? '' : settings.endpoint?.replace(/^https?:\/\//, ''),
-        sftp: `${settings.username}@${settings.host}`,
-        ftp: `${settings.username}@${settings.host}`,
+        // Only admins are told where a storage is...
+        sftp: settings.host && `${settings.username}@${settings.host}`,
+        ftp: settings.host && `${settings.username}@${settings.host}`,
         other: settings.type,
     }[kind];
 

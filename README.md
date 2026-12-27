@@ -19,6 +19,7 @@ Layer8 mencatat semua infrastruktur Anda di satu tempat: domain, DNS, server, ap
 - **Tanya AI:** ngobrol dengan AI dari halaman mana saja. Jawabannya dicari di inventaris, atau langsung ke sumbernya: registry domain dan IP, DNS publik, situsnya, dan akun provider serta server yang terhubung. Langkah mencarinya bisa dilihat. AI juga bisa menyiapkan perubahan atau data baru, yang baru disimpan setelah Anda setujui. Admin mengatur API key dan modelnya dari panel yang sama, dengan mengklik nama model di bawah kotak pesan.
 - **Evaluasi AI:** Claude, Gemini, atau layanan lain yang cocok dengan OpenAI membaca seluruh inventaris, lalu menunjukkan data yang salah, basi, atau belum terhubung, dan saran untuk susunannya. Usulan perbaikannya baru disimpan setelah Anda menekan **Terapkan**.
 - **Masalah dan biaya:** daftar hal yang perlu dibereskan, perpanjangan yang dekat, dan biaya bulanan per proyek. Perpanjangannya bisa dibaca dari kalender sendiri lewat alamat rahasia, seperti di [docs/notifikasi.md](docs/notifikasi.md#kalender-perpanjangan). Yang berisiko ikut ketahuan sendiri: database yang terbuka ke internet, backup di mesin yang sama dengan datanya, dan aplikasi penting yang bergantung pada satu firewall, proxy, atau mesin.
+- **API untuk skrip:** skrip, Ansible, dan Terraform membaca inventaris, masalah, topologi, dan perpanjangan lewat `/api/v1` dengan token milik sendiri. Token hanya bisa membaca dan tidak pernah melihat lebih dari pemiliknya. Caranya ada di [docs/api.md](docs/api.md).
 - **Pengguna dan hak akses:** tiap orang jadi admin, editor, atau hanya melihat, dan boleh menyalakan [login dua langkah](#pengguna-dan-hak-akses).
 
 ## Yang bisa dihubungkan
@@ -61,7 +62,7 @@ Yang perlu diketahui:
 - [Node.js](https://nodejs.org) 24
 - Salah satu database: PostgreSQL 17 ke atas, MySQL 8.4 ke atas, MariaDB 11.8 ke atas, atau SQLite yang tidak perlu dipasang
 - `ssh`, untuk membaca server dan mem-backup database dan file-nya
-- [rclone](https://rclone.org/install/), untuk backup dan untuk memulihkan backup yang terenkripsi. Kalau belum ada, admin bisa memasangnya dari halaman **Backup**, atau dengan `rclone:install`. Untuk rclone yang tidak ada di `PATH`, isi `RCLONE_PATH`.
+- [rclone](https://rclone.org/install/), untuk backup, untuk memulihkan backup yang terenkripsi, dan untuk halaman **Penyimpanan**. Kalau belum ada, admin bisa memasangnya dari halaman **Penyimpanan**, atau dengan `rclone:install`. Untuk rclone yang tidak ada di `PATH`, isi `RCLONE_PATH`. File yang diunggah ke penyimpanan paling besar 1 GB, kecuali diubah dengan `STORAGE_UPLOAD_LIMIT_MB`.
 
 ## Memasang di komputer sendiri
 

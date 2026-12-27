@@ -1,19 +1,21 @@
 use laravel::auth::{Authenticate, RedirectIfAuthenticated};
+use laravel::http::middleware::{LimitBody, Timeout};
 use laravel::prelude::*;
-use laravel::routing::resource;
+use laravel::routing::{Action, resource};
 
 use crate::http::handlers::{
-    ai_connections, ai_models, applied_differences, apps, backup_destinations, backup_plans, backups, calendar_feed,
-    certificates, changes, channel_tests, clients, compute_nodes, conversations, data_resources, data_stores,
-    deletions, deployments, dns_records, domains, environments, evaluations, external_services, file_plans, findings,
-    home, hop_listeners, hop_rules, hops, ignored_differences, ips, kept_records, kinds, linked_accounts, login,
-    mail_checks, monitors, networks, notification_channels, password, password_resets, people, policies, problems,
-    project_assignments, projects, providers, published_differences, rclone_installation, removed_storage_keys,
-    renewals, self_backup_plan, self_backups, server_connections, settings, setup, subdomains, subscriptions, syncs,
-    teams, telegram_chats, telegram_messages, templates, topology, two_factor, two_factor_challenge, users,
-    verifications, workloads, zone_checks, zone_edits,
+    ai_connections, ai_models, api_tokens, applied_differences, apps, backup_destinations, backup_plans, backups,
+    calendar_feed, certificates, changes, channel_tests, clients, compute_nodes, conversations, data_resources,
+    data_stores, deletions, deployments, dns_records, domains, environments, evaluations, external_services,
+    file_plans, findings, home, hop_listeners, hop_rules, hops, ignored_differences, ips, kept_records, kinds,
+    linked_accounts, login, mail_checks, monitors, networks, notification_channels, password, password_resets, people,
+    policies, problems, project_assignments, projects, providers, published_differences, rclone_installation,
+    removed_storage_keys, renewals, self_backup_plan, self_backups, server_connections, settings, setup, subdomains,
+    subscriptions, syncs, teams, telegram_chats, telegram_messages, templates, topology, two_factor,
+    two_factor_challenge, users, verifications, workloads, zone_checks, zone_edits,
 };
-use crate::http::middleware::{reject_secrets, remember_author};
+use crate::http::middleware::{authorize_storage, reject_secrets, remember_author};
+use crate::models::StorageAbility;
 
 pub fn routes(route: &mut Router) {
     route.get("/setup", setup::create);
@@ -35,7 +37,21 @@ pub fn routes(route: &mut Router) {
         route.post("/two-factor/recovery-codes", two_factor::recovery_codes::store);
         resource!(calendar_feed).single();
         resource!(linked_accounts);
-        resource!(backup_destinations);
+        resource!(backup_destinations).middleware_for([Action::Show], authorize_storage(StorageAbility::View));
+        resource!(backup_destinations::files)
+            .single()
+            .middleware_for([Action::Show], authorize_storage(StorageAbility::View))
+            .middleware_for(
+                [Action::Store, Action::Destroy],
+                authorize_storage(StorageAbility::Manage),
+            )
+            // An upload streams for as long as it takes, and deleting a large folder outlasts the usual limit.
+            .middleware_for([Action::Store], (LimitBody::none(), Timeout::none()))
+            .middleware_for([Action::Destroy], Timeout::after(10.minutes()));
+        resource!(backup_destinations::names)
+            .single()
+            .middleware(authorize_storage(StorageAbility::Manage));
+        resource!(backup_destinations::access).single();
         route.get(
             "/backup-destinations/{backup_destination}/authorization",
             backup_destinations::authorization::create,
@@ -67,8 +83,9 @@ pub fn routes(route: &mut Router) {
         resource!(channel_tests);
         resource!(ai_connections);
         resource!(ai_models);
-        resource!(users);
-        resource!(users::access).single();
+        // Who gives or takes a storage is written down at it...
+        resource!(users).middleware(remember_author);
+        resource!(users::access).single().middleware(remember_author);
         resource!(users::calendar_feed).single();
         resource!(users::password_reset).single();
         resource!(users::two_factor).single();
@@ -110,6 +127,8 @@ pub fn routes(route: &mut Router) {
             resource!(self_backup_plan).single();
             resource!(self_backups);
 
+            resource!(api_tokens::{index, store});
+            route.delete("/api-tokens/{api_token:id}", api_tokens::destroy);
             resource!(conversations);
             resource!(conversations::messages);
             resource!(evaluations);

@@ -1,5 +1,8 @@
 //! Keeps files at other places with the `rclone` program, which knows dozens of them.
 
+mod files;
+mod place;
+
 use std::collections::BTreeMap;
 use std::env::{self, consts};
 use std::fmt::Write;
@@ -16,6 +19,9 @@ use tempfile::{NamedTempFile, TempDir};
 use crate::config::services::Rclone;
 use crate::models::CryptKey;
 use crate::support::ssh::private_file;
+
+pub use files::{Failure, FileEntry, Found, StoragePath, too_large};
+pub use place::{Alignment, Host, Place, names_of};
 
 /// The options of `rclone`, as the environment variables that it reads them from.
 const OPTIONS: [(&str, &str); 7] = [
@@ -278,7 +284,7 @@ impl Storage {
         explain: impl FnOnce(Option<i32>, &str) -> String,
     ) -> Result<String, String> {
         let notes = TempDir::new().map_err(|error| error.to_string())?;
-        let result = finish(self.pipeline(SEND, &self.path(path), &notes, command)).await;
+        let result = ended(self.pipeline(SEND, &self.path(path), &notes, command)).await;
         let refused = |result: &ProcessResult| explain(result.exit_code(), &result.error_output());
 
         match (result, ending(&notes)) {
@@ -632,6 +638,28 @@ pub fn is_unsafe(config: &str) -> bool {
     })
 }
 
+/// Whether settings reach the files of the computer that Layer8 runs on, by themselves or through another
+/// place, such as an alias of a folder there.
+pub fn reaches_this_computer(config: &str) -> bool {
+    let is_local = |reference: &str| match reference.split_once(':') {
+        None => true,
+        // A place described in the value itself, such as `:local:` or `:s3,provider=AWS:`...
+        Some(("", _)) => reference.starts_with(":local"),
+        // A drive letter on Windows...
+        Some((name, _)) => name.len() == 1,
+    };
+
+    sections(config).values().any(|settings| {
+        settings.get("type").is_some_and(|kind| kind == "local")
+            || ["remote", "upstreams"]
+                .iter()
+                .filter_map(|key| settings.get(*key))
+                .flat_map(|value| value.split_whitespace())
+                .map(|reference| reference.split_once('=').map_or(reference, |(_, place)| place))
+                .any(is_local)
+    })
+}
+
 /// Replaces settings of the only place in them, or adds them.
 pub fn with_settings(config: &str, settings: &[(&str, &str)]) -> String {
     let keys: Vec<&str> = settings.iter().map(|(key, _)| *key).collect();
@@ -694,7 +722,7 @@ pub fn sections(config: &str) -> Sections {
 }
 
 async fn run(process: Process) -> Result<ProcessResult, String> {
-    let result = finish(process).await?;
+    let result = ended(process).await?;
 
     match result.successful() {
         true => Ok(result),
@@ -702,8 +730,8 @@ async fn run(process: Process) -> Result<ProcessResult, String> {
     }
 }
 
-/// Runs a process to its end, however that is.
-async fn finish(process: Process) -> Result<ProcessResult, String> {
+/// How a program ended, whatever its exit code, unless it didn't start or took too long.
+async fn ended(process: Process) -> Result<ProcessResult, String> {
     match process.run().await {
         Ok(result) => Ok(result),
         Err(error) if is_not_installed(&error) => Err(lang::get!(

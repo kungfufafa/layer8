@@ -1,77 +1,51 @@
-import { Link, usePoll } from '@inertiajs/react';
-import { IconDatabaseExport, IconKey, IconPlus } from '@tabler/icons-react';
+import { Link, router, usePage, usePoll } from '@inertiajs/react';
+import { IconCloud, IconDatabaseExport, IconPlus } from '@tabler/icons-react';
 import { useEffect, useState } from 'react';
 
 import { AddFiles } from '@/components/backups/add-files';
 import { AddPlans } from '@/components/backups/add-plans';
-import { DestinationForm } from '@/components/backups/destination-form';
-import { type Callbacks, DestinationRow } from '@/components/backups/destination-row';
-import { KeysDialog, SELF_BACKUP_SECTION } from '@/components/backups/encryption';
+import { SELF_BACKUP_SECTION } from '@/components/backups/encryption';
 import { PlanPanel } from '@/components/backups/plan-panel';
 import { PlanRow } from '@/components/backups/plan-row';
-import { RcloneMissing } from '@/components/backups/rclone-missing';
 import { SelfBackupCard } from '@/components/backups/self-backup';
 import { Page, Section, Sections } from '@/components/page';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardFooter } from '@/components/ui/card';
 import { useConnecting } from '@/hooks/use-connecting';
 import { useRole } from '@/hooks/use-role';
-import { isBusy, type StorageChoice, storageChoices } from '@/lib/backups';
-import { connectLinks } from '@/lib/navigation';
-import type {
-    Destination,
-    Plan,
-    RcloneInstallation,
-    Removal,
-    SelfBackups,
-    SelfSchedule,
-    Server,
-    StorageKeys,
-} from '@/types/backups';
+import { isBusy } from '@/lib/backups';
+import { connectLinks, queryOf } from '@/lib/navigation';
+import type { Destination, Plan, SelfBackups, Server, StorageKeys } from '@/types/backups';
 
 interface Props {
     plans: Plan[];
     destinations: Destination[];
-    /** The servers that showed another key than when they were first connected. */
-    new_host_keys: number[];
     /** The servers that Layer8 reaches over SSH, where everything is backed up from and files are restored to. */
     servers: Server[];
-    google_callback: string;
-    microsoft_callback: string;
-    /** What the rclone that Layer8 runs says that it is, or nothing when there's none. */
-    rclone?: string | null;
-    /** Only for admins. */
-    rclone_installation: RcloneInstallation | null;
     /** Only for admins. */
     self_backup: SelfBackups | null;
-    /** What removing each storage does to the backups kept there, by its id. Only for admins. */
-    removals: Record<number, Removal> | null;
-    /** Only for admins. */
+    /** Which key opens each backup, for admins. */
     keys: StorageKeys | null;
 }
 
-export default function Index({
-    plans,
-    destinations,
-    new_host_keys,
-    servers,
-    google_callback,
-    microsoft_callback,
-    rclone,
-    rclone_installation,
-    self_backup,
-    removals,
-    keys,
-}: Props) {
+export default function Index({ plans, destinations, servers, self_backup }: Props) {
     const [openId, setOpenId] = useState<number | null>(null);
     const open = plans.find(({ id }) => id === openId);
     const closePanel = () => setOpenId(null);
     const isRunning = plans.some(isBusy) || self_backup?.is_running;
     const { start, stop } = usePoll(
         3000,
-        { only: ['plans', 'destinations', 'new_host_keys', 'self_backup', 'removals', 'keys'] },
+        { only: ['plans', 'destinations', 'self_backup', 'keys'] },
         { autoStart: false },
     );
+    const { url } = usePage();
+
+    // Storages were added here before they had a page of their own, and older links still lead here...
+    useEffect(() => {
+        if (queryOf(url).get('connect') === 'storage') {
+            router.visit(connectLinks.storage.href, { replace: true });
+        }
+    }, []);
 
     useEffect(() => {
         if (isRunning) {
@@ -85,6 +59,11 @@ export default function Index({
         <Page
             icon={IconDatabaseExport}
             title="Backup"
+            actions={
+                <Button variant="outline" size="sm" nativeButton={false} render={<Link href="/backup-destinations" />}>
+                    <IconCloud /> <span className="max-md:sr-only">Penyimpanan</span>
+                </Button>
+            }
             panel={open && <PlanPanel plan={open} destinations={destinations} servers={servers} onClose={closePanel} />}
             onClosePanel={closePanel}
         >
@@ -104,18 +83,6 @@ export default function Index({
                         <SelfBackupCard selfBackup={self_backup} destinations={destinations} />
                     </Section>
                 )}
-                <Section title="Penyimpanan" description="Tempat menyimpan backup. Bisa lebih dari satu.">
-                    {rclone === null && <RcloneMissing installation={rclone_installation} />}
-                    <Destinations
-                        destinations={destinations}
-                        newHostKeys={new_host_keys}
-                        plans={plans}
-                        callbacks={{ google: google_callback, microsoft: microsoft_callback }}
-                        removals={removals}
-                        keys={keys}
-                        selfPlan={self_backup?.plan ?? null}
-                    />
-                </Section>
             </Sections>
         </Page>
     );
@@ -163,7 +130,13 @@ function Plans({ plans, destinations, servers, onOpen }: PlansProps) {
                         ) : canAdd || !canConnect ? (
                             'Belum ada yang di-backup'
                         ) : (
-                            'Tambahkan dulu penyimpanannya di bawah.'
+                            <>
+                                Tambahkan dulu penyimpanannya di{' '}
+                                <Link href={connectLinks.storage.href} className="text-primary hover:underline">
+                                    Penyimpanan
+                                </Link>
+                                .
+                            </>
                         )}
                     </p>
                 )}
@@ -183,103 +156,5 @@ function Plans({ plans, destinations, servers, onOpen }: PlansProps) {
                 <AddFiles destinations={destinations} servers={servers} onClose={() => setIsAddingFiles(false)} />
             )}
         </Card>
-    );
-}
-
-interface DestinationsProps {
-    destinations: Destination[];
-    newHostKeys: number[];
-    plans: Plan[];
-    callbacks: Callbacks;
-    removals: Record<number, Removal> | null;
-    keys: StorageKeys | null;
-    selfPlan: SelfSchedule | null;
-}
-
-function Destinations({ destinations, newHostKeys, plans, callbacks, removals, keys, selfPlan }: DestinationsProps) {
-    const [isAsked] = useConnecting('storage');
-    const [adding, setAdding] = useState<StorageChoice | null>(isAsked ? 'drive' : null);
-    const [isShowingRemoved, setIsShowingRemoved] = useState(false);
-    const removed = keys?.removed ?? [];
-    const { isAdmin } = useRole();
-
-    return (
-        <Card>
-            {destinations.length > 0 ? (
-                <>
-                    <CardContent className="p-0">
-                        <ul className="divide-y">
-                            {destinations.map((destination) => (
-                                <DestinationRow
-                                    key={destination.id}
-                                    destination={destination}
-                                    destinations={destinations}
-                                    hasNewHostKey={newHostKeys.includes(destination.id)}
-                                    plans={plans}
-                                    callbacks={callbacks}
-                                    keyCount={keys?.counts[destination.id] ?? 0}
-                                    removal={removals?.[destination.id] ?? null}
-                                    selfPlan={selfPlan}
-                                />
-                            ))}
-                        </ul>
-                    </CardContent>
-                    {isAdmin && (
-                        <CardFooter className="flex-wrap gap-1 px-2 py-1.5">
-                            <Button variant="ghost" size="sm" onClick={() => setAdding('drive')}>
-                                <IconPlus /> Tambah penyimpanan
-                            </Button>
-                            {removed.length > 0 && (
-                                <RemovedKeys names={removed} onShow={() => setIsShowingRemoved(true)} />
-                            )}
-                        </CardFooter>
-                    )}
-                </>
-            ) : (
-                <>
-                    <CardContent className="px-4 py-2.5 text-muted-foreground">Belum ada penyimpanan</CardContent>
-                    {isAdmin && (
-                        <CardFooter className="flex-wrap justify-center gap-2 py-4">
-                            {removed.length > 0 && (
-                                <RemovedKeys names={removed} onShow={() => setIsShowingRemoved(true)} />
-                            )}
-                            {Object.entries(storageChoices).map(([choice, { label, icon: Icon }]) => (
-                                <Button
-                                    key={choice}
-                                    variant="outline"
-                                    onClick={() => setAdding(choice as StorageChoice)}
-                                >
-                                    <Icon /> {label}
-                                </Button>
-                            ))}
-                        </CardFooter>
-                    )}
-                </>
-            )}
-            {isShowingRemoved && (
-                <KeysDialog
-                    title="Kunci enkripsi penyimpanan yang sudah dihapus"
-                    url="/removed-storage-keys"
-                    onClose={() => setIsShowingRemoved(false)}
-                />
-            )}
-            {adding && (
-                <DestinationForm
-                    initialChoice={adding}
-                    destinations={destinations}
-                    callbacks={callbacks}
-                    onClose={() => setAdding(null)}
-                />
-            )}
-        </Card>
-    );
-}
-
-/** The keys of storages that were removed stay, for the files that they encrypted there. */
-function RemovedKeys({ names, onShow }: { names: string[]; onShow: () => void }) {
-    return (
-        <Button variant="ghost" size="sm" onClick={onShow}>
-            <IconKey /> Kunci {names.join(', ')} (sudah dihapus)
-        </Button>
     );
 }
