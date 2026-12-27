@@ -8,7 +8,7 @@ use laravel::{context, crypt, lang};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::models::{BackupDestination, EntityKey, EntityType, NotificationChannel, Relation, User};
+use crate::models::{BackupDestination, EntityKey, EntityType, MaintenanceWindow, NotificationChannel, Relation, User};
 use crate::support::secrets;
 
 /// What happened to an entity of the inventory, or to something outside it, such as a storage.
@@ -69,6 +69,8 @@ pub enum SubjectType {
     Relation,
     /// Where alerts go, which only admins change.
     Channel,
+    /// A maintenance window, on the client, project, or server that it's for.
+    Window,
 }
 
 /// Where a change came from.
@@ -280,6 +282,29 @@ impl Change {
             subject_type,
             subject_id: id,
             subject_name: name,
+            action,
+            summary: summary.into(),
+            changed_by: author(),
+            changed_at: laravel::now().timestamp(),
+        })
+        .await
+    }
+
+    /// Records what happened to a maintenance window, on the item that it's for, so that whoever sees that item
+    /// reads it in its history.
+    pub async fn record_window(
+        window: &MaintenanceWindow,
+        action: ChangeAction,
+        summary: impl Into<String>,
+    ) -> laravel::Result<Self> {
+        let target = window.target();
+
+        create!(Self {
+            entity_type: target.map(|key| key.entity_type),
+            entity_id: target.map(|key| key.id),
+            subject_type: SubjectType::Window,
+            subject_id: window.id,
+            subject_name: String::new(),
             action,
             summary: summary.into(),
             changed_by: author(),

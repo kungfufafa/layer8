@@ -14,7 +14,7 @@ use laravel::validation::invalid;
 use serde_json::{Map, Value, json};
 
 use crate::graph::{Graph, Scope, with_graph_as_found};
-use crate::models::{Change, Clearance, EntityKey, EntityType, Monitor, StorageAbility, User};
+use crate::models::{Change, Clearance, EntityKey, EntityType, MaintenanceWindow, Monitor, StorageAbility, User};
 
 /// What only makes sense for the whole installation, or acts on all of it.
 pub const CLOSED: [&str; 7] = [
@@ -130,6 +130,10 @@ async fn item_of_param(graph: &Graph, name: &str, value: &str) -> laravel::Resul
 
     if name == "monitor" {
         return Ok(Monitor::find(id).await?.and_then(|monitor| graph.watched_by(&monitor)));
+    }
+    // A window for everything is no item, which someone with limits may not change...
+    if name == "maintenance_window" {
+        return Ok(MaintenanceWindow::find(id).await?.and_then(|window| window.target()));
     }
 
     Ok(EntityType::all()

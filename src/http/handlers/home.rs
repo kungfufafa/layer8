@@ -2,8 +2,11 @@ use laravel::auth::Authenticated;
 use laravel::inertia::{self, Page, props};
 use serde_json::{Value, json};
 
-use crate::graph::{Graph, Target, admin_problems};
-use crate::models::{AiConnection, BackupDestination, EntityType, NotificationChannel, Role, User};
+use crate::graph::{Graph, Target, admin_problems, muted_marks};
+use crate::http::handlers::maintenance_windows::shown;
+use crate::models::{
+    AiConnection, BackupDestination, Clearance, EntityType, MaintenanceWindow, NotificationChannel, Role, User,
+};
 
 /// The first page: what needs attention, how things are going, and what isn't set up yet.
 pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
@@ -13,6 +16,14 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
         Role::Admin => admin_problems(&graph).await?,
         Role::Editor | Role::Viewer => Vec::new(),
     };
+    let interruptions = graph.interruptions();
+    let muted = muted_marks(&problems, &admin_problems, &interruptions).await?;
+    let access = Clearance::current()?;
+    let open_windows: Vec<Value> = MaintenanceWindow::open_at(laravel::now().timestamp())
+        .await?
+        .iter()
+        .filter_map(|window| shown(&graph, &access, &user, window))
+        .collect();
     let monitors: Vec<Value> = graph
         .targets()
         .iter()
@@ -36,7 +47,9 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
         props! {
             problems,
             admin_problems,
-            "interruptions" => graph.interruptions(),
+            interruptions,
+            muted,
+            open_windows,
             monitors,
             backed_up,
             "renewals" => renewals(&graph),

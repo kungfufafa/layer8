@@ -1,0 +1,262 @@
+use laravel::auth::Authenticated;
+use laravel::inertia::{self, Page, props};
+use laravel::lang;
+use laravel::model::{create, update};
+use laravel::prelude::*;
+use laravel::time::Timestamp;
+use laravel::validation::invalid;
+use serde_json::{Value, json};
+
+use crate::graph::Graph;
+use crate::http::inventory::toast;
+use crate::models::{
+    Change, ChangeAction, Clearance, Client, ComputeNode, EntityKey, EntityType, LONGEST_WINDOW_DAYS, Lifecycle,
+    MaintenanceWindow, Project, Role, User,
+};
+
+/// How long a window that ended is still listed.
+const ENDED_SHOWN_DAYS: i64 = 7;
+
+#[laravel::input]
+#[validate(authenticated)]
+pub struct WindowInput {
+    #[validate(exists(Client::id), label = "client")]
+    client_id: Option<u64>,
+    #[validate(exists(Project::id), label = "project")]
+    project_id: Option<u64>,
+    #[validate(exists(ComputeNode::id), label = "server")]
+    compute_node_id: Option<u64>,
+    /// Left out to start now.
+    starts_at: Option<Timestamp>,
+    ends_at: Option<Timestamp>,
+    #[validate(required, max_length(500), label = "reason")]
+    reason: String,
+}
+
+#[laravel::input]
+#[validate(authenticated)]
+pub struct ChangedWindowInput {
+    /// Only a window that hasn't started may start at another time.
+    starts_at: Option<Timestamp>,
+    ends_at: Option<Timestamp>,
+    #[validate(required, max_length(500), label = "reason")]
+    reason: String,
+}
+
+pub async fn index(Authenticated(me): Authenticated<User>) -> laravel::Result<Page> {
+    let graph = Graph::visible().await?;
+    let access = Clearance::current()?;
+    let now = laravel::now().timestamp();
+    let windows = MaintenanceWindow::query()
+        .filter(MaintenanceWindow::ends_at.gt(now - ENDED_SHOWN_DAYS.days()))
+        .order_by(MaintenanceWindow::starts_at)
+        .order_by(MaintenanceWindow::id)
+        .get()
+        .await?;
+
+    Ok(inertia::render(
+        "MaintenanceWindows/Index",
+        props! {
+            "windows" => windows.iter().filter_map(|window| shown(&graph, &access, &me, window)).collect::<Vec<_>>(),
+            "targets" => targets(&graph, &access),
+            "can_mute_everything" => access.role == Role::Admin,
+            "longest_days" => LONGEST_WINDOW_DAYS,
+        },
+    ))
+}
+
+pub async fn store(
+    Authenticated(me): Authenticated<User>,
+    Valid(input): Valid<WindowInput>,
+) -> laravel::Result<Redirect> {
+    let target = target_of(&input)?;
+    let graph = Graph::visible().await?;
+    ensure_may_mute(&graph, &Clearance::current()?, target)?;
+    let now = laravel::now().timestamp();
+    let starts_at = input.starts_at.map_or(now, |starts_at| starts_at.max(now));
+    let ends_at = check_times(starts_at, input.ends_at, now)?;
+
+    let window = create!(MaintenanceWindow {
+        client_id: input.client_id,
+        project_id: input.project_id,
+        compute_node_id: input.compute_node_id,
+        starts_at,
+        ends_at,
+        reason: input.reason.trim(),
+        user_id: me.id,
+        created_at: now,
+    })
+    .await?;
+    let summary = lang::get!(
+        "A maintenance window for :name was planned: :reason",
+        name = name_of(target).await?,
+        reason = window.reason
+    );
+    Change::record_window(&window, ChangeAction::Create, summary).await?;
+
+    toast(&lang::get!("The maintenance window was saved."))
+}
+
+/// Moves the end of a window, and the start of one that hasn't started yet.
+pub async fn update(
+    mut maintenance_window: MaintenanceWindow,
+    Valid(input): Valid<ChangedWindowInput>,
+) -> laravel::Result<Redirect> {
+    let target = maintenance_window.target();
+    ensure_may_mute(&Graph::visible().await?, &Clearance::current()?, target)?;
+    let now = laravel::now().timestamp();
+    ensure_not_over(&maintenance_window, now)?;
+    let starts_at = match maintenance_window.starts_at <= now {
+        true => maintenance_window.starts_at,
+        false => input.starts_at.map_or(maintenance_window.starts_at, |starts_at| starts_at.max(now)),
+    };
+    let ends_at = check_times(starts_at, input.ends_at, now)?;
+
+    update!(maintenance_window {
+        starts_at,
+        ends_at,
+        reason: input.reason.trim(),
+    })
+    .await?;
+    let summary = lang::get!("The maintenance window for :name was changed.", name = name_of(target).await?);
+    Change::record_window(&maintenance_window, ChangeAction::Update, summary).await?;
+
+    toast(&lang::get!("The maintenance window was saved."))
+}
+
+/// Ends a window that is open now, which stays listed, and takes back one that hasn't started.
+pub async fn destroy(mut maintenance_window: MaintenanceWindow) -> laravel::Result<Redirect> {
+    let target = maintenance_window.target();
+    ensure_may_mute(&Graph::visible().await?, &Clearance::current()?, target)?;
+    let now = laravel::now().timestamp();
+    ensure_not_over(&maintenance_window, now)?;
+    let name = name_of(target).await?;
+
+    if maintenance_window.starts_at <= now {
+        update!(maintenance_window { ends_at: now }).await?;
+        let summary = lang::get!("The maintenance window for :name was ended early.", name = name);
+        Change::record_window(&maintenance_window, ChangeAction::Update, summary).await?;
+
+        return toast(&lang::get!("The maintenance window was ended."));
+    }
+
+    let summary = lang::get!("The maintenance window for :name was taken back.", name = name);
+    Change::record_window(&maintenance_window, ChangeAction::Delete, summary).await?;
+    maintenance_window.delete().await?;
+
+    toast(&lang::get!("The maintenance window was taken back."))
+}
+
+/// A window as someone reads it, when they see what it's for. Its reason is free text, so only those who see
+/// every client and whoever wrote it read it.
+pub fn shown(graph: &Graph, access: &Clearance, me: &User, window: &MaintenanceWindow) -> Option<Value> {
+    let target = window.target();
+    if target.is_some_and(|key| graph.row(key).is_none()) {
+        return None;
+    }
+    let reads_reason = graph.sees_everything() || window.user_id == Some(me.id);
+
+    Some(json!({
+        "id": window.id,
+        "target": target.map(|key| json!({ "entity_type": key.entity_type, "id": key.id, "label": graph.label(key) })),
+        "starts_at": window.starts_at,
+        "ends_at": window.ends_at,
+        "reason": reads_reason.then_some(&window.reason),
+        "may_change": may_mute(graph, access, target),
+    }))
+}
+
+/// What someone may mute: what they may change, and everything only as an admin.
+fn may_mute(graph: &Graph, access: &Clearance, target: Option<EntityKey>) -> bool {
+    match target {
+        _ if access.role == Role::Viewer => false,
+        Some(key) => graph.may_change(key),
+        None => access.role == Role::Admin,
+    }
+}
+
+fn ensure_may_mute(graph: &Graph, access: &Clearance, target: Option<EntityKey>) -> laravel::Result<()> {
+    if !may_mute(graph, access, target) {
+        match target {
+            Some(_) => invalid!(target => lang::get!("You may mute only what you may change.")),
+            None => invalid!(target => lang::get!("Only admins mute everything.")),
+        }
+    }
+
+    Ok(())
+}
+
+/// The client, project, or server that a new window is for, or nothing for everything.
+fn target_of(input: &WindowInput) -> laravel::Result<Option<EntityKey>> {
+    let chosen: Vec<EntityKey> = [
+        (EntityType::Client, input.client_id),
+        (EntityType::Project, input.project_id),
+        (EntityType::ComputeNode, input.compute_node_id),
+    ]
+    .into_iter()
+    .filter_map(|(entity_type, id)| Some(entity_type.key(id?)))
+    .collect();
+
+    match chosen[..] {
+        [] => Ok(None),
+        [one] => Ok(Some(one)),
+        _ => invalid!(target => lang::get!("Choose one client, project, or server, or none for everything.")),
+    }
+}
+
+/// The end of a window, which comes after its start and later than now, within the longest a window lasts.
+fn check_times(starts_at: Timestamp, ends_at: Option<Timestamp>, now: Timestamp) -> laravel::Result<Timestamp> {
+    let Some(ends_at) = ends_at else {
+        invalid!(ends_at => lang::get!("Choose when it ends."));
+    };
+    if ends_at <= now {
+        invalid!(ends_at => lang::get!("The end has to be in the future."));
+    }
+    if ends_at <= starts_at {
+        invalid!(ends_at => lang::get!("The end has to come after the start."));
+    }
+    if ends_at > starts_at + LONGEST_WINDOW_DAYS.days() {
+        invalid!(ends_at => lang::get!("A window lasts at most :days days.", days = LONGEST_WINDOW_DAYS));
+    }
+
+    Ok(ends_at)
+}
+
+fn ensure_not_over(window: &MaintenanceWindow, now: Timestamp) -> laravel::Result<()> {
+    if window.ends_at <= now {
+        invalid!(ends_at => lang::get!("This window is over already."));
+    }
+
+    Ok(())
+}
+
+/// What a window is for, by its name in the whole inventory, for the history.
+async fn name_of(target: Option<EntityKey>) -> laravel::Result<String> {
+    Ok(match target {
+        Some(key) => Graph::as_found().await?.label(key),
+        None => lang::get!("everything"),
+    })
+}
+
+/// The clients, projects, and servers that someone may mute.
+fn targets(graph: &Graph, access: &Clearance) -> Value {
+    let listed = |keys: Vec<EntityKey>| -> Vec<Value> {
+        keys.into_iter()
+            .filter(|key| may_mute(graph, access, Some(*key)))
+            .map(|key| json!({ "id": key.id, "label": graph.label(key) }))
+            .collect()
+    };
+
+    json!({
+        "client": listed(graph.clients.iter().map(EntityKey::from).collect()),
+        "project": listed(graph.projects.iter().map(EntityKey::from).collect()),
+        "compute_node": listed(
+            graph
+                .compute_nodes
+                .iter()
+                .filter(|server| server.lifecycle != Lifecycle::Decommissioned)
+                .map(EntityKey::from)
+                .collect()
+        ),
+    })
+}
