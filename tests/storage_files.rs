@@ -71,9 +71,10 @@ fn rclone(folder: &Path, process: &Invocation) -> FakeResult {
         ["lsjson", "--stat", "--no-mimetype", "--", target] => {
             let target = local(target);
 
+            // At the level that Layer8 logs at, `rclone` says that nothing is there only by its exit code...
             match target.exists() {
                 true => process::result().output(told(target.parent().unwrap_or(folder), &target).to_string()),
-                false => missing(),
+                false => process::result().exit_code(3),
             }
         }
         ["deletefile", "--", target] => done(fs::remove_file(local(target))),
@@ -858,6 +859,56 @@ async fn the_computer_that_layer8_runs_on_is_never_looked_through(app: Applicati
     Ok(())
 }
 
+#[laravel::test]
+async fn what_s3_calls_a_folder_is_one_only_when_something_is_in_it(app: Application) -> laravel::Result<()> {
+    let processes = process::fake()
+        .with("rclone *", |process: &Invocation| {
+            let arguments: Vec<String> = process
+                .arguments()
+                .iter()
+                .map(|argument| argument.to_string_lossy().into_owned())
+                .collect();
+            let nameless = json!({ "Path": "", "Name": "", "Size": -1, "IsDir": true });
+            let invoice = json!([{ "Path": "faktur.pdf", "Name": "faktur.pdf", "Size": 6, "IsDir": false }]);
+
+            match arguments.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+                ["lsjson", "--stat", ..] => process::result().output(nameless.to_string()),
+                ["lsjson", "--no-mimetype", "--", "fil:arsip/2025"] => process::result().output(invoice.to_string()),
+                ["lsjson", "--no-mimetype", "--", _] => process::result().output("[]"),
+                ["purge", "--", "fil:arsip/2025"] => process::result(),
+                _ => panic!("unexpected: {}", process.command()),
+            }
+        })
+        .prevent_stray_processes();
+    let office = storage("Kantor", Access::AllFiles).await?;
+    let manager = given(&office, Role::Editor, StorageAbility::Manage).await?;
+
+    app.get(file_at(&office, "arsip/kontrak.pdf"))
+        .acting_as(&manager)
+        .await
+        .assert_not_found();
+    app.delete(file_at(&office, "arsip/kontrak.pdf"))
+        .acting_as(&manager)
+        .header("accept", "application/json")
+        .await
+        .assert_invalid_messages(&[("path", "Ini sudah tidak ada")]);
+    app.delete(file_at(&office, "arsip/2025"))
+        .acting_as(&manager)
+        .await
+        .assert_redirect();
+
+    processes.assert_ran_where(|process| process.arguments() == ["purge", "--", "fil:arsip/2025"]);
+    let told: Vec<_> = Change::query()
+        .get()
+        .await?
+        .into_iter()
+        .map(|change| change.summary)
+        .collect();
+    assert_eq!(told, ["Folder arsip/2025 dihapus dari Kantor."]);
+
+    Ok(())
+}
+
 fn small_uploads() -> Application {
     app::testing::configure()
         .with_env("STORAGE_UPLOAD_LIMIT_MB", "1")
@@ -928,7 +979,6 @@ lsjson)
     elif [ -f "$target" ]; then
         printf '{"Path":"%s","Name":"%s","Size":%s,"IsDir":false}\n' "$name" "$name" "$(wc -c < "$target" | tr -d ' ')"
     else
-        echo 'ERROR : object not found' >&2
         exit 3
     fi ;;
 version) echo 'rclone v1.71.0' ;;

@@ -9,12 +9,13 @@ use laravel::lang;
 use laravel::process::{Process, ProcessTimedOut};
 use laravel::stream::{Stream, StreamExt, try_stream};
 use laravel::task;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize, Serializer};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{ChildStderr, Command};
 use tokio::task::JoinHandle;
 
-use super::{OPTIONS, SKIP_TRASH, Storage, explain, is_missing, is_not_installed, run};
+use super::{OPTIONS, SKIP_TRASH, Storage, ended, explain, is_not_installed, run};
 
 /// What looking through a place leaves out or speeds up. Links on a server and shortcuts at Google can lead
 /// into a folder that the person mustn't see, and S3 would otherwise ask for the time of every file by itself.
@@ -146,26 +147,30 @@ impl Storage {
     pub async fn entries(&self, folder: &StoragePath) -> Result<Option<Vec<FileEntry>>, String> {
         let listing = self.browse(["lsjson", "--no-mimetype", "--", &self.at(folder)]);
 
-        match run(listing.timeout(LIST_LIMIT)).await {
-            Ok(listed) => serde_json::from_slice(listed.output_bytes())
-                .map(Some)
-                .map_err(|error| error.to_string()),
-            Err(failure) if is_missing(&failure) => Ok(None),
-            Err(failure) => Err(failure),
-        }
+        told(listing.timeout(LIST_LIMIT)).await
     }
 
     /// The file or folder at a path, or `None` when there's nothing there.
     pub async fn entry(&self, path: &StoragePath) -> Result<Option<FileEntry>, String> {
         let stat = self.browse(["lsjson", "--stat", "--no-mimetype", "--", &self.at(path)]);
+        let Some(entry) = told::<FileEntry>(stat.timeout(LIST_LIMIT)).await? else {
+            return Ok(None);
+        };
 
-        match run(stat.timeout(LIST_LIMIT)).await {
-            Ok(found) => serde_json::from_slice(found.output_bytes())
-                .map(Some)
-                .map_err(|error| error.to_string()),
-            Err(failure) if is_missing(&failure) => Ok(None),
-            Err(failure) => Err(failure),
+        // At S3 a folder is only the start of other names, so whatever isn't a file is told as a folder without
+        // a name, also when nothing is there...
+        if entry.is_folder && entry.name.is_empty() {
+            let is_there = self.entries(path).await?.is_some_and(|inside| !inside.is_empty());
+            let name = path.name().unwrap_or_default().to_owned();
+
+            return Ok(is_there.then(|| FileEntry {
+                path: name.clone(),
+                name,
+                ..entry
+            }));
         }
+
+        Ok(Some(entry))
     }
 
     /// The files and folders below a folder, at any depth, that `matches` lets through. It stops at `limit`
@@ -403,6 +408,20 @@ pub fn too_large(limit: u64) -> String {
     };
 
     lang::get!("The file is larger than :size.", size = size)
+}
+
+/// What `rclone` told, or `None` when nothing is at the path, which only its exit code says at the level that
+/// it logs at.
+async fn told<T: DeserializeOwned>(process: Process) -> Result<Option<T>, String> {
+    let result = ended(process).await?;
+
+    match result.exit_code() {
+        Some(0) => serde_json::from_slice(result.output_bytes())
+            .map(Some)
+            .map_err(|error| error.to_string()),
+        Some(3 | 4) => Ok(None),
+        _ => Err(explain(&result.error_output())),
+    }
 }
 
 fn not_started(error: io::Error) -> String {

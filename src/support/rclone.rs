@@ -540,9 +540,18 @@ pub fn sections(config: &str) -> Sections {
 }
 
 async fn run(process: Process) -> Result<ProcessResult, String> {
+    let result = ended(process).await?;
+
+    match result.successful() {
+        true => Ok(result),
+        false => Err(explain(&result.error_output())),
+    }
+}
+
+/// How a program ended, whatever its exit code, unless it didn't start or took too long.
+async fn ended(process: Process) -> Result<ProcessResult, String> {
     match process.run().await {
-        Ok(result) if result.successful() => Ok(result),
-        Ok(result) => Err(explain(&result.error_output())),
+        Ok(result) => Ok(result),
         Err(error) if is_not_installed(&error) => {
             Err(lang::get!("rclone isn't installed on the computer Layer8 runs on."))
         }
