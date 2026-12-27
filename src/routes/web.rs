@@ -54,6 +54,8 @@ pub fn routes(route: &mut Router) {
             "/backup-destinations/{backup_destination}/host-key",
             backup_destinations::host_key::store,
         );
+        resource!(backup_destinations::encryption).single();
+        resource!(backup_destinations::key_disclosure).single();
         resource!(rclone_installation).single();
         resource!(notification_channels);
         resource!(notification_channels::pause).single();
