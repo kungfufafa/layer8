@@ -37,6 +37,7 @@ import {
 import { Status } from '@/components/ui/status';
 import { useRole } from '@/hooks/use-role';
 import { formatDateTime } from '@/lib/inventory';
+import { describeFailure } from '@/lib/monitors';
 import type { Channel, ChannelKind } from '@/types/monitors';
 
 const kinds = {
@@ -54,7 +55,7 @@ interface Props {
 export function ChannelRow({ channel, channels, canEmail }: Props) {
     const [action, setAction] = useState<'edit' | 'remove' | null>(null);
     const { isAdmin } = useRole();
-    const { id, name, kind, chat_name, is_paused, is_silent, failure, failed_at, sent_at } = channel;
+    const { id, name, kind, chat_name, is_paused, is_silent, failure, sent_at } = channel;
     const { icon: Icon, edit, removed } = kinds[kind];
     const close = () => setAction(null);
     const forms = {
@@ -79,12 +80,7 @@ export function ChannelRow({ channel, channels, canEmail }: Props) {
             <Icon className="size-5 shrink-0 text-foreground-secondary" />
             <div className="min-w-0 flex-1 basis-48">
                 <p className="truncate font-medium">{name}</p>
-                {failure && (
-                    <p className="text-xs wrap-anywhere text-destructive">
-                        {failed_at && `${formatDateTime(failed_at)}: `}
-                        {failure}
-                    </p>
-                )}
+                {failure && <p className="text-xs wrap-anywhere text-destructive">{describeFailure(channel)}</p>}
                 <p className="truncate text-xs text-muted-foreground">
                     {[
                         `Ke ${chat_name}`,

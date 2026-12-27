@@ -1,4 +1,5 @@
-import type { AlertKind, Monitor, Period, WatchedMonitor } from '@/types/monitors';
+import { formatDateTime } from '@/lib/inventory';
+import type { AlertKind, Channel, Monitor, Period, WatchedMonitor } from '@/types/monitors';
 
 /** After this long without a check, checking has stopped. */
 const STALE_AFTER = 3 * 60_000;
@@ -69,6 +70,21 @@ export function formatDuration(milliseconds: number) {
 }
 
 export const daysUntil = (time: string, now: number) => Math.floor((Date.parse(time) - now) / 86_400_000);
+
+const timeFormat = new Intl.DateTimeFormat('id', { timeStyle: 'short' });
+
+/** Since when a channel fails, when what failed is tried again, and why the last try failed. */
+export function describeFailure({ failure, failed_at, failing_since, retry_at }: Channel) {
+    const since = failing_since ?? failed_at;
+    const when = [
+        since && `Gagal sejak ${formatDateTime(since)}`,
+        retry_at && `dicoba lagi pukul ${timeFormat.format(new Date(retry_at))}`,
+    ]
+        .filter(Boolean)
+        .join(', ');
+
+    return when ? `${when}. ${failure}` : failure;
+}
 
 /** What is checked, in words if it isn't an address that can be opened. */
 export function subjectOf({ address, entity, name }: WatchedMonitor) {

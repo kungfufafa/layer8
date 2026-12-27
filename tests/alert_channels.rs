@@ -367,8 +367,9 @@ async fn a_failing_webhook_holds_up_no_other_channel_and_is_tried_again(app: App
 async fn a_webhook_that_keeps_failing_is_tried_every_hour_while_the_problem_lasts(
     app: Application,
 ) -> laravel::Result<()> {
+    let admin = admin().await?;
     let receiver = Receiver::start().await;
-    let webhook = add_webhook(&app, &admin().await?, &receiver.url(), None).await?;
+    let webhook = add_webhook(&app, &admin, &receiver.url(), None).await?;
     app.travel_to(at("2026-12-24T03:00:00Z"));
     let mut domain = subscription("alfa.example", "2027-01-10").await?;
     receiver.answer_with([Answer::Status(503); 10]);
@@ -389,6 +390,12 @@ async fn a_webhook_that_keeps_failing_is_tried_every_hour_while_the_problem_last
     let failing = channel(webhook.id).await?;
     assert_eq!(failing.failing_since, Some(at("2026-12-24T03:00:00Z")));
     assert_eq!(failing.failed_at, Some(at("2026-12-24T05:21:00Z")));
+    app.get("/monitors")
+        .acting_as(&admin)
+        .await
+        .assert_inertia()
+        .equals("channels.0.failing_since", "2026-12-24T03:00:00Z")
+        .equals("channels.0.retry_at", "2026-12-24T06:21:00Z");
 
     update!(domain {
         expires_on: on("2028-06-01")

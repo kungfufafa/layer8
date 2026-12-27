@@ -10,7 +10,9 @@ use serde_json::{Value, json};
 
 use crate::graph::{Graph, Target};
 use crate::http::inventory::toast;
-use crate::models::{Clearance, EntityKey, Monitor, NotificationChannel, Outage, start_of_hour};
+use crate::models::{
+    AlertSending, Clearance, EntityKey, Monitor, NotificationChannel, Outage, SendingState, start_of_hour,
+};
 use crate::support::urls;
 
 const HOURS: i64 = 24;
@@ -81,10 +83,13 @@ pub async fn index() -> laravel::Result<Page> {
     // Where alerts go is the same for every client, so someone with limits isn't shown it...
     let channels = match graph.sees_everything() {
         true => {
-            NotificationChannel::query()
-                .order_by(NotificationChannel::name)
-                .get()
-                .await?
+            with_retries(
+                NotificationChannel::query()
+                    .order_by(NotificationChannel::name)
+                    .get()
+                    .await?,
+            )
+            .await?
         }
         false => Vec::new(),
     };
@@ -99,6 +104,29 @@ pub async fn index() -> laravel::Result<Page> {
             "directory" => graph.directory(),
         },
     ))
+}
+
+/// The channels, each with when it's tried again after it failed.
+async fn with_retries(channels: Vec<NotificationChannel>) -> laravel::Result<Vec<Value>> {
+    let retries = AlertSending::query()
+        .filter(AlertSending::state.eq(SendingState::Queued) & AlertSending::attempts.gt(0))
+        .get()
+        .await?;
+
+    Ok(channels
+        .into_iter()
+        .map(|channel| {
+            let retry_at = retries
+                .iter()
+                .filter(|sending| sending.notification_channel_id == channel.id)
+                .map(|sending| sending.next_try_at)
+                .min();
+            let mut shown = json!(channel);
+            shown["retry_at"] = json!(retry_at);
+
+            shown
+        })
+        .collect())
 }
 
 pub async fn store(Valid(input): Valid<NewMonitorInput>) -> laravel::Result<Redirect> {

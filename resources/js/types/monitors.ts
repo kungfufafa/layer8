@@ -63,6 +63,10 @@ export interface Channel {
     sent_at: string | null;
     failure: string | null;
     failed_at: string | null;
+    /** The first of the failures since something last arrived. */
+    failing_since: string | null;
+    /** When what failed is tried again. */
+    retry_at: string | null;
 }
 
 export interface KnownChat {
