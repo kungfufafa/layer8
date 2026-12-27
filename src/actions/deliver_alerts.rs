@@ -15,8 +15,8 @@ use crate::actions::{send_email, send_one};
 use crate::graph::Graph;
 use crate::jobs::DeliverAlerts;
 use crate::models::{
-    Alert, AlertSending, Announcement, ChannelKind, Client, Destination, EntityType, Heartbeat, Monitor,
-    NotificationChannel, Outage, Process, SendingState,
+    Alert, AlertSending, Announcement, ChannelKind, Client, Destination, EntityKey, EntityType, Heartbeat,
+    MaintenanceWindow, Monitor, NotificationChannel, Outage, Process, SendingState,
 };
 use crate::support::tokens::random_token;
 
@@ -62,6 +62,9 @@ pub enum Subject {
     /// The monitor that a down or up is about, which is true of nothing by itself, so that what a channel last
     /// heard about a monitor can be found.
     Monitor(u64),
+    /// An item that the alert names, such as `data_store:5`, which is true of nothing by itself, so that a window
+    /// knows what it covers.
+    Item(String),
 }
 
 impl fmt::Display for Subject {
@@ -74,6 +77,7 @@ impl fmt::Display for Subject {
             }
             Self::Problem { subject, stage } => write!(formatter, "problem:{stage}:{subject}"),
             Self::Monitor(id) => write!(formatter, "monitor:{id}"),
+            Self::Item(key) => write!(formatter, "item:{key}"),
         }
     }
 }
@@ -86,6 +90,7 @@ impl Subject {
             "down" => Some(Self::Down(rest.parse().ok()?)),
             "up" => Some(Self::Up(rest.parse().ok()?)),
             "monitor" => Some(Self::Monitor(rest.parse().ok()?)),
+            "item" => Some(Self::Item(rest.to_owned())),
             "certificate" => {
                 let (monitor_id, expires_at) = rest.split_once(':')?;
 
@@ -116,7 +121,8 @@ pub async fn announce(
     about: &[Subject],
     told: impl AsyncFnOnce() -> laravel::Result<()>,
 ) -> laravel::Result<()> {
-    let subjects: Vec<String> = about.iter().map(Subject::to_string).collect();
+    let items = alert.items.iter().map(|item| Subject::Item(item.subject.clone()));
+    let subjects: Vec<String> = about.iter().cloned().chain(items).map(|subject| subject.to_string()).collect();
     let payload = crypt::encrypt_string(&serde_json::to_string(&with_clients(alert, graph))?)?;
     let now = laravel::now().timestamp();
     let rows = channels.iter().map(|channel| {
@@ -124,7 +130,7 @@ pub async fn announce(
             notification_channel_id: channel.id,
             payload: &payload,
             subjects: &subjects,
-            lasts: !subjects.is_empty(),
+            lasts: !about.is_empty(),
             state: SendingState::Queued,
             next_try_at: now,
             created_at: now,
@@ -192,11 +198,13 @@ pub async fn send_overdue() -> laravel::Result<()> {
     Ok(())
 }
 
-/// The channels that something is due for, which aren't paused, with when the queue was given each of it.
+/// The channels that something is due for, which aren't paused, with when the queue was given each of it. What
+/// a window holds back isn't due.
 async fn due_by_channel(now: Timestamp) -> laravel::Result<Vec<(NotificationChannel, Vec<Option<Timestamp>>)>> {
     let due = AlertSending::query().filter(is_due(now)).get().await?;
+    let held = held(&due, now).await?;
     let mut dispatched: BTreeMap<u64, Vec<Option<Timestamp>>> = BTreeMap::new();
-    for sending in &due {
+    for sending in due.iter().filter(|sending| !held.contains(&sending.id)) {
         dispatched
             .entry(sending.notification_channel_id)
             .or_default()
@@ -412,7 +420,7 @@ impl Facts {
                     self.certificates.get(&monitor_id) == Some(&Some(expires_at))
                 }
                 Subject::Problem { subject, stage } => self.told.contains(&(subject, stage)),
-                Subject::Monitor(_) => false,
+                Subject::Monitor(_) | Subject::Item(_) => false,
             })
     }
 
@@ -460,6 +468,35 @@ fn any_subject(subjects: impl Iterator<Item = Subject>) -> db::Condition {
         .unwrap_or_else(|| AlertSending::id.eq(0))
 }
 
+/// The sendings that wait for a window to end, because everything that they are about is covered by one that
+/// is open now. Rows from before items were remembered are about everything.
+async fn held(sendings: &[AlertSending], now: Timestamp) -> laravel::Result<BTreeSet<u64>> {
+    let windows = MaintenanceWindow::open_at(now).await?;
+    if windows.is_empty() || sendings.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+
+    let graph = Graph::load().await?;
+    let is_muted = |sending: &AlertSending| {
+        let items: Vec<Option<EntityKey>> = sending
+            .subjects
+            .iter()
+            .filter_map(|text| match Subject::parse(text) {
+                Some(Subject::Item(key)) => Some(graph.item_of(&key)),
+                _ => None,
+            })
+            .collect();
+
+        graph.is_muted(&windows, &items, now)
+    };
+
+    Ok(sendings
+        .iter()
+        .filter(|sending| is_muted(sending))
+        .map(|sending| sending.id)
+        .collect())
+}
+
 /// What one process took over to send.
 struct Claim {
     token: String,
@@ -487,7 +524,8 @@ async fn claim(channel: &NotificationChannel) -> laravel::Result<Claim> {
                 .await?
         }
     };
-    let ready: Vec<&AlertSending> = ready.iter().collect();
+    let held = held(&ready, now).await?;
+    let ready: Vec<&AlertSending> = ready.iter().filter(|sending| !held.contains(&sending.id)).collect();
     let is_due = |sending: &&AlertSending| sending.state != SendingState::Queued || sending.next_try_at <= now;
     // A channel that fails is tried when its oldest sending's turn comes, so that what is new for it doesn't
     // make it be tried each minute.

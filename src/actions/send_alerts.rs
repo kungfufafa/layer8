@@ -9,8 +9,8 @@ use serde_json::{Map, Value};
 use crate::actions::{Subject, announce, drop_what_is_over, hand_out_due, heard_down, send_overdue};
 use crate::graph::{AdminProblem, Graph, Interruption, Part, ProblemCode, Target, admin_problems};
 use crate::models::{
-    Alert, AlertItem, AlertKind, Announcement, Monitor, MonitorStatus, NotificationChannel, Outage, Process,
-    Subscription, SyncFailure, format_time,
+    Alert, AlertItem, AlertKind, Announcement, LONGEST_WINDOW_DAYS, MaintenanceWindow, Monitor, MonitorStatus,
+    NotificationChannel, Outage, Process, Subscription, SyncFailure, format_time,
 };
 
 /// After this long, nobody needs to hear anymore that something came back.
@@ -32,7 +32,9 @@ pub async fn decide_alerts() -> laravel::Result<()> {
     Ok(())
 }
 
-/// A paused channel is told too, and hears what is still true of it once it's resumed.
+/// A paused channel is told too, and hears what is still true of it once it's resumed. What a maintenance window
+/// covers isn't decided on while it's open, so that once it ended, what is still true is told as new, and what was
+/// solved meanwhile never is.
 async fn decide() -> laravel::Result<()> {
     let channels = NotificationChannel::query()
         .order_by(NotificationChannel::id)
@@ -44,15 +46,27 @@ async fn decide() -> laravel::Result<()> {
     }
 
     let graph = Graph::load().await?;
+    let now = laravel::now().timestamp();
+    let windows = MaintenanceWindow::query()
+        .filter(MaintenanceWindow::ends_at.gt(now - RECENT_HOURS.hours()))
+        .get()
+        .await?;
     let mut targets = graph.targets();
     targets.retain(|target| !target.monitor.is_paused);
+    let is_muted = |monitor_id: u64| {
+        targets
+            .iter()
+            .find(|target| target.monitor.id == monitor_id)
+            .is_some_and(|target| graph.is_muted(&windows, &[graph.watched_by(target.monitor)], now))
+    };
 
-    let fallen = Outage::query()
+    let mut fallen = Outage::query()
         .filter(Outage::ended_at.is_null())
         .filter(Outage::is_announced.eq(false))
         .order_by(Outage::id)
         .get()
         .await?;
+    fallen.retain(|outage| !is_muted(outage.monitor_id));
 
     for group in group(&targets, fallen) {
         announce(
@@ -68,13 +82,14 @@ async fn decide() -> laravel::Result<()> {
         .await?;
     }
 
-    let recovered = Outage::query()
-        .filter(Outage::ended_at.gt((laravel::now() - RECENT_HOURS.hours()).timestamp()))
+    let mut recovered = Outage::query()
+        .filter(Outage::ended_at.gt(now - (RECENT_HOURS + LONGEST_WINDOW_DAYS * 24).hours()))
         .filter(Outage::is_announced.eq(true))
         .filter(Outage::is_end_announced.eq(false))
         .order_by(Outage::id)
         .get()
         .await?;
+    recovered.retain(|outage| !is_muted(outage.monitor_id) && is_recent(&graph, &targets, &windows, outage, now));
 
     for group in group(&targets, recovered) {
         let heard = heard_down(&channels, &group.ids()).await?;
@@ -91,10 +106,38 @@ async fn decide() -> laravel::Result<()> {
         .await?;
     }
 
-    warn_about_certificates(&channels, &graph, &targets).await?;
-    warn_about_problems(&channels, &graph).await?;
+    let audible: Vec<Target> = targets
+        .iter()
+        .filter(|target| !is_muted(target.monitor.id))
+        .cloned()
+        .collect();
+    warn_about_certificates(&channels, &graph, &audible).await?;
+    warn_about_problems(&channels, &graph, &windows).await?;
 
     hand_out_due().await
+}
+
+/// Whether an outage ended lately enough to be news: in the last day, or in a window that ended in the last day,
+/// which kept it from being told.
+fn is_recent(
+    graph: &Graph,
+    targets: &[Target<'_>],
+    windows: &[MaintenanceWindow],
+    outage: &Outage,
+    now: Timestamp,
+) -> bool {
+    let Some(ended_at) = outage.ended_at else {
+        return false;
+    };
+    let item = targets
+        .iter()
+        .find(|target| target.monitor.id == outage.monitor_id)
+        .and_then(|target| graph.watched_by(target.monitor));
+
+    ended_at > now - RECENT_HOURS.hours()
+        || windows
+            .iter()
+            .any(|window| window.ends_at <= now && window.is_open_at(ended_at) && graph.covers(window, item))
 }
 
 /// Outages that belong together, because they're on the same server.
@@ -258,8 +301,14 @@ async fn warn_about_certificates(
     .await
 }
 
-/// Tells once about every problem that lasts, and again only after it was over and came back.
-async fn warn_about_problems(channels: &[NotificationChannel], graph: &Graph) -> laravel::Result<()> {
+/// Tells once about every problem that lasts, and again only after it was over and came back. What a window covers
+/// waits until it ended.
+async fn warn_about_problems(
+    channels: &[NotificationChannel],
+    graph: &Graph,
+    windows: &[MaintenanceWindow],
+) -> laravel::Result<()> {
+    let now = laravel::now().timestamp();
     // Every channel has its own time zone, but these times only have to show about how old something is...
     let conditions = conditions(graph, &admin_problems(graph).await?, &channels[0].timezone)?;
     let told = Announcement::query().get().await?;
@@ -306,6 +355,7 @@ async fn warn_about_problems(channels: &[NotificationChannel], graph: &Graph) ->
         let new: Vec<&Condition> = conditions
             .iter()
             .filter(|condition| condition.kind == kind && !is_told(condition))
+            .filter(|condition| !graph.is_muted(windows, &[graph.item_of(&condition.item)], now))
             .collect();
 
         if new.is_empty() {
