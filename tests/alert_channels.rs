@@ -10,7 +10,7 @@ use app::models::{
     SendingState, ServiceKind, SubjectType, Subscription, User,
 };
 use app::support::webhook::Webhook;
-use laravel::db;
+use app::testing::{stored_sessions, with_stored_sessions};
 use laravel::http::client;
 use laravel::model::{create, update};
 use laravel::queue;
@@ -722,14 +722,7 @@ async fn a_paused_channel_drops_what_waits_for_it(app: Application) -> laravel::
     Ok(())
 }
 
-/// Keeps sessions where a backup finds them, as Layer8 does outside of tests.
-fn database_sessions() -> Application {
-    app::testing::configure()
-        .with_envs([("SESSION_DRIVER", "database")])
-        .create()
-}
-
-#[laravel::test(app = database_sessions)]
+#[laravel::test(app = with_stored_sessions)]
 async fn a_refused_webhook_leaves_its_secret_and_address_in_no_session(app: Application) -> laravel::Result<()> {
     let admin = admin().await?;
     let receiver = Receiver::start().await;
@@ -759,7 +752,7 @@ async fn a_refused_webhook_leaves_its_secret_and_address_in_no_session(app: Appl
         .await
         .assert_invalid(&["timezone"]);
 
-    let sessions: Vec<String> = db::table("sessions").pluck("payload").await?;
+    let sessions = stored_sessions().await?;
     assert!(
         sessions.iter().any(|payload| payload.contains("_old_input")),
         "no input was kept: {sessions:?}"

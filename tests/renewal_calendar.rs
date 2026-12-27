@@ -4,9 +4,9 @@ use app::models::{
     CalendarFeed, Certificate, Change, ChangeAction, Client, EntityKey, Hop, HopCategory, HopListener, Ip, Project,
     ServiceKind, SubjectType, Subscription, User,
 };
+use app::testing::{stored_sessions, with_stored_sessions};
 use ical::IcalParser;
 use ical::parser::ical::component::IcalEvent;
-use laravel::db;
 use laravel::model::{create, update};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
@@ -35,13 +35,6 @@ async fn make_address(app: &Application, user: &User) -> String {
     made.assert_ok().assert_header("cache-control", "no-store");
 
     path_in(made.json()["url"].as_str().expect("the address"))
-}
-
-/// Keeps sessions where a backup finds them, as Layer8 does outside of tests.
-fn database_sessions() -> Application {
-    app::testing::configure()
-        .with_envs([("SESSION_DRIVER", "database")])
-        .create()
 }
 
 /// What a calendar program reads, with what it may not get: a session or a cookie.
@@ -145,14 +138,14 @@ async fn an_address_is_shown_once_kept_as_a_hash_and_replaced(app: Application) 
     Ok(())
 }
 
-#[laravel::test(app = database_sessions)]
+#[laravel::test(app = with_stored_sessions)]
 async fn an_address_never_rests_in_a_session(app: Application) -> laravel::Result<()> {
     let viewer = User::factory().viewer().create().await?;
     let made = app.post("/calendar-feed").acting_as(&viewer).await;
     let path = path_in(made.json()["url"].as_str().expect("the address"));
     let token = path.trim_start_matches("/calendar.ics?token=");
 
-    let sessions: Vec<String> = db::table("sessions").pluck("payload").await?;
+    let sessions = stored_sessions().await?;
     assert!(!sessions.is_empty(), "the requests kept no session to look into");
     for payload in sessions {
         assert!(!payload.contains(token), "the address rests in a session: {payload}");
