@@ -493,7 +493,29 @@ async fn the_other_answers_are_those_of_their_pages(app: Application) -> laravel
 
     let topology = app.get("/api/v1/topology").token(&token).await.assert_ok().json();
     let map = app.get("/api/topology").acting_as(&viewer).await.assert_ok().json();
-    assert_eq!(topology, map);
+    let pairs = |list: &Value, [first, second]: [&str; 2]| -> Vec<(Value, Value)> {
+        list.as_array()
+            .into_iter()
+            .flatten()
+            .map(|entry| (entry[first].clone(), entry[second].clone()))
+            .collect()
+    };
+    assert_eq!(
+        pairs(&topology["nodes"], ["id", "name"]),
+        pairs(&map["items"], ["id", "title"])
+    );
+    assert_eq!(
+        pairs(&topology["edges"], ["source", "target"]),
+        pairs(&map["edges"], ["source", "target"])
+    );
+    let server = json!({ "kind": "compute_node", "id": two.acme_server.id });
+    assert!(
+        topology["nodes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|node| node["item"] == server)
+    );
 
     Ok(())
 }
