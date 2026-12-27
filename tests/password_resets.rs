@@ -285,7 +285,11 @@ async fn the_link_is_emailed_when_layer8_can_send_email(app: Application) -> lar
 
     let token = token_in(&page.text());
     mail.assert_queued_where::<PasswordResetLink>(|queued| {
-        queued.has_to(&sari.email) && queued.mailable().url.ends_with(&format!("/reset-password?token={token}"))
+        queued.has_to(&sari.email)
+            && queued
+                .mailable()
+                .url
+                .ends_with(&format!("/reset-password?token={token}"))
     });
 
     Ok(())

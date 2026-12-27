@@ -32,8 +32,16 @@ async fn send_requests_that_carry_secrets(app: Application) -> laravel::Result<(
     let admin = User::factory().create().await?;
     let sari = User::factory().viewer().create().await?;
     let url = make_reset_link(&sari).await?.url;
-    let token = url.split_once("token=").map(|(_, token)| token.to_owned()).unwrap_or_default();
-    let mut secrets = vec![token.clone(), PASSWORD.to_owned(), BOT_TOKEN.to_owned(), OAUTH_CODE.to_owned()];
+    let token = url
+        .split_once("token=")
+        .map(|(_, token)| token.to_owned())
+        .unwrap_or_default();
+    let mut secrets = vec![
+        token.clone(),
+        PASSWORD.to_owned(),
+        BOT_TOKEN.to_owned(),
+        OAUTH_CODE.to_owned(),
+    ];
 
     app.get(format!("/reset-password?token={token}")).await.assert_ok();
     app.put("/reset-password")
@@ -56,7 +64,12 @@ async fn send_requests_that_carry_secrets(app: Application) -> laravel::Result<(
     let _ = telegram::known_chats(BOT_TOKEN).await;
 
     let second = make_reset_link(&sari).await?.url;
-    secrets.push(second.split_once("token=").map(|(_, token)| token.to_owned()).unwrap_or_default());
+    secrets.push(
+        second
+            .split_once("token=")
+            .map(|(_, token)| token.to_owned())
+            .unwrap_or_default(),
+    );
     std::fs::write(folder().join("secrets"), secrets.join("\n"))?;
     drop(logs);
 
@@ -82,7 +95,12 @@ fn no_line_that_a_request_logs_holds_its_secrets() {
     for format in ["text", "json"] {
         let folder = tempfile::tempdir().expect("a folder");
         let run = Command::new(std::env::current_exe().expect("this test binary"))
-            .args(["send_requests_that_carry_secrets", "--exact", "--ignored", "--test-threads=1"])
+            .args([
+                "send_requests_that_carry_secrets",
+                "--exact",
+                "--ignored",
+                "--test-threads=1",
+            ])
             .env(FOLDER, folder.path())
             .env("LOG_FORMAT", format)
             .output()
@@ -105,7 +123,10 @@ fn no_line_that_a_request_logs_holds_its_secrets() {
             "GET /nowhere 404",
             "POST https://api.telegram.org 200",
         ] {
-            assert!(lines.iter().any(|line| line.contains(request)), "{format}: no line for {request}");
+            assert!(
+                lines.iter().any(|line| line.contains(request)),
+                "{format}: no line for {request}"
+            );
         }
 
         for line in &lines {
@@ -132,5 +153,8 @@ async fn no_route_takes_a_secret_in_its_path(app: Application) {
         .filter(|uri| secret.is_match(uri))
         .collect();
 
-    assert!(routes.is_empty(), "Take these secrets from the query instead: {routes:#?}");
+    assert!(
+        routes.is_empty(),
+        "Take these secrets from the query instead: {routes:#?}"
+    );
 }
