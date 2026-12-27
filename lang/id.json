@@ -68,6 +68,8 @@
     "It doesn't renew itself.": "Tidak diperpanjang otomatis.",
     "It renews itself.": "Diperpanjang otomatis.",
     "Its settings can't be read with this APP_KEY. Enter them again.": "Pengaturannya tidak bisa dibaca dengan APP_KEY ini. Isi lagi pengaturannya.",
+    "The secret can't be read with this APP_KEY. Enter it again, or send without a signature.": "Secret-nya tidak bisa dibaca dengan APP_KEY ini. Isi lagi, atau kirim tanpa tanda tangan.",
+    "The token can't be read with this APP_KEY. Enter it again.": "Token-nya tidak bisa dibaca dengan APP_KEY ini. Isi lagi token-nya.",
     "Layer8 can't send email yet. Set MAIL_MAILER and the other MAIL_ settings in .env, then start Layer8 again.": "Layer8 belum bisa mengirim email. Isi MAIL_MAILER dan pengaturan MAIL_ lainnya di .env, lalu nyalakan ulang Layer8.",
     "Layer8 renewals": "Layer8: perpanjangan",
     "Layer8 stopped while it was sending this, so it may not have arrived.": "Layer8 berhenti saat mengirim ini, jadi mungkin tidak sampai.",

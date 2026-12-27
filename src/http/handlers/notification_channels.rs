@@ -5,8 +5,9 @@ use laravel::prelude::*;
 use laravel::validation::{DatabaseRules, Rule, Rules, invalid};
 use laravel::{crypt, lang};
 
+use crate::actions::try_again_now;
 use crate::http::inventory::toast;
-use crate::models::{AlertSending, ChannelKind, Mailbox, NotificationChannel, SendingState};
+use crate::models::{ChannelKind, Mailbox, NotificationChannel};
 use crate::rules::KnownTimezone;
 use crate::support::telegram::{Chat, TelegramError};
 use crate::support::webhook::{self, Webhook};
@@ -127,8 +128,10 @@ pub async fn update(
             settings: crypt::encrypt_string(&settings)?,
             failure: None,
             failed_at: None,
+            failing_since: None,
         })
         .await?;
+        try_again_now(notification_channel.id).await?;
 
         return toast(&lang::get!(":name was updated.", name = notification_channel.name));
     }
@@ -146,8 +149,10 @@ pub async fn update(
             topic_id: input.topic_id,
             failure: None,
             failed_at: None,
+            failing_since: None,
         })
         .await?;
+        try_again_now(notification_channel.id).await?;
     }
 
     update!(notification_channel {
@@ -248,15 +253,18 @@ impl Elsewhere<'_> {
         }
     }
 
-    /// The address and secret that were entered, or those that the channel has already.
+    /// The address and secret that were entered, or those that the channel has already. Settings that this
+    /// APP_KEY can't read are entered again as a whole.
     pub(super) fn webhook(&self, channel: Option<&NotificationChannel>) -> laravel::Result<Webhook> {
-        let kept: Option<Webhook> = channel
-            .filter(|channel| channel.kind == ChannelKind::Webhook)
-            .map(NotificationChannel::read_settings)
-            .transpose()?;
+        let channel = channel.filter(|channel| channel.kind == ChannelKind::Webhook);
+        let kept: Option<Webhook> = channel.and_then(|channel| channel.read_settings().ok());
+        let is_unreadable = channel.is_some() && kept.is_none();
         let url = match (self.url.map(str::trim).filter(|url| !url.is_empty()), &kept) {
             (Some(url), _) => url.to_owned(),
             (None, Some(kept)) => kept.url.clone(),
+            (None, None) if is_unreadable => {
+                invalid!(url => lang::get!("Its settings can't be read with this APP_KEY. Enter them again."))
+            }
             (None, None) => {
                 invalid!(url => lang::get!("The :attribute field is required.", attribute = lang::get!("address")))
             }
@@ -269,6 +277,9 @@ impl Elsewhere<'_> {
         let secret = match self.secret.map(str::trim).filter(|secret| !secret.is_empty()) {
             _ if self.remove_secret => None,
             Some(secret) => Some(secret.to_owned()),
+            None if is_unreadable => invalid!(secret => lang::get!(
+                "The secret can't be read with this APP_KEY. Enter it again, or send without a signature."
+            )),
             None => kept.and_then(|kept| kept.secret),
         };
 
@@ -285,10 +296,11 @@ impl Elsewhere<'_> {
 
         let addresses: Vec<String> = match self.addresses {
             Some(addresses) => addresses.iter().map(|address| address.trim().to_lowercase()).collect(),
-            None => match channel.filter(|channel| channel.kind == ChannelKind::Email) {
-                Some(channel) => channel.read_settings::<Mailbox>()?.addresses,
-                None => Vec::new(),
-            },
+            None => channel
+                .filter(|channel| channel.kind == ChannelKind::Email)
+                .and_then(|channel| channel.read_settings::<Mailbox>().ok())
+                .map(|mailbox| mailbox.addresses)
+                .unwrap_or_default(),
         };
 
         if addresses.is_empty() {
@@ -299,22 +311,14 @@ impl Elsewhere<'_> {
     }
 }
 
-/// Nothing goes out to a paused channel, also nothing that was waiting for it.
-pub(super) async fn forget_waiting(channel_id: u64) -> laravel::Result<()> {
-    AlertSending::query()
-        .filter(AlertSending::notification_channel_id.eq(channel_id))
-        .filter(AlertSending::state.eq(SendingState::Queued))
-        .delete()
-        .await?;
-
-    Ok(())
-}
-
 /// The token that was entered, or the one that a channel has already.
 pub(super) async fn token_of(token: Option<&str>, channel_id: Option<u64>) -> laravel::Result<String> {
     match (token, channel_id) {
         (Some(token), _) => Ok(token.to_owned()),
-        (None, Some(id)) => Ok(NotificationChannel::find_or_fail(id).await?.chat()?.token),
+        (None, Some(id)) => match NotificationChannel::find_or_fail(id).await?.chat() {
+            Ok(chat) => Ok(chat.token),
+            Err(_) => invalid!(token => lang::get!("The token can't be read with this APP_KEY. Enter it again.")),
+        },
         (None, None) => {
             invalid!(token => lang::get!("The :attribute field is required.", attribute = lang::get!("token")))
         }
