@@ -15,8 +15,10 @@ pub struct FirstAccount {
     #[transform(lowercase)]
     #[validate(required, email)]
     email: String,
-    #[validate(required, password, confirmed)]
+    #[validate(required, password)]
     password: Password,
+    #[validate(required, same(password), label = "password confirmation")]
+    password_confirmation: Password,
 }
 
 pub async fn create() -> laravel::Result<Page> {

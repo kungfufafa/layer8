@@ -21,7 +21,9 @@ export function FormField({ id, label, hint, error, action, children }: FieldPro
             </div>
             {children}
             {error ? (
-                <p className="text-xs text-destructive">{error}</p>
+                <p id={`${id}-error`} role="alert" className="text-xs text-destructive">
+                    {error}
+                </p>
             ) : (
                 hint && <p className="text-xs text-foreground-light">{hint}</p>
             )}

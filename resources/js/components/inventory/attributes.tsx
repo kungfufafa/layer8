@@ -213,7 +213,8 @@ const factColumns: Record<string, Column> = {
         id: 'monitor',
         label: 'Kondisi',
         icon: IconHeartbeat,
-        render: ({ facts }) => facts?.monitor && <MonitorStatus monitor={facts.monitor} />,
+        render: ({ facts }) =>
+            facts?.monitor ? <MonitorStatus monitor={facts.monitor} /> : <Unknown>Belum dipantau</Unknown>,
         sortValue: ({ facts }) => (facts?.monitor ? (monitorOrder[facts.monitor.status] ?? 9) : 9),
     },
     path: {
