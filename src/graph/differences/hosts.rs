@@ -4,7 +4,7 @@ use serde_json::json;
 
 use super::edge::is_in_use;
 use super::{Comparing, ComparingServer, DifferenceOrigin, Fix, is_same_store, same_optional_host};
-use crate::graph::Graph;
+use crate::graph::{Graph, Said};
 use crate::models::{
     ComputeCategory, ComputeNode, EntityType, HopListener, Lifecycle, LinkedAccount, RelationType, Source,
 };
@@ -22,7 +22,7 @@ impl<'a> Comparing<'a> {
                     self.missing(
                         EntityType::ComputeNode,
                         &name,
-                        json!(address),
+                        Said::read(json!(address)),
                         Fix::AddPanelServer {
                             reference: host.reference.clone(),
                             name: name.clone(),
@@ -91,8 +91,8 @@ impl<'a> Comparing<'a> {
                 self.field(
                     cluster,
                     RelationType::RunsOn.name(),
-                    json!(null),
-                    json!(known.name),
+                    Said::nothing(),
+                    Said::label(self.graph, known),
                     Fix::AddHost(known.into()),
                 );
             }
@@ -157,7 +157,7 @@ impl ComparingServer<'_> {
                 && self.is_on_server(store)
                 && !is_there
             {
-                self.gone(store, json!(store.name), Fix::Decommission);
+                self.gone(store, Said::of(store, store.name.as_str()), Fix::Decommission);
             }
         }
 
@@ -177,7 +177,7 @@ impl ComparingServer<'_> {
                         && same_optional_host(rule.match_host.as_deref(), observed.match_host.as_deref())
                 })
             {
-                self.gone(rule, json!(rule.target_port), Fix::Decommission);
+                self.gone(rule, Said::of(rule, json!(rule.target_port)), Fix::Decommission);
             }
         }
     }

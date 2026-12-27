@@ -545,17 +545,17 @@ async fn adaptive_rules_avoid_false_warnings_when_details_are_incomplete(_app: A
     assert!(
         !problems
             .iter()
-            .any(|p| p.code == ProblemCode::PathIncomplete && p.host.as_deref() == Some("direct.example.com"))
+            .any(|p| p.code == ProblemCode::PathIncomplete && p.host() == Some("direct.example.com"))
     );
     let ext_problem = problems
         .iter()
-        .find(|p| p.code == ProblemCode::PathIncomplete && p.host.as_deref() == Some("ext.example.com"))
+        .find(|p| p.code == ProblemCode::PathIncomplete && p.host() == Some("ext.example.com"))
         .expect("ext has PathIncomplete");
     assert_eq!(ext_problem.severity, Severity::Info);
 
     let unrouted_problem = problems
         .iter()
-        .find(|p| p.code == ProblemCode::PathIncomplete && p.host.as_deref() == Some("unrouted.example.com"))
+        .find(|p| p.code == ProblemCode::PathIncomplete && p.host() == Some("unrouted.example.com"))
         .expect("unrouted has PathIncomplete");
     assert_eq!(unrouted_problem.severity, Severity::Warning);
 
@@ -563,7 +563,7 @@ async fn adaptive_rules_avoid_false_warnings_when_details_are_incomplete(_app: A
     assert!(
         !problems
             .iter()
-            .any(|p| p.code == ProblemCode::TlsTerminationUnknown && p.host.as_deref() == Some("unrouted.example.com"))
+            .any(|p| p.code == ProblemCode::TlsTerminationUnknown && p.host() == Some("unrouted.example.com"))
     );
 
     // Empty teams/people stay quiet...

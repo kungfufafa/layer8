@@ -429,7 +429,7 @@ async fn only_what_is_really_wrong_at_cloudflare_is_a_problem(app: Application) 
     let dangling: Vec<_> = found
         .iter()
         .filter(|problem| problem.code == ProblemCode::DnsDangling)
-        .map(|problem| (problem.host.as_deref(), &problem.values["reason"], problem.severity))
+        .map(|problem| (problem.host(), &problem.values["reason"], problem.severity))
         .collect();
 
     assert_eq!(

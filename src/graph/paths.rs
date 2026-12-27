@@ -3,8 +3,8 @@ use std::collections::{BTreeSet, HashSet};
 use laravel::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::graph::Graph;
 use crate::graph::edge::{EdgeTarget, NO_SERVER};
+use crate::graph::{Graph, Words};
 use crate::models::{
     ComputeCategory, ComputeNode, DataStore, DnsRecord, EntityKey, EntityType, Environment, EnvironmentClass, Hop,
     HopCategory, HopListener, HopRule, Lifecycle, Provider, RelationType, Subdomain, Workload,
@@ -50,54 +50,6 @@ pub struct Step {
     pub detail: Option<Words>,
     pub entity: Option<EntityKey>,
     pub note: Option<StepNote>,
-}
-
-/// What a step says, with the items that it is taken from, so that it's told only to whoever sees them.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Words {
-    pub text: String,
-    pub from: Source,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub enum Source {
-    /// The label of an item, which is built from its parents too. A part says it in its own words.
-    Label(EntityKey),
-    /// What these items hold, which only whoever sees all of them may read.
-    Items(Vec<EntityKey>),
-    /// Words that no item holds, which anyone may read.
-    Nobody,
-}
-
-impl Words {
-    pub fn label(graph: &Graph, key: impl Into<EntityKey>) -> Self {
-        let key = key.into();
-
-        Self {
-            text: graph.label(key),
-            from: Source::Label(key),
-        }
-    }
-
-    pub fn of(item: impl Into<EntityKey>, text: impl Into<String>) -> Self {
-        Self {
-            text: text.into(),
-            from: Source::Items(vec![item.into()]),
-        }
-    }
-
-    pub fn fixed(text: impl Into<String>) -> Self {
-        Self {
-            text: text.into(),
-            from: Source::Nobody,
-        }
-    }
-}
-
-impl Serialize for Words {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.text.serialize(serializer)
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Enum)]

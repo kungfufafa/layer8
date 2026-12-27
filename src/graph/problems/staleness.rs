@@ -4,14 +4,14 @@ use laravel::time::Timestamp;
 use laravel::time::civil::Date;
 
 use super::{Findings, ProblemCode, Severity};
-use crate::graph::{DifferenceOrigin, Graph};
+use crate::graph::{DifferenceOrigin, Graph, Said};
 use crate::models::{ComputeNode, Deployment, EntityKey, EntityType, MonitorStatus, Relation};
 
 /// The latest time that something other than a person vouched for an entity.
 struct Vouch {
     at: Timestamp,
     /// The account or server that read it, or `None` for a monitor that found it up.
-    source: Option<String>,
+    source: Option<Said>,
     /// What was read: the entity itself, or the app or server that an environment was read along with.
     read: EntityKey,
 }
@@ -50,10 +50,10 @@ impl Findings<'_> {
             let is_checked = confirmation.is_none() && checked.is_some() && checked >= made_or_changed;
             let finding = self
                 .add(Severity::Info, ProblemCode::DataStale, entity)
-                .with("since", since.to_string())
-                .with("days", age)
-                .with("is_checked", is_checked)
-                .with(
+                .own("since", since.to_string())
+                .own("days", age)
+                .own("is_checked", is_checked)
+                .own(
                     "is_changed",
                     confirmation.is_none() && !is_checked && changed.and_then(date) == Some(since),
                 );
@@ -61,9 +61,12 @@ impl Findings<'_> {
             match confirmation.filter(|confirmation| graph.row(confirmation.read).is_some()) {
                 Some(Vouch {
                     source: Some(source), ..
-                }) if !graph.hides_name(source) => finding.with("source", source.as_str()),
-                Some(Vouch { source: None, .. }) => finding.with("is_monitored", true),
-                _ => finding,
+                }) => match graph.told_said(source) {
+                    Some(source) => finding.with("source", source),
+                    None => finding,
+                },
+                Some(Vouch { source: None, .. }) => finding.own("is_monitored", true),
+                None => finding,
             };
         }
 
@@ -88,8 +91,8 @@ impl Findings<'_> {
 
         for (entity, count) in stale_links {
             self.add(Severity::Info, ProblemCode::LinksStale, entity)
-                .with("count", count)
-                .with("max_days", graph.verification_max_days);
+                .own("count", count)
+                .with("max_days", Said::fixed(graph.verification_max_days));
         }
     }
 }
@@ -195,7 +198,7 @@ impl Graph {
         let comparison = self.compare();
         let read_at = self.read_at();
         let mut confirmations: HashMap<EntityKey, Vouch> = HashMap::new();
-        let mut confirm = |entity: EntityKey, at: Timestamp, source: Option<String>| {
+        let mut confirm = |entity: EntityKey, at: Timestamp, source: Option<Said>| {
             if confirmations.get(&entity).is_none_or(|latest| at > latest.at) {
                 confirmations.insert(
                     entity,

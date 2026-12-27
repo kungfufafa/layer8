@@ -35,7 +35,7 @@ impl Graph {
             .filter(|problem| {
                 let is_on_the_way = problem.code == ProblemCode::TunnelDown && path.reached.contains(&problem.entity);
 
-                problem.severity != Severity::Info && (problem.host.as_ref() == Some(&path.host) || is_on_the_way)
+                problem.severity != Severity::Info && (problem.host() == Some(path.host.as_str()) || is_on_the_way)
             })
             .take(MAX_FINDINGS)
             .cloned()

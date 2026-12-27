@@ -395,7 +395,7 @@ fn conditions(graph: &Graph, apart: &[AdminProblem], timezone: &str) -> laravel:
                 (ConditionKind::Expiry, format!("{subject}:{date}"), stage, detail)
             }
             ProblemCode::BackupFailed | ProblemCode::BackupOverdue => {
-                let (kind, stage, detail) = describe_backup(problem.code, &problem.values, describe)?;
+                let (kind, stage, detail) = describe_backup(problem.code, &problem.values.to_map(), describe)?;
 
                 (kind, subject, stage, detail)
             }

@@ -19,6 +19,7 @@ mod paths;
 mod problems;
 mod projects;
 mod resilience;
+mod said;
 mod suggestions;
 mod trace;
 mod zones;
@@ -53,11 +54,12 @@ pub use history::History;
 pub use interruptions::{Interruption, Part};
 pub use mail::MailRoute;
 pub use monitoring::Target;
-pub use paths::{Path, PathStatus, Source, Step, StepKind, StepNote, StepStatus, Words};
+pub use paths::{Path, PathStatus, Step, StepKind, StepNote, StepStatus};
 pub use problems::{
-    AdminProblem, Problem, ProblemCode, SelfBackupState, Severity, admin_problems, storage_problems, way_up,
+    AdminProblem, Problem, ProblemCode, SelfBackupState, Severity, Values, admin_problems, storage_problems, way_up,
 };
 pub use projects::EffectiveProjects;
+pub use said::{Said, Source, Words};
 pub use suggestions::{CheckedDraft, CheckedSuggestion, Draft, DraftValue, FieldKind, Link, amount, link_of};
 pub use trace::Trace;
 pub use zones::{IssueKind, ZoneIssue, ZoneReview};

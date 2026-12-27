@@ -2558,13 +2558,82 @@ async fn problems_are_worked_out_on_the_whole_graph(_app: Application) -> larave
     let truth: BTreeSet<_> = whole
         .problems(&whole.paths())
         .into_iter()
-        .map(|problem| (problem.code, problem.entity, problem.host))
+        .map(|problem| (problem.code, problem.entity, problem.host.map(|host| host.to_string())))
         .collect();
 
     for problem in part.problems(&part.paths()) {
         assert!(part.row(problem.entity).is_some());
-        assert!(truth.contains(&(problem.code, problem.entity, problem.host)));
+        assert!(truth.contains(&(problem.code, problem.entity, problem.host.map(|host| host.to_string()))));
     }
+
+    Ok(())
+}
+
+/// An item with two differences, and one with two problems of the same code, read the same for someone
+/// with limits as for an admin: every problem is told once, and from itself.
+#[laravel::test]
+async fn every_problem_on_their_item_is_told_once_as_to_an_admin(app: Application) -> laravel::Result<()> {
+    let alfa = two_clients().await?;
+    let admin = User::factory().create().await?;
+    let viewer = limited_to(&alfa.client, Role::Viewer).await?;
+    let tunnel = create!(Hop {
+        name: "alfa-terowongan-dua",
+        category: HopCategory::Proxy,
+        kind: "tunnel",
+    })
+    .await?;
+    relate(&tunnel, RelationType::BelongsToProject, &alfa.project).await?;
+    let origin = create!(ComputeNode {
+        name: "alfa-asal-tiga",
+        category: ComputeCategory::Host,
+        environment_id: alfa.server.environment_id,
+        attributes: json!({ "recorded_public_ip": "203.0.113.214" }),
+    })
+    .await?;
+    relate(&origin, RelationType::BelongsToProject, &alfa.project).await?;
+    let observation: Observation = serde_json::from_value(json!({ "edge": { "tunnels": [{
+        "id": "alfa-terowongan-dua-id",
+        "name": "alfa-terowongan-dua",
+        "status": "healthy",
+        "connectors": [{ "address": "203.0.113.214", "version": null, "places": [] }],
+        "ingress": null,
+        "is_private_network": false,
+    }] } }))?;
+    create!(LinkedAccount::factory() {
+        name: "Cloudflare Alfa",
+        observation,
+        synced_at: laravel::now().timestamp(),
+    })
+    .await?;
+    let deployment = Deployment::find_or_fail(alfa.workload.deployment_id).await?;
+    for name in ["Pegawai Lama", "Pegawai Pindah"] {
+        let person = create!(Person { name, active: false }).await?;
+        relate(&deployment, RelationType::AssignedTo, &person).await?;
+    }
+    let labels = [
+        json!("alfa-terowongan-dua"),
+        json!(Graph::load().await?.label((&deployment).into())),
+    ];
+    let read = async |user: &User| {
+        let problems = props_of(&app.get("/problems").acting_as(user).await)["problems"].clone();
+        let mut read: Vec<Value> = problems
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|problem| labels.contains(&problem["label"]))
+            .cloned()
+            .collect();
+        for problem in &mut read {
+            problem.as_object_mut().map(|problem| problem.remove("is_unchangeable"));
+        }
+        read
+    };
+
+    let truth = read(&admin).await;
+    let codes: Vec<&Value> = truth.iter().map(|problem| &problem["code"]).collect();
+    assert_eq!(codes.iter().filter(|code| **code == "differs_from_provider").count(), 2);
+    assert_eq!(codes.iter().filter(|code| **code == "pic_inactive").count(), 2);
+    assert_eq!(read(&viewer).await, truth);
 
     Ok(())
 }

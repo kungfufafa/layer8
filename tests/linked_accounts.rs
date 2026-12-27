@@ -115,7 +115,7 @@ async fn accounts_at_the_same_provider_are_kept_apart(app: Application) -> larav
         .await?;
     update!(record { target: "192.0.2.20" }).await?;
     let found = compare().await?.differences;
-    assert_eq!(found[0].source, "Hostinger kantor");
+    assert_eq!(found[0].source.as_str(), "Hostinger kantor");
     publish_difference(&found[0].key).await?;
 
     http.assert_sent(|request| {
@@ -158,7 +158,7 @@ async fn a_server_is_only_gone_when_its_own_account_no_longer_has_it(app: Applic
         .await?
         .differences
         .into_iter()
-        .map(|difference| (difference.source, difference.entity_type, difference.label))
+        .map(|difference| (difference.source.to_string(), difference.entity_type, difference.label))
         .collect();
     assert_eq!(
         found,

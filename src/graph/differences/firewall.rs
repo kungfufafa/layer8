@@ -2,10 +2,10 @@
 //! as policies on it.
 
 use laravel::lang;
-use serde_json::json;
 
 use super::edge::is_in_use;
 use super::{Comparing, Fix};
+use crate::graph::Said;
 use crate::models::{EntityType, Hop, Policy};
 use crate::sources::{IpFamily, ObservedFirewallRule};
 
@@ -24,7 +24,7 @@ impl<'a> Comparing<'a> {
                     Some(hop.into()),
                     EntityType::Policy,
                     &name,
-                    json!(notes),
+                    Said::read(notes.as_str()),
                     Fix::AddFirewallRule {
                         hop_id: hop.id,
                         reference: rule.reference.clone(),
@@ -40,8 +40,9 @@ impl<'a> Comparing<'a> {
                 name: name.clone(),
                 notes: notes.clone(),
             };
-            self.field(policy, "name", json!(policy.name), json!(name), fix.clone());
-            self.field(policy, "notes", json!(policy.notes), json!(notes), fix);
+            let recorded = |value: &str| Said::of(policy, value);
+            self.field(policy, "name", recorded(&policy.name), Said::read(name), fix.clone());
+            self.field(policy, "notes", recorded(&policy.notes), Said::read(notes), fix);
         }
 
         let gone: Vec<&Policy> = self
@@ -51,7 +52,11 @@ impl<'a> Comparing<'a> {
             .filter(|policy| self.is_read_here(policy) && !matched.contains(&policy.id))
             .collect();
         for policy in gone {
-            self.gone(policy, json!(policy.attributes["rule_id"]), Fix::Decommission);
+            self.gone(
+                policy,
+                Said::of(policy, policy.attributes["rule_id"].clone()),
+                Fix::Decommission,
+            );
         }
     }
 

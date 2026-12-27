@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use super::{Findings, ProblemCode, Severity};
+use crate::graph::Said;
 use crate::models::{EntityType, RelationType};
 
 impl Findings<'_> {
@@ -27,12 +28,13 @@ impl Findings<'_> {
             let Some(way) = way_up(&hosts, host, server) else {
                 continue;
             };
-            let names: Vec<_> = [server]
+            let servers: Vec<_> = [server]
                 .iter()
                 .chain(&way)
-                .map(|&id| self.graph.label(EntityType::ComputeNode.key(id)))
+                .map(|&id| EntityType::ComputeNode.key(id))
                 .collect();
-            let others: Vec<_> = way.iter().map(|&id| EntityType::ComputeNode.key(id)).collect();
+            let names: Vec<_> = servers.iter().map(|&key| self.graph.label(key)).collect();
+            let others = servers[1..].to_vec();
             looped.extend(way);
 
             self.add(
@@ -40,7 +42,7 @@ impl Findings<'_> {
                 ProblemCode::RunsOnLoop,
                 EntityType::ComputeNode.key(server),
             )
-            .with("loop", names.join(" → "))
+            .with("loop", Said::items(servers, names.join(" → ")))
             .naming(others);
         }
     }

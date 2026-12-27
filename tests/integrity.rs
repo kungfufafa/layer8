@@ -16,7 +16,7 @@ async fn problems(code: ProblemCode) -> laravel::Result<Vec<(String, Value)>> {
         .problems(&graph.paths())
         .into_iter()
         .filter(|problem| problem.code == code)
-        .map(|problem| (problem.label, Value::Object(problem.values)))
+        .map(|problem| (problem.label, Value::Object(problem.values.to_map())))
         .collect())
 }
 

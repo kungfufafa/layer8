@@ -7,12 +7,12 @@ use std::sync::{Arc, OnceLock};
 use laravel::db::Json;
 use laravel::lang;
 use laravel::validation::invalid;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 use crate::graph::differences::difference_key;
 use crate::graph::{
     Comparison, Confirmation, Difference, EffectiveProjects, Graph, History, Listing, Path, Problem, ProblemCode,
-    Report, Source, Step, StepStatus, Words, key_of,
+    Report, Said, Source, Step, StepStatus, Values, Words, key_of,
 };
 use crate::models::{
     Change, ChangeAction, Clearance, Domain, EntityKey, EntityType, Lifecycle, Limits, Network, Person, Project,
@@ -442,13 +442,6 @@ impl Graph {
         self.whole().row(key).is_none()
     }
 
-    /// Whether a name or an address is one of an item that the person of a part doesn't see.
-    pub(super) fn hides_name(&self, name: &str) -> bool {
-        self.limited
-            .as_ref()
-            .is_some_and(|limited| self.hidden_names(limited).contains(name))
-    }
-
     pub(super) fn offered(&self) -> &[Listing] {
         self.limited.as_ref().map_or(&[], |limited| &limited.offered)
     }
@@ -465,55 +458,52 @@ impl Graph {
             .map_or_else(|| lang::get!("Another client's item"), |listing| listing.label.clone())
     }
 
-    /// The problems of the whole graph with what the person of a part sees, in the words of the part
-    /// where it finds them too. The part can't find one whose cause they don't see, so that one names
-    /// nothing besides their item. What went unchecked for too long the part counts itself, in only
-    /// what it holds.
-    pub(super) fn true_problems(&self, own: Vec<Problem>) -> Vec<Problem> {
-        let Some(limited) = &self.limited else { return own };
-        let whole = &limited.whole;
-        let is_stale = |problem: &Problem| matches!(problem.code, ProblemCode::DataStale | ProblemCode::LinksStale);
-        let (stale, own): (Vec<Problem>, Vec<Problem>) = own.into_iter().partition(is_stale);
-        let own: HashMap<_, Problem> = own
-            .into_iter()
-            .map(|problem| ((problem.code, problem.entity, problem.host.clone()), problem))
-            .collect();
+    /// The problems that the whole inventory finds on what the person of a part sees, each told once
+    /// in the part's words. One that says what they may not read names nothing besides their item, and
+    /// several of those with the same code on one item are told as one, since how many there are is
+    /// another client's.
+    pub(super) fn told_problems(&self) -> Option<Vec<Problem>> {
+        let limited = self.limited.as_ref()?;
         let mut told = HashSet::new();
         let mut problems = Vec::new();
 
-        for problem in whole.problems(limited.whole_paths()) {
-            if NAMING_OTHERS.contains(&problem.code) {
-                if let Some(problem) = self.told_problem(problem)
-                    && told.insert((problem.code, problem.entity))
-                {
-                    problems.push(problem);
-                }
-                continue;
-            }
-            if self.row(problem.entity).is_none() || is_stale(&problem) {
-                continue;
-            }
+        for problem in limited.whole.found_problems(limited.whole_paths()) {
+            let problem = match NAMING_OTHERS.contains(&problem.code) {
+                true => self.told_problem(problem),
+                false => self.row(problem.entity).map(|_| self.told_found(problem)),
+            };
+            let Some(problem) = problem else { continue };
+            let is_merged = NAMING_OTHERS.contains(&problem.code) || problem.has_hidden_cause;
 
-            match own.get(&(problem.code, problem.entity, problem.host.clone())) {
-                Some(own) => problems.push(own.clone()),
-                None if told.insert((problem.code, problem.entity)) => problems.push(Problem {
-                    label: self.label(problem.entity),
-                    host: problem
-                        .host
-                        .filter(|host| self.subdomains.iter().any(|subdomain| &subdomain.hostname == host)),
-                    values: Map::new(),
-                    has_hidden_cause: true,
-                    ..problem
-                }),
-                None => {}
+            if !is_merged || told.insert((problem.code, problem.entity, problem.host.as_ref().map(Said::to_string))) {
+                problems.push(problem);
             }
         }
-        problems.extend(stale);
-        for problem in &mut problems {
-            problem.is_unchangeable = !self.may_change(problem.entity);
-        }
 
-        problems
+        Some(problems)
+    }
+
+    /// A problem on an item that the person of a part sees, with its values when they may read all of
+    /// them.
+    fn told_found(&self, problem: Problem) -> Problem {
+        let label = self.label(problem.entity);
+        let host = problem.host.as_ref().and_then(|host| self.told_said(host));
+
+        match problem.values.told(|said| self.told_said(said)) {
+            Some(values) => Problem {
+                label,
+                host,
+                values,
+                ..problem
+            },
+            None => Problem {
+                label,
+                host,
+                values: Values::default(),
+                has_hidden_cause: true,
+                ..problem
+            },
+        }
     }
 
     /// A problem of the whole graph that names other items too, told on the first of them that the person
@@ -530,23 +520,20 @@ impl Graph {
             _ => named.iter().copied().find(|key| sees(*key)),
         }?;
 
-        let mut values = Map::new();
+        let seen = |key: Option<EntityKey>| key.filter(|key| sees(*key));
+        let mut values = Values::default();
         match problem.code {
             ProblemCode::RunsOnLoop => {
-                values.insert("loop".to_owned(), way_told(named.iter().map(|key| name(*key))).into());
+                let way = way_told(named.iter().map(|key| name(*key)));
+                values.insert("loop", Said::items(named.iter().copied().filter(|key| sees(*key)), way));
             }
             ProblemCode::NetworkOverlap => {
                 let other = named.iter().copied().find(|key| *key != on);
                 let cidr = self.find::<Network>(on.id).and_then(|network| network.cidr.clone());
-                values.insert("other".to_owned(), other.and_then(name).into());
-                values.insert("cidr".to_owned(), cidr.into());
+                values.insert("other", Said::name(self, seen(other)));
+                values.insert("cidr", Said::of(on, cidr));
             }
-            _ => {
-                values.insert(
-                    "other".to_owned(),
-                    problem.others.first().copied().and_then(name).into(),
-                );
-            }
+            _ => values.insert("other", Said::name(self, seen(problem.others.first().copied()))),
         }
 
         Some(Problem {
@@ -630,9 +617,54 @@ impl Graph {
     fn told_words(&self, words: &Words) -> Option<Words> {
         match &words.from {
             Source::Label(key) => self.row(*key).map(|_| Words::label(self, *key)),
-            Source::Items(keys) => keys.iter().all(|key| self.row(*key).is_some()).then(|| words.clone()),
-            Source::Nobody => Some(words.clone()),
+            source => self.may_tell(source).then(|| words.clone()),
         }
+    }
+
+    /// A value as the part may tell it, decided the same way. An item it only knows by name, such as a
+    /// registrar, it calls by that name.
+    pub(super) fn told_said(&self, said: &Said) -> Option<Said> {
+        match &said.from {
+            Source::Label(key) if self.row(*key).is_some() || self.is_offered(*key) => Some(Said::label(self, *key)),
+            Source::Label(_) => None,
+            Source::Failure { backup, of_restore } => {
+                let reason = self.failure_of(*backup, *of_restore)?;
+                Some(Said::failure(*backup, reason, *of_restore))
+            }
+            source => self.may_tell(source).then(|| said.clone()),
+        }
+    }
+
+    /// Why a backup failed as this graph holds it, which says why only to whoever was given its storage.
+    fn failure_of(&self, backup: u64, of_restore: bool) -> Option<&str> {
+        let mut backups = self
+            .running_backups
+            .iter()
+            .chain(&self.finished_backups)
+            .chain(&self.tested_backups)
+            .filter(|own| own.id == backup);
+
+        backups.find_map(|own| match of_restore {
+            true => own.test_failure.as_deref(),
+            false => own.failure.as_deref(),
+        })
+    }
+
+    /// What a provider or a server read about the person's own item, and the account that read it, they
+    /// may read. What items hold, only when they see every one of them.
+    fn may_tell(&self, source: &Source) -> bool {
+        match source {
+            Source::Items(keys) => keys.iter().all(|key| self.row(*key).is_some()),
+            Source::Label(key) => self.row(*key).is_some(),
+            Source::Nobody | Source::Reading | Source::Account => true,
+            Source::Failure { .. } => false,
+        }
+    }
+
+    /// A value as the part tells it, or that it's another client's item.
+    fn told_or_unknown(&self, said: &Said) -> Said {
+        self.told_said(said)
+            .unwrap_or_else(|| Said::fixed(lang::get!("Another client's item")))
     }
 
     /// The comparison of the whole graph, with only what the person of a part sees, in its words.
@@ -651,7 +683,7 @@ impl Graph {
             .into_iter()
             .filter(|(key, _)| sees(key))
             .map(|(key, confirmation)| {
-                let source = self.told_name(confirmation.naming.source, confirmation.source);
+                let source = self.told_or_unknown(&confirmation.source);
                 (key, Confirmation { source, ..confirmation })
             });
         let reports = comparison
@@ -659,16 +691,11 @@ impl Graph {
             .into_iter()
             .filter(|((key, _), _)| sees(key))
             .map(|(at, report)| {
-                let source = self.told_name(report.naming.source, report.source);
-                let value = self.told_side(report.naming.observed, report.value);
-                (
-                    at,
-                    Report {
-                        source,
-                        value,
-                        ..report
-                    },
-                )
+                let report = Report {
+                    source: self.told_or_unknown(&report.source),
+                    value: self.told_or_unknown(&report.value),
+                };
+                (at, report)
             });
 
         Some(Comparison {
@@ -681,31 +708,18 @@ impl Graph {
     /// A difference as the part tells it: its item, and the items that its source and sides name, in
     /// the part's words. The key follows the words, while whether it's ignored is the whole graph's.
     fn told_difference(&self, difference: Difference) -> Difference {
-        let naming = difference.naming;
         let mut told = Difference {
             label: difference
                 .entity
                 .map_or_else(|| difference.label.clone(), |key| self.label(key)),
-            source: self.told_name(naming.source, difference.source.clone()),
-            recorded: self.told_side(naming.recorded, difference.recorded.clone()),
-            observed: self.told_side(naming.observed, difference.observed.clone()),
+            source: self.told_or_unknown(&difference.source),
+            recorded: self.told_or_unknown(&difference.recorded),
+            observed: self.told_or_unknown(&difference.observed),
             ..difference
         };
         told.key = difference_key(&told);
 
         told
-    }
-
-    /// What names an item, decided only by that item: in the part's words, or as another client's item.
-    fn told_name(&self, item: Option<EntityKey>, said: String) -> String {
-        match item {
-            Some(key) => self.label(key),
-            None => said,
-        }
-    }
-
-    fn told_side(&self, item: Option<EntityKey>, said: Value) -> Value {
-        item.map_or(said, |key| json!(self.label(key)))
     }
 
     /// The parents that an entity's own columns point at.

@@ -180,7 +180,7 @@ pub async fn apply_differences(keys: &[String]) -> laravel::Result<usize> {
                         name = difference.label,
                         source = difference.source
                     );
-                    summaries.push((entity, difference.source.clone(), summary));
+                    summaries.push((entity, difference.source.to_string(), summary));
                 }
             }
 
@@ -261,7 +261,7 @@ async fn apply_from_server(
 ) -> laravel::Result<Option<EntityKey>> {
     let maker = Maker {
         origin: DifferenceOrigin::Server(connection.id),
-        name: &difference.source,
+        name: difference.source.as_str(),
     };
     let added = match (add_part(&difference.fix, None, maker).await?, difference.entity) {
         (Some(added), _) => added,

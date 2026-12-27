@@ -6,6 +6,7 @@ use serde_json::json;
 
 use super::edge::is_in_use;
 use super::{Comparing, Fix};
+use crate::graph::Said;
 use crate::models::{EntityType, Hop, HopCategory, HopListener, Ip, Lifecycle};
 use crate::sources::{Destination, ObservedForward, ObservedGateway, ObservedIngress};
 
@@ -19,7 +20,7 @@ impl<'a> Comparing<'a> {
             return self.missing(
                 EntityType::Hop,
                 &self.account.name,
-                json!(self.graph.name_of_kind("hop", "nat")),
+                Said::fixed(self.graph.name_of_kind("hop", "nat")),
                 Fix::AddGateway(self.account.name.clone()),
             );
         };
@@ -38,7 +39,7 @@ impl<'a> Comparing<'a> {
                 && listener.attributes["discovered"] == true
                 && !matched.contains(&listener.id)
             {
-                self.gone(listener, json!(listener.port), Fix::Decommission);
+                self.gone(listener, Said::of(listener, json!(listener.port)), Fix::Decommission);
             }
         }
 
@@ -101,7 +102,7 @@ impl<'a> Comparing<'a> {
                 Some(hop.into()),
                 EntityType::HopListener,
                 &forward.label(),
-                json!(service),
+                Said::read(service.as_str()),
                 Fix::AddHopListener {
                     hop_id: hop.id,
                     ip_id: ip.map(|ip| ip.id),
@@ -117,8 +118,8 @@ impl<'a> Comparing<'a> {
             Some(ip) => self.field(
                 listener,
                 "ip_id",
-                json!(null),
-                json!(ip.address),
+                Said::of(listener, json!(listener.ip_id)),
+                Said::of(ip, ip.address.as_str()),
                 Fix::SetListenerIp(ip.id),
             ),
             None => {

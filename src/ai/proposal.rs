@@ -88,7 +88,7 @@ impl Rejection {
                 "{source} reports {value} for this, and the next sync would put that back. When that is wrong, it \
                  has to be changed at {source} itself.",
                 source = report.source,
-                value = report.value,
+                value = report.value.value,
             ),
         }
     }
