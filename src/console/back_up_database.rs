@@ -42,9 +42,11 @@ async fn back_up_database(
     let running = backup.clone();
     let finished = console
         .spin(lang::get!("Backing up Layer8's database..."), async move || {
+            // A stop that came before the backup began starts nothing of it.
             task::select! {
-                backup = back_up_self(backup) => backup.map(Some),
+                biased;
                 _ = shutdown.wait() => Ok(None),
+                backup = back_up_self(backup) => backup.map(Some),
             }
         })
         .await?;
