@@ -2025,7 +2025,7 @@ mod streaming {
 
     use app::actions::Files;
     use app::models::{Access, BackupDestination, Change, ChangeAction, Clearance, Role, StorageAbility, User};
-    use app::support::rclone::{Storage, StoragePath};
+    use app::support::rclone::{Failure, Storage, StoragePath};
     use laravel::axum::body::Bytes;
     use laravel::stream::{self, StreamExt};
     use laravel::testing::prelude::*;
@@ -2325,7 +2325,7 @@ esac
 
         let kept = storage.keep(&path, contents, 1024, false).await;
 
-        assert_eq!(kept, Err("Unggahan terputus.".to_owned()));
+        assert!(matches!(kept, Err(Failure::Refused(reason)) if reason == "Unggahan terputus."));
         assert_eq!(left_in(folder.path()), Vec::<String>::new());
 
         Ok(())
