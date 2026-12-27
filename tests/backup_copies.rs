@@ -6,9 +6,9 @@ use std::sync::{Arc, Mutex};
 use app::actions::{Aged, back_up, copy_told, expired, fail_copy, send_alerts, start_due_backups, start_due_copies};
 use app::graph::{Graph, ProblemCode};
 use app::models::{
-    AlertSending, Backup, BackupCopy, BackupDestination, BackupKey, BackupPlan, BackupStatus, Change, ChangeAction,
-    ComputeCategory, ComputeNode, CopyStatus, DataStore, KEPT_AT_LEAST, SelfBackup, SendingState, ServerConnection,
-    User,
+    AlertSending, Backup, BackupCopy, BackupDestination, BackupKey, BackupPlace, BackupPlan, BackupStatus, Change,
+    ChangeAction, ComputeCategory, ComputeNode, CopyStatus, DataStore, KEPT_AT_LEAST, SelfBackup, SendingState,
+    ServerConnection, User,
 };
 use app::support::rclone::sections;
 use app::testing::{stored_sessions, with_stored_sessions};
@@ -311,6 +311,13 @@ async fn a_backup_is_copied_to_the_second_storage_and_tried_out_from_either(app:
     let name = format!("{SHOP}-2026-12-23-100000.dump");
     assert_eq!(world.at(FIRST), [name.as_str()]);
     assert_eq!(world.at(SECOND), [name.as_str()]);
+    // Where the copy went stays known after its backup, plan, or server are gone...
+    let remembered: Vec<String> = BackupPlace::query()
+        .filter(BackupPlace::backup_destination_id.eq(second.id))
+        .pluck(BackupPlace::path)
+        .await?;
+    let server = backup.files.0[0].path.split('/').next().unwrap_or_default();
+    assert_eq!(remembered, [server]);
 
     app.get("/backups")
         .acting_as(&admin)
@@ -442,7 +449,7 @@ async fn removing_a_dead_first_storage_keeps_the_backups_that_were_copied(app: A
     world.accept();
     let uncopied = Backup::query().latest(Backup::id).first_or_fail().await?;
     assert_eq!(copy_of(&uncopied).await?.status, CopyStatus::Waiting);
-    app.get("/backups")
+    app.get("/backup-destinations")
         .acting_as(&admin)
         .await
         .assert_inertia()
@@ -542,7 +549,7 @@ async fn removing_a_dead_first_storage_keeps_layer8s_backups_that_were_copied(ap
         .await?;
         backups.push(backup);
     }
-    app.get("/backups")
+    app.get("/backup-destinations")
         .acting_as(&admin)
         .await
         .assert_inertia()

@@ -1,24 +1,22 @@
 pub mod files;
 pub mod test;
 
-use std::collections::BTreeMap;
-
 use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
 use laravel::validation::invalid;
 use laravel::{lang, task};
 use serde_json::{Value, json};
 
-use crate::actions::{rclone_installation, removals, start_backup};
+use crate::actions::start_backup;
 use crate::graph::{Graph, SelfBackupState};
-use crate::http::handlers::backup_destinations::authorization;
+use crate::http::handlers::backup_destinations::{keys, shown};
 use crate::http::inventory::toast;
 use crate::models::{
-    Backup, BackupCopy, BackupDestination, BackupKey, BackupPlan, BackupStatus, Clearance, ComputeNode, DataStore,
-    EntityKey, Role, SelfBackup, SshKey,
+    Backup, BackupCopy, BackupDestination, BackupPlan, BackupStatus, Clearance, ComputeNode, DataStore, EntityKey,
+    Role, SelfBackup, SshKey,
 };
 use crate::sources::{FoundStore, find_databases};
-use crate::support::{credentials, rclone};
+use crate::support::credentials;
 
 /// How many backups of a plan are listed.
 const SHOWN: usize = 30;
@@ -77,62 +75,28 @@ pub async fn index() -> laravel::Result<Page> {
             })
         })
         .collect();
-    let mut destinations = BackupDestination::query()
+    let destinations = BackupDestination::query()
         .order_by(BackupDestination::name)
         .get()
-        .await?;
-    destinations.retain(|destination| access.may_view_storage(destination.id));
-    // Only admins accept a server's new key and install rclone, and why that failed can name folders of
-    // the server...
-    let is_admin = access.role == Role::Admin;
-    let new_host_keys: Vec<u64> = destinations
+        .await?
         .iter()
-        .filter(|destination| is_admin && destination.has_new_host_key())
-        .map(|destination| destination.id)
-        .collect();
-    let installation = match is_admin {
-        true => rclone_installation().await?,
-        false => None,
-    };
+        .filter(|destination| access.may_view_storage(destination.id))
+        .map(|destination| shown(destination, &access))
+        .collect::<laravel::Result<Vec<_>>>()?;
+    let is_admin = access.role == Role::Admin;
 
     Ok(inertia::render(
         "Backups/Index",
         props! {
             plans,
             destinations,
-            new_host_keys,
             "has_servers" => !graph.connections.is_empty(),
-            "google_callback" => laravel::url::to(authorization::GOOGLE_CALLBACK),
-            "microsoft_callback" => laravel::url::to(authorization::MICROSOFT_CALLBACK),
-            "rclone" => inertia::defer(rclone::version),
-            "rclone_installation" => installation,
-            ssh_key => inertia::optional(SshKey::current),
             found => inertia::optional(found),
             "directory" => graph.directory(),
             "self_backup" => if is_admin { Some(self_backup(&graph).await?) } else { None },
-            "removals" => if is_admin { Some(removals().await?) } else { None },
             "keys" => if is_admin { Some(keys().await?) } else { None },
         },
     ))
-}
-
-/// How many keys each storage keeps, the names of the removed storages whose keys are kept, and the
-/// fingerprint of each key, which tells which one opens a backup.
-async fn keys() -> laravel::Result<Value> {
-    let mut counts: BTreeMap<u64, usize> = BTreeMap::new();
-    let mut removed: Vec<String> = Vec::new();
-    let mut fingerprints: BTreeMap<u64, String> = BTreeMap::new();
-
-    for key in BackupKey::query().get().await? {
-        fingerprints.insert(key.id, key.fingerprint);
-        match key.storage_name {
-            Some(name) if !removed.contains(&name) => removed.push(name),
-            Some(_) => {}
-            None => *counts.entry(key.backup_destination_id).or_default() += 1,
-        }
-    }
-
-    Ok(json!({ "counts": counts, "removed": removed, "fingerprints": fingerprints }))
 }
 
 /// The copies of backups, with why one failed for whoever may see its storage.
