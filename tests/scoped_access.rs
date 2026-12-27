@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use app::actions::{AccessInput, add_monitors, change_role, mark_checked, record_edit, relate, set_access};
 use app::ai::agents::Assistant;
-use app::graph::{FieldKind, Graph};
+use app::graph::{FieldKind, Graph, StepNote};
 use app::models::{
     AiConnection, AiProvider, App, Backup, BackupDestination, BackupPlan, BackupStatus, Certificate, Change,
     ChangeAction, Clearance, Client, ComputeCategory, ComputeNode, Conversation, ConversationMessage, DataResource,
@@ -13,7 +13,7 @@ use app::models::{
     Subdomain, Subscription, Team, User, Workload, ZoneCheck,
 };
 use app::seeders;
-use app::sources::{Observation, ObservedDomain, ObservedRecord, ObservedServer};
+use app::sources::{Observation, ObservedDomain, ObservedRecord, ObservedServer, ServerDiscovery, Specs};
 use laravel::ai::Agent as _;
 use laravel::db::{self, Values, col, values};
 use laravel::http::Method;
@@ -461,12 +461,11 @@ fn routes(app: &Application) -> Vec<(Method, String)> {
         .collect()
 }
 
-/// Fills the parameters of a route with the ids of items of B, where the parameter is a kind of item,
-/// and of a change to one of them.
-async fn of_b(uri: &str, client: &Client) -> laravel::Result<String> {
+/// The ids that fill the parameters of a route with items of B, by the name of the parameter: of an item
+/// where the parameter is a kind of item, and of a change to one of them.
+async fn ids_of_b(client: &Client) -> laravel::Result<BTreeMap<&'static str, u64>> {
     let graph = Graph::load().await?;
     let scope = graph.scope(&limits_of(client));
-    let placeholder = Regex::new(r"\{(\w+)\}")?;
     let change = Change::query()
         .get()
         .await?
@@ -476,24 +475,25 @@ async fn of_b(uri: &str, client: &Client) -> laravel::Result<String> {
                 .entity()
                 .is_some_and(|key| graph.row(key).is_some() && !scope.sees(key))
         })
-        .map(|change| change.id);
+        .map(|change| ("change", change.id));
+    let items = EntityType::all().filter_map(|entity_type| {
+        let key = graph
+            .keys()
+            .find(|key| key.entity_type == entity_type && !scope.sees(*key))?;
+        Some((entity_type.name(), key.id))
+    });
 
-    Ok(placeholder
+    Ok(items.chain(change).collect())
+}
+
+fn of_b(uri: &str, ids: &BTreeMap<&str, u64>) -> String {
+    let placeholder = Regex::new(r"\{(\w+)\}").expect("a valid pattern");
+
+    placeholder
         .replace_all(uri, |captures: &regex::Captures| {
-            if &captures[1] == "change" {
-                return change.map_or("1".to_owned(), |id| id.to_string());
-            }
-            let hidden = EntityType::all()
-                .find(|entity_type| entity_type.name() == &captures[1])
-                .and_then(|entity_type| {
-                    graph
-                        .keys()
-                        .find(|key| key.entity_type == entity_type && !scope.sees(*key))
-                });
-
-            hidden.map_or("1".to_owned(), |key| key.id.to_string())
+            ids.get(&captures[1]).copied().unwrap_or(1).to_string()
         })
-        .into_owned())
+        .into_owned()
 }
 
 #[laravel::test]
@@ -518,12 +518,12 @@ async fn pages_to_walk(app: &Application, alfa: &Alfa) -> laravel::Result<Vec<St
         .filter(Domain::name.eq("example.com"))
         .first_or_fail()
         .await?;
-    let mut pages: Vec<String> = Vec::new();
-    for (method, uri) in routes(app) {
-        if method == Method::GET {
-            pages.push(of_b(&uri, &alfa.client).await?);
-        }
-    }
+    let ids = ids_of_b(&alfa.client).await?;
+    let mut pages: Vec<String> = routes(app)
+        .into_iter()
+        .filter(|(method, _)| *method == Method::GET)
+        .map(|(_, uri)| of_b(&uri, &ids))
+        .collect();
     pages.extend([
         format!("/zone-checks?domain={}", b_domain.id),
         "/topology?project=portal".to_owned(),
@@ -625,11 +625,12 @@ async fn nothing_of_another_client_can_be_changed_through_any_route(app: Applica
             })
     };
 
+    let ids = ids_of_b(&alfa.client).await?;
     for (method, uri) in routes(&app) {
         if method == Method::GET {
             continue;
         }
-        let in_route = of_b(&uri, &alfa.client).await?;
+        let in_route = of_b(&uri, &ids);
         let own_route = placeholder
             .replace_all(&uri, |captures: &regex::Captures| {
                 own_of(&captures[1]).map_or("1".to_owned(), |key| key.id.to_string())
@@ -1374,20 +1375,29 @@ fn is_kept(column: &str, value: &Value) -> bool {
 }
 
 /// Whether A's own items hold the value too, which makes it A's word: a name that A's alias points at,
-/// or a port that A's own listener has too, so that a step of A matches theirs in both builds.
-fn is_held(value: &Value, theirs: &BTreeSet<String>) -> bool {
+/// or a port that A's own listener has too, so that a step of A matches theirs in both builds. A number
+/// is A's only at the column where A holds it.
+fn is_held(column: &str, value: &Value, theirs: &BTreeSet<String>) -> bool {
     match value {
         Value::String(text) => theirs.contains(text),
-        Value::Number(number) => theirs.contains(&number.to_string()),
+        Value::Number(number) => theirs.contains(&held_number(column, number)),
         _ => false,
     }
+}
+
+/// A number as held at a column. The ports of listeners, rules, and workloads lead to each other, so
+/// they're one column.
+fn held_number(column: &str, number: &serde_json::Number) -> String {
+    let column = if column.ends_with("port") { "port" } else { column };
+
+    format!("{column}={number}")
 }
 
 /// A value of the other client as the second build has it: what has a mark is varied, any other text
 /// gets more, numbers count one on, and what A's own items hold too stays.
 fn vary(column: &str, value: &Value, theirs: &BTreeSet<String>) -> Value {
     match value {
-        _ if is_kept(column, value) || is_held(value, theirs) => value.clone(),
+        _ if is_kept(column, value) || is_held(column, value, theirs) => value.clone(),
         Value::String(text) if varied(text) == *text => Value::String(format!("{text}-lain")),
         Value::String(text) => Value::String(varied(text)),
         Value::Number(number) => number
@@ -1404,25 +1414,27 @@ fn vary(column: &str, value: &Value, theirs: &BTreeSet<String>) -> Value {
     }
 }
 
-/// Every text and number that the items A sees hold.
+/// Every text that the items A sees hold, and every number with the column where they hold it, besides
+/// their ids and times.
 fn held_by(graph: &Graph, client: &Client) -> BTreeSet<String> {
-    fn texts(value: &Value, into: &mut BTreeSet<String>) {
+    fn texts(column: &str, value: &Value, into: &mut BTreeSet<String>) {
         match value {
+            _ if is_kept(column, value) => {}
             Value::String(text) => {
                 into.insert(text.clone());
             }
             Value::Number(number) => {
-                into.insert(number.to_string());
+                into.insert(held_number(column, number));
             }
-            Value::Array(items) => items.iter().for_each(|item| texts(item, into)),
-            Value::Object(fields) => fields.values().for_each(|value| texts(value, into)),
+            Value::Array(items) => items.iter().for_each(|item| texts(column, item, into)),
+            Value::Object(fields) => fields.iter().for_each(|(column, value)| texts(column, value, into)),
             _ => {}
         }
     }
     let scope = graph.scope(&limits_of(client));
     let mut held = BTreeSet::new();
     for key in graph.keys().filter(|key| scope.sees(*key)) {
-        texts(graph.row(key).unwrap_or(&Value::Null), &mut held);
+        texts("", graph.row(key).unwrap_or(&Value::Null), &mut held);
     }
 
     held
@@ -1507,6 +1519,24 @@ async fn vary_their_items(client: &Client, seeded: &BTreeSet<EntityKey>) -> lara
             .update(Values::new().set("observation", observation))
             .await?;
     }
+    for connection in ServerConnection::query().get().await? {
+        let text = |value: &str| {
+            vary_reading(&json!(value), &theirs)
+                .as_str()
+                .unwrap_or(value)
+                .to_owned()
+        };
+        db::table("server_connections")
+            .filter(col("id").eq(connection.id))
+            .update(
+                Values::new()
+                    .set("host", text(&connection.host))
+                    .set("username", text(&connection.username))
+                    .set("specs", vary_reading(&json!(connection.specs), &theirs))
+                    .set("discovery", vary_reading(&json!(connection.discovery), &theirs)),
+            )
+            .await?;
+    }
 
     Ok(())
 }
@@ -1537,7 +1567,7 @@ fn left_as_they_were(before: &Graph, after: &Graph, client: &Client, seeded: &BT
     fn compare(path: &str, before: &Value, after: &Value, theirs: &BTreeSet<String>, into: &mut Vec<String>) {
         let column = path.rsplit('.').next().unwrap_or_default();
         match (before, after) {
-            _ if is_kept(column, before) || is_held(before, theirs) => {}
+            _ if is_kept(column, before) || is_held(column, before, theirs) => {}
             (Value::Object(fields), Value::Object(others)) => {
                 for (key, value) in fields {
                     let other = others.get(key).unwrap_or(&Value::Null);
@@ -1927,6 +1957,573 @@ async fn read_otherwise(alfa: &Alfa) -> laravel::Result<Vec<EntityKey>> {
     Ok(vec![record.into(), (&guest).into()])
 }
 
+/// The sections of a reading that nothing in it fills, so that one a provider can fill and the fixture
+/// leaves out, such as a new one, fails. Only the parts that weren't read stay empty.
+fn empty_sections(path: &str, value: &Value) -> BTreeSet<String> {
+    match value {
+        Value::Null => BTreeSet::from([path.to_owned()]),
+        Value::Array(items) if items.is_empty() => BTreeSet::from([path.to_owned()]),
+        Value::Array(items) => items
+            .iter()
+            .map(|item| empty_sections(path, item))
+            .reduce(|one, other| &one & &other)
+            .unwrap_or_default(),
+        Value::Object(fields) => fields
+            .iter()
+            .filter(|(key, _)| *key != "unread")
+            .flat_map(|(key, value)| empty_sections(&format!("{path}.{key}"), value))
+            .collect(),
+        _ => BTreeSet::new(),
+    }
+}
+
+async fn item_of<M>(item: impl IntoFuture<Output = laravel::Result<M>>, project: &Project) -> laravel::Result<M>
+where
+    for<'a> &'a M: Into<EntityKey>,
+{
+    let item = item.await?;
+    relate(&item, RelationType::BelongsToProject, project).await?;
+
+    Ok(item)
+}
+
+/// What a provider and a server can read, every section of it, crossed both ways: what A's account
+/// reads of A's items names the other client's, and the other client's server reads A's hop and app.
+/// Besides that, an address of A that leads to an address of theirs where nothing listens, and an alias
+/// of A into a loop inside their zone.
+async fn everything_read(alfa: &Alfa) -> laravel::Result<Vec<EntityKey>> {
+    let portal = Project::query()
+        .filter(Project::name.eq("Portal"))
+        .first_or_fail()
+        .await?;
+    let production = alfa.server.environment_id;
+    let own = &alfa.project;
+
+    let zone = item_of(
+        create!(Domain {
+            name: format!("{MARK}-baca.example")
+        }),
+        &portal,
+    )
+    .await?;
+    let server = item_of(
+        create!(ComputeNode {
+            name: format!("{MARK}-baca"),
+            category: ComputeCategory::Host,
+            environment_id: production,
+            attributes: json!({ "recorded_public_ip": "198.18.0.160" }),
+        }),
+        &portal,
+    )
+    .await?;
+    for address in ["198.18.0.160", "198.18.0.161"] {
+        item_of(create!(Ip { address }), &portal).await?;
+    }
+    item_of(
+        create!(ComputeNode {
+            name: format!("{MARK}-asal"),
+            category: ComputeCategory::Host,
+            environment_id: production,
+            attributes: json!({ "recorded_public_ip": "198.18.0.162" }),
+        }),
+        &portal,
+    )
+    .await?;
+    let their_app = item_of(
+        create!(App {
+            service_name: format!("{MARK}-app")
+        }),
+        &portal,
+    )
+    .await?;
+    let their_deployment = create!(Deployment {
+        app: &their_app,
+        environment_id: production.unwrap_or_default(),
+    })
+    .await?;
+    let their_workload = create!(Workload {
+        deployment: &their_deployment,
+        role: "web",
+        listen_port: 443u16,
+    })
+    .await?;
+    relate(&their_workload, RelationType::RunsOn, &server).await?;
+    let mut loop_names = Vec::new();
+    for step in 1..=2 {
+        loop_names.push(format!("{MARK}-putar-{step}.{}", zone.name));
+    }
+    for (index, name) in loop_names.iter().enumerate() {
+        let subdomain = create!(Subdomain {
+            hostname: name.as_str(),
+            domain: &zone
+        })
+        .await?;
+        create!(DnsRecord {
+            subdomain: &subdomain,
+            record_type: "CNAME",
+            target: loop_names[(index + 1) % 2].as_str(),
+        })
+        .await?;
+    }
+
+    let domain = Domain::query()
+        .filter(Domain::name.eq("alfa.example"))
+        .first_or_fail()
+        .await?;
+    let mut touched = Vec::new();
+    // A holds the address of their server itself, which is what its tunnel's rule sends to.
+    for (hostname, record_type, target) in [
+        ("kosong.alfa.example", "A", "198.18.0.161".to_owned()),
+        ("putar.alfa.example", "CNAME", loop_names[0].clone()),
+        ("tamu.alfa.example", "A", "198.18.0.160".to_owned()),
+    ] {
+        let subdomain = create!(Subdomain {
+            hostname,
+            domain: &domain
+        })
+        .await?;
+        create!(DnsRecord {
+            subdomain: &subdomain,
+            record_type,
+            target
+        })
+        .await?;
+        touched.push(EntityKey::from(&subdomain));
+    }
+    for address in ["203.0.113.170", "203.0.113.171"] {
+        item_of(create!(Ip { address }), own).await?;
+    }
+    let proxy = item_of(
+        create!(Hop {
+            name: "alfa-nginx-tamu",
+            category: HopCategory::Proxy
+        }),
+        own,
+    )
+    .await?;
+    relate(&proxy, RelationType::RunsOn, &server).await?;
+    create!(HopListener {
+        hop: &proxy,
+        port: 8443u16
+    })
+    .await?;
+    let app = item_of(
+        create!(App {
+            service_name: "alfa-tamu"
+        }),
+        own,
+    )
+    .await?;
+    let deployment = create!(Deployment {
+        app: &app,
+        environment_id: production.unwrap_or_default(),
+    })
+    .await?;
+    let workload = create!(Workload {
+        deployment: &deployment,
+        role: "web"
+    })
+    .await?;
+    relate(&workload, RelationType::RunsOn, &server).await?;
+    let store = item_of(
+        create!(DataStore {
+            name: "alfa-gudang-tamu",
+            kind: "postgresql"
+        }),
+        own,
+    )
+    .await?;
+    relate(&store, RelationType::RunsOn, &server).await?;
+    let mut tunnels = Vec::new();
+    for name in ["alfa-terowongan-baca", "alfa-terowongan-alamat"] {
+        let tunnel = item_of(
+            create!(Hop {
+                name,
+                category: HopCategory::Proxy,
+                kind: "tunnel"
+            }),
+            own,
+        )
+        .await?;
+        tunnels.push(EntityKey::from(&tunnel));
+    }
+    let entrance = create!(HopListener {
+        hop_id: tunnels[0].id,
+        protocol: "tcp"
+    })
+    .await?;
+    create!(HopRule {
+        listener: &entrance,
+        match_host: "tamu.alfa.example",
+        match_path: "/x",
+        attributes: json!({ "service": "http://198.18.0.160:443" }),
+    })
+    .await?;
+    let router = item_of(
+        create!(Hop {
+            name: "alfa-router",
+            category: HopCategory::Forwarding
+        }),
+        own,
+    )
+    .await?;
+    let balancer = item_of(
+        create!(Hop {
+            name: "alfa-penyeimbang",
+            category: HopCategory::Proxy,
+            kind: "load_balancer"
+        }),
+        own,
+    )
+    .await?;
+    let ips = Ip::query().get().await?;
+    let ip_of = |address: &str| ips.iter().find(|ip| ip.address == address).map(|ip| ip.id);
+    for (hop, address, port) in [(&router, "203.0.113.170", 8080u16), (&balancer, "203.0.113.171", 443)] {
+        create!(HopListener {
+            hop,
+            ip_id: ip_of(address),
+            port
+        })
+        .await?;
+    }
+    let cluster = item_of(
+        create!(ComputeNode {
+            name: "alfa-kluster",
+            category: ComputeCategory::Cluster,
+            environment_id: production,
+        }),
+        own,
+    )
+    .await?;
+    let subscription = item_of(
+        create!(Subscription {
+            plan_name: "Alfa Paket",
+            service_kind: ServiceKind::SharedHosting,
+            provider_ref: "alfa-langganan",
+        }),
+        own,
+    )
+    .await?;
+    let policy = item_of(
+        create!(Policy {
+            name: "Alfa aturan",
+            category: "firewall"
+        }),
+        own,
+    )
+    .await?;
+
+    let account = create!(LinkedAccount::factory() {
+        name: "Awan Alfa",
+        synced_at: laravel::now().timestamp(),
+    })
+    .await?;
+    let found = json!({
+        "scanned": true,
+        "proxies": [{
+            "program": "nginx",
+            "config_location": "/etc/nginx/alfa-tamu.conf",
+            "terminates_tls": true,
+            "ports": [8443],
+            "rules": [{
+                "match_host": "tamu.alfa.example",
+                "match_path": "/",
+                "listener_port": 8443,
+                "target_port": 20999,
+                "target_service": "alfa-tamu",
+            }],
+        }],
+        "workloads": [{
+            "service_name": "alfa-tamu",
+            "framework_kind": "laravel",
+            "runtime_kind": "php-fpm",
+            "listen_address": "127.0.0.1",
+            "listen_port": 20999,
+            "socket": "/run/php/alfa-tamu.sock",
+            "databases": ["alfa-tamu"],
+        }],
+        "stores": [{
+            "kind": "postgresql",
+            "name": "alfa-gudang-tamu",
+            "container": "alfa-pg",
+            "resources": [{ "name": "alfa-tamu", "kind": "database" }],
+            "open_port": 5432,
+        }],
+        "tunnels": [{
+            "tunnel": "alfa-terowongan-baca-id",
+            "config_location": "/etc/cloudflared/alfa.yml",
+            "ingress": [{ "hostname": "tamu.alfa.example", "path": "/x", "service": "http://198.18.0.160:443" }],
+        }],
+        "endpoints": [{
+            "host": format!("{MARK}-app"),
+            "port": 80,
+            "runtime_kind": "php-fpm",
+            "framework_kind": "laravel",
+            "databases": [format!("{MARK}-db")],
+        }],
+    });
+    let specs = json!({
+        "is_running": true,
+        "cpus": 2,
+        "memory": 4096,
+        "memory_used": 1024,
+        "disks": [{ "mount": "/", "size": 100, "used": 10 }],
+        "system": "Debian 12",
+        "started_at": laravel::now().timestamp(),
+        "addresses": ["198.18.0.160", "10.200.0.160"],
+    });
+    create!(ServerConnection {
+        compute_node_id: server.id,
+        host: "198.18.0.160",
+        port: 22,
+        username: format!("{MARK}-ssh"),
+        specs: serde_json::from_value::<Specs>(specs.clone())?,
+        discovery: serde_json::from_value::<ServerDiscovery>(found.clone())?,
+        read_at: laravel::now().timestamp(),
+    })
+    .await?;
+    for (key, attributes) in [
+        (
+            EntityKey::from(&cluster),
+            json!({ "account_id": account.id, "panel_ref": "panel-alfa-kluster" }),
+        ),
+        (
+            EntityKey::from(&policy),
+            json!({ "account_id": account.id, "rule_id": "alfa-aturan-1" }),
+        ),
+    ] {
+        db::table(key.entity_type.table())
+            .filter(col("id").eq(key.id))
+            .update(Values::new().set("attributes", attributes))
+            .await?;
+    }
+    let tunnel = |name: &str, connector: &str, ingress: Value| {
+        json!({
+            "id": format!("{name}-id"),
+            "name": name,
+            "status": "healthy",
+            "connectors": [{ "address": connector, "version": "2024.1", "places": ["sin"] }],
+            "ingress": ingress,
+            "is_private_network": false,
+        })
+    };
+    let server_read = |name: &str, address: &str, host: &str| {
+        let mut specs = specs.clone();
+        specs["addresses"] = json!([address]);
+        json!({
+            "name": name,
+            "address": address,
+            "reference": format!("ref-{name}"),
+            "host": format!("ref-{host}"),
+            "host_type": "vm",
+            "ownership": "paid",
+            "subscription_ref": "alfa-langganan",
+            "specs": specs,
+        })
+    };
+    let their_server = server.name.clone();
+    let reading = json!({
+        "domains": [{
+            "name": "alfa.example",
+            "is_registered": true,
+            "expires_on": "2027-06-01",
+            "auto_renew": true,
+            "nameservers": ["ns1.alfa-dns.example"],
+            "records": [
+                { "hostname": "kosong.alfa.example", "record_type": "A", "target": "198.18.0.161", "proxied": false },
+                { "hostname": "putar.alfa.example", "record_type": "CNAME", "target": loop_names[0], "proxied": false },
+            ],
+            "delegated": ["k8s.alfa.example"],
+        }],
+        "servers": [
+            server_read("alfa-vm", "203.0.113.180", &their_server),
+            server_read(&their_server, "198.18.0.160", "alfa-vm"),
+        ],
+        "subscriptions": [{
+            "reference": "alfa-langganan",
+            "plan_name": "Alfa Paket",
+            "service_kind": "shared_hosting",
+            "domain": zone.name,
+            "billing_cycle": "monthly",
+            "cycle_months": 1,
+            "price": "10.00",
+            "currency": "USD",
+            "expires_on": "2027-01-01",
+            "auto_renew": true,
+        }],
+        "mail_routings": [{ "domain": "alfa.example", "is_local": true }],
+        "edge": {
+            "tunnels": [
+                tunnel("alfa-terowongan-baca", "203.0.113.190", json!([{
+                    "hostname": "tamu.alfa.example",
+                    "path": "/x",
+                    "service": "http://198.18.0.160:443",
+                }])),
+                tunnel("alfa-terowongan-alamat", "198.18.0.162", json!([{
+                    "hostname": "alamat.alfa.example",
+                    "path": "/y",
+                    "service": "http://198.18.0.162:443",
+                }])),
+            ],
+            "programs": [{
+                "kind": "worker",
+                "name": "alfa-pekerja",
+                "role": "web",
+                "data": [{ "store": "d1", "name": format!("{MARK}-data") }],
+                "calls": [format!("{MARK}-pekerja")],
+            }],
+            "routes": [{ "host": "tamu.alfa.example", "path": "/api", "program": ["worker", "alfa-pekerja"] }],
+            "stores": [{
+                "kind": "d1",
+                "name": "alfa-d1",
+                "container": "alfa-d1",
+                "resources": [{ "name": format!("{MARK}-data"), "kind": "database" }],
+                "open_port": 443,
+            }],
+            "unread": [],
+        },
+        "gateway": {
+            "name": "alfa-router",
+            "addresses": ["203.0.113.170"],
+            "forwards": [{
+                "address": "203.0.113.170",
+                "protocol": "tcp",
+                "port": 8080,
+                "target": "198.18.0.160",
+                "target_port": 443,
+                "source": "203.0.113.0/24",
+                "note": "ke server tamu",
+            }],
+            "hides_forwards": false,
+            "left_out": 0,
+            "firewall": [{
+                "reference": "alfa-aturan-1",
+                "allows": true,
+                "family": "ipv4",
+                "yields": false,
+                "protocol": "tcp",
+                "ports": "8080",
+                "source": "203.0.113.0/24",
+                "destination": "198.18.0.160",
+                "is_for_router": false,
+                "conditions": ["new"],
+                "note": "tamu",
+            }],
+        },
+        "hosts": [
+            {
+                "reference": "panel-sembunyi",
+                "name": their_server,
+                "address": "198.18.0.160",
+                "entrances": ["198.18.0.160"],
+                "nodes": null,
+                "found": found,
+            },
+            {
+                "reference": "panel-alfa-kluster",
+                "name": "alfa-kluster",
+                "address": "203.0.113.181",
+                "entrances": ["203.0.113.181"],
+                "nodes": [{ "name": their_server, "addresses": ["198.18.0.160"] }],
+                "found": found,
+            },
+        ],
+        "balancers": [{
+            "id": "alfa-penyeimbang-id",
+            "name": "alfa-penyeimbang",
+            "addresses": ["203.0.113.171"],
+            "ports": [{ "protocol": "tcp", "port": 443, "targets": ["198.18.0.160"] }],
+        }],
+        "reserved_addresses": ["198.18.0.161", "203.0.113.172"],
+        "made_by_host": [{ "hostname": "_acme.alfa.example", "record_type": "TXT", "target": "alfa", "proxied": false }],
+    });
+    let observation: Observation = serde_json::from_value(reading)?;
+    let connection = ServerConnection::query()
+        .filter(ServerConnection::compute_node_id.eq(server.id))
+        .first_or_fail()
+        .await?;
+    let empty: BTreeSet<String> = [
+        empty_sections("observation", &json!(observation)),
+        empty_sections("discovery", &json!(connection.discovery)),
+        empty_sections("specs", &json!(connection.specs)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    assert!(empty.is_empty(), "fill every section that can be read: {empty:?}");
+    db::table("linked_accounts")
+        .filter(col("id").eq(account.id))
+        .update(Values::new().set("observation", json!(observation)))
+        .await?;
+    touched.extend([
+        EntityKey::from(&proxy),
+        EntityKey::from(&workload),
+        EntityKey::from(&store),
+        EntityKey::from(&router),
+        EntityKey::from(&balancer),
+        EntityKey::from(&cluster),
+        EntityKey::from(&subscription),
+        EntityKey::from(&policy),
+        EntityKey::from(&alfa.server),
+    ]);
+    touched.extend(tunnels);
+
+    Ok(touched)
+}
+
+/// What a provider and a server read of A's items names the other client's, in every section that can,
+/// and A's addresses lead to nothing listening and to a loop of aliases inside their zone.
+#[laravel::test]
+async fn what_is_read_of_their_items_names_the_other_clients(_app: Application) -> laravel::Result<()> {
+    let alfa = two_clients().await?;
+    everything_read(&alfa).await?;
+    let graph = Graph::load().await?;
+    let scope = graph.scope(&limits_of(&alfa.client));
+    let crossing: BTreeSet<(String, &str)> = graph
+        .compare()
+        .differences
+        .into_iter()
+        .filter(|difference| difference.entity.is_some_and(|key| scope.sees(key)))
+        .filter(|difference| {
+            [&difference.source, &difference.recorded, &difference.observed]
+                .iter()
+                .any(|side| side.from.items().iter().any(|key| !scope.sees(*key)))
+        })
+        .map(|difference| (difference.label, difference.field.unwrap_or_default()))
+        .collect();
+    for (label, field) in [
+        ("alfa-vm", "runs_on"),
+        ("Alfa Paket", "covers"),
+        ("alfa-terowongan-alamat", "runs_on"),
+        ("alfa-terowongan-baca", "runs_on"),
+        ("tamu.alfa.example/x @ alfa-terowongan-baca", "target_workload_id"),
+        ("alfa-kluster", "runs_on"),
+        ("alfa-nginx-tamu", "tls_mode"),
+        ("alfa-nginx-tamu :8443", "ip_id"),
+        ("alfa-tamu (Production) web", "socket"),
+    ] {
+        assert!(
+            crossing.contains(&(label.to_owned(), field)),
+            "{label} {field} isn't read across: {crossing:#?}"
+        );
+    }
+
+    let paths = graph.paths();
+    for (host, note) in [
+        ("kosong.alfa.example", StepNote::NoListener),
+        ("putar.alfa.example", StepNote::CnameLoop),
+    ] {
+        let notes: Vec<StepNote> = paths
+            .iter()
+            .filter(|path| path.host == host)
+            .flat_map(|path| &path.steps)
+            .filter_map(|step| step.note)
+            .collect();
+        assert!(notes.contains(&note), "{host} leads to {notes:?}");
+    }
+    Ok(())
+}
+
 /// Everything of the crossed fixture that someone reads: the chains crossed at every pointer, A's hosts
 /// that are aliases of the other client's names, the loops through their server, and A's record that
 /// differs from what the provider read in their zone.
@@ -1939,6 +2536,7 @@ struct Crossed {
 
 async fn crossed_fixture(app: &Application, alfa: &Alfa, editor: &User) -> laravel::Result<Crossed> {
     let mut touched = crossed_chains(alfa).await?;
+    touched.extend(everything_read(alfa).await?);
     let mut hosts = aliases_into_their_zone(alfa).await?;
     hosts.extend(crossed_hosts(alfa, 17, 24).await?);
     let (server, links, deletion) = loops_through_theirs(app, alfa, editor).await?;
@@ -1989,33 +2587,90 @@ async fn exists(key: EntityKey) -> laravel::Result<bool> {
         == 1)
 }
 
-/// Everything that these people read of the crossed fixture, by who reads where: every page, the
-/// pages of the items of A that point at the other client or that it points at, every tool of the
-/// assistant, and what an editor is told when a deletion, a link, or an undo is refused. Reading
-/// changes nothing but the chats with the assistant, which go again at the end.
-async fn reads(
-    app: &Application,
-    alfa: &Alfa,
-    crossed: &Crossed,
-    people: &[&User],
-) -> laravel::Result<BTreeMap<String, String>> {
-    let mut reads = BTreeMap::new();
-    let mut pages = pages_to_walk(app, alfa).await?;
+/// The parts that the walk of the crossed fixture is split into, so that they run side by side. Each one
+/// builds the whole fixture and reads its share of the plan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Part {
+    ViewerPages,
+    EditorPages,
+    Assistant,
+    Refusals,
+}
+
+/// One read of the crossed fixture: a page, a tool of the assistant, or what an editor is told when a
+/// deletion, a link, or an undo is refused.
+enum Ask {
+    Page(Role, String),
+    Tool(Role, &'static str, Value),
+    CurrentPage(Role, EntityKey),
+    Deletion(EntityKey, String),
+    Link,
+    Undo,
+}
+
+impl Ask {
+    fn part(&self) -> Part {
+        match self {
+            Ask::Page(Role::Viewer, _) => Part::ViewerPages,
+            Ask::Page(..) => Part::EditorPages,
+            Ask::Tool(..) | Ask::CurrentPage(..) => Part::Assistant,
+            Ask::Deletion(..) | Ask::Link | Ask::Undo => Part::Refusals,
+        }
+    }
+
+    fn place(&self) -> String {
+        match self {
+            Ask::Page(role, page) => format!("{role:?} {page}"),
+            Ask::Tool(role, tool, arguments) => format!("{role:?} {tool} {arguments}"),
+            Ask::CurrentPage(role, key) => format!("{role:?} get_current_page on {key}"),
+            Ask::Deletion(_, uri) => format!("Editor DELETE {uri}"),
+            Ask::Link => "Editor a link that closes a loop".to_owned(),
+            Ask::Undo => "Editor an undo that closes a loop".to_owned(),
+        }
+    }
+}
+
+/// The tools of the assistant that read nothing of the inventory, only what the internet answers.
+const READS_NO_INVENTORY: [&str; 2] = ["look_up_dns", "visit_websites"];
+
+struct People {
+    viewer: User,
+    editor: User,
+}
+
+impl People {
+    fn of(&self, role: Role) -> &User {
+        match role {
+            Role::Viewer => &self.viewer,
+            _ => &self.editor,
+        }
+    }
+}
+
+/// The pages of one item: its own, and its list opened at it.
+fn pages_of(item_routes: &[(Method, String, EntityType)], key: EntityKey) -> Vec<String> {
+    let routes: Vec<&String> = item_routes
+        .iter()
+        .filter(|(method, _, kind)| *method == Method::GET && *kind == key.entity_type)
+        .map(|(_, uri, _)| uri)
+        .collect();
+    let index = routes.first().and_then(|uri| uri.split("/{").next());
+
+    routes
+        .iter()
+        .map(|uri| uri.replace(&format!("{{{}}}", key.entity_type.name()), &key.id.to_string()))
+        .chain(index.map(|index| format!("{index}?item={}", key.id)))
+        .collect()
+}
+
+/// Everything that is read of the crossed fixture: every page as a viewer and as an editor, with the
+/// pages of the items of A that point at the other client or that it points at; every tool of the
+/// assistant as both; and what an editor is told when a deletion, a link, or an undo is refused.
+async fn plan(app: &Application, alfa: &Alfa, crossed: &Crossed) -> laravel::Result<Vec<Ask>> {
     let item_routes = item_routes(app);
+    let mut pages = pages_to_walk(app, alfa).await?;
     for key in &crossed.touched {
-        for (_, uri, _) in item_routes
-            .iter()
-            .filter(|(method, _, kind)| *method == Method::GET && *kind == key.entity_type)
-        {
-            pages.push(uri.replace(&format!("{{{}}}", key.entity_type.name()), &key.id.to_string()));
-        }
-        let index = item_routes
-            .iter()
-            .find(|(method, _, kind)| *method == Method::GET && *kind == key.entity_type)
-            .and_then(|(_, uri, _)| uri.split("/{").next());
-        if let Some(index) = index {
-            pages.push(format!("{index}?item={}", key.id));
-        }
+        pages.extend(pages_of(&item_routes, *key));
     }
     pages.sort();
     pages.dedup();
@@ -2043,6 +2698,7 @@ async fn reads(
         ("list_monitors", json!({})),
         ("list_backups", json!({})),
         ("list_changes", json!({})),
+        ("look_up_registrations", json!({ "names": [] })),
         (
             "list_fields",
             json!({ "item_types": EntityType::all().take(24).collect::<Vec<_>>() }),
@@ -2079,84 +2735,153 @@ async fn reads(
         .filter(|key| kinds.insert(key.entity_type))
         .collect();
 
-    let call = Regex::new(r#""id":"call_[0-9a-z]+""#).expect("a valid pattern");
-    for &user in people {
-        let who = format!("{:?}", user.role);
-        for page in &pages {
-            reads.insert(
-                format!("{who} {page}"),
-                read_of(&app.get(page).acting_as(user).await, page),
-            );
-        }
-        for (tool, arguments) in &asked {
-            let answer = tool_answer(app, user, tool, arguments.clone()).await?;
-            reads.insert(
-                format!("{who} {tool} {arguments}"),
-                call.replace_all(&answer, "").into_owned(),
-            );
-        }
-        for key in &about {
-            let answer = tool_answer_about(app, user, Some(*key), "get_current_page", json!({})).await?;
-            reads.insert(
-                format!("{who} get_current_page on {key}"),
-                call.replace_all(&answer, "").into_owned(),
-            );
-        }
-        // The name they asked for comes back, and only that.
-        let their_zone = tool_answer(app, user, "review_dns", json!({ "domains": ["sembunyi-0.example"] })).await?;
-        let their_zone: Value = serde_json::from_str(&their_zone).unwrap_or_default();
-        assert_eq!(
-            their_zone["content"][0]["output"]["value"],
-            json!([{ "name": "sembunyi-0.example", "failure": "This domain isn't in the inventory." }]),
-            "{who} reads their zone"
+    let mut plan = Vec::new();
+    for role in [Role::Viewer, Role::Editor] {
+        plan.extend(pages.iter().map(|page| Ask::Page(role, page.clone())));
+        plan.extend(
+            asked
+                .iter()
+                .map(|(tool, arguments)| Ask::Tool(role, tool, arguments.clone())),
         );
+        plan.extend(about.iter().map(|key| Ask::CurrentPage(role, *key)));
+    }
+    let graph = Graph::load().await?;
+    for key in crossed.touched.iter().filter(|key| is_in_use(&graph, **key)) {
+        if let Some(uri) = deletion_of(&item_routes, *key) {
+            plan.push(Ask::Deletion(*key, uri));
+        }
+    }
+    plan.extend([Ask::Link, Ask::Undo]);
+
+    Ok(plan)
+}
+
+fn deletion_of(item_routes: &[(Method, String, EntityType)], key: EntityKey) -> Option<String> {
+    let (_, uri, _) = item_routes
+        .iter()
+        .find(|(method, _, kind)| *method == Method::DELETE && *kind == key.entity_type)?;
+
+    Some(uri.replace(&format!("{{{}}}", key.entity_type.name()), &key.id.to_string()))
+}
+
+/// The plan reads every page of the router, every tool of the assistant, and every crossed item, as both
+/// people, and nothing twice, so that each read is in exactly one part and no part is empty.
+async fn assert_nothing_left_out(
+    app: &Application,
+    alfa: &Alfa,
+    crossed: &Crossed,
+    plan: &[Ask],
+) -> laravel::Result<()> {
+    let places: BTreeSet<String> = plan.iter().map(Ask::place).collect();
+    assert_eq!(places.len(), plan.len(), "a read is planned twice");
+    for part in [Part::ViewerPages, Part::EditorPages, Part::Assistant, Part::Refusals] {
+        assert!(plan.iter().any(|ask| ask.part() == part), "{part:?} reads nothing");
     }
 
+    let ids = ids_of_b(&alfa.client).await?;
+    let item_routes = item_routes(app);
+    for role in [Role::Viewer, Role::Editor] {
+        let read = |place: String| places.contains(&format!("{role:?} {place}"));
+        for (_, route) in routes(app).into_iter().filter(|(method, _)| *method == Method::GET) {
+            assert!(read(of_b(&route, &ids)), "{role:?} doesn't read {route}");
+        }
+        let clearance = access_of(&alfa.client, role);
+        let assistant = Assistant::new("Server".to_owned(), None, "Asia/Jakarta".to_owned(), clearance).await?;
+        for tool in assistant.tools().as_slice().iter().map(|tool| tool.name()) {
+            let is_asked = plan.iter().any(|ask| match ask {
+                Ask::Tool(who, asked, _) => *who == role && *asked == tool,
+                Ask::CurrentPage(who, _) => *who == role && tool == "get_current_page",
+                _ => false,
+            });
+            assert!(
+                is_asked || READS_NO_INVENTORY.contains(&tool),
+                "{role:?} isn't asked {tool}"
+            );
+        }
+        let looked_at: BTreeSet<&str> = plan
+            .iter()
+            .filter_map(|ask| match ask {
+                Ask::Tool(who, "look_at_items", arguments) if *who == role => arguments["keys"].as_array(),
+                _ => None,
+            })
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        for key in &crossed.touched {
+            assert!(
+                looked_at.contains(key.to_string().as_str()),
+                "{role:?} doesn't ask about {key}"
+            );
+            for page in pages_of(&item_routes, *key) {
+                assert!(read(page.clone()), "{role:?} doesn't read {page}");
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// What the asks read, by their place. Reading changes nothing but the chats with the assistant, which go
+/// again at the end.
+async fn read_all(
+    app: &Application,
+    people: &People,
+    crossed: &Crossed,
+    asks: &[&Ask],
+) -> laravel::Result<BTreeMap<String, String>> {
+    let call = Regex::new(r#""id":"call_[0-9a-z]+""#).expect("a valid pattern");
+    let editor = &people.editor;
+    let mut reads = BTreeMap::new();
+    for ask in asks {
+        let read = match ask {
+            Ask::Page(role, page) => read_of(&app.get(page).acting_as(people.of(*role)).await, page),
+            Ask::Tool(role, tool, arguments) => {
+                let answer = tool_answer(app, people.of(*role), tool, arguments.clone()).await?;
+                call.replace_all(&answer, "").into_owned()
+            }
+            Ask::CurrentPage(role, key) => {
+                let answer =
+                    tool_answer_about(app, people.of(*role), Some(*key), "get_current_page", json!({})).await?;
+                call.replace_all(&answer, "").into_owned()
+            }
+            Ask::Deletion(key, uri) => {
+                let response = app.delete(uri).acting_as(editor).await;
+                assert!(
+                    exists(*key).await?,
+                    "DELETE {uri} went through, while something points at it"
+                );
+                refusal_read(app, editor, response).await
+            }
+            Ask::Link => {
+                let (server, links) = &crossed.link;
+                let response = app
+                    .put(format!("/compute-nodes/{server}"))
+                    .acting_as(editor)
+                    .json(links.clone())
+                    .await;
+                refusal_read(app, editor, response).await
+            }
+            Ask::Undo => {
+                let response = app
+                    .post(format!("/changes/{}/restoration", crossed.deletion))
+                    .acting_as(editor)
+                    .await;
+                refusal_read(app, editor, response).await
+            }
+        };
+        reads.insert(ask.place(), read);
+    }
+
+    forget_chats().await?;
+
+    Ok(reads)
+}
+
+async fn forget_chats() -> laravel::Result<()> {
     ConversationMessage::query().delete().await?;
     Conversation::query().delete().await?;
 
-    let Some(&editor) = people.iter().find(|user| user.role == Role::Editor) else {
-        return Ok(reads);
-    };
-    let graph = Graph::load().await?;
-    for key in crossed.touched.iter().filter(|key| is_in_use(&graph, **key)) {
-        let Some((_, uri, _)) = item_routes
-            .iter()
-            .find(|(method, _, kind)| *method == Method::DELETE && *kind == key.entity_type)
-        else {
-            continue;
-        };
-        let uri = uri.replace(&format!("{{{}}}", key.entity_type.name()), &key.id.to_string());
-        let response = app.delete(&uri).acting_as(editor).await;
-        assert!(
-            exists(*key).await?,
-            "DELETE {uri} went through, while something points at it"
-        );
-        reads.insert(
-            format!("Editor DELETE {uri}"),
-            refusal_read(app, editor, response).await,
-        );
-    }
-    let (server, links) = &crossed.link;
-    let response = app
-        .put(format!("/compute-nodes/{server}"))
-        .acting_as(editor)
-        .json(links.clone())
-        .await;
-    reads.insert(
-        "Editor a link that closes a loop".to_owned(),
-        refusal_read(app, editor, response).await,
-    );
-    let response = app
-        .post(format!("/changes/{}/restoration", crossed.deletion))
-        .acting_as(editor)
-        .await;
-    reads.insert(
-        "Editor an undo that closes a loop".to_owned(),
-        refusal_read(app, editor, response).await,
-    );
-
-    Ok(reads)
+    Ok(())
 }
 
 /// Where two builds of the fixture read differently, with the place where they part.
@@ -2198,25 +2923,29 @@ fn item_routes(app: &Application) -> Vec<(Method, String, EntityType)> {
         .collect()
 }
 
-/// Walks what someone with limits reads of the crossed fixture and finds nothing of the other client.
-/// Then it reads all of it again with every free value of the other client's items different, and
+/// Walks one part of what someone with limits reads of the crossed fixture and finds nothing of the other
+/// client. Then it reads that part again with every free value of the other client's items different, and
 /// reads the same, byte for byte, so that also what has no mark in it can't get through.
-#[laravel::test]
-async fn nothing_that_their_items_point_at_or_that_points_at_theirs_shows(app: Application) -> laravel::Result<()> {
+async fn walk(app: &Application, part: Part) -> laravel::Result<()> {
     let _http = laravel::http::client::fake().prevent_stray_requests();
     app.freeze_second();
     let alfa = two_clients().await?;
-    let viewer = limited_to(&alfa.client, Role::Viewer).await?;
-    let editor = limited_to(&alfa.client, Role::Editor).await?;
+    let people = People {
+        viewer: limited_to(&alfa.client, Role::Viewer).await?,
+        editor: limited_to(&alfa.client, Role::Editor).await?,
+    };
     let admin = User::factory().create().await?;
     let seeded: BTreeSet<EntityKey> = Graph::load().await?.keys().collect();
-    let crossed = crossed_fixture(&app, &alfa, &editor).await?;
+    let crossed = crossed_fixture(app, &alfa, &people.editor).await?;
     ai_connection().await?;
+    let plan = plan(app, &alfa, &crossed).await?;
+    assert_nothing_left_out(app, &alfa, &crossed, &plan).await?;
+    let asks: Vec<&Ask> = plan.iter().filter(|ask| ask.part() == part).collect();
     let secrets = Secrets::hidden_from(&alfa.client).await?;
     let unmarked = without_their_names(&alfa.client).await?;
     let changes = Change::query().count().await?;
 
-    let first = reads(&app, &alfa, &crossed, &[&viewer, &editor]).await?;
+    let first = read_all(app, &people, &crossed, &asks).await?;
     for (place, read) in &first {
         let found = secrets.found_in(read);
         assert!(found.is_empty(), "{place} shows another client: {found:?}");
@@ -2231,6 +2960,9 @@ async fn nothing_that_their_items_point_at_or_that_points_at_theirs_shows(app: A
         );
     }
     assert_eq!(Change::query().count().await?, changes, "reading changes nothing");
+    if part == Part::Assistant {
+        assert_their_zone_is_only_named(app, &people).await?;
+    }
     let whole = read_of(&app.get("/subdomains").acting_as(&admin).await, "");
 
     let before = Graph::load().await?;
@@ -2241,7 +2973,7 @@ async fn nothing_that_their_items_point_at_or_that_points_at_theirs_shows(app: A
         "give these values of the other client a mark in the fixture: {left:#?}"
     );
     assert_ne!(whole, read_of(&app.get("/subdomains").acting_as(&admin).await, ""));
-    let second = reads(&app, &alfa, &crossed, &[&viewer, &editor]).await?;
+    let second = read_all(app, &people, &crossed, &asks).await?;
 
     let differences = differences_between(&first, &second);
     assert!(
@@ -2251,30 +2983,79 @@ async fn nothing_that_their_items_point_at_or_that_points_at_theirs_shows(app: A
         first.len(),
         differences.join("\n")
     );
+    if part == Part::Refusals {
+        assert_no_deletion_tells_theirs(app, &alfa, &crossed, &people.editor).await?;
+    }
 
-    // A deletion that goes through changes what the next build reads, so it's read once, at the end.
+    Ok(())
+}
+
+/// The name of the other client's zone that they ask the assistant about comes back, and only that.
+async fn assert_their_zone_is_only_named(app: &Application, people: &People) -> laravel::Result<()> {
+    for user in [&people.viewer, &people.editor] {
+        let answer = tool_answer(app, user, "review_dns", json!({ "domains": ["sembunyi-0.example"] })).await?;
+        let answer: Value = serde_json::from_str(&answer).unwrap_or_default();
+        assert_eq!(
+            answer["content"][0]["output"]["value"],
+            json!([{ "name": "sembunyi-0.example", "failure": "This domain isn't in the inventory." }]),
+            "{:?} reads their zone",
+            user.role
+        );
+    }
+
+    forget_chats().await
+}
+
+/// A deletion that goes through changes what the next build reads, so it's read once, at the end.
+async fn assert_no_deletion_tells_theirs(
+    app: &Application,
+    alfa: &Alfa,
+    crossed: &Crossed,
+    editor: &User,
+) -> laravel::Result<()> {
     let secrets = Secrets::hidden_from(&alfa.client).await?;
     let graph = Graph::load().await?;
+    let item_routes = item_routes(app);
     for key in crossed.touched.iter().filter(|key| !is_in_use(&graph, **key)) {
-        let Some((_, uri, _)) = item_routes(&app)
-            .into_iter()
-            .find(|(method, _, kind)| *method == Method::DELETE && *kind == key.entity_type)
-        else {
+        let Some(uri) = deletion_of(&item_routes, *key) else {
             continue;
         };
-        let uri = uri.replace(&format!("{{{}}}", key.entity_type.name()), &key.id.to_string());
-        let response = app.delete(&uri).acting_as(&editor).await;
-        let told = format!(
-            "{} {}",
-            page_text(&response),
-            toast_after(&app, &editor, &response).await
-        );
+        let response = app.delete(&uri).acting_as(editor).await;
+        let told = format!("{} {}", page_text(&response), toast_after(app, editor, &response).await);
         let found = secrets.found_in(&told);
         assert!(found.is_empty(), "DELETE {uri} shows another client: {found:?}");
         assert!(!told.contains("teduh"), "DELETE {uri} shows another client: {told}");
     }
 
     Ok(())
+}
+
+#[laravel::test]
+async fn nothing_that_their_items_point_at_or_that_points_at_theirs_shows_on_a_viewers_page(
+    app: Application,
+) -> laravel::Result<()> {
+    walk(&app, Part::ViewerPages).await
+}
+
+#[laravel::test]
+async fn nothing_that_their_items_point_at_or_that_points_at_theirs_shows_on_an_editors_page(
+    app: Application,
+) -> laravel::Result<()> {
+    walk(&app, Part::EditorPages).await
+}
+
+#[laravel::test]
+async fn nothing_that_their_items_point_at_or_that_points_at_theirs_shows_in_the_assistant(
+    app: Application,
+) -> laravel::Result<()> {
+    walk(&app, Part::Assistant).await
+}
+
+#[laravel::test]
+async fn nothing_that_their_items_point_at_or_that_points_at_theirs_shows_in_a_refusal(
+    app: Application,
+) -> laravel::Result<()> {
+    walk(&app, Part::Refusals).await
 }
 
 /// The paths of A's hosts that are aliases of the other client's names, made from a seed, read the same
