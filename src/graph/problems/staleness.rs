@@ -61,10 +61,7 @@ impl Findings<'_> {
             match confirmation.filter(|confirmation| graph.row(confirmation.read).is_some()) {
                 Some(Vouch {
                     source: Some(source), ..
-                }) => match graph.told_said(source) {
-                    Some(source) => finding.with("source", source),
-                    None => finding,
-                },
+                }) => finding.with("source", source.clone()),
                 Some(Vouch { source: None, .. }) => finding.own("is_monitored", true),
                 None => finding,
             };
