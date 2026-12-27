@@ -22,6 +22,7 @@ declare module '@inertiajs/core' {
             toast?: { message: string; undo: number | null };
             recovery_codes?: string[];
             reset_link?: { user_id: number; url: string; is_emailed: boolean; minutes: number };
+            calendar_url?: string;
         };
     }
 }
