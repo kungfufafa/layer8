@@ -2,8 +2,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use app::actions::send_alerts;
-use app::models::{LinkedAccount, Mailbox, NotificationChannel, ServiceKind, Source, Subscription, SyncFailure, User};
-use laravel::model::create;
+use app::models::{
+    AlertSending, LinkedAccount, Mailbox, NotificationChannel, SendingState, ServiceKind, Source, Subscription,
+    SyncFailure, User,
+};
+use laravel::model::{create, update};
+use laravel::queue;
 use laravel::testing::prelude::*;
 use laravel::time::Timestamp;
 use laravel::time::civil::Date;
@@ -246,6 +250,37 @@ async fn problems_are_emailed_once_each_and_several_at_once_in_one_message(app: 
     Ok(())
 }
 
+/// Telegram and a webhook take a few at a time, because each may take seconds. Email takes everything that is
+/// due, so that a busy minute makes one message.
+#[laravel::test(app = app_with_smtp)]
+async fn more_than_five_alerts_make_one_email(app: Application) -> laravel::Result<()> {
+    let heard = serve_smtp(vec![Mood::Takes, Mood::Takes]);
+    add_email(&app, &User::factory().create().await?).await?;
+    app.travel_to(at("2026-12-24T03:00:00Z"));
+    let _queue = queue::fake();
+
+    for index in 1..=7 {
+        subscription(&format!("domain-{index}.example"), "2027-01-10").await?;
+        send_alerts().await?;
+    }
+    app.travel(3.minutes());
+    send_alerts().await?;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    let heard = heard.lock().expect("what was heard").clone();
+    assert_eq!(heard.len(), 1, "{heard:#?}");
+    assert!(headers(&heard[0]).contains(&"Subject: Layer8: 7 peringatan".to_owned()));
+    let sendings = AlertSending::query().get().await?;
+    assert_eq!(sendings.len(), 7);
+    assert!(
+        sendings
+            .iter()
+            .all(|sending| (sending.state, sending.attempts) == (SendingState::Sent, 1))
+    );
+
+    Ok(())
+}
+
 #[laravel::test(app = app_with_unreachable_mail)]
 async fn a_mail_server_that_is_not_there_can_not_be_reached(app: Application) -> laravel::Result<()> {
     let channel = add_email(&app, &User::factory().create().await?).await?;
@@ -306,6 +341,33 @@ async fn addresses_are_checked(app: Application) -> laravel::Result<()> {
         .await
         .assert_invalid_messages(&[("addresses.0", "Alamat ke-1 bukan alamat email.")]);
     assert_eq!(NotificationChannel::query().count().await?, 0);
+
+    Ok(())
+}
+
+#[laravel::test(app = app_with_unreachable_mail)]
+async fn an_email_channel_that_this_key_can_not_read_takes_new_addresses(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let mut channel = add_email(&app, &admin).await?;
+    update!(channel {
+        settings: "written-with-a-key-that-is-gone"
+    })
+    .await?;
+    let path = format!("/notification-channels/{}", channel.id);
+
+    app.put(&path)
+        .json(json!({ "name": "Tim ops", "timezone": "UTC" }))
+        .acting_as(&admin)
+        .await
+        .assert_invalid(&["addresses"]);
+    app.put(&path)
+        .json(json!({ "name": "Tim ops", "timezone": "UTC", "addresses": ["ops@example.com"] }))
+        .acting_as(&admin)
+        .await
+        .assert_valid(&[]);
+
+    let saved = NotificationChannel::find_or_fail(channel.id).await?;
+    assert_eq!(saved.read_settings::<Mailbox>()?.addresses, ["ops@example.com"]);
 
     Ok(())
 }
