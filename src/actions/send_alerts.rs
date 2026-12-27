@@ -471,6 +471,7 @@ fn conditions(graph: &Graph, apart: &[AdminProblem], timezone: &str) -> laravel:
 
                 (kind, subject, stage, detail)
             }
+            ProblemCode::BackupCopyFailed => (ConditionKind::Backup, subject, "copy_failed", copy_failed(reason)),
             ProblemCode::RestoreFailed => (
                 ConditionKind::Backup,
                 subject,
@@ -570,6 +571,11 @@ fn describe_apart(
 
             Ok((kind, stage.to_owned(), detail))
         }
+        ProblemCode::BackupCopyFailed => Ok((
+            ConditionKind::Backup,
+            "copy_failed".to_owned(),
+            copy_failed(values["reason"].as_str().unwrap_or_default()),
+        )),
         code => {
             let stage = serde_json::to_value(code)?.as_str().unwrap_or("problem").to_owned();
             let detail = match values.get("reason").and_then(Value::as_str) {
@@ -580,6 +586,11 @@ fn describe_apart(
             Ok((ConditionKind::Other, stage, detail))
         }
     }
+}
+
+/// The second copy of a backup that failed every try, of a client's database or of Layer8's own.
+fn copy_failed(reason: &str) -> String {
+    lang::get!("The second copy of the latest backup failed: :reason", reason = reason)
 }
 
 /// A backup that failed or is overdue, of a client's database or of Layer8's own.
@@ -704,7 +715,11 @@ mod tests {
         let (kind, stage, detail) = describe_apart(&problem(Map::new()), no_time)?;
         assert_eq!(
             (kind, stage.as_str(), detail.as_str()),
-            (ConditionKind::Other, "data_stale", "Cara menanganinya ada di halaman Masalah.")
+            (
+                ConditionKind::Other,
+                "data_stale",
+                "Cara menanganinya ada di halaman Masalah."
+            )
         );
 
         let reason = json!({ "reason": "The copy at the provider is a week old." });

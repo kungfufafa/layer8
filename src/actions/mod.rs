@@ -9,11 +9,13 @@ mod check_monitors;
 mod check_storages;
 mod check_zones;
 mod connect_server;
+mod copy_backup;
 mod create_first_user;
 mod delete_entity;
 mod deliver_alerts;
 mod describe;
 mod edit_zone;
+mod encryption;
 mod evaluate_inventory;
 mod install_rclone;
 mod keep_watch;
@@ -40,7 +42,9 @@ mod users;
 pub use apply_differences::{apply_differences, apply_safe_differences};
 pub use apply_template::{TemplateInput, apply_template};
 pub use assign_project::assign_project;
-pub use back_up::{back_up, fail_backup, fail_test, start_backup, start_due_backups, start_test, test_backup};
+pub use back_up::{
+    Side, back_up, fail_backup, fail_test, kept_at, start_backup, start_due_backups, start_test, test_backup,
+};
 pub use backup_plans::{Schedule, add_backup_plan, describe_plan, remove_backup_plan};
 pub use channel_messages::{WEBHOOK_VERSION, send_email, send_one, send_telegram, send_webhook, webhook_body, words};
 pub use check_mail::{check_mail, check_mail_of};
@@ -48,6 +52,10 @@ pub use check_monitors::{add_monitors, check_monitors, forget_old_checks};
 pub use check_storages::check_storages;
 pub use check_zones::{check_zones, check_zones_at, check_zones_of};
 pub use connect_server::{NewConnection, connect_server};
+pub use copy_backup::{
+    Aged, Removal, copy_after_backup, copy_backup, copy_told, delete_copy, delete_files_at, expired, fail_copy,
+    keep_copies_of, key_file, plan_copy_of_layer8, removals, start_copy, start_due_copies,
+};
 pub use create_first_user::create_first_user;
 pub use delete_entity::{delete_entities, delete_entity};
 pub use deliver_alerts::{
@@ -56,6 +64,10 @@ pub use deliver_alerts::{
 };
 pub use describe::{Details, LinkTarget, Links, describe, protect};
 pub use edit_zone::{ZoneWish, edit_zone, undo_zone_edit};
+pub use encryption::{
+    DisclosedKey, StorageKeys, crypt_key, disclose_keys, disclose_removed_keys, encrypt_storage, open_storage,
+    stop_encrypting,
+};
 pub use evaluate_inventory::{evaluate, fail_evaluation, start_evaluation, start_weekly_evaluations};
 pub use install_rclone::{
     Installation, finish_rclone_installation, install_rclone, installation_lock, place_rclone,
@@ -80,8 +92,8 @@ pub use save_destination::{
 };
 pub use self_backup::{
     Restored, SELF_BACKUP_FOLDER, SelfBackupFile, back_up_self, begin_self_backup, fail_self_backup, restore_self,
-    restore_self_from, self_backup_destination, self_backup_files, start_due_self_backup, start_self_backup,
-    storage_of,
+    restore_self_from, restore_self_from_input, rewrite_key_files, self_backup_destination, self_backup_files,
+    start_due_self_backup, start_self_backup, storage_of,
 };
 pub use send_alerts::send_alerts;
 pub use sync_accounts::{refresh_inventory, sync_accounts};

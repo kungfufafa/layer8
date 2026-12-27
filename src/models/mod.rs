@@ -4,6 +4,8 @@ mod alert;
 mod alert_sending;
 mod app;
 mod backup;
+mod backup_copy;
+mod backup_key;
 mod calendar_feed;
 mod catalog;
 mod change;
@@ -39,8 +41,10 @@ pub use alert_sending::{AlertSending, SendingState};
 pub use app::{App, AppFactory, Deployment, DeploymentFactory, Workload};
 pub use backup::{
     Access, BACKUP_TIMEOUT_HOURS, Backup, BackupDestination, BackupFile, BackupFiles, BackupPlan, BackupStatus,
-    DestinationKind, Engine, Frequency, Timing,
+    DestinationKind, Engine, Frequency, KEPT_AT_LEAST, Timing,
 };
+pub use backup_copy::{BackupCopy, COPY_TRIES, CopyStatus};
+pub use backup_key::{BackupKey, CryptKey};
 pub use calendar_feed::CalendarFeed;
 pub use catalog::{GraphKind, GraphSetting, StackTemplate};
 pub use change::{Change, ChangeAction, Check, FieldChange, Origin, Subject, SubjectType};

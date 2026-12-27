@@ -1,8 +1,18 @@
 import { router } from '@inertiajs/react';
-import { IconDotsVertical, IconHeartbeat, IconKey, IconLogin2, IconPencil, IconTrash } from '@tabler/icons-react';
+import {
+    IconDotsVertical,
+    IconHeartbeat,
+    IconKey,
+    IconLock,
+    IconLockOpen,
+    IconLogin2,
+    IconPencil,
+    IconTrash,
+} from '@tabler/icons-react';
 import { useState } from 'react';
 
 import { DestinationForm } from '@/components/backups/destination-form';
+import { EncryptionDialog, type EncryptionChange, KeysDialog } from '@/components/backups/encryption';
 import {
     AlertDialog,
     AlertDialogAction,
@@ -22,9 +32,19 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Status } from '@/components/ui/status';
 import { useRole } from '@/hooks/use-role';
-import { accesses, addressOf, choiceOf, healthOf, logins, storageChoices, usageOf } from '@/lib/backups';
+import {
+    accesses,
+    addressOf,
+    choiceOf,
+    describeRemoval,
+    healthOf,
+    logins,
+    storageChoices,
+    trashes,
+    usageOf,
+} from '@/lib/backups';
 import { formatDateTime } from '@/lib/inventory';
-import type { Destination, Plan } from '@/types/backups';
+import type { Destination, Plan, Removal, SelfSchedule } from '@/types/backups';
 
 interface Props {
     destination: Destination;
@@ -33,6 +53,12 @@ interface Props {
     hasNewHostKey: boolean;
     plans: Plan[];
     callbacks: Callbacks;
+    /** How many encryption keys the storage keeps, for admins. */
+    keyCount: number;
+    /** What removing it does to the backups kept there, for admins. */
+    removal: Removal | null;
+    /** Where Layer8 backs up its own database, for admins. */
+    selfPlan: SelfSchedule | null;
 }
 
 /** Where Google and Microsoft send people back to after they log in. */
@@ -41,21 +67,44 @@ export interface Callbacks {
     microsoft: string;
 }
 
-export function DestinationRow({ destination, destinations, hasNewHostKey, plans, callbacks }: Props) {
-    const [action, setAction] = useState<'edit' | 'remove' | 'accept' | null>(null);
+export function DestinationRow({
+    destination,
+    destinations,
+    hasNewHostKey,
+    plans,
+    callbacks,
+    keyCount,
+    removal,
+    selfPlan,
+}: Props) {
+    const [action, setAction] = useState<'edit' | 'remove' | 'accept' | 'keys' | EncryptionChange | null>(null);
     const [isChecking, setIsChecking] = useState(false);
-    const { id, name, kind, access, checked_at, failure, failing_since } = destination;
+    const [refusal, setRefusal] = useState<string | null>(null);
+    const { id, name, kind, access, checked_at, failure, failing_since, encryption_key_id } = destination;
     const { icon: Icon, label } = storageChoices[choiceOf(destination)];
     const health = healthOf(destination);
     const login = logins[kind];
-    const users = plans.filter((plan) => plan.backup_destination_id === id).map((plan) => plan.name);
+    const uses = (plan: { backup_destination_id: number | null; copy_destination_id: number | null }) =>
+        plan.backup_destination_id === id || plan.copy_destination_id === id;
+    const users = [...plans.filter(uses).map((plan) => plan.name), ...(selfPlan && uses(selfPlan) ? ['Layer8'] : [])];
     const isReady = checked_at !== null && failure === null;
+    const isEncrypted = encryption_key_id !== null;
     const details = [
         accesses[access],
+        isEncrypted ? 'Backup baru terenkripsi' : 'Backup baru tidak terenkripsi',
         checked_at && `Dicek ${formatDateTime(checked_at)}`,
         checked_at && usageOf(destination),
     ].filter((detail) => typeof detail === 'string');
-    const close = () => setAction(null);
+    const close = () => {
+        setAction(null);
+        setRefusal(null);
+    };
+    const remove = () =>
+        router.delete(`/backup-destinations/${id}`, {
+            preserveScroll: true,
+            onSuccess: close,
+            onError: (errors) => setRefusal(Object.values(errors).join(' ')),
+        });
     const logIn = () => router.get(`/backup-destinations/${id}/authorization`);
     const checkAt = (url: string) =>
         router.post(
@@ -98,6 +147,7 @@ export function DestinationRow({ destination, destinations, hasNewHostKey, plans
                         </span>
                     ))}
                 </p>
+                {checked_at && trashes[kind] && <p className="text-xs text-muted-foreground">{trashes[kind]}</p>}
             </div>
             <div className="ml-auto flex items-center gap-3">
                 {isAdmin && hasNewHostKey && (
@@ -137,6 +187,25 @@ export function DestinationRow({ destination, destinations, hasNewHostKey, plans
                                     <IconLogin2 /> {isReady ? `Masuk lagi ke ${login}` : `Masuk ke ${login}`}
                                 </DropdownMenuItem>
                             )}
+                            {isEncrypted ? (
+                                <>
+                                    <DropdownMenuItem onClick={() => setAction('renew')}>
+                                        <IconLock /> Ganti kunci enkripsi
+                                    </DropdownMenuItem>
+                                    <DropdownMenuItem onClick={() => setAction('off')}>
+                                        <IconLockOpen /> Berhenti mengenkripsi
+                                    </DropdownMenuItem>
+                                </>
+                            ) : (
+                                <DropdownMenuItem onClick={() => setAction('on')}>
+                                    <IconLock /> Enkripsi backup baru
+                                </DropdownMenuItem>
+                            )}
+                            {keyCount > 0 && (
+                                <DropdownMenuItem onClick={() => setAction('keys')}>
+                                    <IconKey /> Tampilkan kunci
+                                </DropdownMenuItem>
+                            )}
                             <DropdownMenuItem variant="destructive" onClick={() => setAction('remove')}>
                                 <IconTrash /> Hapus
                             </DropdownMenuItem>
@@ -149,6 +218,21 @@ export function DestinationRow({ destination, destinations, hasNewHostKey, plans
                     destination={destination}
                     destinations={destinations}
                     callbacks={callbacks}
+                    onClose={close}
+                />
+            )}
+            {(action === 'on' || action === 'renew' || action === 'off') && (
+                <EncryptionDialog
+                    destination={destination}
+                    change={action}
+                    hasSelfBackup={selfPlan !== null}
+                    onClose={close}
+                />
+            )}
+            {action === 'keys' && (
+                <KeysDialog
+                    title={`Kunci enkripsi ${name}`}
+                    url={`/backup-destinations/${id}/key-disclosure`}
                     onClose={close}
                 />
             )}
@@ -179,21 +263,23 @@ export function DestinationRow({ destination, destinations, hasNewHostKey, plans
                             <AlertDialogDescription>
                                 {users.length > 0
                                     ? `Pindahkan dulu backup ${users.join(', ')} ke penyimpanan lain, atau hentikan.`
-                                    : 'Loginnya dihapus dari Layer8. File backup yang sudah ada di sana tidak dihapus.'}
+                                    : [
+                                          'Loginnya dihapus dari Layer8. File backup yang sudah ada di sana tidak dihapus.',
+                                          removal && describeRemoval(removal),
+                                          keyCount > 0 &&
+                                              `Kunci enkripsinya tetap bisa ditampilkan admin dengan nama ${name}.`,
+                                      ]
+                                          .filter(Boolean)
+                                          .join(' ')}
                             </AlertDialogDescription>
+                            {refusal && (
+                                <AlertDialogDescription className="text-destructive">{refusal}</AlertDialogDescription>
+                            )}
                         </AlertDialogHeader>
                         <AlertDialogFooter>
                             <AlertDialogCancel>{users.length > 0 ? 'Tutup' : 'Batal'}</AlertDialogCancel>
                             {users.length === 0 && (
-                                <AlertDialogAction
-                                    variant="destructive"
-                                    onClick={() =>
-                                        router.delete(`/backup-destinations/${id}`, {
-                                            preserveScroll: true,
-                                            onSuccess: close,
-                                        })
-                                    }
-                                >
+                                <AlertDialogAction variant="destructive" onClick={remove}>
                                     Hapus
                                 </AlertDialogAction>
                             )}

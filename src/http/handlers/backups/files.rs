@@ -2,16 +2,29 @@ use laravel::http::Download;
 use laravel::prelude::*;
 use laravel::stream::try_stream;
 
-use crate::models::{Backup, BackupDestination};
-use crate::support::rclone::Storage;
+use crate::actions::{Side, kept_at};
+use crate::models::Backup;
 
-/// Downloads one of the files of a backup from wherever it's kept.
-pub async fn show(backup: Backup, Params((_, file)): Params<(u64, usize)>) -> laravel::Result<Download> {
+#[laravel::query]
+pub struct Origin {
+    /// The storage of the second copy, when the first can't be reached.
+    #[default]
+    side: Side,
+}
+
+/// Downloads one of the files of a backup from wherever it's kept, decrypted.
+pub async fn show(
+    backup: Backup,
+    Params((_, file)): Params<(u64, usize)>,
+    Query(origin): Query<Origin>,
+) -> laravel::Result<Download> {
+    let storage = match kept_at(&backup, origin.side).await? {
+        Ok((_, storage)) => storage,
+        Err(failure) => return Err(laravel::Error::msg(failure)),
+    };
     let Some(file) = backup.files.0.into_iter().nth(file) else {
         return Err(laravel::abort(404));
     };
-    let destination = BackupDestination::find_or_fail(backup.backup_destination_id).await?;
-    let storage = Storage::open(&destination.decrypted()?, &destination.folder)?;
     let name = file.path.rsplit('/').next().unwrap_or(&file.path).to_owned();
 
     let contents = try_stream! {

@@ -1,6 +1,7 @@
-import { router, useForm, usePage } from '@inertiajs/react';
+import { router, useHttp } from '@inertiajs/react';
 import { IconShieldCheck, IconShieldOff } from '@tabler/icons-react';
 import { type SubmitEvent, useState } from 'react';
+import { toast } from 'sonner';
 
 import { CopyBlock } from '@/components/copy-block';
 import { FormField } from '@/components/form-field';
@@ -23,17 +24,27 @@ export interface TwoFactor {
     setup: { secret: string; qr_code: string } | null;
 }
 
+/** New recovery codes, which only the answer to the request that made them carries. */
+interface ShownCodes {
+    recovery_codes: string[];
+    message: string;
+}
+
 /** Asking for a code from an authenticator app besides the password. */
 export function TwoFactorSection({ twoFactor }: { twoFactor: TwoFactor }) {
-    const { flash } = usePage();
+    const [codes, setCodes] = useState<string[] | null>(null);
     const [asking, setAsking] = useState<'off' | 'renew' | null>(null);
+    const show = ({ recovery_codes, message }: ShownCodes) => {
+        setCodes(recovery_codes);
+        toast.success(message);
+    };
     const start = () => router.post('/two-factor', {}, { preserveScroll: true });
 
     return (
         <div className="flex flex-col gap-3">
-            {flash.recovery_codes && <RecoveryCodes codes={flash.recovery_codes} />}
+            {codes && <RecoveryCodes codes={codes} />}
             {twoFactor.setup ? (
-                <Setup setup={twoFactor.setup} />
+                <Setup setup={twoFactor.setup} onCodes={show} />
             ) : (
                 <Card>
                     <CardContent className="flex items-center gap-3 px-3 py-2.5">
@@ -66,17 +77,30 @@ export function TwoFactorSection({ twoFactor }: { twoFactor: TwoFactor }) {
                     </CardFooter>
                 </Card>
             )}
-            {asking && <ConfirmPassword action={asking} onClose={() => setAsking(null)} />}
+            {asking && <ConfirmPassword action={asking} onCodes={show} onClose={() => setAsking(null)} />}
         </div>
     );
 }
 
-function Setup({ setup }: { setup: NonNullable<TwoFactor['setup']> }) {
-    const { data, setData, errors, processing, put, reset } = useForm({ current_password: '', code: '' });
+function Setup({ setup, onCodes }: { setup: NonNullable<TwoFactor['setup']>; onCodes: (shown: ShownCodes) => void }) {
+    const { data, setData, errors, setError, processing, put, reset } = useHttp<
+        { current_password: string; code: string },
+        ShownCodes
+    >({ current_password: '', code: '' });
 
-    const confirm = (event: SubmitEvent<HTMLFormElement>) => {
+    const confirm = async (event: SubmitEvent<HTMLFormElement>) => {
         event.preventDefault();
-        put('/two-factor', { preserveScroll: true, onFinish: () => reset() });
+        try {
+            await put('/two-factor', {
+                onSuccess: (shown) => {
+                    onCodes(shown);
+                    router.reload();
+                },
+                onFinish: () => reset(),
+            });
+        } catch {
+            setError('code', 'Login dua langkah tidak bisa diaktifkan sekarang. Coba lagi.');
+        }
     };
 
     return (
@@ -152,19 +176,42 @@ const actions = {
     },
 };
 
-function ConfirmPassword({ action, onClose }: { action: keyof typeof actions; onClose: () => void }) {
-    const { title, description, confirm } = actions[action];
-    const form = useForm({ current_password: '' });
-    const { data, setData, errors, processing } = form;
+interface ConfirmPasswordProps {
+    action: keyof typeof actions;
+    onCodes: (shown: ShownCodes) => void;
+    onClose: () => void;
+}
 
-    const send = (event: SubmitEvent<HTMLFormElement>) => {
+function ConfirmPassword({ action, onCodes, onClose }: ConfirmPasswordProps) {
+    const { title, description, confirm } = actions[action];
+    const { data, setData, errors, setError, processing, post, reset } = useHttp<
+        { current_password: string },
+        ShownCodes
+    >({ current_password: '' });
+
+    const send = async (event: SubmitEvent<HTMLFormElement>) => {
         event.preventDefault();
-        const options = { preserveScroll: true, onSuccess: onClose, onFinish: () => form.reset() };
 
         if (action === 'off') {
-            form.delete('/two-factor', options);
-        } else {
-            form.post('/two-factor/recovery-codes', options);
+            router.delete('/two-factor', {
+                data,
+                preserveScroll: true,
+                onSuccess: onClose,
+                onError: (refused) => setError(refused),
+                onFinish: () => reset(),
+            });
+            return;
+        }
+        try {
+            await post('/two-factor/recovery-codes', {
+                onSuccess: (shown) => {
+                    onCodes(shown);
+                    onClose();
+                },
+                onFinish: () => reset(),
+            });
+        } catch {
+            setError('current_password', 'Kode cadangan baru tidak bisa dibuat sekarang. Coba lagi.');
         }
     };
 

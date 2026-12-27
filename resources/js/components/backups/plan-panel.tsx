@@ -1,15 +1,16 @@
 import { Link } from '@inertiajs/react';
-import { IconDatabase, IconDownload } from '@tabler/icons-react';
+import { IconCopy, IconDatabase, IconDownload } from '@tabler/icons-react';
 
 import { CopyBlock } from '@/components/copy-block';
+import { EncryptionBadge } from '@/components/backups/encryption';
 import { SidePanel } from '@/components/side-panel';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { useRole } from '@/hooks/use-role';
-import { restoreCommand, sizeOf } from '@/lib/backups';
+import { describeCopy, restoreCommand, sizeOf } from '@/lib/backups';
 import { formatDateTime, formatSize } from '@/lib/inventory';
 import { hrefOf } from '@/lib/navigation';
-import type { Backup, Plan } from '@/types/backups';
+import type { Backup, Destination, Plan } from '@/types/backups';
 
 function describeTest({ is_testing, tested_at, test_failure }: Backup) {
     if (is_testing) {
@@ -23,9 +24,10 @@ function describeTest({ is_testing, tested_at, test_failure }: Backup) {
     return tested_at && `Berhasil dipulihkan saat dicoba ${formatDateTime(tested_at)}`;
 }
 
-function Files({ backup }: { backup: Backup }) {
-    const { id, files, failure, started_at, status, test_failure } = backup;
+function Files({ backup, destinations }: { backup: Backup; destinations: Destination[] }) {
+    const { id, files, failure, started_at, status, test_failure, encryption_key_id, copy } = backup;
     const test = describeTest(backup);
+    const hasCopy = copy?.status === 'succeeded';
     const { isAdmin } = useRole();
 
     return (
@@ -33,12 +35,24 @@ function Files({ backup }: { backup: Backup }) {
             <div className="flex items-center gap-2">
                 <p className="font-medium">{formatDateTime(started_at)}</p>
                 {files.length > 0 && <span className="text-xs text-muted-foreground">{sizeOf(backup)}</span>}
-                <span className="ml-auto">
+                <span className="ml-auto flex gap-1.5">
+                    {status === 'succeeded' && <EncryptionBadge keyId={encryption_key_id} />}
                     {status === 'running' && <Badge variant="sky">Sedang berjalan</Badge>}
                     {status === 'failed' && <Badge variant="red">Gagal</Badge>}
                 </span>
             </div>
             {failure && <p className="text-xs whitespace-pre-line wrap-anywhere text-destructive">{failure}</p>}
+            {copy && (
+                <p
+                    className={
+                        copy.status === 'failed' || copy.failure
+                            ? 'text-xs whitespace-pre-line wrap-anywhere text-destructive'
+                            : 'text-xs text-muted-foreground'
+                    }
+                >
+                    {describeCopy(copy, destinations)}
+                </p>
+            )}
             {test && (
                 <p
                     className={
@@ -65,6 +79,18 @@ function Files({ backup }: { backup: Backup }) {
                                 <IconDownload />
                             </Button>
                         )}
+                        {isAdmin && hasCopy && (
+                            <Button
+                                variant="ghost"
+                                size="icon-sm"
+                                aria-label={`Unduh ${database} dari salinan kedua`}
+                                title="Unduh dari salinan kedua"
+                                render={<a href={`/backups/${id}/files/${index}?side=copy`} download />}
+                                nativeButton={false}
+                            >
+                                <IconCopy />
+                            </Button>
+                        )}
                     </li>
                 ))}
             </ul>
@@ -73,7 +99,13 @@ function Files({ backup }: { backup: Backup }) {
 }
 
 /** What a plan has backed up so far, and how to get it back. */
-export function PlanPanel({ plan, onClose }: { plan: Plan; onClose: () => void }) {
+interface PanelProps {
+    plan: Plan;
+    destinations: Destination[];
+    onClose: () => void;
+}
+
+export function PlanPanel({ plan, destinations, onClose }: PanelProps) {
     const example = plan.backups.flatMap(({ files }) => files)[0];
 
     return (
@@ -92,7 +124,7 @@ export function PlanPanel({ plan, onClose }: { plan: Plan; onClose: () => void }
             <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-3 py-1">
                 <ul className="divide-y">
                     {plan.backups.map((backup) => (
-                        <Files key={backup.id} backup={backup} />
+                        <Files key={backup.id} backup={backup} destinations={destinations} />
                     ))}
                 </ul>
                 {example && (
@@ -100,7 +132,7 @@ export function PlanPanel({ plan, onClose }: { plan: Plan; onClose: () => void }
                         <h3 className="font-medium">Memulihkan</h3>
                         <p className="text-xs text-muted-foreground">
                             Unduh filenya, buat database kosong, lalu jalankan ini di tempat databasenya. Bisa juga
-                            tanpa Layer8.
+                            tanpa Layer8. Unduhan dari Layer8 sudah didekripsi.
                         </p>
                         <CopyBlock
                             label="Perintah untuk memulihkan"

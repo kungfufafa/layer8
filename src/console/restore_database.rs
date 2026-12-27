@@ -3,17 +3,21 @@ use std::path::Path;
 use laravel::console::{Console, command};
 use laravel::lang;
 
-use crate::actions::{restore_self, restore_self_from, self_backup_destination};
+use crate::actions::{restore_self, restore_self_from, restore_self_from_input, self_backup_destination};
 
-/// Restore Layer8's own database from a backup: a file on this computer, or a file at a storage with
-/// --storage. Stop web, queue, and scheduler five minutes before, and start them again afterwards.
+/// Restore Layer8's own database from a backup: a file on this computer, the standard input with "-", or a
+/// file at a storage with --storage. Stop web, queue, and scheduler five minutes before, and start them again
+/// afterwards.
 #[command("db:restore")]
 async fn restore_database(
-    /// The path of the backup, or with --storage the name that `db:backups` lists.
+    /// The path of the backup, "-" for the standard input, or with --storage the name that `db:backups` lists.
     backup: String,
-    /// The name of the storage that keeps the backup.
+    /// The name of the storage that keeps the backup, which can be the one that keeps its second copy.
     #[arg(long)]
     storage: Option<String>,
+    /// The contents of the key file that lies next to an encrypted backup at its storage.
+    #[arg(long)]
+    key: Option<String>,
     /// Replace a database that has users in it already.
     #[arg(long)]
     force: bool,
@@ -24,7 +28,8 @@ async fn restore_database(
     console: &mut Console,
 ) -> laravel::Result<u8> {
     let restored = match storage {
-        None => restore_self(Path::new(&backup), force, ignore_heartbeats).await?,
+        None if backup == "-" => restore_self_from_input(key.as_deref(), force, ignore_heartbeats).await?,
+        None => restore_self(Path::new(&backup), key.as_deref(), force, ignore_heartbeats).await?,
         Some(storage) => match self_backup_destination(Some(&storage)).await? {
             Ok(destination) => restore_self_from(&destination, &backup, force, ignore_heartbeats).await?,
             Err(failure) => Err(failure),

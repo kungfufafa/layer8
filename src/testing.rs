@@ -48,3 +48,13 @@ pub fn without_rollback() -> ApplicationBuilder {
         ("WORKFLOW_STORE", "memory"),
     ])
 }
+
+/// Keeps sessions in the `sessions` table, as a server does, to see what rests there between requests.
+pub fn with_stored_sessions() -> Application {
+    configure().with_env("SESSION_DRIVER", "database").create()
+}
+
+/// What the sessions in the `sessions` table hold, as they're written there.
+pub async fn stored_sessions() -> laravel::Result<Vec<String>> {
+    laravel::db::table("sessions").pluck::<String>("payload").await
+}
