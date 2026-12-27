@@ -106,23 +106,25 @@ interface PickerProps {
     onChoose: (folder: string) => void;
 }
 
-type Folders = { folders: StorageEntry[] } | { failure: string } | null;
+/** What the target answered, and for which folder, so that a late answer for another one is never shown. */
+type Folders = { at: string } & ({ folders: StorageEntry[] } | { failure: string });
 
 /** The folders of the target, opened one at a time. The open folder is where the copy goes. */
 function FolderPicker({ target, folder, onChoose }: PickerProps) {
-    const [found, setFound] = useState<Folders>(null);
+    const [answer, setAnswer] = useState<Folders | null>(null);
     const names = namesOf(folder);
+    const at = foldersUrl(target.id, folder);
+    const found = answer?.at === at ? answer : null;
 
     useEffect(() => {
         const stop = new AbortController();
-        setFound(null);
-        request('GET', foldersUrl(target.id, folder), undefined, stop.signal)
+        request('GET', at, undefined, stop.signal)
             .then((response) => response.json())
-            .then((folders: { folders: StorageEntry[] }) => setFound(folders))
-            .catch((error: Error) => !stop.signal.aborted && setFound({ failure: error.message }));
+            .then(({ folders }: { folders: StorageEntry[] }) => setAnswer({ at, folders }))
+            .catch((error: Error) => !stop.signal.aborted && setAnswer({ at, failure: error.message }));
 
         return () => stop.abort();
-    }, [target.id, folder]);
+    }, [at]);
 
     return (
         <div className="flex min-w-0 flex-col gap-1.5">
