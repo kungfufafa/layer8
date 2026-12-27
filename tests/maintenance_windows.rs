@@ -553,6 +553,38 @@ async fn a_sending_from_before_the_upgrade_waits_out_a_window_over_what_it_says(
     Ok(())
 }
 
+/// A problem that a window covers waits, also when one beside it that the window doesn't cover is told.
+#[laravel::test]
+async fn a_problem_that_a_window_covers_waits_while_one_beside_it_is_told(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    add_telegram(&app, &admin).await?;
+    let (toko, _) = two_sides().await?;
+    app.travel_to(at("2026-12-24T03:00:00Z"));
+    run(&app, 1, MINUTE, 200, true).await?;
+    mute(
+        &app,
+        &admin,
+        json!({ "client_id": toko.client.id, "ends_at": "2026-12-24T05:00:00Z" }),
+    )
+    .await?;
+    for name in ["toko.example", "umum.example"] {
+        let subscription = create!(Subscription {
+            service_kind: ServiceKind::Domain,
+            plan_name: name,
+            expires_on: "2027-01-01".parse::<Date>().expect("the date is valid"),
+        })
+        .await?;
+        if name == "toko.example" {
+            relate(&subscription, RelationType::BelongsToProject, &toko.project).await?;
+        }
+    }
+
+    assert_eq!(run(&app, 1, MINUTE, 200, true).await?, ["MASALAH umum.example"]);
+    assert_eq!(run(&app, 3, HOUR, 200, true).await?, ["MASALAH toko.example"]);
+
+    Ok(())
+}
+
 #[laravel::test]
 async fn a_window_of_another_client_mutes_nothing_of_this_one(app: Application) -> laravel::Result<()> {
     let admin = User::factory().create().await?;

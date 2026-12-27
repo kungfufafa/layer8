@@ -760,6 +760,11 @@ async fn a_resumed_channel_hears_at_once_what_is_still_true(app: Application) ->
         .equals("channels.0.is_waiting", true);
 
     app.delete(&path).acting_as(&admin).await.assert_redirect();
+    assert_eq!(
+        receiver.heard().len(),
+        2,
+        "what waited goes with the answer to resuming"
+    );
     app.travel(1.hours());
     send_alerts().await?;
 
@@ -780,6 +785,38 @@ async fn a_resumed_channel_hears_at_once_what_is_still_true(app: Application) ->
         .assert_inertia()
         .equals("channels.0.is_waiting", false)
         .equals("channels.0.failure", serde_json::Value::Null);
+
+    Ok(())
+}
+
+/// What comes after a sending that failed waits behind it, so that a channel that is down costs one time limit.
+#[laravel::test]
+async fn what_comes_after_a_sending_that_failed_waits_behind_it(app: Application) -> laravel::Result<()> {
+    let receiver = Receiver::start().await;
+    let webhook = add_webhook(&app, &admin().await?, &receiver.url(), None).await?;
+    app.travel_to(at("2026-12-24T03:00:00Z"));
+    let (channels, graph) = (NotificationChannel::query().get().await?, Graph::load().await?);
+    for kind in [AlertKind::Problem, AlertKind::Down, AlertKind::Certificate] {
+        announce(&channels, &graph, Alert::example(kind), &[], async || Ok(())).await?;
+    }
+    receiver.answer_with([Answer::Status(503); 3]);
+
+    deliver_due(&channel(webhook.id).await?).await?;
+
+    assert_eq!(receiver.heard().len(), 1);
+    let left: Vec<_> = sendings()
+        .await?
+        .iter()
+        .map(|sending| (sending.state, sending.attempts, sending.claim.is_some()))
+        .collect();
+    assert_eq!(
+        left,
+        [
+            (SendingState::Queued, 1, false),
+            (SendingState::Queued, 0, false),
+            (SendingState::Queued, 0, false),
+        ]
+    );
 
     Ok(())
 }
