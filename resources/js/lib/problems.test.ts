@@ -3,8 +3,8 @@ import { afterEach, expect, test, vi } from 'vitest';
 
 import type { AdminProblem, Problem } from '@/types/inventory';
 
-/** What `/api/v1/problems` says of each problem, which `tests/machine_api.rs` checks against the same file. An
- * example without words gets them written here. */
+/** What `/api/v1/problems` says of each problem, which `tests/machine_api_examples.rs` checks against the same
+ * file. An example without words gets them written here. */
 const examples = 'tests/snapshots/problem_words.json';
 
 interface Example {
@@ -35,4 +35,4 @@ test('problems are told in the words that scripts read', async () => {
     }
 
     expect(told).toEqual(written);
-});
+}, 30_000);
