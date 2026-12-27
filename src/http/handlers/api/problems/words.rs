@@ -28,10 +28,22 @@ pub fn of(
         _ => label,
     };
     if has_hidden_cause {
-        return words(format!("{name}: ada masalah karena item klien lain"), "Minta admin memeriksanya.");
+        return words(
+            format!("{name}: ada masalah karena item klien lain"),
+            "Minta admin memeriksanya.",
+        );
     }
 
-    describe(code, name, &Told(values), kind, Can { sync: false, check: false })
+    describe(
+        code,
+        name,
+        &Told(values),
+        kind,
+        Can {
+            sync: false,
+            check: false,
+        },
+    )
 }
 
 /// The words of a problem of the installation itself, which only admins read.
@@ -57,7 +69,16 @@ pub fn of_installation(code: ProblemCode, label: &str, values: &Map<String, Valu
                 ),
             )
         }
-        code => describe(code, label, &told, EntityType::DataStore, Can { sync: true, check: true }),
+        code => describe(
+            code,
+            label,
+            &told,
+            EntityType::DataStore,
+            Can {
+                sync: true,
+                check: true,
+            },
+        ),
     }
 }
 
@@ -94,7 +115,11 @@ fn describe(code: ProblemCode, label: &str, told: &Told, kind: EntityType, can: 
                 format!("{label}: tidak ada di {}", t("source")),
                 format!(
                     "Hapus atau hentikan juga di sini kalau memang sudah tidak dipakai.{}",
-                    if can.sync { " Pilihan lain ada di Sinkronisasi." } else { "" },
+                    if can.sync {
+                        " Pilihan lain ada di Sinkronisasi."
+                    } else {
+                        ""
+                    },
                 ),
             ),
         },
@@ -114,11 +139,20 @@ fn describe(code: ProblemCode, label: &str, told: &Told, kind: EntityType, can: 
                 ),
             )
         }
-        PathIncomplete => words(format!("{label}: jalurnya berhenti di {}", t("at")), step_note(&t("note"))),
-        PathLoop => words(format!("{label}: jalurnya berputar"), "Periksa CNAME dan aturan hop-nya."),
+        PathIncomplete => words(
+            format!("{label}: jalurnya berhenti di {}", t("at")),
+            step_note(&t("note")),
+        ),
+        PathLoop => words(
+            format!("{label}: jalurnya berputar"),
+            "Periksa CNAME dan aturan hop-nya.",
+        ),
         RunsOnLoop => words(
             format!("{label}: berjalan di atas dirinya sendiri"),
-            format!("{}. Ubah salah satu “Berjalan di” supaya putarannya terlepas.", t("loop")),
+            format!(
+                "{}. Ubah salah satu “Berjalan di” supaya putarannya terlepas.",
+                t("loop")
+            ),
         ),
         PortMismatch => words(
             format!("{label}: port tujuan tidak cocok"),
@@ -159,7 +193,10 @@ fn describe(code: ProblemCode, label: &str, told: &Told, kind: EntityType, can: 
                 },
             )
         }
-        DnsWithoutZone => words(format!("{label}: tidak punya domain induk"), "Perbaiki subdomain-nya dulu."),
+        DnsWithoutZone => words(
+            format!("{label}: tidak punya domain induk"),
+            "Perbaiki subdomain-nya dulu.",
+        ),
         ProdDnsOtherEnv => words(
             format!("{label}: subdomain produksi mengarah ke server lain"),
             format!("{} adalah IP {}, yang bukan server produksi.", t("target"), t("server")),
@@ -200,7 +237,10 @@ fn describe(code: ProblemCode, label: &str, told: &Told, kind: EntityType, can: 
             ),
         ),
         NetworkOverlap => words(
-            format!("{label}: rentangnya bertabrakan dengan {}", told.text_or("other", "network lain")),
+            format!(
+                "{label}: rentangnya bertabrakan dengan {}",
+                told.text_or("other", "network lain")
+            ),
             format!(
                 "Alamat di {} jadi tidak jelas milik network yang mana. Perbaiki CIDR-nya, atau gabungkan keduanya.",
                 t("cidr"),
@@ -357,8 +397,10 @@ fn describe(code: ProblemCode, label: &str, told: &Told, kind: EntityType, can: 
                     "Kotak suratnya di {}. Arahkan MX langsung ke sana supaya email tidak menunggu diteruskan.",
                     t("mailbox"),
                 ),
-                false => "Layanan itu hanya meneruskan email. Kalau bisa, arahkan MX langsung ke tempat kotak suratnya."
-                    .to_owned(),
+                false => {
+                    "Layanan itu hanya meneruskan email. Kalau bisa, arahkan MX langsung ke tempat kotak suratnya."
+                        .to_owned()
+                }
             },
         ),
         MailSplit => words(
@@ -430,7 +472,10 @@ fn describe(code: ProblemCode, label: &str, told: &Told, kind: EntityType, can: 
             format!("{label}: tanggal habis belum diisi"),
             "Isi tanggalnya supaya masuk ke Segera habis.",
         ),
-        SubscriptionExpiryPast => words(format!("{label}: {}", late(told)), "Perpanjang, lalu perbarui tanggalnya."),
+        SubscriptionExpiryPast => words(
+            format!("{label}: {}", late(told)),
+            "Perpanjang, lalu perbarui tanggalnya.",
+        ),
         SubscriptionExpiryCritical => words(format!("{label}: {}", late(told)), "Perpanjang sekarang."),
         SubscriptionExpiry => words(format!("{label}: {}", late(told)), "Siapkan perpanjangannya."),
         SubscriptionAutoRenew => words(
@@ -451,12 +496,18 @@ fn describe(code: ProblemCode, label: &str, told: &Told, kind: EntityType, can: 
             format!("{label}: bergantung pada {}", t("subscription")),
             format!("Langganan itu {}, dan subdomain produksi ini ikut mati.", late(told)),
         ),
-        ProfileWorkload => words(format!("{label}: belum punya workload"), "Tambahkan proses yang berjalan."),
+        ProfileWorkload => words(
+            format!("{label}: belum punya workload"),
+            "Tambahkan proses yang berjalan.",
+        ),
         ProfileListen => words(
             format!("{label}: port atau socket belum diketahui"),
             "Isi supaya bisa dicocokkan dengan aturan hop.",
         ),
-        ProfileRunsOn => words(format!("{label}: servernya belum diketahui"), "Pilih server tempatnya berjalan."),
+        ProfileRunsOn => words(
+            format!("{label}: servernya belum diketahui"),
+            "Pilih server tempatnya berjalan.",
+        ),
         ProfileOwner => words(format!("{label}: belum punya tim pemilik"), "Pilih tim pemiliknya."),
         ProfilePic => words(format!("{label}: belum punya PIC"), "Pilih orang yang bisa dihubungi."),
         ProfileData => words(
@@ -492,15 +543,21 @@ fn describe(code: ProblemCode, label: &str, told: &Told, kind: EntityType, can: 
             },
         ),
         ProjectMissing => words(format!("{label}: belum masuk project"), "Pilih project-nya."),
-        StorageUnreachable | StorageNearlyFull => words(label, serde_json::to_value(code).ok().and_then(|code| code.as_str().map(str::to_owned)).unwrap_or_default()),
+        StorageUnreachable | StorageNearlyFull => words(
+            label,
+            serde_json::to_value(code)
+                .ok()
+                .and_then(|code| code.as_str().map(str::to_owned))
+                .unwrap_or_default(),
+        ),
     }
 }
 
 fn stale_hint(source: Option<&str>, can: &Can) -> String {
     match (source, can.sync, can.check) {
-        (Some(source), true, true) => format!(
-            "Cek koneksi {source} di Sinkronisasi, atau pastikan datanya masih benar lalu tekan Sudah dicek."
-        ),
+        (Some(source), true, true) => {
+            format!("Cek koneksi {source} di Sinkronisasi, atau pastikan datanya masih benar lalu tekan Sudah dicek.")
+        }
         (Some(source), true, false) => format!("Cek koneksi {source} di Sinkronisasi."),
         (_, _, true) => "Pastikan datanya masih benar, lalu tekan Sudah dicek.".to_owned(),
         (_, _, false) => "Minta admin memastikan datanya masih benar.".to_owned(),
@@ -562,9 +619,7 @@ fn spf_fault(reason: &str, detail: &str) -> String {
             "Bagian “{detail}” membuatnya diabaikan penerima. Kalau itu kode verifikasi, pindahkan ke TXT sendiri."
         ),
         "empty_include" => format!("{detail} tidak punya daftar pengirim. Hapus include itu."),
-        "too_many_lookups" => {
-            "Terlalu banyak include. Penerima berhenti membaca setelah 10 pencarian DNS.".to_owned()
-        }
+        "too_many_lookups" => "Terlalu banyak include. Penerima berhenti membaca setelah 10 pencarian DNS.".to_owned(),
         _ => String::new(),
     }
 }
@@ -575,7 +630,9 @@ fn step_note(note: &str) -> &'static str {
         "cname_outside_inventory" => "CNAME ini mengarah ke nama di luar inventaris.",
         "cname_loop" => "CNAME-nya berputar balik.",
         "ip_not_in_inventory" => "IP ini belum ada di inventaris.",
-        "ip_unclear" => "IP ini ada di beberapa network. Masukkan subdomain dan network-nya ke project klien yang sama.",
+        "ip_unclear" => {
+            "IP ini ada di beberapa network. Masukkan subdomain dan network-nya ke project klien yang sama."
+        }
         "no_listener" => "Belum ada listener di IP ini.",
         "no_matching_rule" => "Belum ada aturan untuk host ini.",
         "rule_without_target" => "Aturannya belum punya tujuan.",
@@ -736,7 +793,9 @@ fn size(bytes: f64) -> String {
         unit += 1;
     }
     let digits = if size < 10.0 { 1 } else { 0 };
-    let rounded = format!("{size}").parse::<Decimal>().map(|size| size.round(digits).normalized());
+    let rounded = format!("{size}")
+        .parse::<Decimal>()
+        .map(|size| size.round(digits).normalized());
     let number = match rounded {
         Ok(rounded) => {
             let text = rounded.to_string();

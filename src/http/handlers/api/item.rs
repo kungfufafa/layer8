@@ -32,7 +32,10 @@ pub fn item(graph: &Graph, key: EntityKey) -> Value {
         .map(|id| pointer(graph, EntityType::Client.key(id)))
         .filter(|client| !client.is_null())
         .collect();
-    let projects: Vec<Value> = projects.into_iter().map(|project| pointer(graph, project.into())).collect();
+    let projects: Vec<Value> = projects
+        .into_iter()
+        .map(|project| pointer(graph, project.into()))
+        .collect();
 
     json!({
         "kind": key.entity_type,
@@ -267,7 +270,10 @@ fn fields<'a>(graph: &'a Graph, key: EntityKey) -> Option<(Own<'a>, Value)> {
         }
         EntityType::Policy => {
             let policy = graph.find::<Policy>(id)?;
-            (own!(policy), json!({ "category": policy.category, "type": policy.kind }))
+            (
+                own!(policy),
+                json!({ "category": policy.category, "type": policy.kind }),
+            )
         }
         EntityType::Provider => {
             let provider = graph.find::<Provider>(id)?;
@@ -305,7 +311,10 @@ fn fields<'a>(graph: &'a Graph, key: EntityKey) -> Option<(Own<'a>, Value)> {
         }
         EntityType::Project => {
             let project = graph.find::<Project>(id)?;
-            (own!(project), json!({ "client": at(EntityType::Client, Some(project.client_id)) }))
+            (
+                own!(project),
+                json!({ "client": at(EntityType::Client, Some(project.client_id)) }),
+            )
         }
         EntityType::Environment => {
             let environment = graph.find::<Environment>(id)?;

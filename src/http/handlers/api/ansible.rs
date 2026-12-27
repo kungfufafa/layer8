@@ -19,19 +19,32 @@ pub async fn index(request: Request) -> laravel::Result<Json<Value>> {
 fn inventory(graph: &Graph) -> Value {
     let mut servers = Vec::new();
     let mut without_address = Vec::new();
-    for server in graph.compute_nodes.iter().filter(|server| server.lifecycle != Lifecycle::Decommissioned) {
+    for server in graph
+        .compute_nodes
+        .iter()
+        .filter(|server| server.lifecycle != Lifecycle::Decommissioned)
+    {
         match address_of(graph, server) {
             Some(address) => servers.push((server, address)),
             None => without_address.push(api::pointer(graph, server.into())),
         }
     }
-    let hosts = unique(servers.iter().map(|(server, _)| (server.id, host_name(&server.name))), "--");
+    let hosts = unique(
+        servers.iter().map(|(server, _)| (server.id, host_name(&server.name))),
+        "--",
+    );
     let clients = unique(
-        graph.clients.iter().map(|client| (client.id, group_name("client", &client.name))),
+        graph
+            .clients
+            .iter()
+            .map(|client| (client.id, group_name("client", &client.name))),
         "__",
     );
     let projects = unique(
-        graph.projects.iter().map(|project| (project.id, group_name("project", &project.name))),
+        graph
+            .projects
+            .iter()
+            .map(|project| (project.id, group_name("project", &project.name))),
         "__",
     );
     let environments = unique(
@@ -57,7 +70,9 @@ fn inventory(graph: &Graph) -> Value {
             .map(|project| project.client_id)
             .filter(|id| graph.find::<Client>(*id).is_some())
             .collect();
-        let environment = server.environment_id.filter(|id| graph.find::<Environment>(*id).is_some());
+        let environment = server
+            .environment_id
+            .filter(|id| graph.find::<Environment>(*id).is_some());
         let category = json!(server.category);
 
         let names = of_clients
@@ -85,11 +100,21 @@ fn inventory(graph: &Graph) -> Value {
         );
         vars.insert(
             "layer8_clients".to_owned(),
-            json!(of_clients.iter().map(|id| api::pointer(graph, EntityType::Client.key(*id))).collect::<Vec<_>>()),
+            json!(
+                of_clients
+                    .iter()
+                    .map(|id| api::pointer(graph, EntityType::Client.key(*id)))
+                    .collect::<Vec<_>>()
+            ),
         );
         vars.insert(
             "layer8_projects".to_owned(),
-            json!(of_projects.iter().map(|project| api::pointer(graph, (*project).into())).collect::<Vec<_>>()),
+            json!(
+                of_projects
+                    .iter()
+                    .map(|project| api::pointer(graph, (*project).into()))
+                    .collect::<Vec<_>>()
+            ),
         );
         vars.insert("layer8_apps".to_owned(), json!(api::apps_on(graph, server)));
         vars.insert("layer8_addresses".to_owned(), json!(graph.known_addresses(server)));
@@ -134,7 +159,8 @@ fn unique(names: impl Iterator<Item = (u64, (String, bool))>, mark: &str) -> BTr
     names
         .iter()
         .map(|(id, (name, is_empty))| {
-            let is_taken = *is_empty || counts[name.as_str()] > 1 || ["all", "ungrouped", "localhost"].contains(&name.as_str());
+            let is_taken =
+                *is_empty || counts[name.as_str()] > 1 || ["all", "ungrouped", "localhost"].contains(&name.as_str());
             match is_taken {
                 true => (*id, format!("{name}{mark}{id}")),
                 false => (*id, name.clone()),
@@ -187,7 +213,12 @@ fn unsafe_texts(value: Value) -> Value {
     match value {
         Value::String(text) => json!({ "__ansible_unsafe": text }),
         Value::Array(values) => Value::Array(values.into_iter().map(unsafe_texts).collect()),
-        Value::Object(object) => Value::Object(object.into_iter().map(|(name, value)| (name, unsafe_texts(value))).collect()),
+        Value::Object(object) => Value::Object(
+            object
+                .into_iter()
+                .map(|(name, value)| (name, unsafe_texts(value)))
+                .collect(),
+        ),
         value => value,
     }
 }

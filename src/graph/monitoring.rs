@@ -178,7 +178,11 @@ impl Graph {
             .recorded_public_ip()
             .into_iter()
             .chain(connection.map(|connection| connection.host.as_str()))
-            .chain(connection.into_iter().flat_map(|connection| connection.specs.addresses.iter().map(String::as_str)))
+            .chain(
+                connection
+                    .into_iter()
+                    .flat_map(|connection| connection.specs.addresses.iter().map(String::as_str)),
+            )
             .chain(self.reported_addresses(server).map(String::as_str));
 
         let mut addresses = Vec::new();

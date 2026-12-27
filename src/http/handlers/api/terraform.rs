@@ -87,7 +87,7 @@ fn text(value: &Value) -> String {
 }
 
 fn is_pointer(value: &Value) -> bool {
-    value.as_object().is_some_and(|object| {
-        object.len() == 3 && ["kind", "id", "name"].iter().all(|key| object.contains_key(*key))
-    })
+    value
+        .as_object()
+        .is_some_and(|object| object.len() == 3 && ["kind", "id", "name"].iter().all(|key| object.contains_key(*key)))
 }

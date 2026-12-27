@@ -84,10 +84,7 @@ export default function Index({ tokens, clients }: { tokens: Token[]; clients: C
                         <TokenList tokens={others} empty="" />
                     </Section>
                 )}
-                <Section
-                    title="Cara memakai"
-                    description="Kirim token di header Authorization."
-                >
+                <Section title="Cara memakai" description="Kirim token di header Authorization.">
                     <CopyBlock
                         label="Contoh perintah"
                         text={`curl -H "Authorization: Bearer $LAYER8_TOKEN" ${window.location.origin}/api/v1/inventory`}

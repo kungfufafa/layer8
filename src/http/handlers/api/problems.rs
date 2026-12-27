@@ -32,12 +32,24 @@ pub async fn index(request: Request) -> laravel::Result<Json<Value>> {
         );
         let since = values.get("since").filter(|_| !problem.has_hidden_cause);
 
-        told(problem.code, problem.severity, api::pointer(&graph, problem.entity), words, since)
+        told(
+            problem.code,
+            problem.severity,
+            api::pointer(&graph, problem.entity),
+            words,
+            since,
+        )
     });
     let of_installation = installation.iter().map(|problem| {
         let words = words::of_installation(problem.code, &problem.label, &problem.values);
 
-        told(problem.code, problem.severity, Value::Null, words, problem.values.get("since"))
+        told(
+            problem.code,
+            problem.severity,
+            Value::Null,
+            words,
+            problem.values.get("since"),
+        )
     });
 
     Ok(Json(json!({

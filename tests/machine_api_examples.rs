@@ -10,10 +10,10 @@ use app::http::handlers::api::problems::words;
 use app::http::handlers::api::relation_name;
 use app::models::{
     ApiToken, App, BillingCycle, Certificate, Client, ComputeCategory, ComputeNode, DataResource, DataStore,
-    Deployment, DnsRecord, Domain, EntityKey, EntityType, Environment, EnvironmentClass, Exposure, ExternalService, Hop,
-    HopCategory, HopListener, HopRule, HostType, Ip, Lifecycle, Network, Ownership, Person, Policy, PolicyAttachment,
-    Process, Project, Provider, RelationType, ServerConnection, ServiceKind, Source, Subdomain, Subscription,
-    SyncFailure, Team, TlsMode, User, Workload,
+    Deployment, DnsRecord, Domain, EntityKey, EntityType, Environment, EnvironmentClass, Exposure, ExternalService,
+    Hop, HopCategory, HopListener, HopRule, HostType, Ip, Lifecycle, Network, Ownership, Person, Policy,
+    PolicyAttachment, Process, Project, Provider, RelationType, ServerConnection, ServiceKind, Source, Subdomain,
+    Subscription, SyncFailure, Team, TlsMode, User, Workload,
 };
 use app::topology::{TopologyEdgeKind, TopologyKind, TopologyLayer};
 use laravel::model::create;
@@ -377,8 +377,15 @@ fn the_inventory_has_every_kind_in_its_example() -> laravel::Result<()> {
             .into_iter()
             .flatten()
             .filter(|item| item["kind"] == kind)
-            .any(|item| item["fields"].as_object().is_some_and(|fields| fields.values().all(|value| !value.is_null())));
-        assert!(is_filled, "an item of {kind} has every field filled in, so that the example holds their types");
+            .any(|item| {
+                item["fields"]
+                    .as_object()
+                    .is_some_and(|fields| fields.values().all(|value| !value.is_null()))
+            });
+        assert!(
+            is_filled,
+            "an item of {kind} has every field filled in, so that the example holds their types"
+        );
     }
     Ok(())
 }
@@ -404,7 +411,12 @@ fn the_document_names_everything_that_an_answer_holds() -> laravel::Result<()> {
     }
     names.remove("__ansible_unsafe");
     names.extend(EntityType::all().map(|kind| kind.name().to_owned()));
-    names.extend(RelationType::VARIANTS.iter().filter_map(|rel_type| relation_name(*rel_type)).map(str::to_owned));
+    names.extend(
+        RelationType::VARIANTS
+            .iter()
+            .filter_map(|rel_type| relation_name(*rel_type))
+            .map(str::to_owned),
+    );
     names.extend(["points_to", "protects"].map(str::to_owned));
     names.extend(words_of(Lifecycle::VARIANTS));
     names.extend(words_of(Exposure::VARIANTS));
@@ -447,7 +459,10 @@ fn the_snippets_of_the_document_fit_its_examples() -> laravel::Result<()> {
             .unwrap_or_default();
         let snippet: Value = serde_json::from_str(snippet)?;
         let example: Value = serde_json::from_str(&std::fs::read_to_string(format!("docs/api/{name}.json"))?)?;
-        assert!(fits(&snippet, &example), "the snippet of {name} in docs/api.md: {snippet}");
+        assert!(
+            fits(&snippet, &example),
+            "the snippet of {name} in docs/api.md: {snippet}"
+        );
         checked += 1;
     }
     assert!(checked >= 6, "{checked}");
@@ -535,9 +550,11 @@ fn words_of<T: Serialize>(values: &[T]) -> Vec<String> {
 
 fn fits(snippet: &Value, example: &Value) -> bool {
     match (snippet, example) {
-        (Value::Object(snippet), Value::Object(example)) => snippet
-            .iter()
-            .all(|(name, value)| example.get(name).is_some_and(|other| name == "attributes" || fits(value, other))),
+        (Value::Object(snippet), Value::Object(example)) => snippet.iter().all(|(name, value)| {
+            example
+                .get(name)
+                .is_some_and(|other| name == "attributes" || fits(value, other))
+        }),
         (Value::Array(snippet), Value::Array(example)) => snippet
             .iter()
             .all(|value| example.iter().any(|other| fits(value, other))),

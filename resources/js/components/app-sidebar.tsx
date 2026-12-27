@@ -134,7 +134,9 @@ export function AppSidebar() {
                     <DropdownMenuContent side="top" className="w-52">
                         <DropdownMenuGroup>
                             <DropdownMenuLabel className="truncate">{props.user?.email}</DropdownMenuLabel>
-                            <DropdownMenuItem render={<Link href="/password/edit" onClick={() => setOpenMobile(false)} />}>
+                            <DropdownMenuItem
+                                render={<Link href="/password/edit" onClick={() => setOpenMobile(false)} />}
+                            >
                                 <IconKey /> Password dan login dua langkah
                             </DropdownMenuItem>
                             <DropdownMenuItem render={<Link href="/api-tokens" onClick={() => setOpenMobile(false)} />}>

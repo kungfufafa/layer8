@@ -1,160 +1,144 @@
 {
-  "_meta": {
-    "hostvars": {
-      "web-1": {
-        "ansible_host": {
-          "__ansible_unsafe": "203.0.113.10"
-        },
-        "ansible_port": 22,
-        "ansible_user": {
-          "__ansible_unsafe": "deploy"
-        },
-        "layer8_item": {
-          "kind": {
-            "__ansible_unsafe": "compute_node"
-          },
-          "id": 1,
-          "name": {
-            "__ansible_unsafe": "web-1"
-          }
-        },
-        "layer8_category": {
-          "__ansible_unsafe": "host"
-        },
-        "layer8_host_type": {
-          "__ansible_unsafe": "vps"
-        },
-        "layer8_environment": {
-          "kind": {
-            "__ansible_unsafe": "environment"
-          },
-          "id": 1,
-          "name": {
-            "__ansible_unsafe": "Production"
-          }
-        },
-        "layer8_clients": [
-          {
-            "kind": {
-              "__ansible_unsafe": "client"
+    "_meta": {
+        "hostvars": {
+            "web-1": {
+                "ansible_host": {
+                    "__ansible_unsafe": "203.0.113.10"
+                },
+                "ansible_port": 22,
+                "ansible_user": {
+                    "__ansible_unsafe": "deploy"
+                },
+                "layer8_item": {
+                    "kind": {
+                        "__ansible_unsafe": "compute_node"
+                    },
+                    "id": 1,
+                    "name": {
+                        "__ansible_unsafe": "web-1"
+                    }
+                },
+                "layer8_category": {
+                    "__ansible_unsafe": "host"
+                },
+                "layer8_host_type": {
+                    "__ansible_unsafe": "vps"
+                },
+                "layer8_environment": {
+                    "kind": {
+                        "__ansible_unsafe": "environment"
+                    },
+                    "id": 1,
+                    "name": {
+                        "__ansible_unsafe": "Production"
+                    }
+                },
+                "layer8_clients": [
+                    {
+                        "kind": {
+                            "__ansible_unsafe": "client"
+                        },
+                        "id": 1,
+                        "name": {
+                            "__ansible_unsafe": "Acme"
+                        }
+                    }
+                ],
+                "layer8_projects": [
+                    {
+                        "kind": {
+                            "__ansible_unsafe": "project"
+                        },
+                        "id": 1,
+                        "name": {
+                            "__ansible_unsafe": "Acme / Portal"
+                        }
+                    }
+                ],
+                "layer8_apps": [
+                    {
+                        "kind": {
+                            "__ansible_unsafe": "app"
+                        },
+                        "id": 1,
+                        "name": {
+                            "__ansible_unsafe": "Portal"
+                        }
+                    }
+                ],
+                "layer8_addresses": [
+                    {
+                        "__ansible_unsafe": "203.0.113.10"
+                    }
+                ]
             },
-            "id": 1,
-            "name": {
-              "__ansible_unsafe": "Acme"
+            "db-1": {
+                "ansible_host": {
+                    "__ansible_unsafe": "10.0.0.5"
+                },
+                "ansible_port": 22,
+                "ansible_user": {
+                    "__ansible_unsafe": "layer8"
+                },
+                "layer8_item": {
+                    "kind": {
+                        "__ansible_unsafe": "compute_node"
+                    },
+                    "id": 3,
+                    "name": {
+                        "__ansible_unsafe": "db-1"
+                    }
+                },
+                "layer8_category": {
+                    "__ansible_unsafe": "host"
+                },
+                "layer8_host_type": null,
+                "layer8_environment": {
+                    "kind": {
+                        "__ansible_unsafe": "environment"
+                    },
+                    "id": 1,
+                    "name": {
+                        "__ansible_unsafe": "Production"
+                    }
+                },
+                "layer8_clients": [],
+                "layer8_projects": [],
+                "layer8_apps": [],
+                "layer8_addresses": [
+                    {
+                        "__ansible_unsafe": "10.0.0.5"
+                    }
+                ]
             }
-          }
-        ],
-        "layer8_projects": [
-          {
-            "kind": {
-              "__ansible_unsafe": "project"
-            },
-            "id": 1,
-            "name": {
-              "__ansible_unsafe": "Acme / Portal"
-            }
-          }
-        ],
-        "layer8_apps": [
-          {
-            "kind": {
-              "__ansible_unsafe": "app"
-            },
-            "id": 1,
-            "name": {
-              "__ansible_unsafe": "Portal"
-            }
-          }
-        ],
-        "layer8_addresses": [
-          {
-            "__ansible_unsafe": "203.0.113.10"
-          }
-        ]
-      },
-      "db-1": {
-        "ansible_host": {
-          "__ansible_unsafe": "10.0.0.5"
-        },
-        "ansible_port": 22,
-        "ansible_user": {
-          "__ansible_unsafe": "layer8"
-        },
-        "layer8_item": {
-          "kind": {
-            "__ansible_unsafe": "compute_node"
-          },
-          "id": 3,
-          "name": {
-            "__ansible_unsafe": "db-1"
-          }
-        },
-        "layer8_category": {
-          "__ansible_unsafe": "host"
-        },
-        "layer8_host_type": null,
-        "layer8_environment": {
-          "kind": {
-            "__ansible_unsafe": "environment"
-          },
-          "id": 1,
-          "name": {
-            "__ansible_unsafe": "Production"
-          }
-        },
-        "layer8_clients": [],
-        "layer8_projects": [],
-        "layer8_apps": [],
-        "layer8_addresses": [
-          {
-            "__ansible_unsafe": "10.0.0.5"
-          }
-        ]
-      }
-    }
-  },
-  "all": {
-    "children": [
-      "ungrouped",
-      "category_host",
-      "client_acme",
-      "environment_production",
-      "project_portal"
-    ],
-    "vars": {
-      "layer8_without_address": [
-        {
-          "kind": {
-            "__ansible_unsafe": "compute_node"
-          },
-          "id": 2,
-          "name": {
-            "__ansible_unsafe": "arsip"
-          }
         }
-      ]
+    },
+    "all": {
+        "children": ["ungrouped", "category_host", "client_acme", "environment_production", "project_portal"],
+        "vars": {
+            "layer8_without_address": [
+                {
+                    "kind": {
+                        "__ansible_unsafe": "compute_node"
+                    },
+                    "id": 2,
+                    "name": {
+                        "__ansible_unsafe": "arsip"
+                    }
+                }
+            ]
+        }
+    },
+    "category_host": {
+        "hosts": ["db-1", "web-1"]
+    },
+    "client_acme": {
+        "hosts": ["web-1"]
+    },
+    "environment_production": {
+        "hosts": ["db-1", "web-1"]
+    },
+    "project_portal": {
+        "hosts": ["web-1"]
     }
-  },
-  "category_host": {
-    "hosts": [
-      "db-1",
-      "web-1"
-    ]
-  },
-  "client_acme": {
-    "hosts": [
-      "web-1"
-    ]
-  },
-  "environment_production": {
-    "hosts": [
-      "db-1",
-      "web-1"
-    ]
-  },
-  "project_portal": {
-    "hosts": [
-      "web-1"
-    ]
-  }
 }
