@@ -2,6 +2,7 @@ mod access;
 mod ai_connection;
 mod alert;
 mod alert_sending;
+mod api_token;
 mod app;
 mod backup;
 mod backup_copy;
@@ -38,6 +39,7 @@ pub use access::{Clearance, Limits, StorageAbility, StoragePermission, may_manag
 pub use ai_connection::{AiConnection, AiProvider};
 pub use alert::{Alert, AlertItem, AlertKind, Announcement, format_time};
 pub use alert_sending::{AlertSending, SendingState};
+pub use api_token::ApiToken;
 pub use app::{App, AppFactory, Deployment, DeploymentFactory, Workload};
 pub use backup::{
     Access, BACKUP_TIMEOUT_HOURS, Backup, BackupDestination, BackupFile, BackupFiles, BackupPlan, BackupStatus,
