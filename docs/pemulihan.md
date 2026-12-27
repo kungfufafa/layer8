@@ -16,9 +16,9 @@ Untuk menghentikan dan menyalakan Layer8:
 
 | | Docker | systemd |
 | --- | --- | --- |
-| Hentikan | `docker compose stop web queue scheduler` | `sudo systemctl stop layer8-web layer8-queue layer8-scheduler` |
-| Nyalakan | `docker compose up -d` | `sudo systemctl start layer8-web layer8-queue layer8-scheduler` |
-| Nyalakan ulang | `docker compose up -d` | `sudo systemctl restart layer8-web layer8-queue layer8-scheduler` |
+| Hentikan | `docker compose stop web queue copies scheduler` | `sudo systemctl stop layer8-web layer8-queue layer8-copies layer8-scheduler` |
+| Nyalakan | `docker compose up -d` | `sudo systemctl start layer8-web layer8-queue layer8-copies layer8-scheduler` |
+| Nyalakan ulang | `docker compose up -d` | `sudo systemctl restart layer8-web layer8-queue layer8-copies layer8-scheduler` |
 
 Saat menyala, web lebih dulu menambahkan tabel Layer8 yang lebih baru kalau ada. Dengan Docker, `docker compose stop` membiarkan database tetap jalan.
 
@@ -87,13 +87,13 @@ Layer8 memakai program database-nya sendiri: `pg_dump` dan `psql` untuk PostgreS
    docker compose run --rm --no-deps -T web layer8 db:restore - --key="$(cat layer8-20261226T190000Z-1a2b3c4d5e6f-k3x9q2.sql.gz.key)" < layer8-20261226T190000Z-1a2b3c4d5e6f-k3x9q2.sql.gz.bin
    ```
 
-   Dengan systemd, pasang ketiga unit dengan `sudo systemctl enable`, tanpa `--now`, lalu:
+   Dengan systemd, pasang keempat unit dengan `sudo systemctl enable`, tanpa `--now`, lalu:
 
    ```shell
    sudo install -o layer8 -g layer8 -m 600 layer8-20261226T190000Z-1a2b3c4d5e6f-k3x9q2.sql.gz /opt/layer8/storage/app/
    cd /opt/layer8
    sudo -u layer8 ./layer8 db:restore storage/app/layer8-20261226T190000Z-1a2b3c4d5e6f-k3x9q2.sql.gz
-   sudo systemctl start layer8-web layer8-queue layer8-scheduler
+   sudo systemctl start layer8-web layer8-queue layer8-copies layer8-scheduler
    ```
 
    Untuk backup terenkripsi, salin berkas `.bin` dan `.key`-nya bersama, lalu pulihkan berkas `.bin`-nya. Kuncinya diambil dari sebelahnya:
@@ -102,7 +102,7 @@ Layer8 memakai program database-nya sendiri: `pg_dump` dan `psql` untuk PostgreS
    sudo install -o layer8 -g layer8 -m 600 layer8-20261226T190000Z-1a2b3c4d5e6f-k3x9q2.sql.gz.bin layer8-20261226T190000Z-1a2b3c4d5e6f-k3x9q2.sql.gz.key /opt/layer8/storage/app/
    cd /opt/layer8
    sudo -u layer8 ./layer8 db:restore storage/app/layer8-20261226T190000Z-1a2b3c4d5e6f-k3x9q2.sql.gz.bin
-   sudo systemctl start layer8-web layer8-queue layer8-scheduler
+   sudo systemctl start layer8-web layer8-queue layer8-copies layer8-scheduler
    ```
 
    Dari kode sumber, jalankan `cargo run -- db:restore` dengan nama berkasnya, misalnya `cargo run -- db:restore layer8-20261226T190000Z-1a2b3c4d5e6f-k3x9q2.sql.gz.bin` dengan berkas `.key`-nya di folder yang sama, lalu `npm run dev`.
@@ -113,7 +113,7 @@ Layer8 memakai program database-nya sendiri: `pg_dump` dan `psql` untuk PostgreS
 
 Kalau berkas `.key` tidak ada di sebelah backup terenkripsi atau kosong, `db:restore` menyebutnya dan tidak menyentuh database. Begitu juga kalau kuncinya tidak membuka backup itu atau berkasnya terpotong.
 
-Kalau database-nya belum ada atau server database-nya tidak menjawab, `db:restore` menyebut yang mana. Sebelum mengganti apa pun, `db:restore` memeriksa berkasnya: harus utuh, berisi database Layer8, dari jenis database yang sama, dan dari Layer8 yang sama atau lebih lama. Berkas yang rusak, terpotong, atau dari aplikasi lain ditolak tanpa menyentuh database. Backup dari Layer8 yang lebih baru juga ditolak: perbarui Layer8 dulu, lalu pulihkan lagi. `db:restore` juga menolak jalan selama web, queue, atau scheduler masih memberi tanda hidup dalam lima menit terakhir, karena yang mereka tulis selama itu bisa hilang atau tercampur. Hentikan dulu, lalu tunggu lima menit. Kalau ketiganya pasti sudah berhenti tetapi `db:restore` tetap menolak, misalnya karena jam server baru dimundurkan, tambahkan `--ignore-heartbeats`. Kalau gagal di tengah jalan, SQLite dan PostgreSQL tetap seperti semula, sedangkan MySQL dan MariaDB dikembalikan dari salinan yang dibuat tepat sebelumnya.
+Kalau database-nya belum ada atau server database-nya tidak menjawab, `db:restore` menyebut yang mana. Sebelum mengganti apa pun, `db:restore` memeriksa berkasnya: harus utuh, berisi database Layer8, dari jenis database yang sama, dan dari Layer8 yang sama atau lebih lama. Berkas yang rusak, terpotong, atau dari aplikasi lain ditolak tanpa menyentuh database. Backup dari Layer8 yang lebih baru juga ditolak: perbarui Layer8 dulu, lalu pulihkan lagi. `db:restore` juga menolak jalan selama web, queue, copies, atau scheduler masih memberi tanda hidup dalam lima menit terakhir, karena yang mereka tulis selama itu bisa hilang atau tercampur. Hentikan dulu, lalu tunggu lima menit. Kalau semuanya pasti sudah berhenti tetapi `db:restore` tetap menolak, misalnya karena jam server baru dimundurkan, tambahkan `--ignore-heartbeats`. Kalau gagal di tengah jalan, SQLite dan PostgreSQL tetap seperti semula, sedangkan MySQL dan MariaDB dikembalikan dari salinan yang dibuat tepat sebelumnya.
 
 ### Kalau database-nya sudah berisi akun
 
@@ -126,7 +126,7 @@ Salinan di `storage/app/restore` berisi seluruh database, termasuk login dan kun
 Kalau Layer8 masih jalan dan penyimpanannya masih terdaftar, misalnya untuk kembali ke kemarin, tidak perlu mengunduh apa-apa. Dengan Docker:
 
 ```shell
-docker compose stop web queue scheduler
+docker compose stop web queue copies scheduler
 sleep 300
 docker compose run --rm --no-deps web layer8 db:backups --storage=R2
 docker compose run --rm --no-deps web layer8 db:restore layer8-20261226T190000Z-1a2b3c4d5e6f-k3x9q2.sql.gz --storage=R2 --force
@@ -136,15 +136,15 @@ docker compose up -d
 Dengan systemd:
 
 ```shell
-sudo systemctl stop layer8-web layer8-queue layer8-scheduler
+sudo systemctl stop layer8-web layer8-queue layer8-copies layer8-scheduler
 sleep 300
 cd /opt/layer8
 sudo -u layer8 ./layer8 db:backups --storage=R2
 sudo -u layer8 ./layer8 db:restore layer8-20261226T190000Z-1a2b3c4d5e6f-k3x9q2.sql.gz --storage=R2 --force
-sudo systemctl start layer8-web layer8-queue layer8-scheduler
+sudo systemctl start layer8-web layer8-queue layer8-copies layer8-scheduler
 ```
 
-`sleep 300` menunggu lima menit sampai tanda hidup ketiganya kedaluwarsa, karena sebelum itu `db:restore` menolak. `--force` di sini hanya mengizinkan database yang sudah berisi akun diganti.
+`sleep 300` menunggu lima menit sampai tanda hidup semuanya kedaluwarsa, karena sebelum itu `db:restore` menolak. `--force` di sini hanya mengizinkan database yang sudah berisi akun diganti.
 
 Backup terenkripsi dipulihkan dengan perintah yang sama, dengan nama yang berakhiran `.bin` seperti di `db:backups`. Kuncinya diambil dari sebelahnya. Kalau penyimpanan pertama tidak bisa dihubungi, sebut penyimpanan kedua di `--storage`, dengan nama dari `db:backups --storage=<penyimpanan kedua>`: akhirannya bisa berbeda dari di penyimpanan pertama kalau hanya satu dari keduanya yang mengenkripsi. Nama yang tidak ada di penyimpanan itu ditolak dengan menyebutnya.
 
@@ -187,7 +187,7 @@ Ganti `APP_KEY` kalau kunci itu mungkin bocor. Layer8 tetap membuka nilai lama d
 
    Dari kode sumber, cukup `cargo run -- key:generate --force`.
 
-3. Nyalakan ulang web, queue, dan scheduler, dengan `docker compose up -d` atau `sudo systemctl restart layer8-web layer8-queue layer8-scheduler`.
+3. Nyalakan ulang web, queue, copies, dan scheduler, dengan `docker compose up -d` atau `sudo systemctl restart layer8-web layer8-queue layer8-copies layer8-scheduler`.
 
 4. Enkripsi ulang semua yang tersimpan dengan kunci baru:
 
