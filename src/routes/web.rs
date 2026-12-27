@@ -10,9 +10,9 @@ use crate::http::handlers::{
     home, hop_listeners, hop_rules, hops, ignored_differences, ips, kept_records, kinds, linked_accounts, login,
     mail_checks, monitors, networks, notification_channels, password, password_resets, people, policies, problems,
     project_assignments, projects, providers, published_differences, rclone_installation, removed_storage_keys,
-    renewals, self_backup_plan, self_backups, server_connections, settings, setup, subdomains, subscriptions, syncs,
-    teams, telegram_chats, telegram_messages, templates, topology, two_factor, two_factor_challenge, users,
-    verifications, workloads, zone_checks, zone_edits,
+    renewals, self_backup_plan, self_backups, server_connections, settings, setup, storage_transfers, subdomains,
+    subscriptions, syncs, teams, telegram_chats, telegram_messages, templates, topology, two_factor,
+    two_factor_challenge, users, verifications, workloads, zone_checks, zone_edits,
 };
 use crate::http::middleware::{authorize_storage, reject_secrets, remember_author};
 use crate::models::StorageAbility;
@@ -51,6 +51,14 @@ pub fn routes(route: &mut Router) {
         resource!(backup_destinations::names)
             .single()
             .middleware(authorize_storage(StorageAbility::Manage));
+        resource!(backup_destinations::size)
+            .single()
+            .middleware(authorize_storage(StorageAbility::View));
+        resource!(backup_destinations::folders)
+            .single()
+            .middleware(authorize_storage(StorageAbility::View));
+        resource!(storage_transfers::{store, destroy});
+        resource!(storage_transfers::retry).single();
         resource!(backup_destinations::access).single();
         route.get(
             "/backup-destinations/{backup_destination}/authorization",

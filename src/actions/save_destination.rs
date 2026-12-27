@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::actions::backup_plans::describe_plan;
-use crate::actions::keep_copies_of;
+use crate::actions::{end_transfers_of, keep_copies_of};
 use crate::models::{Access, BackupDestination, BackupKey, BackupPlan, DestinationKind, SelfBackupPlan};
 use crate::support::rclone::{self, Storage, Usage, Visit};
 
@@ -239,6 +239,7 @@ pub async fn delete_destination(destination: BackupDestination) -> laravel::Resu
 
     keep_copies_of(&destination).await?;
     BackupKey::outlive(&destination).await?;
+    end_transfers_of(&destination).await?;
     destination.delete().await?;
 
     Ok(())

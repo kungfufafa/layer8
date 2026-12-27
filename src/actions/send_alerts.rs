@@ -380,6 +380,13 @@ impl Condition {
                         lang::get!("Layer8's web pages aren't running"),
                         lang::get!("Until :command runs again, nobody can open Layer8.", command = command),
                     ),
+                    Process::Copier => (
+                        lang::get!("Layer8's worker for copies isn't running"),
+                        lang::get!(
+                            "Until :command runs again, copies between storages wait.",
+                            command = command
+                        ),
+                    ),
                 };
 
                 Self {

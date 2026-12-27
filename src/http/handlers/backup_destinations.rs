@@ -3,12 +3,15 @@ pub mod authorization;
 pub mod check;
 pub mod encryption;
 pub mod files;
+pub mod folders;
 pub mod host_key;
 pub mod key_disclosure;
 pub mod names;
+pub mod size;
 
 use std::collections::BTreeMap;
 
+use laravel::auth::Auth;
 use laravel::inertia::{self, Page, props};
 use laravel::lang;
 use laravel::prelude::*;
@@ -17,7 +20,7 @@ use serde_json::{Value, json};
 
 use crate::actions::{
     Files, NewDestination, delete_destination, rclone_installation, relabel_destination, removals, save_destination,
-    upload_limit,
+    transfers_seen, upload_limit,
 };
 use crate::graph::Graph;
 use crate::http::inventory::toast;
@@ -146,7 +149,12 @@ pub async fn index() -> laravel::Result<Page> {
 
 /// A storage with the folder that someone opened in it. Its files are only shown where everything that is
 /// kept there may be looked through, and to whoever was given the storage.
-pub async fn show(backup_destination: BackupDestination, Query(query): Query<FolderQuery>) -> laravel::Result<Page> {
+pub async fn show(
+    auth: Auth<User>,
+    backup_destination: BackupDestination,
+    Query(query): Query<FolderQuery>,
+) -> laravel::Result<Page> {
+    let user = auth.user().await?.ok_or_else(|| laravel::abort(403))?;
     let access = Clearance::current()?;
     let folder = StoragePath::parse(&query.path).ok_or_else(|| laravel::abort(404))?;
     let may_browse = backup_destination.may_be_browsed_by(&access);
@@ -173,6 +181,11 @@ pub async fn show(backup_destination: BackupDestination, Query(query): Query<Fol
         false => 0,
     };
     let has_self_backup = is_admin && SelfBackupPlan::current().await?.is_some();
+    let copy_targets = match may_browse {
+        true => copy_targets(&access).await?,
+        false => Vec::new(),
+    };
+    let (id, seer) = (backup_destination.id, access.clone());
 
     Ok(inertia::render(
         "Storages/Show",
@@ -188,6 +201,8 @@ pub async fn show(backup_destination: BackupDestination, Query(query): Query<Fol
             people,
             key_count,
             has_self_backup,
+            copy_targets,
+            transfers => inertia::lazy(async move || transfers_seen(&seer, &user, id).await),
             "upload_limit" => upload_limit(),
             "google_callback" => laravel::url::to(authorization::GOOGLE_CALLBACK),
             "microsoft_callback" => laravel::url::to(authorization::MICROSOFT_CALLBACK),
@@ -322,6 +337,18 @@ pub(crate) async fn keys() -> laravel::Result<Value> {
 }
 
 /// Everyone besides the admins, who open every storage anyway, with what each may do at this one.
+/// The storages that someone may copy into, with the room that they had when they were last checked.
+async fn copy_targets(access: &Clearance) -> laravel::Result<Vec<Value>> {
+    Ok(BackupDestination::query()
+        .order_by(BackupDestination::name)
+        .get()
+        .await?
+        .into_iter()
+        .filter(|storage| storage.may_be_browsed_by(access) && access.may_manage_storage(storage.id))
+        .map(|storage| json!({ "id": storage.id, "name": storage.name, "free_bytes": storage.free_bytes }))
+        .collect())
+}
+
 async fn people(destination: &BackupDestination) -> laravel::Result<Vec<Value>> {
     let given: BTreeMap<u64, StorageAbility> = StoragePermission::query()
         .filter(StoragePermission::backup_destination_id.eq(destination.id))

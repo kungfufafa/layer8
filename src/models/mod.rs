@@ -31,6 +31,7 @@ mod provider;
 mod relation;
 mod self_backup;
 mod server_connection;
+mod storage_transfer;
 mod team;
 mod user;
 mod zone;
@@ -76,6 +77,9 @@ pub use provider::{BillingCycle, Provider, ProviderFactory, ServiceKind, Subscri
 pub use relation::{Relation, RelationType};
 pub use self_backup::{SelfBackup, SelfBackupPlan};
 pub use server_connection::{ServerConnection, SshKey};
+pub use storage_transfer::{
+    LEFT_OUT_NAMED, LeftOut, LeftOutReason, StorageTransfer, TRANSFER_TRIES, TransferFailure, TransferStatus,
+};
 pub use team::{Person, Team};
 pub use user::{Role, User, UserFactory};
 pub use zone::{DeadEnds, ZoneCheck, ZoneEdit, ZoneRecords};

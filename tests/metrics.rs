@@ -332,7 +332,7 @@ async fn a_process_that_never_ran_is_stopped_as_on_the_problems_page(app: Applic
     .await?;
 
     let metrics = scrape(&app).await;
-    for (process, stopped) in [("scheduler", 1.0), ("worker", 1.0), ("web", 0.0)] {
+    for (process, stopped) in [("scheduler", 1.0), ("worker", 1.0), ("copier", 0.0), ("web", 0.0)] {
         let series = format!(r#"layer8_process_stopped{{process="{process}"}}"#);
         assert_eq!(metrics.get(&series), Some(&stopped), "{series}");
     }

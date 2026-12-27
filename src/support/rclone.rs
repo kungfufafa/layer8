@@ -2,6 +2,7 @@
 
 mod files;
 mod place;
+mod transfer;
 
 use std::collections::BTreeMap;
 use std::env::{self, consts};
@@ -22,6 +23,7 @@ use crate::support::ssh::private_file;
 
 pub use files::{Failure, FileEntry, Found, StoragePath, too_large};
 pub use place::{Alignment, Host, Place, names_of};
+pub use transfer::{Copying, Pair, Said, Side, Stats};
 
 /// The options of `rclone`, as the environment variables that it reads them from.
 const OPTIONS: [(&str, &str); 7] = [
@@ -395,11 +397,7 @@ impl Storage {
     }
 
     fn plain_path(&self, path: &str) -> String {
-        if self.root.ends_with([':', '/']) {
-            format!("{}{path}", self.root)
-        } else {
-            format!("{}/{path}", self.root)
-        }
+        joined(&self.root, path)
     }
 
     fn rclone<const N: usize>(&self, arguments: [&str; N]) -> Process {
@@ -477,6 +475,14 @@ pub fn stored(path: &str, is_encrypted: bool) -> String {
     match is_encrypted {
         true => format!("{path}{ENCRYPTED_SUFFIX}"),
         false => path.to_owned(),
+    }
+}
+
+/// A path below where a place is looked through, as `rclone` reads it.
+fn joined(root: &str, path: &str) -> String {
+    match root.ends_with([':', '/']) {
+        true => format!("{root}{path}"),
+        false => format!("{root}/{path}"),
     }
 }
 
@@ -757,6 +763,13 @@ fn is_missing(failure: &str) -> bool {
         .any(|reason| failure.contains(reason))
 }
 
+/// Whether a place said that it has no room left.
+pub fn says_full(failure: &str) -> bool {
+    ["storageQuotaExceeded", "No space left", "QuotaExceeded"]
+        .iter()
+        .any(|reason| failure.contains(reason))
+}
+
 /// Puts what a program complained about in words, followed by its own.
 fn explain(errors: &str) -> String {
     let line = errors.lines().rfind(|line| !line.trim().is_empty()).unwrap_or_default();
@@ -805,7 +818,7 @@ fn explain(errors: &str) -> String {
         lang::get!("It couldn't be reached.")
     } else if mentions(&["NoSuchBucket"]) {
         lang::get!("This bucket doesn't exist.")
-    } else if mentions(&["storageQuotaExceeded", "No space left", "QuotaExceeded"]) {
+    } else if says_full(line) {
         lang::get!("There's no space left.")
     } else if detail.is_empty() {
         return lang::get!("It stopped without saying why.");

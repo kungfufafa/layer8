@@ -53,7 +53,7 @@ const MAX_NAMES: usize = 64;
 /// A file or folder below where a place is looked through, by the names that lead to it. Text from a browser
 /// becomes one only when no name is empty, `.` or `..`, or holds a slash or a control character, so that it
 /// can't leave that folder or be read as anything but a name.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct StoragePath(Vec<String>);
 
 /// A file or folder that `rclone lsjson` told.
@@ -151,7 +151,7 @@ impl StoragePath {
     }
 
     /// What lies below this folder at a path that a listing of it told.
-    fn below(&self, path: &str) -> Option<Self> {
+    pub fn below(&self, path: &str) -> Option<Self> {
         let below = Self::parse(path)?;
 
         Some(Self([self.0.clone(), below.0].concat()))
