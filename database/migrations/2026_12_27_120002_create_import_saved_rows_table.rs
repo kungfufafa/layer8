@@ -1,0 +1,16 @@
+use laravel::db::Transaction;
+
+pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
+    // MySQL and MariaDB keep what a failed run made, which may lack its indexes...
+    tx.schema().drop_if_exists("import_saved_rows").await?;
+
+    tx.schema()
+        .create("import_saved_rows", |table| {
+            table.id();
+            table.foreign_id("import_draft_id").constrained().cascade_on_delete();
+            table.integer("line");
+
+            table.unique(["import_draft_id", "line"]);
+        })
+        .await
+}

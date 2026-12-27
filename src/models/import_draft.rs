@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use laravel::model::{create, model, update};
 use laravel::time::{Timestamp, ToSpan};
@@ -12,6 +12,9 @@ const KEPT_HOURS: i64 = 24;
 
 /// How long one request may work on a draft before another may take over, should the first one die.
 const WORKING_SECONDS: i64 = 60;
+
+/// The lines of each draft that are saved, one row each, written in the transaction that saves the line.
+const SAVED_ROWS: &str = "import_saved_rows";
 
 /// A file that someone read to import, kept until they save it or leave it.
 #[model]
@@ -68,6 +71,9 @@ pub struct RowResult {
     /// The item as the check found it, which a save must find the same.
     #[serde(default)]
     pub seen: String,
+    /// What each link of the row pointed at when it was checked, which a save must point at too.
+    #[serde(default)]
+    pub links: BTreeMap<String, serde_json::Value>,
     /// What is added before the row, such as the subdomain of a record.
     #[serde(default)]
     pub adds: Vec<String>,
@@ -118,6 +124,7 @@ impl RowResult {
         Self {
             outcome,
             seen: String::new(),
+            links: BTreeMap::new(),
             adds: Vec::new(),
             warnings: Vec::new(),
         }
@@ -145,6 +152,19 @@ impl Sheet {
                     .is_some_and(|result| result.outcome == Outcome::Saved)
             })
             .count()
+    }
+
+    /// Marks the rows on these lines as saved, whatever the request that saved them could tell before it ended.
+    fn mark_saved(&mut self, lines: &BTreeSet<usize>) {
+        for row in &mut self.rows {
+            if lines.contains(&row.line) {
+                let result = row.result.take().unwrap_or_else(|| RowResult::of(Outcome::Saved));
+                row.result = Some(RowResult {
+                    outcome: Outcome::Saved,
+                    ..result
+                });
+            }
+        }
     }
 
     /// The chosen rows that aren't saved yet and still could be.
@@ -194,8 +214,36 @@ impl ImportDraft {
             .await
     }
 
-    pub fn contents(&self) -> laravel::Result<Sheet> {
-        crypt::decrypt(&self.sheet)
+    /// What the file holds and what became of each row, with every row that a save wrote down as saved.
+    pub async fn contents(&self) -> laravel::Result<Sheet> {
+        let mut sheet: Sheet = crypt::decrypt(&self.sheet)?;
+        sheet.mark_saved(&self.saved_lines().await?);
+
+        Ok(sheet)
+    }
+
+    /// Writes down that the row on this line is saved, in the transaction that saves it, so that no way of
+    /// ending a request saves it twice. False when a save wrote it down before, which another request at
+    /// work on the draft waits for.
+    pub async fn note_saved(&self, line: usize) -> laravel::Result<bool> {
+        let line = i64::try_from(line).map_err(|_| laravel::abort(422))?;
+        let inserted = db::table(SAVED_ROWS)
+            .insert_or_ignore(db::values! { import_draft_id: self.id, line: line })
+            .await?;
+
+        Ok(inserted > 0)
+    }
+
+    async fn saved_lines(&self) -> laravel::Result<BTreeSet<usize>> {
+        let lines: Vec<i64> = db::table(SAVED_ROWS)
+            .filter(db::col("import_draft_id").eq(self.id))
+            .pluck("line")
+            .await?;
+
+        Ok(lines
+            .into_iter()
+            .filter_map(|line| usize::try_from(line).ok())
+            .collect())
     }
 
     /// What the history calls the import, to tell what it saved.
@@ -243,7 +291,7 @@ impl ImportDraft {
                 .first()
                 .await?
                 .ok_or_else(|| laravel::abort(404))?;
-            let mut sheet = draft.contents()?;
+            let mut sheet = draft.contents().await?;
             apply(&mut sheet);
             let working_until = if is_put_back { None } else { draft.working_until };
             update!(Self::query().filter(Self::id.eq(self.id)) {
@@ -258,6 +306,28 @@ impl ImportDraft {
         .await?;
 
         stored.ok_or_else(|| laravel::abort(404))
+    }
+
+    /// Deletes the draft, and gives what it held with the rows saved until then. A row that a request saves
+    /// at that moment holds the draft, so it's counted too.
+    pub async fn put_away(&self) -> laravel::Result<Sheet> {
+        let mut put_away = None;
+
+        db::transaction(async |_| {
+            let draft = Self::query()
+                .filter(Self::id.eq(self.id))
+                .lock_for_update()
+                .first()
+                .await?
+                .ok_or_else(|| laravel::abort(404))?;
+            put_away = Some(draft.contents().await?);
+            Self::query().filter(Self::id.eq(self.id)).delete().await?;
+
+            Ok(())
+        })
+        .await?;
+
+        put_away.ok_or_else(|| laravel::abort(404))
     }
 
     pub async fn forget_old() -> laravel::Result<()> {

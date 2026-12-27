@@ -56,7 +56,7 @@ pub struct ChoiceInput {
 pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
     let mut drafts = Vec::new();
     for draft in ImportDraft::open(&user).await? {
-        let sheet = draft.contents()?;
+        let sheet = draft.contents().await?;
         drafts.push(json!({
             "id": draft.id,
             "file_name": draft.file_name,
@@ -98,7 +98,7 @@ pub async fn store(
 /// What a file holds and what became of each row, as the last check or save left it.
 pub async fn show(Authenticated(user): Authenticated<User>, Params(id): Params<u64>) -> laravel::Result<Page> {
     let draft = ImportDraft::of(&user, id).await?;
-    let sheet = draft.contents()?;
+    let sheet = draft.contents().await?;
     let rows: Vec<Value> = sheet
         .rows
         .iter()
@@ -134,7 +134,7 @@ pub async fn update(
     Valid(input): Valid<ChoiceInput>,
 ) -> laravel::Result<Redirect> {
     let draft = ImportDraft::of(&user, id).await?;
-    let sheet = draft.contents()?;
+    let sheet = draft.contents().await?;
     let fields: BTreeSet<&str> = sheet.kind.form_columns().iter().map(|column| column.field).collect();
     let chosen: Vec<&String> = input.columns.iter().flatten().collect();
 
@@ -174,9 +174,7 @@ pub async fn update(
 }
 
 pub async fn destroy(Authenticated(user): Authenticated<User>, Params(id): Params<u64>) -> laravel::Result<Redirect> {
-    let draft = ImportDraft::of(&user, id).await?;
-    let sheet = draft.contents()?;
-    draft.delete().await?;
+    let sheet = ImportDraft::of(&user, id).await?.put_away().await?;
     let message = match sheet.saved() {
         0 => lang::get!("The file was put away without saving anything."),
         saved => lang::get!(

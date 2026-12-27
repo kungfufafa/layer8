@@ -8,7 +8,7 @@ use laravel::{context, lang};
 
 use crate::http::import::{self, WORK_PER_REQUEST};
 use crate::http::inventory::{notify, toast};
-use crate::models::{ImportDraft, User};
+use crate::models::{ImportDraft, Sheet, User};
 use crate::support::csv;
 
 /// Saves the chosen rows of a file one by one, for as long as one request should take. The page asks again
@@ -19,21 +19,26 @@ pub async fn store(
     session: Session,
 ) -> laravel::Result<Redirect> {
     let draft = ImportDraft::of(&user, id).await?;
-    let sheet = draft.contents()?;
+    let sheet = draft.contents().await?;
     if sheet.rows.iter().any(|row| row.result.is_none()) {
         invalid!(rows => lang::get!("Wait until every row is checked."));
     }
     if !sheet.rows.iter().any(|row| sheet.is_due(row)) {
-        invalid!(rows => lang::get!("Choose the rows to save."));
+        if !sheet.is_saving {
+            invalid!(rows => lang::get!("Choose the rows to save."));
+        }
+        // A request that ended before it could tell saved the last of them.
+        let stored = draft.change(|sheet| sheet.is_saving = false).await?;
+        return finished(draft, &stored).await;
     }
     draft.change(|sheet| sheet.is_saving = true).await?;
     if !draft.take().await? {
         return Ok(Redirect::back());
     }
 
-    let mut sheet = ImportDraft::of(&user, id).await?.contents()?;
+    let mut sheet = ImportDraft::of(&user, id).await?.contents().await?;
     context::add_hidden("import", draft.name());
-    let saved = import::save(&session, &mut sheet, Instant::now() + WORK_PER_REQUEST).await;
+    let saved = import::save(&session, &draft, &mut sheet, Instant::now() + WORK_PER_REQUEST).await;
     let done = saved.as_ref().map(Vec::as_slice).unwrap_or_default();
     let stored = draft
         .put_back(|stored| {
@@ -46,12 +51,25 @@ pub async fn store(
                 stored.is_saving = false;
             }
         })
-        .await?;
+        .await;
+    let stored = match stored {
+        // Another request that saved the file at the same time saved its last row and put it away.
+        Err(error) if error.status() == StatusCode::NOT_FOUND => {
+            return Ok(Redirect::to(super::list_of(sheet.kind)));
+        }
+        stored => stored?,
+    };
     saved?;
 
     if stored.is_saving {
         return Ok(Redirect::back());
     }
+
+    finished(draft, &stored).await
+}
+
+/// Tells what saving did, and puts the file away once every chosen row is saved.
+async fn finished(draft: ImportDraft, stored: &Sheet) -> laravel::Result<Redirect> {
     let count = csv::thousands(stored.saved());
     if stored.unsaved() > 0 {
         return toast(&lang::get!(

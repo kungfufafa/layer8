@@ -1,9 +1,15 @@
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::future::IntoFuture;
+use std::net::Ipv4Addr;
+use std::time::Duration;
+
 use app::actions::{delete_entity, relate};
-use app::graph::Graph;
+use app::graph::{Cell, Column, Graph, fill, key_of, value_in};
 use app::http::handlers::imports;
 use app::models::{
-    App, Change, Client, ComputeNode, DnsRecord, Domain, EntityType, ImportDraft, LinkedAccount, Project, Provider,
-    RelationType, Source, User,
+    App, Change, Client, ComputeNode, DnsRecord, Domain, EntityKey, EntityType, ImportDraft, LinkedAccount, Network,
+    Project, Provider, RelationType, Source, User,
 };
 use app::seeders;
 use app::sources::{Observation, ObservedDomain};
@@ -15,7 +21,7 @@ use laravel::testing::prelude::*;
 use laravel::time::ToSpan;
 use laravel::time::civil::{Date, date};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 const DOMAIN_COLUMNS: [&str; 3] = ["name", "links.registered_at", "renewal.expires_on"];
 
@@ -115,7 +121,7 @@ fn statuses(rows: &[Value]) -> Vec<String> {
 async fn is_saving(draft: u64) -> laravel::Result<bool> {
     Ok(
         match ImportDraft::query().filter(ImportDraft::id.eq(draft)).first().await? {
-            Some(stored) => stored.contents()?.is_saving,
+            Some(stored) => stored.contents().await?.is_saving,
             None => false,
         },
     )
@@ -567,6 +573,185 @@ async fn one_request_at_a_time_saves_a_file_and_saving_goes_on_after_a_reload(ap
     app.travel(31.seconds());
     save(&app, &user, draft).await?;
     assert_eq!(Domain::query().count().await?, 3);
+
+    Ok(())
+}
+
+/// A file of new items, one line for each name.
+fn new_rows(header: &str, names: &[String]) -> String {
+    let rows: String = names.iter().map(|name| format!("{name};dari file\r\n")).collect();
+
+    format!("{header};Catatan\r\n{rows}")
+}
+
+fn numbered(prefix: &str, count: usize) -> Vec<String> {
+    (1..=count).map(|number| format!("{prefix}-{number:02}")).collect()
+}
+
+/// Waits until a row more than `before` is in the history, which a save writes with the row itself.
+async fn a_row_saved_since(before: u64) -> laravel::Result<()> {
+    while Change::query().count().await? == before {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+
+    Ok(())
+}
+
+/// Starts saving a draft and drops the request once a row of it is saved, as a reload, a closed tab, or a
+/// server that stops cuts a save off.
+async fn cut_off_after_a_row(app: &Application, user: &User, draft: u64) -> laravel::Result<()> {
+    let url = format!("/imports/{draft}");
+    let before = Change::query().count().await?;
+    let saving = app
+        .post(format!("{url}/confirmation"))
+        .acting_as(user)
+        .from(&url)
+        .json(json!({}))
+        .into_future();
+
+    tokio::select! {
+        response = saving => panic!("the save ended before it was cut off: {}", response.status()),
+        saved = a_row_saved_since(before) => saved,
+    }
+}
+
+async fn changes_by(draft: u64, file: &str) -> laravel::Result<u64> {
+    let import = format!("Impor #{draft}: {file}");
+
+    Change::query().filter(Change::imported_from.eq(import)).count().await
+}
+
+#[laravel::test]
+async fn a_save_cut_off_after_a_row_saves_each_row_once(app: Application) -> laravel::Result<()> {
+    let user = User::factory().editor().create().await?;
+    let names = numbered("jaringan", 20);
+    let draft = read_file(
+        &app,
+        &user,
+        "network.csv",
+        ("kind", "network"),
+        &new_rows("Nama", &names),
+    )
+    .await?;
+    preview(&app, &user, draft).await;
+
+    cut_off_after_a_row(&app, &user, draft).await?;
+    let saved_then = page_of_draft(&app, &user, draft).await.prop("draft.saved").cloned();
+    assert!(saved_then.and_then(|saved| saved.as_u64()).unwrap_or_default() > 0);
+    app.travel(61.seconds());
+    let saved = save(&app, &user, draft).await?;
+
+    saved.assert_redirect_to("/networks");
+    page_after(&app, &user, &saved)
+        .await
+        .flash("toast.message", "20 baris disimpan.");
+    let mut written: Vec<String> = Network::query()
+        .get()
+        .await?
+        .into_iter()
+        .map(|network| network.name)
+        .collect();
+    written.sort();
+    assert_eq!(written, names);
+    assert_eq!(changes_by(draft, "network.csv").await?, 20);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn rows_saved_before_a_cut_off_stay_saved_where_a_name_is_taken(app: Application) -> laravel::Result<()> {
+    let user = User::factory().editor().create().await?;
+    let names: Vec<String> = numbered("situs", 12)
+        .iter()
+        .map(|name| format!("{name}.example"))
+        .collect();
+    let draft = read_file(
+        &app,
+        &user,
+        "domain.csv",
+        ("kind", "domain"),
+        &new_rows("Domain", &names),
+    )
+    .await?;
+    preview(&app, &user, draft).await;
+
+    cut_off_after_a_row(&app, &user, draft).await?;
+    app.travel(61.seconds());
+    let saved = save(&app, &user, draft).await?;
+
+    saved.assert_redirect_to("/domains");
+    page_after(&app, &user, &saved)
+        .await
+        .flash("toast.message", "12 baris disimpan.");
+    assert_eq!(Domain::query().count().await?, 12);
+    assert_eq!(changes_by(draft, "domain.csv").await?, 12);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn two_saves_of_one_file_at_once_save_each_row_once(app: Application) -> laravel::Result<()> {
+    let user = User::factory().editor().create().await?;
+    let names = numbered("jaringan", 20);
+    let draft = read_file(
+        &app,
+        &user,
+        "network.csv",
+        ("kind", "network"),
+        &new_rows("Nama", &names),
+    )
+    .await?;
+    preview(&app, &user, draft).await;
+    let url = format!("/imports/{draft}");
+    let before = Change::query().count().await?;
+    let confirm = || {
+        app.post(format!("{url}/confirmation"))
+            .acting_as(&user)
+            .from(&url)
+            .json(json!({}))
+            .into_future()
+    };
+    let second = async {
+        a_row_saved_since(before).await?;
+        app.travel(61.seconds());
+        Ok::<_, laravel::Error>(confirm().await)
+    };
+
+    let (first, second) = tokio::join!(confirm(), second);
+    first.assert_redirect_to("/networks");
+    second?.assert_redirect_to("/networks");
+
+    assert_eq!(ImportDraft::query().count().await?, 0);
+    assert_eq!(Network::query().count().await?, 20);
+    assert_eq!(changes_by(draft, "network.csv").await?, 20);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_file_put_away_while_it_saves_tells_how_many_rows_were_saved(app: Application) -> laravel::Result<()> {
+    let user = User::factory().editor().create().await?;
+    let names = numbered("jaringan", 20);
+    let draft = read_file(
+        &app,
+        &user,
+        "network.csv",
+        ("kind", "network"),
+        &new_rows("Nama", &names),
+    )
+    .await?;
+    preview(&app, &user, draft).await;
+    cut_off_after_a_row(&app, &user, draft).await?;
+    let saved = Network::query().count().await?;
+
+    let closed = app.delete(format!("/imports/{draft}")).acting_as(&user).await;
+
+    closed.assert_redirect_to("/networks");
+    page_after(&app, &user, &closed).await.flash(
+        "toast.message",
+        format!("File dibatalkan. {saved} barisnya sudah tersimpan."),
+    );
+    assert!(saved > 0);
 
     Ok(())
 }
@@ -1063,15 +1248,234 @@ async fn alike_and_phased_out(app: &Application, user: &User) -> laravel::Result
     Ok(())
 }
 
+/// Adds for every kind an item with the label of the one that most others point at, told apart only by its
+/// status, a workload told apart by its port with a rule that forwards to it, and a server told apart by its
+/// public IP. Gives the kinds whose form took a twin.
+async fn twins(app: &Application, user: &User) -> laravel::Result<Vec<EntityType>> {
+    let graph = Graph::load().await?;
+    let mut pointed_at: HashMap<EntityKey, usize> = HashMap::new();
+    for key in graph.keys() {
+        let form = graph.form_of(key);
+        for column in key.entity_type.form_columns() {
+            for target in targets_of(&column, &value_in(&form, &column)) {
+                *pointed_at.entry(target).or_default() += 1;
+            }
+        }
+    }
+    let most_pointed_at = |kind: EntityType| {
+        graph
+            .keys()
+            .filter(|key| key.entity_type == kind)
+            .max_by_key(|key| (pointed_at.get(key).copied().unwrap_or_default(), Reverse(key.id)))
+    };
+
+    let mut twinned = Vec::new();
+    for kind in EntityType::all() {
+        let Some(key) = most_pointed_at(kind) else {
+            continue;
+        };
+        let lifecycle = column_of(kind, "lifecycle");
+        let mut form = graph.form_of(key);
+        let other = match value_in(&form, &lifecycle).as_str() {
+            Some("decommissioned") => "active",
+            _ => "decommissioned",
+        };
+        fill(&mut form, &lifecycle, json!(other));
+        if add(app, user, kind, form).await?.is_some() {
+            twinned.push(kind);
+        }
+    }
+
+    let rule = graph
+        .keys()
+        .filter(|key| key.entity_type == EntityType::HopRule)
+        .find(|key| {
+            !value_in(
+                &graph.form_of(*key),
+                &column_of(EntityType::HopRule, "target_workload_id"),
+            )
+            .is_null()
+        })
+        .expect("a rule that forwards to a workload");
+    let target = column_of(EntityType::HopRule, "target_workload_id");
+    let workload = EntityType::Workload.key(value_in(&graph.form_of(rule), &target).as_u64().unwrap_or_default());
+    let port = column_of(EntityType::Workload, "listen_port");
+    let mut form = graph.form_of(workload);
+    let next = value_in(&form, &port).as_u64().unwrap_or(8080) + 1;
+    fill(&mut form, &port, json!(next));
+    let beside = add(app, user, EntityType::Workload, form)
+        .await?
+        .expect("a workload on another port");
+    let mut form = graph.form_of(rule);
+    fill(
+        &mut form,
+        &column_of(EntityType::HopRule, "match_host"),
+        json!("beta.example.com"),
+    );
+    fill(&mut form, &target, json!(beside.id));
+    add(app, user, EntityType::HopRule, form)
+        .await?
+        .expect("a rule to the workload on another port");
+
+    let server = most_pointed_at(EntityType::ComputeNode).expect("a server that others point at");
+    let mut form = graph.form_of(server);
+    fill(
+        &mut form,
+        &column_of(EntityType::ComputeNode, "recorded_public_ip"),
+        json!("203.0.113.99"),
+    );
+    add(app, user, EntityType::ComputeNode, form)
+        .await?
+        .expect("a server with another public IP");
+
+    let is_private = |key: &EntityKey| {
+        value_in(&graph.form_of(*key), &column_of(EntityType::Ip, "address"))
+            .as_str()
+            .and_then(|address| address.parse::<Ipv4Addr>().ok())
+            .is_some_and(|address| address.is_private())
+    };
+    let address = graph
+        .keys()
+        .filter(|key| key.entity_type == EntityType::Ip && is_private(key))
+        .max_by_key(|key| (pointed_at.get(key).copied().unwrap_or_default(), Reverse(key.id)))
+        .expect("a private address that others point at");
+    let network = column_of(EntityType::Ip, "network_id");
+    let mut form = graph.form_of(address);
+    let elsewhere = graph
+        .keys()
+        .find(|key| key.entity_type == EntityType::Network && value_in(&form, &network) != json!(key.id))
+        .expect("another network");
+    fill(&mut form, &network, json!(elsewhere.id));
+    add(app, user, EntityType::Ip, form)
+        .await?
+        .expect("the address in another network");
+
+    Ok(twinned)
+}
+
+/// Adds an item through its form, and gives it when the form took it.
+async fn add(
+    app: &Application,
+    user: &User,
+    kind: EntityType,
+    form: Map<String, Value>,
+) -> laravel::Result<Option<EntityKey>> {
+    let before: BTreeSet<EntityKey> = Graph::load()
+        .await?
+        .keys()
+        .filter(|key| key.entity_type == kind)
+        .collect();
+    app.post(imports::list_of(kind))
+        .acting_as(user)
+        .json(Value::Object(form))
+        .await;
+
+    Ok(Graph::load()
+        .await?
+        .keys()
+        .find(|key| key.entity_type == kind && !before.contains(key)))
+}
+
+fn column_of(kind: EntityType, field: &str) -> Column {
+    kind.form_columns()
+        .into_iter()
+        .find(|column| column.field == field)
+        .expect("a column of the form")
+}
+
+fn targets_of(column: &Column, value: &Value) -> Vec<EntityKey> {
+    match column.cell {
+        Cell::Item(kind) => value.as_u64().map(|id| kind.key(id)).into_iter().collect(),
+        Cell::Items(_) => value.as_array().into_iter().flatten().filter_map(key_of).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// What an item is, said by its own fields and, for each link, by what the item that it leads to is, so
+/// that two installations compare without the ids and names that each gives in its own order.
+fn what_it_is(graph: &Graph, key: EntityKey, depth: usize) -> Value {
+    let form = graph.form_of(key);
+    let mut said = Map::new();
+    said.insert("kind".to_owned(), json!(key.entity_type));
+    for column in key.entity_type.form_columns() {
+        let value = value_in(&form, &column);
+        let told = match column.cell {
+            Cell::Item(_) | Cell::Items(_) => {
+                let links = match column.cell {
+                    Cell::Items(_) => value.as_array().cloned().unwrap_or_default(),
+                    _ => targets_of(&column, &value).into_iter().map(|key| json!(key)).collect(),
+                };
+                let mut told: Vec<String> = links
+                    .iter()
+                    .filter_map(|link| {
+                        let target = key_of(link)?;
+                        let carried: Map<String, Value> = link
+                            .as_object()
+                            .into_iter()
+                            .flatten()
+                            .filter(|(field, _)| !matches!(field.as_str(), "id" | "entity_type"))
+                            .map(|(field, value)| (field.clone(), value.clone()))
+                            .collect();
+                        let to = match depth {
+                            0 => json!(target.entity_type),
+                            _ => what_it_is(graph, target, depth - 1),
+                        };
+                        Some(json!({ "to": to, "carrying": carried }).to_string())
+                    })
+                    .collect();
+                told.sort();
+                json!(told)
+            }
+            _ => value,
+        };
+        said.insert(column.field.to_owned(), told);
+    }
+
+    Value::Object(said)
+}
+
+/// Every item of an installation by what it is, with how many there are of each.
+async fn everything_as_it_is() -> laravel::Result<BTreeMap<String, usize>> {
+    let graph = Graph::load().await?;
+    let mut everything = BTreeMap::new();
+    for key in graph.keys() {
+        *everything.entry(what_it_is(&graph, key, 2).to_string()).or_default() += 1;
+    }
+
+    Ok(everything)
+}
+
+/// A file with its rows in the other order, as a spreadsheet sorted by another column has them.
+fn shuffled(file: &str) -> String {
+    let mut lines: Vec<&str> = file.trim_end_matches("\r\n").split("\r\n").collect();
+    let header = lines.remove(0);
+    lines.reverse();
+
+    format!("{header}\r\n{}\r\n", lines.join("\r\n"))
+}
+
 #[laravel::test]
 async fn every_kind_reads_back_as_it_was_written(app: Application) -> laravel::Result<()> {
     seeders::inventory().await?;
     let user = User::factory().create().await?;
     alike_and_phased_out(&app, &user).await?;
+    let twinned = twins(&app, &user).await?;
+    // Their forms keep names apart: a domain, subdomain and environment by the name, an address by its network,
+    // and a deployment by its app, environment and place.
+    let one_of_a_name = [
+        EntityType::Domain,
+        EntityType::Subdomain,
+        EntityType::Environment,
+        EntityType::Ip,
+        EntityType::Deployment,
+    ];
+    let expected: Vec<EntityType> = EntityType::all().filter(|kind| !one_of_a_name.contains(kind)).collect();
+    assert_eq!(twinned, expected);
+    let before = everything_as_it_is().await?;
     let mut files = Vec::new();
     for kind in EntityType::all() {
         let file = export(&app, &user, kind.name()).await;
-        let draft = read_file(&app, &user, "file.csv", ("kind", kind.name()), &file).await?;
+        let draft = read_file(&app, &user, "file.csv", ("kind", kind.name()), &shuffled(&file)).await?;
         let rows = preview(&app, &user, draft).await;
         let not_same: Vec<&Value> = rows.iter().filter(|row| row["status"] != "same").collect();
         assert!(not_same.is_empty(), "{}: {not_same:#?}", kind.name());
@@ -1090,7 +1494,7 @@ async fn every_kind_reads_back_as_it_was_written(app: Application) -> laravel::R
     loop {
         let written = Change::query().count().await?;
         for (kind, file) in &files {
-            let draft = read_file(&app, &user, "file.csv", ("kind", kind.name()), file).await?;
+            let draft = read_file(&app, &user, "file.csv", ("kind", kind.name()), &shuffled(file)).await?;
             let rows = preview(&app, &user, draft).await;
             if rows
                 .iter()
@@ -1105,18 +1509,19 @@ async fn every_kind_reads_back_as_it_was_written(app: Application) -> laravel::R
         }
     }
 
-    for (kind, file) in &files {
-        let again = export(&app, &user, kind.name()).await;
-        assert_eq!(sorted(&again), sorted(file), "{}", kind.name());
-    }
+    let after = everything_as_it_is().await?;
+    let missing: Vec<&String> = before
+        .keys()
+        .filter(|item| before.get(*item) != after.get(*item))
+        .collect();
+    let added: Vec<&String> = after
+        .keys()
+        .filter(|item| before.get(*item) != after.get(*item))
+        .collect();
+    assert!(
+        missing.is_empty() && added.is_empty(),
+        "missing: {missing:#?}\nadded: {added:#?}"
+    );
 
     Ok(())
-}
-
-/// The lines of a file in order, since a new installation lists what has the same name in its own order.
-fn sorted(file: &str) -> Vec<&str> {
-    let mut lines: Vec<&str> = file.split("\r\n").collect();
-    lines.sort_unstable();
-
-    lines
 }

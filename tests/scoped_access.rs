@@ -2676,7 +2676,8 @@ async fn their_files_read(app: &Application, editor: &User) -> laravel::Result<V
             .filter(ImportDraft::id.eq(draft.id))
             .first_or_fail()
             .await?
-            .contents()?
+            .contents()
+            .await?
             .rows
             .iter()
             .any(|row| row.result.is_none())

@@ -43,7 +43,7 @@ pub async fn store(
         return Ok(Redirect::back());
     }
 
-    let mut sheet = ImportDraft::of(&user, id).await?.contents()?;
+    let mut sheet = ImportDraft::of(&user, id).await?.contents().await?;
     let columns = sheet.columns.clone();
     let checked = import::check(&session, &mut sheet, Instant::now() + WORK_PER_REQUEST).await;
     draft

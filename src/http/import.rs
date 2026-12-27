@@ -3,7 +3,7 @@
 //! back, and saved in one of its own that stays, so that no row holds the database longer than it needs, and
 //! what is saved stays saved.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -19,14 +19,17 @@ use laravel::{inertia, lang, task};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::graph::{Cell, Column, Graph, LINK_EXTRA, Names, PLACES, cell_text, fill, key_of, value_in};
+use crate::graph::{
+    Cell, Column, Found, Graph, LINK_EXTRA, Names, PLACES, cell_text, fill, key_of, labels_in, value_in,
+};
 use crate::http::handlers;
 use crate::http::inventory::Editing;
 use crate::http::middleware::{check_input, ensure_changeable, refuse_secrets};
 use crate::models::{
     App, CellChange, Certificate, Clearance, Client, ComputeNode, DataResource, DataStore, Deployment, DnsRecord,
-    Domain, EntityKey, EntityType, Environment, ExternalService, Hop, HopListener, HopRule, Ip, Network, Outcome,
-    Person, Policy, Project, Provider, Reason, RowResult, Sheet, SheetRow, Subdomain, Subscription, Team, Workload,
+    Domain, EntityKey, EntityType, Environment, ExternalService, Hop, HopListener, HopRule, ImportDraft, Ip, Network,
+    Outcome, Person, Policy, Project, Provider, Reason, RowResult, Sheet, SheetRow, Subdomain, Subscription, Team,
+    Workload,
 };
 use crate::support::csv;
 
@@ -64,7 +67,12 @@ pub async fn check(session: &Session, sheet: &mut Sheet, until: Instant) -> lara
 
 /// Saves the chosen rows that are still due, in the order of the file and then once more those that wait
 /// for an item that a later row adds, until the time is up. Tells the lines that it saved or refused.
-pub async fn save(session: &Session, sheet: &mut Sheet, until: Instant) -> laravel::Result<Vec<usize>> {
+pub async fn save(
+    session: &Session,
+    draft: &ImportDraft,
+    sheet: &mut Sheet,
+    until: Instant,
+) -> laravel::Result<Vec<usize>> {
     let access = Clearance::current()?;
     let mut view = View::load(sheet.kind, &access).await?;
     let mut done = Vec::new();
@@ -82,7 +90,7 @@ pub async fn save(session: &Session, sheet: &mut Sheet, until: Instant) -> larav
                 break 'passes;
             }
             let started = Instant::now();
-            match Box::pin(save_row(session, &mut view, &access, sheet, index)).await? {
+            match Box::pin(save_row(session, draft, &mut view, &access, sheet, index)).await? {
                 Some(result) => {
                     sheet.rows[index].result = Some(result);
                     done.push(sheet.rows[index].line);
@@ -118,9 +126,12 @@ async fn rest_after(started: Instant) {
     task::sleep(started.elapsed()).await;
 }
 
-/// Saves one row, unless it waits for an item that a later row adds.
+/// Saves one row, unless it waits for an item that a later row adds. The note that the row is saved comes
+/// first in its transaction, so that a request that dies after the row still leaves it saved once, and a
+/// second request at work on the draft waits for the first and then skips the row.
 async fn save_row(
     session: &Session,
+    draft: &ImportDraft,
     view: &mut View,
     access: &Clearance,
     sheet: &Sheet,
@@ -146,6 +157,11 @@ async fn save_row(
     if !read.reasons.is_empty() {
         return Ok(Some(result(Outcome::Refused { reasons: read.reasons })));
     }
+    if let Some(column) = moved_link(sheet, &previous, &read) {
+        let message =
+            lang::get!("What this name points at was changed after the file was checked. Check the file again.");
+        return Ok(Some(result(refused(column, message))));
+    }
     if read.item.is_some_and(|item| view.graph.form_of(item) == read.form) {
         return Ok(Some(result(Outcome::Same)));
     }
@@ -155,7 +171,12 @@ async fn save_row(
     }
 
     let mut form = read.form.clone();
+    let mut is_saved_before = false;
     let saved = db::transaction(async |_| {
+        if !draft.note_saved(row.line).await? {
+            is_saved_before = true;
+            return Ok(());
+        }
         let (local, read) = with_adds(session, access, sheet, row, read.clone(), about).await?;
         form = read.form.clone();
         guard(local.as_ref().unwrap_or(&*view), access, &read)?;
@@ -166,7 +187,9 @@ async fn save_row(
 
     match saved {
         Ok(()) => {
-            *view = View::load(sheet.kind, access).await?;
+            if !is_saved_before {
+                *view = View::load(sheet.kind, access).await?;
+            }
             Ok(Some(result(Outcome::Saved)))
         }
         Err(error) if error.status().is_client_error() => Ok(Some(result(Outcome::Refused {
@@ -295,6 +318,7 @@ impl File {
             },
             outcome,
             seen: fingerprint(&view.graph, read.item),
+            links: read.links.clone(),
             warnings: warnings(view, sheet, row),
         };
 
@@ -311,8 +335,9 @@ impl File {
                 .missing
                 .iter()
                 .map(|name| {
-                    self.adds
-                        .get(&name.to_lowercase())
+                    labels_in(name)
+                        .iter()
+                        .find_map(|label| self.adds.get(label))
                         .copied()
                         .filter(|line| *line != row.line)
                 })
@@ -440,6 +465,8 @@ struct Read {
     adds: Vec<String>,
     /// What tells whether two rows are about one item: the item, or for a new one all that the row says.
     about: Option<String>,
+    /// The items that each column of a link points at, by its field.
+    links: BTreeMap<String, Value>,
 }
 
 /// Which item a row may be about.
@@ -460,6 +487,8 @@ fn read_row(view: &View, sheet: &Sheet, row: &SheetRow, about: About<'_>) -> Rea
     let mut missing = Vec::new();
     let mut is_waiting = true;
     let mut adds = Vec::new();
+    let mut links = BTreeMap::new();
+    let mut numbered = Vec::new();
 
     for (sheet_column, cell) in sheet.columns.iter().zip(&row.cells) {
         let field = sheet_column.field.as_deref();
@@ -480,7 +509,15 @@ fn read_row(view: &View, sheet: &Sheet, row: &SheetRow, about: About<'_>) -> Rea
             continue;
         }
         match value_of(graph, names, column, cell) {
-            Ok(value) => cells.push((column, cell, value)),
+            Ok((value, is_numbered)) => {
+                if matches!(column.cell, Cell::Item(_) | Cell::Items(_)) {
+                    links.insert(column.field.to_owned(), value.clone());
+                }
+                if is_numbered {
+                    numbered.push((column, sheet_column.header.clone(), cell));
+                }
+                cells.push((column, cell, value));
+            }
             Err(Unread::Missing { .. }) if sheet.kind == EntityType::DnsRecord && column.field == "subdomain_id" => {
                 adds.push(cell.to_lowercase());
             }
@@ -549,6 +586,20 @@ fn read_row(view: &View, sheet: &Sheet, row: &SheetRow, about: About<'_>) -> Rea
         }
     };
 
+    let current = item.map(|item| graph.form_of(item));
+    for (column, header, cell) in numbered {
+        let is_unchanged = current
+            .as_ref()
+            .is_some_and(|current| same_text(column, &cell_text(column, &graph.cell(names, column, current)), cell));
+        if !is_unchanged {
+            is_waiting = false;
+            reasons.push(Reason {
+                column: Some(header),
+                message: numbered_refusal(cell),
+            });
+        }
+    }
+
     let form = form_for(graph, names, sheet.kind, &cells, item);
     let about = match item {
         Some(item) => Some(item.to_string()),
@@ -566,6 +617,7 @@ fn read_row(view: &View, sheet: &Sheet, row: &SheetRow, about: About<'_>) -> Rea
         missing,
         adds,
         about,
+        links,
     }
 }
 
@@ -650,17 +702,21 @@ enum Unread {
     Wrong(String),
 }
 
-/// The value that the form sends for what a cell says. What the form's own rules have to judge, such as
-/// a number that isn't one, is sent as it's written, so that the form says what is wrong with it.
-fn value_of(graph: &Graph, names: &Names, column: &Column, cell: &str) -> Result<Value, Unread> {
+/// The value that the form sends for what a cell says, and whether it names an item by a number. What the
+/// form's own rules have to judge, such as a number that isn't one, is sent as it's written, so that the form
+/// says what is wrong with it.
+fn value_of(graph: &Graph, names: &Names, column: &Column, cell: &str) -> Result<(Value, bool), Unread> {
     if cell.is_empty() {
-        return Ok(match column.cell {
-            Cell::Items(_) | Cell::Kinds(_) => json!([]),
-            _ => Value::Null,
-        });
+        return Ok((
+            match column.cell {
+                Cell::Items(_) | Cell::Kinds(_) => json!([]),
+                _ => Value::Null,
+            },
+            false,
+        ));
     }
 
-    Ok(match column.cell {
+    let value = match column.cell {
         Cell::Text => json!(cell),
         Cell::Number => cell.parse::<i64>().map_or_else(|_| json!(cell), |number| json!(number)),
         Cell::Amount => json!(amount(cell)),
@@ -687,25 +743,33 @@ fn value_of(graph: &Graph, names: &Names, column: &Column, cell: &str) -> Result
                     .collect::<Result<Vec<_>, _>>()?
             )
         }
-        Cell::Item(entity_type) => json!(named(graph, names, &[entity_type], cell)?.id),
+        Cell::Item(entity_type) => {
+            let (key, is_numbered) = named(graph, names, &[entity_type], cell)?;
+            return Ok((json!(key.id), is_numbered));
+        }
         Cell::Items(entity_types) => {
             let parts = cell.split(['\n', ';']).map(str::trim).filter(|part| !part.is_empty());
-            json!(
-                parts
-                    .map(|text| target(graph, names, entity_types, text))
-                    .collect::<Result<Vec<_>, _>>()?
-            )
+            let targets = parts
+                .map(|text| target(graph, names, entity_types, text))
+                .collect::<Result<Vec<_>, _>>()?;
+            let is_numbered = targets.iter().any(|(_, is_numbered)| *is_numbered);
+            let targets: Vec<Value> = targets.into_iter().map(|(target, _)| target).collect();
+            return Ok((json!(targets), is_numbered));
         }
-    })
+    };
+
+    Ok((value, false))
 }
 
-/// A link with what it carries besides its name, as the export writes it.
-fn target(graph: &Graph, names: &Names, entity_types: &[EntityType], text: &str) -> Result<Value, Unread> {
+/// A link with what it carries besides its name, as the export writes it, and whether a number names it.
+fn target(graph: &Graph, names: &Names, entity_types: &[EntityType], text: &str) -> Result<(Value, bool), Unread> {
     let (name, extra) = match text.rsplit_once(LINK_EXTRA.trim()) {
-        Some((name, extra)) if names.find(entity_types, text).is_empty() => (name.trim(), Some(extra.trim())),
+        Some((name, extra)) if names.find(graph, entity_types, text) == Found::Items(Vec::new()) => {
+            (name.trim(), Some(extra.trim()))
+        }
         _ => (text, None),
     };
-    let key = named(graph, names, entity_types, name)?;
+    let (key, is_numbered) = named(graph, names, entity_types, name)?;
     let mut target = json!({ "entity_type": key.entity_type, "id": key.id });
 
     match extra {
@@ -723,20 +787,24 @@ fn target(graph: &Graph, names: &Names, entity_types: &[EntityType], text: &str)
         }
     }
 
-    Ok(target)
+    Ok((target, is_numbered))
 }
 
-/// The item of one of these kinds that someone may point at by this name.
-fn named(graph: &Graph, names: &Names, entity_types: &[EntityType], name: &str) -> Result<EntityKey, Unread> {
+/// The item of one of these kinds that someone may point at by this name, and whether only a number names it.
+fn named(graph: &Graph, names: &Names, entity_types: &[EntityType], name: &str) -> Result<(EntityKey, bool), Unread> {
     if name.eq_ignore_ascii_case(&lang::get!("Another client's item")) {
         return Err(Unread::Wrong(lang::get!(
             "This row points at another client's item, so only someone who sees that client can import it."
         )));
     }
-    let found = names.find(entity_types, name);
+    let found = match names.find(graph, entity_types, name) {
+        Found::Numbered(Some(key)) => return Ok((key, true)),
+        Found::Numbered(None) => return Err(Unread::Wrong(numbered_refusal(name))),
+        Found::Items(found) => found,
+    };
 
     match found.as_slice() {
-        [key] => Ok(*key),
+        [key] => Ok((*key, false)),
         [] => Err(Unread::Missing {
             message: lang::get!(
                 "No :kinds is called :name.",
@@ -747,14 +815,52 @@ fn named(graph: &Graph, names: &Names, entity_types: &[EntityType], name: &str) 
             kinds: entity_types.to_vec(),
         }),
         several => {
-            let written: Vec<String> = several.iter().map(|key| names.of(graph, *key)).collect();
-            Err(Unread::Wrong(lang::get!(
-                "Several items are called :name. Write one of these instead: :names.",
-                name = name,
-                names = written.join("; ")
-            )))
+            let written = several
+                .iter()
+                .map(|key| names.of(graph, *key))
+                .collect::<Vec<_>>()
+                .join("; ");
+            Err(Unread::Wrong(if several.iter().any(|key| names.is_numbered(*key)) {
+                lang::get!(
+                    "Several items are called :name, and only the order in which they were added tells some of them apart: :names. Give one of them another name in Layer8 or in the file, then import again.",
+                    name = name,
+                    names = written
+                )
+            } else {
+                lang::get!(
+                    "Several items are called :name. Write one of these instead: :names.",
+                    name = name,
+                    names = written
+                )
+            }))
         }
     }
+}
+
+/// Why a name with a number can't be taken where it would change something: the number follows the order in
+/// which the items were added, which a deletion or another installation changes.
+fn numbered_refusal(name: &str) -> String {
+    lang::get!(
+        ":name tells items apart only by the order in which they were added, which a deletion or another installation changes. Give one of them another name in Layer8 or in the file, then import again.",
+        name = name
+    )
+}
+
+/// The column of a link that the check found and that now points elsewhere, because an item was renamed,
+/// added or deleted since. `Some(None)` when the file has no column for it.
+fn moved_link(sheet: &Sheet, previous: &RowResult, read: &Read) -> Option<Option<String>> {
+    let (field, _) = previous
+        .links
+        .iter()
+        .find(|(field, value)| read.links.get(*field) != Some(*value))?;
+
+    Some(
+        sheet
+            .columns
+            .iter()
+            .find(|column| column.field.as_deref() == Some(field.as_str()))
+            .map(|column| column.header.clone()),
+    )
 }
 
 /// The kinds that a column takes, as a sentence says them.
@@ -886,7 +992,7 @@ fn warnings(view: &View, sheet: &Sheet, row: &SheetRow) -> Vec<String> {
             zone = zone,
             account = account.unwrap_or_default()
         )]
-    } else if !view.names.find(&[EntityType::Domain], zone).is_empty() {
+    } else if view.names.find(&view.graph, &[EntityType::Domain], zone) != Found::Items(Vec::new()) {
         vec![lang::get!(
             "A sync reads the zone of this record, and changes it back to what it finds there."
         )]

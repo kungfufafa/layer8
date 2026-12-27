@@ -58,7 +58,7 @@ pub use history::History;
 pub use interruptions::{Interruption, Part};
 pub use mail::MailRoute;
 pub use monitoring::Target;
-pub use names::{Names, PLACES};
+pub use names::{Found, Names, PLACES, labels_in};
 pub use paths::{Path, PathStatus, Step, StepKind, StepNote, StepStatus};
 pub use problems::{
     AdminProblem, Problem, ProblemCode, SelfBackupState, Severity, Values, admin_problems, storage_problems, way_up,
