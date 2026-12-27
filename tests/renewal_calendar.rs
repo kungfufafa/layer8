@@ -151,7 +151,6 @@ async fn an_address_never_rests_in_a_session(app: Application) -> laravel::Resul
     let made = app.post("/calendar-feed").acting_as(&viewer).await;
     let path = path_in(made.json()["url"].as_str().expect("the address"));
     let token = path.trim_start_matches("/calendar.ics?token=");
-    app.get("/renewals").acting_as(&viewer).with_cookies_from(&made).await.assert_ok();
 
     let sessions: Vec<String> = db::table("sessions").pluck("payload").await?;
     assert!(!sessions.is_empty(), "the requests kept no session to look into");

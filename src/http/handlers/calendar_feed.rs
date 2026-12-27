@@ -6,16 +6,12 @@ use serde_json::json;
 
 use crate::actions::{issue_calendar_feed, revoke_calendar_feed};
 use crate::http::inventory::toast;
+use crate::http::shown::show_once;
 use crate::models::User;
 
-/// Makes an address, or a new one in place of the old, which is answered this once to copy. It never goes
-/// through a flash, because the session is a row that a backup carries.
+/// Makes an address, or a new one in place of the old, which is answered this once to copy.
 pub async fn store(Authenticated(me): Authenticated<User>) -> laravel::Result<Response> {
-    let url = issue_calendar_feed(&me).await?;
-
-    Ok(Json(json!({ "url": url }))
-        .with_header("cache-control", "no-store")
-        .into_response())
+    Ok(show_once(json!({ "url": issue_calendar_feed(&me).await? })))
 }
 
 pub async fn destroy(Authenticated(me): Authenticated<User>) -> laravel::Result<Redirect> {

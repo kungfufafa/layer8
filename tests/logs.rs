@@ -67,7 +67,9 @@ async fn send_requests_that_carry_secrets(app: Application) -> laravel::Result<(
         .map(|(_, token)| token.to_owned())
         .unwrap_or_default();
     app.get(format!("/calendar.ics?token={calendar}")).await.assert_ok();
-    app.get(format!("/calendar.ics?token={calendar}x")).await.assert_not_found();
+    app.get(format!("/calendar.ics?token={calendar}x"))
+        .await
+        .assert_not_found();
     secrets.push(calendar);
     let _ = telegram::known_chats(BOT_TOKEN).await;
 

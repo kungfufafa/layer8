@@ -32,7 +32,8 @@ impl Calendar {
             let size = character.len_utf8();
             let next = characters.peek().map_or(0, |next| next.len_utf8());
             // Some readers trim each folded line, so a space or a tab never ends one...
-            let would_end_with_space = matches!(character, ' ' | '\t') && next > 0 && octets + size + next > LINE_OCTETS;
+            let would_end_with_space =
+                matches!(character, ' ' | '\t') && next > 0 && octets + size + next > LINE_OCTETS;
             if octets + size > LINE_OCTETS || would_end_with_space {
                 self.text.push_str("\r\n ");
                 octets = 1;
