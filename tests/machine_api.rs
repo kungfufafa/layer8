@@ -678,7 +678,8 @@ async fn no_name_leads_ansible_to_another_server(app: Application) -> laravel::R
         })
         .await?;
         let environment = create!(Environment {
-            name: LOOKALIKES[(index + 2) % LOOKALIKES.len()],
+            // An environment's name is unique, and MySQL takes "Web 1" and "web 1" for one name.
+            name: LOOKALIKES[(index + 2) % LOOKALIKES.len()].replace("Web 1", "web:1"),
             class: EnvironmentClass::Prod
         })
         .await?;
