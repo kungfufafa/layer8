@@ -154,16 +154,24 @@ fn no_line_that_a_request_logs_holds_its_secrets() {
     }
 }
 
-/// The logs write the path of every request, so a secret goes into the query or the body instead.
+/// The logs write the path of every request, so a secret goes into the query or the body instead. A
+/// parameter that binds a model by its id, such as `{api_token:id}`, holds no secret.
 #[laravel::test]
 async fn no_route_takes_a_secret_in_its_path(app: Application) {
-    let secret = regex::Regex::new(r"\{\w*(token|secret|key|code|signature|password)\w*\}").expect("a valid pattern");
+    let parameter = regex::Regex::new(r"\{\*?(\w+)(?::(\w+))?\}").expect("a valid pattern");
+    let secret = regex::Regex::new(r"token|secret|key|code|signature|password").expect("a valid pattern");
 
     let routes: Vec<_> = app
         .routes()
         .iter()
         .map(|route| route.uri.clone())
-        .filter(|uri| secret.is_match(uri))
+        .filter(|uri| {
+            parameter.captures_iter(uri).any(|parameter| match parameter.get(2) {
+                Some(column) if column.as_str() == "id" => false,
+                Some(column) => secret.is_match(&parameter[1]) || secret.is_match(column.as_str()),
+                None => secret.is_match(&parameter[1]),
+            })
+        })
         .collect();
 
     assert!(

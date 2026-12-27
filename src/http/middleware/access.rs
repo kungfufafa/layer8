@@ -28,10 +28,11 @@ pub const CLOSED: [&str; 7] = [
 ];
 
 /// Route parameters that aren't items, and are left to the handler or `authorize_storage`.
-const NOT_ITEMS: [&str; 7] = [
+const NOT_ITEMS: [&str; 8] = [
     "conversation",
     "template",
     "token",
+    "api_token",
     "fallback",
     "backup_destination",
     "export",

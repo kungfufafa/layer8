@@ -3,12 +3,12 @@ use laravel::prelude::*;
 use laravel::routing::resource;
 
 use crate::http::handlers::{
-    ai_connections, ai_models, applied_differences, apps, backup_destinations, backup_plans, backups, calendar_feed,
-    certificates, changes, channel_tests, clients, compute_nodes, conversations, data_resources, data_stores,
-    deletions, deployments, dns_records, domains, environments, evaluations, exports, external_services, findings,
-    home, hop_listeners, hop_rules, hops, ignored_differences, imports, ips, kept_records, kinds, linked_accounts,
-    login, mail_checks, monitors, networks, notification_channels, password, password_resets, people, policies,
-    problems, project_assignments, projects, providers, published_differences, rclone_installation,
+    ai_connections, ai_models, api_tokens, applied_differences, apps, backup_destinations, backup_plans, backups,
+    calendar_feed, certificates, changes, channel_tests, clients, compute_nodes, conversations, data_resources,
+    data_stores, deletions, deployments, dns_records, domains, environments, evaluations, exports, external_services,
+    findings, home, hop_listeners, hop_rules, hops, ignored_differences, imports, ips, kept_records, kinds,
+    linked_accounts, login, mail_checks, monitors, networks, notification_channels, password, password_resets, people,
+    policies, problems, project_assignments, projects, providers, published_differences, rclone_installation,
     removed_storage_keys, renewals, self_backup_plan, self_backups, server_connections, settings, setup, subdomains,
     subscriptions, syncs, teams, telegram_chats, telegram_messages, templates, topology, two_factor,
     two_factor_challenge, users, verifications, workloads, zone_checks, zone_edits,
@@ -108,6 +108,8 @@ pub fn routes(route: &mut Router) {
             resource!(self_backup_plan).single();
             resource!(self_backups);
 
+            resource!(api_tokens::{index, store});
+            route.delete("/api-tokens/{api_token:id}", api_tokens::destroy);
             resource!(conversations);
             resource!(conversations::messages);
             resource!(evaluations);

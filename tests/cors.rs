@@ -1,3 +1,4 @@
+use app::models::{ApiToken, User};
 use laravel::foundation::ApplicationBuilder;
 use laravel::http::Method;
 use laravel::testing::TestRequest;
@@ -6,7 +7,7 @@ use laravel::testing::prelude::*;
 const ALLOWED: &str = "https://app.example.com";
 const ALLOW_ORIGIN: &str = "access-control-allow-origin";
 
-/// `/api/v1` has no routes yet, so these tests give it one.
+/// A route of `/api/v1` that answers without a token, so that these tests read CORS alone.
 fn with_api(origins: &str) -> ApplicationBuilder {
     app::testing::configure()
         .with_env("CORS_ALLOWED_ORIGINS", origins)
@@ -49,6 +50,29 @@ async fn the_api_answers_the_origins_that_the_setting_names(app: Application) {
         .await
         .assert_header(ALLOW_ORIGIN, ALLOWED)
         .assert_header_contains("access-control-allow-headers", "authorization");
+}
+
+#[laravel::test(app = named_origins)]
+async fn a_script_in_an_allowed_origin_reads_with_its_token(app: Application) -> laravel::Result<()> {
+    let (_, token) = ApiToken::issue(&User::factory().create().await?, "dasbor", None, None).await?;
+
+    preflight(&app, "/api/v1/inventory", ALLOWED)
+        .await
+        .assert_header(ALLOW_ORIGIN, ALLOWED)
+        .assert_header_contains("access-control-allow-headers", "authorization");
+    app.get("/api/v1/inventory")
+        .header("origin", ALLOWED)
+        .token(&token)
+        .await
+        .assert_ok()
+        .assert_header(ALLOW_ORIGIN, ALLOWED);
+    app.get("/api/v1/inventory")
+        .header("origin", ALLOWED)
+        .await
+        .assert_status(401)
+        .assert_header(ALLOW_ORIGIN, ALLOWED);
+
+    Ok(())
 }
 
 #[laravel::test(app = named_origins)]
