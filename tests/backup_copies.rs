@@ -792,35 +792,23 @@ async fn a_failed_copy_is_told_while_no_copy_arrived(app: Application) -> larave
     Ok(())
 }
 
-/// A backup of folders that failed, and its second copy that failed, are told under what they are while nothing
-/// newer arrived, and dropped unsent once it does.
+/// How many of the messages are about the folder of `folder_plan`, and say this.
+fn about_the_folder(told: &[String], what: &str) -> usize {
+    told.iter()
+        .filter(|text| text.starts_with("MASALAH Folder server /srv/app (vps-1) | ") && text.contains(what))
+        .count()
+}
+
+/// A failed backup of folders is told under what it is while no backup arrived, and dropped unsent, also after
+/// hours of a chat that couldn't be reached, once one does.
 #[laravel::test]
-async fn failed_backups_of_folders_are_told_while_nothing_newer_arrived(app: Application) -> laravel::Result<()> {
+async fn a_failed_backup_of_folders_is_told_while_no_backup_arrived(app: Application) -> laravel::Result<()> {
     let admin = User::factory().create().await?;
     let world = World::default();
     let _processes = world.fake();
     app.travel_to(at("2026-12-23T03:00:00Z"));
     let plan = folder_plan(&app, &admin).await?;
     add_channel(&app, &admin).await;
-    let about = |told: &[String], what: &str| {
-        told.iter()
-            .filter(|text| text.starts_with("MASALAH Folder server /srv/app (vps-1) | ") && text.contains(what))
-            .count()
-    };
-    let unreachable_for = async |hours: i64| -> laravel::Result<()> {
-        let _http = client::fake().with(
-            TELEGRAM,
-            client::response()
-                .status(502)
-                .json(json!({ "ok": false, "error_code": 502, "description": "Bad Gateway" })),
-        );
-        for _ in 0..hours {
-            send_alerts().await?;
-            app.travel(1.hours());
-        }
-
-        Ok(())
-    };
     let fail_the_backup = async || -> laravel::Result<()> {
         world.refuse(FIRST);
         start_backup_now(&app, &admin, &plan).await;
@@ -829,42 +817,28 @@ async fn failed_backups_of_folders_are_told_while_nothing_newer_arrived(app: App
 
         Ok(())
     };
-    let fail_the_copy = async || -> laravel::Result<()> {
-        world.refuse(SECOND);
-        start_backup_now(&app, &admin, &plan).await;
-        for _ in 0..2 {
-            app.travel(1.hours());
-            start_due_copies().await?;
-        }
-        world.accept();
-
-        Ok(())
-    };
 
     fail_the_backup().await?;
-    unreachable_for(2).await?;
+    {
+        let _unreachable = client::fake().with(
+            TELEGRAM,
+            client::response()
+                .status(502)
+                .json(json!({ "ok": false, "error_code": 502, "description": "Bad Gateway" })),
+        );
+        for _ in 0..2 {
+            send_alerts().await?;
+            app.travel(1.hours());
+        }
+    }
     start_backup_now(&app, &admin, &plan).await;
     assert!(!problems(&plan).await?.contains(&ProblemCode::BackupFailed));
     let after_a_backup = told(&app).await?;
-    assert_eq!(about(&after_a_backup, "Backup terakhir gagal"), 0, "{after_a_backup:?}");
-
-    fail_the_backup().await?;
-    let failed_backup = told(&app).await?;
-    assert_eq!(about(&failed_backup, "Backup terakhir gagal"), 1, "{failed_backup:?}");
-    start_backup_now(&app, &admin, &plan).await;
-
-    fail_the_copy().await?;
-    assert!(problems(&plan).await?.contains(&ProblemCode::BackupCopyFailed));
-    let failed_copy = told(&app).await?;
-    assert_eq!(about(&failed_copy, "Salinan kedua"), 1, "{failed_copy:?}");
-    start_backup_now(&app, &admin, &plan).await;
-    assert!(!problems(&plan).await?.contains(&ProblemCode::BackupCopyFailed));
-    let after_a_copy = told(&app).await?;
-    assert_eq!(about(&after_a_copy, "Salinan kedua"), 0, "{after_a_copy:?}");
-    fail_the_copy().await?;
-    let again = told(&app).await?;
-    assert_eq!(about(&again, "Salinan kedua"), 1, "{again:?}");
-
+    assert_eq!(
+        about_the_folder(&after_a_backup, "Backup terakhir gagal"),
+        0,
+        "{after_a_backup:?}"
+    );
     let states: Vec<SendingState> = AlertSending::query()
         .get()
         .await?
@@ -873,6 +847,47 @@ async fn failed_backups_of_folders_are_told_while_nothing_newer_arrived(app: App
         .collect();
     assert!(states.contains(&SendingState::Dropped), "{states:?}");
     assert!(!states.contains(&SendingState::Failed), "{states:?}");
+
+    fail_the_backup().await?;
+    let failed = told(&app).await?;
+    assert_eq!(about_the_folder(&failed, "Backup terakhir gagal"), 1, "{failed:?}");
+
+    Ok(())
+}
+
+/// A failed second copy of folders is told under what it is while no copy arrived, and again when one fails
+/// after a copy did.
+#[laravel::test]
+async fn a_failed_copy_of_folders_is_told_while_no_copy_arrived(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let world = World::default();
+    let _processes = world.fake();
+    app.travel_to(at("2026-12-23T03:00:00Z"));
+    let plan = folder_plan(&app, &admin).await?;
+    add_channel(&app, &admin).await;
+    let fail_the_copy = async || -> laravel::Result<()> {
+        world.refuse(SECOND);
+        start_backup_now(&app, &admin, &plan).await;
+        for _ in 0..2 {
+            app.travel(1.hours());
+            start_due_copies().await?;
+        }
+        world.accept();
+        assert!(problems(&plan).await?.contains(&ProblemCode::BackupCopyFailed));
+
+        Ok(())
+    };
+
+    fail_the_copy().await?;
+    let failed = told(&app).await?;
+    assert_eq!(about_the_folder(&failed, "Salinan kedua"), 1, "{failed:?}");
+    start_backup_now(&app, &admin, &plan).await;
+    assert!(!problems(&plan).await?.contains(&ProblemCode::BackupCopyFailed));
+    let after_a_copy = told(&app).await?;
+    assert_eq!(about_the_folder(&after_a_copy, "Salinan kedua"), 0, "{after_a_copy:?}");
+    fail_the_copy().await?;
+    let again = told(&app).await?;
+    assert_eq!(about_the_folder(&again, "Salinan kedua"), 1, "{again:?}");
 
     Ok(())
 }
