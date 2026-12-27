@@ -24,6 +24,6 @@ export interface StorageEntry {
 
 /** What a folder holds, a page at a time, or what a search below it found, or why neither could be read. */
 export type Listing =
-    | { entries: StorageEntry[]; total: number; page: number; pages: number }
+    | { entries: StorageEntry[]; total: number; page: number; pages: number; may_upload: boolean }
     | { entries: StorageEntry[]; is_complete: boolean }
     | { failure: string };

@@ -1,4 +1,4 @@
-import { Link, usePoll } from '@inertiajs/react';
+import { Link, router, usePage, usePoll } from '@inertiajs/react';
 import { IconCloud, IconDatabaseExport, IconPlus } from '@tabler/icons-react';
 import { useEffect, useState } from 'react';
 
@@ -12,7 +12,7 @@ import { Card, CardContent, CardFooter } from '@/components/ui/card';
 import { useConnecting } from '@/hooks/use-connecting';
 import { useRole } from '@/hooks/use-role';
 import { isBusy } from '@/lib/backups';
-import { connectLinks } from '@/lib/navigation';
+import { connectLinks, queryOf } from '@/lib/navigation';
 import type { Destination, Plan, SelfBackups } from '@/types/backups';
 
 interface Props {
@@ -29,6 +29,14 @@ export default function Index({ plans, destinations, has_servers, self_backup }:
     const closePanel = () => setOpenId(null);
     const isRunning = plans.some(isBusy) || self_backup?.is_running;
     const { start, stop } = usePoll(3000, { only: ['plans', 'destinations', 'self_backup'] }, { autoStart: false });
+    const { url } = usePage();
+
+    // Storages were added here before they had a page of their own, and older links still lead here...
+    useEffect(() => {
+        if (queryOf(url).get('connect') === 'storage') {
+            router.visit(connectLinks.storage.href, { replace: true });
+        }
+    }, []);
 
     useEffect(() => {
         if (isRunning) {

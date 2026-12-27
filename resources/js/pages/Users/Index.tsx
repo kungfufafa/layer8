@@ -37,6 +37,7 @@ import {
     DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
+import { abilities, abilitiesMeaning, type Ability } from '@/lib/storages';
 import type { Role } from '@/types/page';
 
 interface User {
@@ -63,8 +64,6 @@ interface Storage {
     name: string;
 }
 
-type Ability = 'view' | 'manage';
-
 interface StorageGrant {
     id: number;
     ability: Ability;
@@ -87,8 +86,6 @@ const roles: Record<Role, string> = { admin: 'Admin', editor: 'Editor', viewer: 
 const refuse = (errors: Record<string, string>) => toast.error(Object.values(errors).join(' '));
 
 type ResetLink = NonNullable<ReturnType<typeof usePage>['flash']['reset_link']>;
-
-const abilities: Record<Ability, string> = { view: 'Lihat', manage: 'Lihat dan tulis' };
 
 export default function Index({ users, clients, storages }: { users: User[] } & Choices) {
     const [isAdding, setIsAdding] = useState(false);
@@ -521,7 +518,10 @@ function AccessFields({
             )}
             {storages.length > 0 && (
                 <div className="flex flex-col gap-2">
-                    <p className="font-medium">Penyimpanan</p>
+                    <div>
+                        <p className="font-medium">Penyimpanan</p>
+                        <p className="text-xs text-muted-foreground">{abilitiesMeaning}</p>
+                    </div>
                     {storages.map((storage) => (
                         <div key={storage.id} className="flex items-center justify-between gap-3">
                             <span className="truncate">{storage.name}</span>

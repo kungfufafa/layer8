@@ -37,6 +37,8 @@ interface Props {
     /** What it keeps backups of, which only admins are told. */
     usedBy: string[];
     callbacks: Callbacks;
+    /** It stands on its own page, which shows why it fails and what fixes it, and where it isn't removed. */
+    isOwnPage?: boolean;
 }
 
 /** Where Google and Microsoft send people back to after they log in. */
@@ -45,7 +47,7 @@ export interface Callbacks {
     microsoft: string;
 }
 
-export function StorageCard({ storage, storages, hasNewHostKey, usedBy, callbacks }: Props) {
+export function StorageCard({ storage, storages, hasNewHostKey, usedBy, callbacks, isOwnPage = false }: Props) {
     const [action, setAction] = useState<'edit' | 'remove' | 'accept' | null>(null);
     const [isChecking, setIsChecking] = useState(false);
     const { id, name, kind, access, checked_at, failure, failing_since } = storage;
@@ -61,7 +63,7 @@ export function StorageCard({ storage, storages, hasNewHostKey, usedBy, callback
             {},
             {
                 preserveScroll: true,
-                only: ['storages', 'new_host_keys'],
+                ...(!isOwnPage && { only: ['storages', 'new_host_keys'] }),
                 onStart: () => setIsChecking(true),
                 onFinish: () => setIsChecking(false),
             },
@@ -79,12 +81,16 @@ export function StorageCard({ storage, storages, hasNewHostKey, usedBy, callback
                 <div className="flex items-start gap-3">
                     <Icon className="mt-0.5 size-5 shrink-0 text-foreground-secondary" />
                     <div className="min-w-0 flex-1">
-                        <Link
-                            href={`/backup-destinations/${id}`}
-                            className="block truncate font-medium hover:underline"
-                        >
-                            {name}
-                        </Link>
+                        {isOwnPage ? (
+                            <p className="truncate font-medium">{name}</p>
+                        ) : (
+                            <Link
+                                href={`/backup-destinations/${id}`}
+                                className="block truncate font-medium hover:underline"
+                            >
+                                {name}
+                            </Link>
+                        )}
                         <p className="truncate text-xs text-muted-foreground">
                             {[name !== label && label, addressOf(storage)].filter(Boolean).join(' · ')}
                         </p>
@@ -118,9 +124,11 @@ export function StorageCard({ storage, storages, hasNewHostKey, usedBy, callback
                                         <IconLogin2 /> {isReady ? `Masuk lagi ke ${login}` : `Masuk ke ${login}`}
                                     </DropdownMenuItem>
                                 )}
-                                <DropdownMenuItem variant="destructive" onClick={() => setAction('remove')}>
-                                    <IconTrash /> Hapus
-                                </DropdownMenuItem>
+                                {!isOwnPage && (
+                                    <DropdownMenuItem variant="destructive" onClick={() => setAction('remove')}>
+                                        <IconTrash /> Hapus
+                                    </DropdownMenuItem>
+                                )}
                             </DropdownMenuContent>
                         </DropdownMenu>
                     )}

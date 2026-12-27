@@ -1,20 +1,36 @@
 import { Deferred, Link, router } from '@inertiajs/react';
-import { IconChevronLeft, IconChevronRight, IconCloud, IconSearch, IconUpload, IconX } from '@tabler/icons-react';
+import {
+    IconChevronLeft,
+    IconChevronRight,
+    IconCloud,
+    IconSearch,
+    IconUpload,
+    IconUsers,
+    IconX,
+} from '@tabler/icons-react';
 import { useEffect, useRef, useState } from 'react';
 
+import { Choice } from '@/components/form-field';
 import { Empty, Page, Sections } from '@/components/page';
 import { FileRow } from '@/components/storages/file-row';
-import { Usage } from '@/components/storages/storage-card';
-import { Badge } from '@/components/ui/badge';
+import { StorageCard } from '@/components/storages/storage-card';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent } from '@/components/ui/card';
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
-import { Status } from '@/components/ui/status';
 import { useUploads } from '@/hooks/use-uploads';
-import { accesses, healthOf } from '@/lib/backups';
-import { folderUrl, namesOf, type Place } from '@/lib/storages';
+import { abilities, abilitiesMeaning, type Ability, folderUrl, namesOf, type Place } from '@/lib/storages';
+import type { Role } from '@/types/page';
 import type { Listing, Storage } from '@/types/storages';
+
+/** Someone besides the admins, with what they may do at this storage. */
+interface Person {
+    id: number;
+    name: string;
+    email: string;
+    role: Role;
+    ability: Ability | null;
+}
 
 interface Props {
     storage: Storage;
@@ -27,17 +43,25 @@ interface Props {
     deletes_to_trash: boolean;
     /** How large an uploaded file may be, in bytes. */
     upload_limit: number;
+    /** The server showed another key than when it was first connected, which only admins are told. */
+    has_new_host_key: boolean;
+    /** Who besides the admins may use it, which only admins are told. */
+    people: Person[] | null;
+    google_callback: string;
+    microsoft_callback: string;
     /** Nothing where its files aren't shown. */
     listing?: Listing | null;
 }
 
 export default function Show(props: Props) {
-    const { storage, path, filter, search, may_manage, upload_limit, listing } = props;
+    const { storage, path, filter, search, may_manage, upload_limit, listing, people } = props;
     const go = (place: Place) => router.get(folderUrl(storage.id, place), {}, { preserveState: true, replace: true });
-    const known = listing && 'entries' in listing && !search && !filter ? listing.entries.map(({ name }) => name) : [];
-    const uploads = useUploads({ storage: storage.id, folder: path, limit: upload_limit, names: known });
+    const uploads = useUploads({ storage: storage.id, folder: path, limit: upload_limit });
     const [isDropping, setIsDropping] = useState(false);
-    const mayUpload = storage.may_browse && may_manage && !search;
+    const [isSharing, setIsSharing] = useState(false);
+    // Only a folder that was read, and that isn't one of backups, takes files...
+    const mayUpload =
+        storage.may_browse && may_manage && !search && !!listing && 'may_upload' in listing && listing.may_upload;
 
     return (
         <Page
@@ -45,11 +69,18 @@ export default function Show(props: Props) {
             title={storage.name}
             parents={[{ label: 'Penyimpanan', href: '/backup-destinations' }]}
             actions={
-                mayUpload && (
-                    <Button size="sm" onClick={uploads.choose}>
-                        <IconUpload /> <span className="max-md:sr-only">Unggah</span>
-                    </Button>
-                )
+                <>
+                    {people && (
+                        <Button variant="outline" size="sm" onClick={() => setIsSharing(true)}>
+                            <IconUsers /> <span className="max-md:sr-only">Akses</span>
+                        </Button>
+                    )}
+                    {mayUpload && (
+                        <Button size="sm" onClick={uploads.choose}>
+                            <IconUpload /> <span className="max-md:sr-only">Unggah</span>
+                        </Button>
+                    )}
+                </>
             }
         >
             {storage.may_browse ? (
@@ -66,10 +97,15 @@ export default function Show(props: Props) {
                         if (mayUpload) {
                             event.preventDefault();
                             setIsDropping(false);
-                            uploads.add([...event.dataTransfer.files]);
+                            void uploads.add([...event.dataTransfer.files]);
                         }
                     }}
                 >
+                    {storage.failure && (
+                        <div className="shrink-0 border-b border-border-light p-3">
+                            <Trouble {...props} />
+                        </div>
+                    )}
                     <Bar storage={storage} path={path} filter={filter} search={search} onGo={go} />
                     {uploads.progress}
                     <div
@@ -85,7 +121,67 @@ export default function Show(props: Props) {
             ) : (
                 <Closed {...props} />
             )}
+            {people && isSharing && <People storage={storage} people={people} onClose={() => setIsSharing(false)} />}
         </Page>
+    );
+}
+
+/** How a storage is doing, with what an admin can do about it where it fails. */
+function Trouble({ storage, has_new_host_key, google_callback, microsoft_callback }: Props) {
+    return (
+        <StorageCard
+            storage={storage}
+            storages={[storage]}
+            hasNewHostKey={has_new_host_key}
+            usedBy={[]}
+            callbacks={{ google: google_callback, microsoft: microsoft_callback }}
+            isOwnPage
+        />
+    );
+}
+
+/** Who besides the admins may look through a storage or write to it, which an admin changes here. */
+function People({ storage, people, onClose }: { storage: Storage; people: Person[]; onClose: () => void }) {
+    const choose = (person: Person, ability: string) =>
+        router.put(
+            `/backup-destinations/${storage.id}/access`,
+            { user_id: person.id, ability: ability || null },
+            { preserveScroll: true, preserveState: true, only: ['people'] },
+        );
+
+    return (
+        <Dialog open onOpenChange={(isOpen) => !isOpen && onClose()}>
+            <DialogContent className="sm:max-w-[520px]">
+                <DialogHeader>
+                    <DialogTitle>Akses ke {storage.name}</DialogTitle>
+                    <DialogDescription>
+                        Admin selalu bisa membuka semua penyimpanan. {abilitiesMeaning}
+                    </DialogDescription>
+                </DialogHeader>
+                {people.length > 0 ? (
+                    <ul className="flex flex-col gap-2">
+                        {people.map((person) => (
+                            <li key={person.id} className="flex items-center justify-between gap-3">
+                                <div className="min-w-0">
+                                    <p className="truncate">{person.name}</p>
+                                    <p className="truncate text-xs text-muted-foreground">{person.email}</p>
+                                </div>
+                                <Choice
+                                    aria-label={`Akses ${person.name}`}
+                                    className="w-40"
+                                    value={person.ability ?? ''}
+                                    blank="Tidak boleh"
+                                    choices={person.role === 'viewer' ? { view: abilities.view } : abilities}
+                                    onChange={(ability) => choose(person, ability)}
+                                />
+                            </li>
+                        ))}
+                    </ul>
+                ) : (
+                    <p className="text-sm text-muted-foreground">Belum ada pengguna selain admin.</p>
+                )}
+            </DialogContent>
+        </Dialog>
     );
 }
 
@@ -176,16 +272,9 @@ function Bar({ storage, path, filter, search, onGo }: BarProps) {
     );
 }
 
-function Files({
-    storage,
-    path,
-    filter,
-    search,
-    may_manage,
-    deletes_to_trash,
-    listing,
-    onGo,
-}: Props & { onGo: (place: Place) => void }) {
+function Files({ onGo, ...props }: Props & { onGo: (place: Place) => void }) {
+    const { storage, path, filter, search, may_manage, deletes_to_trash, listing } = props;
+
     if (!listing) {
         return null;
     }
@@ -193,6 +282,11 @@ function Files({
     if ('failure' in listing) {
         return (
             <Empty>
+                {!storage.failure && (
+                    <div className="w-full max-w-xl text-left">
+                        <Trouble {...props} />
+                    </div>
+                )}
                 <p className="font-medium text-foreground">Isinya tidak bisa dibuka sekarang</p>
                 <p role="alert" className="max-w-xl wrap-anywhere">
                     {listing.failure}
@@ -277,40 +371,28 @@ function Loading() {
     );
 }
 
-/** A storage whose files aren't shown, with how it's doing and why that is. */
-function Closed({ storage, is_admin }: Props) {
-    const health = healthOf(storage);
+/** A storage whose files aren't shown, with how it's doing, why that is, and what an admin can do about it. */
+function Closed(props: Props) {
+    const { storage, is_admin } = props;
     const isBackupsOnly = storage.access === 'backups_only';
 
     return (
         <Sections>
-            <Card>
-                <CardContent className="flex flex-col gap-3 p-4">
-                    <div className="flex flex-wrap items-center gap-2">
-                        <Status color={health.color}>{health.label}</Status>
-                        <Badge variant={isBackupsOnly ? 'gray' : 'sky'}>{accesses[storage.access]}</Badge>
-                    </div>
-                    {storage.checked_at && <Usage storage={storage} />}
-                    <p>
-                        {isBackupsOnly
-                            ? 'Penyimpanan ini hanya untuk backup, jadi isinya tidak ditampilkan di sini.'
-                            : 'Penyimpanan ini belum tersambung, jadi isinya belum bisa ditampilkan.'}{' '}
-                        {is_admin ? (
-                            <>
-                                {isBackupsOnly ? 'Ubah ke Semua file' : 'Sambungkan atau cek lagi'} di halaman{' '}
-                                <Link href="/backup-destinations" className="text-primary hover:underline">
-                                    Penyimpanan
-                                </Link>
-                                .
-                            </>
-                        ) : isBackupsOnly ? (
-                            'Hanya admin yang bisa mengubahnya ke Semua file.'
-                        ) : (
-                            'Minta admin menyambungkannya.'
-                        )}
-                    </p>
-                </CardContent>
-            </Card>
+            <div className="flex flex-col gap-3">
+                <Trouble {...props} />
+                <p>
+                    {isBackupsOnly
+                        ? 'Penyimpanan ini hanya untuk backup, jadi isinya tidak ditampilkan di sini.'
+                        : 'Penyimpanan ini belum tersambung, jadi isinya belum bisa ditampilkan.'}{' '}
+                    {is_admin
+                        ? isBackupsOnly
+                            ? 'Pilih Ubah di menu kartunya, lalu Semua file.'
+                            : 'Sambungkan atau cek lagi dari kartunya.'
+                        : isBackupsOnly
+                          ? 'Hanya admin yang bisa mengubahnya ke Semua file.'
+                          : 'Minta admin menyambungkannya.'}
+                </p>
+            </div>
         </Sections>
     );
 }

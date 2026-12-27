@@ -35,8 +35,16 @@ export async function request(method: string, url: string, body?: object, signal
     return response;
 }
 
-/** Sends a file as it is, and tells how many of its bytes went so far. */
-export function upload(url: string, file: File, onProgress: (sent: number) => void, signal?: AbortSignal) {
+interface Sending {
+    /** How many of its bytes went so far. */
+    onProgress: (sent: number) => void;
+    /** Every byte went, and the server is still keeping it, which can no longer be stopped. */
+    onSent: () => void;
+    signal?: AbortSignal;
+}
+
+/** Sends a file as it is, and tells how far it got. */
+export function upload(url: string, file: File, { onProgress, onSent, signal }: Sending) {
     return new Promise<void>((resolve, reject) => {
         const sending = new XMLHttpRequest();
 
@@ -46,6 +54,7 @@ export function upload(url: string, file: File, onProgress: (sent: number) => vo
         sending.setRequestHeader('X-XSRF-TOKEN', readCookie('XSRF-TOKEN'));
         sending.setRequestHeader('Content-Type', 'application/octet-stream');
         sending.upload.onprogress = (event) => onProgress(event.loaded);
+        sending.upload.onload = onSent;
         sending.onload = () => {
             if (sending.status >= 200 && sending.status < 300) {
                 resolve();
