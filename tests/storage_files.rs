@@ -766,10 +766,10 @@ async fn an_odd_name_reaches_rclone_as_one_name(app: Application) -> laravel::Re
 }
 
 #[laravel::test]
-async fn a_large_folder_is_shown_a_page_at_a_time(app: Application) -> laravel::Result<()> {
-    let files: Vec<Value> = (1..=450)
+async fn a_folder_of_ten_thousand_files_is_shown_a_page_at_a_time(app: Application) -> laravel::Result<()> {
+    let files: Vec<Value> = (1..=10_050)
         .map(|number| {
-            let name = format!("berkas-{number:03}.txt");
+            let name = format!("berkas-{number:05}.txt");
             json!({ "Path": name, "Name": name, "Size": 1, "IsDir": false })
         })
         .collect();
@@ -783,17 +783,17 @@ async fn a_large_folder_is_shown_a_page_at_a_time(app: Application) -> laravel::
     let second = listing(&app, &admin, &page("page=2")).await;
     assert_eq!(
         (&second["total"], &second["page"], &second["pages"]),
-        (&json!(450), &json!(2), &json!(3))
+        (&json!(10_050), &json!(2), &json!(51))
     );
     assert_eq!(names(&second).len(), 200);
-    assert_eq!(names(&second)[0], "berkas-201.txt");
+    assert_eq!(names(&second)[0], "berkas-00201.txt");
 
-    let beyond = listing(&app, &admin, &page("page=9")).await;
-    assert_eq!((&beyond["page"], names(&beyond).len()), (&json!(3), 50));
+    let beyond = listing(&app, &admin, &page("page=99")).await;
+    assert_eq!((&beyond["page"], names(&beyond).len()), (&json!(51), 50));
 
-    let filtered = listing(&app, &admin, &page("filter=BERKAS-44")).await;
+    let filtered = listing(&app, &admin, &page("filter=BERKAS-0044")).await;
     assert_eq!(filtered["total"], 10);
-    assert_eq!(names(&filtered)[0], "berkas-440.txt");
+    assert_eq!(names(&filtered)[0], "berkas-00440.txt");
 
     Ok(())
 }
