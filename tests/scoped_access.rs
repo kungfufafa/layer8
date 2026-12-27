@@ -4,13 +4,14 @@ use app::actions::{AccessInput, add_monitors, change_role, mark_checked, record_
 use app::ai::agents::Assistant;
 use app::graph::{Cell, FieldKind, Graph, Problem, Step, StepNote, StepStatus};
 use app::models::{
-    AiConnection, AiProvider, App, Backup, BackupDestination, BackupPlan, BackupStatus, Certificate, Change,
-    ChangeAction, Clearance, Client, ComputeCategory, ComputeNode, Conversation, ConversationMessage, DataResource,
-    DataStore, Deployment, DestinationKind, DnsRecord, Domain, Engine, EntityKey, EntityType, Environment, Exposure,
-    ExternalService, Frequency, GraphSetting, Hop, HopCategory, HopListener, HopRule, ImportDraft, Ip, Lifecycle,
-    Limits, LinkedAccount, MailCheck, Monitor, MonitorStatus, Network, Outage, Person, Policy, PolicyAttachment,
-    Project, Provider, Relation, RelationType, Role, SelfBackup, SelfBackupPlan, ServerConnection, ServiceKind,
-    StorageAbility, StoragePermission, Subdomain, Subscription, Team, User, Workload, ZoneCheck,
+    AiConnection, AiProvider, App, Backup, BackupCopy, BackupDestination, BackupPlan, BackupStatus, Certificate,
+    Change, ChangeAction, Clearance, Client, ComputeCategory, ComputeNode, Conversation, ConversationMessage,
+    CopyStatus, DataResource, DataStore, Deployment, DestinationKind, DnsRecord, Domain, Engine, EntityKey, EntityType,
+    Environment, Exposure, ExternalService, Frequency, GraphSetting, Hop, HopCategory, HopListener, HopRule,
+    ImportDraft, Ip, Lifecycle, Limits, LinkedAccount, MailCheck, Monitor, MonitorStatus, Network, Outage, Person,
+    Policy, PolicyAttachment, Project, Provider, Relation, RelationType, Role, SelfBackup, SelfBackupPlan,
+    ServerConnection, ServiceKind, StorageAbility, StoragePermission, Subdomain, Subscription, Team, User, Workload,
+    ZoneCheck,
 };
 use app::seeders;
 use app::sources::{MailRecords, Observation, ObservedDomain, ObservedRecord, ObservedServer, ServerDiscovery, Specs};
@@ -4938,6 +4939,86 @@ async fn how_a_storage_and_its_backups_are_is_told_only_to_whoever_has_it(app: A
             .iter()
             .all(|told| text.contains(told))
     );
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn why_a_second_copy_failed_is_told_only_to_whoever_has_its_storage(app: Application) -> laravel::Result<()> {
+    let alfa = two_clients().await?;
+    let limited = limited_to(&alfa.client, Role::Editor).await?;
+    let first = storage("Arsip alfa").await?;
+    let second = storage("Arsip kedua").await?;
+    let given = |storage: &BackupDestination| {
+        create!(StoragePermission {
+            user_id: limited.id,
+            backup_destination_id: storage.id,
+            ability: StorageAbility::View,
+        })
+    };
+    given(&first).await?;
+    let store = DataStore::query()
+        .filter(DataStore::name.eq("alfa-db"))
+        .first_or_fail()
+        .await?;
+    let plan = create!(BackupPlan {
+        data_store_id: store.id,
+        compute_node_id: alfa.server.id,
+        backup_destination_id: first.id,
+        copy_destination_id: second.id,
+        engine: Engine::Postgres,
+        frequency: Frequency::Daily,
+        hour: 2,
+        timezone: "Asia/Jakarta",
+        keep_days: 7,
+    })
+    .await?;
+    let now = laravel::now().timestamp();
+    let backup = create!(Backup {
+        backup_plan_id: plan.id,
+        backup_destination_id: first.id,
+        status: BackupStatus::Succeeded,
+        started_at: now,
+        finished_at: now,
+    })
+    .await?;
+    let mut copy = create!(BackupCopy {
+        backup_id: backup.id,
+        backup_plan_id: plan.id,
+        backup_destination_id: second.id,
+        status: CopyStatus::Failed,
+        tries: 3,
+        failure: "token-kedua-satu ditolak",
+        finished_at: now,
+        created_at: now,
+    })
+    .await?;
+    let read = async || -> laravel::Result<String> {
+        let mut read = String::new();
+        for page in ["/", "/backups", "/problems", "/data-stores"] {
+            read += &read_of(&app.get(page).acting_as(&limited).await, page);
+        }
+        let part = Graph::load_for(&Clearance::of(&limited).await?).await?;
+        let problems: Vec<Problem> = part
+            .problems(&part.paths())
+            .into_iter()
+            .filter(|problem| json!(problem.code) == "backup_copy_failed")
+            .collect();
+        assert_eq!(problems.len(), 1);
+
+        Ok(read + &json!(problems).to_string())
+    };
+
+    let told = read().await?;
+    update!(copy {
+        failure: "token-kedua-dua kedaluwarsa"
+    })
+    .await?;
+    assert_eq!(read().await?, told);
+    assert!(!told.contains("token-kedua"));
+
+    given(&second).await?;
+    assert!(read().await?.contains("token-kedua-dua kedaluwarsa"));
 
     Ok(())
 }

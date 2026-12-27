@@ -9,6 +9,7 @@ const hours = Object.fromEntries(Array.from({ length: 24 }, (_, hour) => [String
 export function defaultSchedule(destinations: Destination[]): Schedule {
     return {
         backup_destination_id: destinations.find(({ checked_at }) => checked_at)?.id ?? null,
+        copy_destination_id: null,
         frequency: 'daily',
         hour: 2,
         timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
@@ -49,9 +50,33 @@ export function ScheduleFields({ schedule, destinations, errors, onChange }: Pro
                     value={String(schedule.backup_destination_id ?? '')}
                     choices={choices}
                     aria-invalid={Boolean(errors.backup_destination_id)}
-                    onChange={(id) => onChange({ backup_destination_id: Number(id) })}
+                    onChange={(id) =>
+                        onChange({
+                            backup_destination_id: Number(id),
+                            ...(String(schedule.copy_destination_id) === id && { copy_destination_id: null }),
+                        })
+                    }
                 />
             </FormField>
+            {destinations.length > 1 && (
+                <FormField
+                    id="copy_destination_id"
+                    label="Salinan kedua di"
+                    hint="Tiap backup yang berhasil disalin juga ke sini, tanpa dump baru."
+                    error={errors.copy_destination_id}
+                >
+                    <Choice
+                        id="copy_destination_id"
+                        value={String(schedule.copy_destination_id ?? '')}
+                        choices={Object.fromEntries(
+                            Object.entries(choices).filter(([id]) => id !== String(schedule.backup_destination_id)),
+                        )}
+                        blank="Tidak ada"
+                        aria-invalid={Boolean(errors.copy_destination_id)}
+                        onChange={(id) => onChange({ copy_destination_id: id ? Number(id) : null })}
+                    />
+                </FormField>
+            )}
             <div className="grid grid-cols-2 gap-3">
                 <FormField id="frequency" label="Jadwal" error={errors.frequency}>
                     <Choice

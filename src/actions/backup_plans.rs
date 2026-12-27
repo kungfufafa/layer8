@@ -9,6 +9,8 @@ use crate::sources::Place;
 #[derive(Clone, Debug)]
 pub struct Schedule {
     pub backup_destination_id: u64,
+    /// Where every backup that succeeded is copied to.
+    pub copy_destination_id: Option<u64>,
     pub frequency: Frequency,
     pub hour: i8,
     pub timezone: String,
@@ -41,6 +43,7 @@ pub async fn add_backup_plan(
             data_store_id: store.id,
             compute_node_id,
             backup_destination_id: schedule.backup_destination_id,
+            copy_destination_id: schedule.copy_destination_id,
             engine: place.engine,
             container: place.container.clone(),
             frequency: schedule.frequency,

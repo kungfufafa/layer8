@@ -1,6 +1,7 @@
 use laravel::console::{Console, command};
 use laravel::lang;
 
+use crate::actions::rewrite_key_files;
 use crate::support::credentials;
 
 /// Encrypt every stored login and key again with APP_KEY, after APP_KEY was changed and the old one was
@@ -21,6 +22,23 @@ async fn reencrypt_credentials(console: &mut Console) -> laravel::Result<u8> {
         ));
     }
 
+    let (written, failed) = rewrite_key_files().await?;
+
+    if written > 0 {
+        console.info(lang::get!(
+            ":count key files next to encrypted backups of Layer8 were written again.",
+            count = written
+        ));
+    }
+
+    for (storage, reason) in &failed {
+        console.error(lang::get!(
+            "A key file at :storage couldn't be written again: :reason",
+            storage = storage.clone(),
+            reason = reason.clone()
+        ));
+    }
+
     let unopened = &reencryption.unreadable;
 
     if unopened.history > 0 {
@@ -31,7 +49,7 @@ async fn reencrypt_credentials(console: &mut Console) -> laravel::Result<u8> {
     }
 
     if unopened.credentials.is_empty() {
-        return Ok(u8::from(unopened.history > 0));
+        return Ok(u8::from(unopened.history > 0 || !failed.is_empty()));
     }
 
     console.error(lang::get!(

@@ -2,6 +2,7 @@ import { router, useForm } from '@inertiajs/react';
 import { IconClock, IconDatabase, IconDotsVertical, IconKey, IconPlayerPlay, IconTrash } from '@tabler/icons-react';
 import { type SubmitEvent, useState } from 'react';
 
+import { EncryptionBadge } from '@/components/backups/encryption';
 import { defaultSchedule, ScheduleFields } from '@/components/backups/schedule-fields';
 import {
     AlertDialog,
@@ -30,7 +31,7 @@ import {
     DropdownMenuItem,
     DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { describeSchedule, planStatuses, selfStatusOf } from '@/lib/backups';
+import { describeCopy, describeSchedule, encryptionOf, planStatuses, selfStatusOf } from '@/lib/backups';
 import { formatDateTime, formatSize } from '@/lib/inventory';
 import { formatDuration } from '@/lib/monitors';
 import type { Destination, SelfBackup, SelfBackups, SelfSchedule } from '@/types/backups';
@@ -49,6 +50,7 @@ export function SelfBackupCard({ selfBackup, destinations }: Props) {
     const [latest] = backups;
     const lastSucceeded = backups.find(({ status }) => status === 'succeeded');
     const destination = destinations.find(({ id }) => id === plan?.backup_destination_id);
+    const second = destinations.find(({ id }) => id === plan?.copy_destination_id);
     const { label, color } = planStatuses[selfStatusOf(selfBackup)];
     const close = () => setAction(null);
 
@@ -67,7 +69,8 @@ export function SelfBackupCard({ selfBackup, destinations }: Props) {
                         <p className="text-xs text-muted-foreground">
                             {plan
                                 ? [
-                                      `${describeSchedule(plan)}${zoneOf(plan)} ke ${destination?.name}`,
+                                      `${describeSchedule(plan)}${zoneOf(plan)} ke ${destination?.name}${second ? ` dan ${second.name}` : ''}`,
+                                      encryptionOf(plan, destinations),
                                       lastSucceeded && `terakhir berhasil ${formatDateTime(lastSucceeded.started_at)}`,
                                   ]
                                       .filter(Boolean)
@@ -125,6 +128,7 @@ export function SelfBackupCard({ selfBackup, destinations }: Props) {
                                 backup={backup}
                                 isRunning={is_running && backup === latest}
                                 currentKey={key_fingerprint}
+                                destinations={destinations}
                             />
                         ))}
                     </ul>
@@ -175,13 +179,15 @@ export function SelfBackupCard({ selfBackup, destinations }: Props) {
 
 interface RunProps {
     backup: SelfBackup;
+    destinations: Destination[];
     /** False for one that ran longer than it may, which has failed although nothing recorded that yet. */
     isRunning: boolean;
     currentKey: string;
 }
 
-function Run({ backup, isRunning, currentKey }: RunProps) {
-    const { status, size, failure, is_inherited, started_at, finished_at, key_fingerprint } = backup;
+function Run({ backup, isRunning, currentKey, destinations }: RunProps) {
+    const { status, size, failure, is_inherited, started_at, finished_at, key_fingerprint, encryption_key_id, copy } =
+        backup;
 
     return (
         <li className="flex flex-col gap-0.5 px-3 py-2 text-xs">
@@ -193,14 +199,15 @@ function Run({ backup, isRunning, currentKey }: RunProps) {
                         {formatDuration(Date.parse(finished_at) - Date.parse(started_at))}
                     </span>
                 )}
-                <span className="font-mono text-muted-foreground">kunci {key_fingerprint}</span>
+                <span className="font-mono text-muted-foreground">APP_KEY {key_fingerprint}</span>
                 <span className="ml-auto flex gap-1.5">
+                    {status === 'succeeded' && <EncryptionBadge keyId={encryption_key_id} />}
                     {is_inherited && (
                         <Badge title="Dibuat sebelum database ini dipulihkan. File-nya tidak dihapus otomatis.">
                             Sebelum pemulihan
                         </Badge>
                     )}
-                    {key_fingerprint !== currentKey && <Badge variant="orange">Kunci lama</Badge>}
+                    {key_fingerprint !== currentKey && <Badge variant="orange">APP_KEY lama</Badge>}
                     {isRunning && <Badge variant="sky">Sedang berjalan</Badge>}
                     {(status === 'failed' || (status === 'running' && !isRunning)) && (
                         <Badge variant="red">Gagal</Badge>
@@ -208,6 +215,17 @@ function Run({ backup, isRunning, currentKey }: RunProps) {
                 </span>
             </div>
             {failure && <p className="whitespace-pre-line wrap-anywhere text-destructive">{failure}</p>}
+            {copy && (
+                <p
+                    className={
+                        copy.status === 'failed' || copy.failure
+                            ? 'whitespace-pre-line wrap-anywhere text-destructive'
+                            : 'text-muted-foreground'
+                    }
+                >
+                    {describeCopy(copy, destinations)}
+                </p>
+            )}
         </li>
     );
 }
@@ -219,9 +237,11 @@ interface SelfPlanFormProps {
 }
 
 function SelfPlanForm({ plan, destinations, onClose }: SelfPlanFormProps) {
-    const { backup_destination_id, frequency, hour, timezone, keep_days } = plan ?? defaultSchedule(destinations);
+    const { backup_destination_id, copy_destination_id, frequency, hour, timezone, keep_days } =
+        plan ?? defaultSchedule(destinations);
     const { data, setData, errors, processing, put } = useForm<SelfSchedule>({
         backup_destination_id,
+        copy_destination_id,
         frequency,
         hour,
         timezone,

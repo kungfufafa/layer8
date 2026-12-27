@@ -171,15 +171,17 @@ export function Sections({ isWide = false, children }: SectionsProps) {
 }
 
 interface SectionProps {
+    /** For a link to the section. */
+    id?: string;
     title: string;
     description: string;
     action?: ReactNode;
     children: ReactNode;
 }
 
-export function Section({ title, description, action, children }: SectionProps) {
+export function Section({ id, title, description, action, children }: SectionProps) {
     return (
-        <section aria-label={title} className="flex flex-col gap-4">
+        <section id={id} aria-label={title} className="flex scroll-mt-6 flex-col gap-4">
             <div className="flex items-start gap-2">
                 <div className="flex min-w-0 flex-1 flex-col gap-1">
                     <h2 className="font-semibold">{title}</h2>

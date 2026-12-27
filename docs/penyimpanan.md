@@ -76,6 +76,32 @@ Pilih jenis **Cloudflare R2**, lalu isi:
 
 Layer8 menyimpannya sebagai penyimpanan S3 dengan alamat `https://ACCOUNT_ID.r2.cloudflarestorage.com`.
 
+## Enkripsi
+
+Admin bisa mengenkripsi backup baru di satu penyimpanan lewat **Enkripsi backup baru** di menu penyimpanan itu. Layer8 membuat kunci acak untuk penyimpanan itu dan menyimpannya terenkripsi dengan `APP_KEY`. Kunci itu hanya ada di database Layer8, jadi backup terenkripsi hanya terbuka dengan database itu atau dengan kunci yang disimpan dari **Tampilkan kunci**. Backup juga Layer8 sendiri, seperti di [pemulihan.md](pemulihan.md#mem-backup), atau simpan kuncinya di tempat lain, misalnya di password manager. Dialog enkripsinya menyebut ini, dan menautkan ke jadwal backup Layer8 kalau belum ada. Kalau penyimpanan itu sudah pernah berhasil dicek, kuncinya dicoba dulu dengan satu pemeriksaan lewat enkripsi. Kalau gagal, enkripsinya tidak dinyalakan dan alasannya disebut.
+
+- Backup dienkripsi dengan [rclone crypt](https://rclone.org/crypt/). Isinya terenkripsi, tetapi nama file dan folder tetap terbaca, supaya daftar backup dan penghapusan otomatis tetap jalan. File terenkripsi berakhiran `.bin`.
+- Hanya backup baru yang dienkripsi. Tiap backup mengingat kuncinya, jadi backup lama tetap bisa dipulihkan setelah enkripsi dimatikan dengan **Berhenti mengenkripsi**, dinyalakan lagi, atau diberi kunci baru dengan **Ganti kunci enkripsi**. Kunci tidak pernah dihapus, karena file yang tidak lagi diketahui Layer8, misalnya dari jadwal yang dihentikan, mungkin masih membutuhkannya.
+- Memulihkan dan mencoba memulihkan backup terenkripsi tidak butuh langkah tambahan. Unduhan dari halaman Backup sudah didekripsi.
+- Backup Layer8 sendiri menyimpan kuncinya di sebelahnya, dalam berkas `.key` yang terenkripsi dengan `APP_KEY`, jadi `APP_KEY` dan login penyimpanannya cukup untuk memulihkan Layer8 di server baru. Caranya ada di [pemulihan.md](pemulihan.md#memulihkan-di-server-baru).
+- **Tampilkan kunci** menampilkan semua kunci penyimpanan itu setelah admin mengetik password-nya, juga yang tidak lagi dipakai backup mana pun. Tiap kunci datang dengan password dan salt-nya, ditambah pengaturan rclone yang siap ditempel ke file pengaturan rclone untuk membuka backup tanpa Layer8, tanpa password di baris perintah. Lewat remote itu, rclone menulis `Skipping undecryptable file name` untuk berkas yang tidak terenkripsi di folder yang sama, seperti berkas `.key` backup Layer8. Itu wajar. Kuncinya hanya ada di jawaban permintaan itu, tidak di sesi atau di halaman. Siapa yang membukanya tercatat di riwayat perubahan.
+- Menghapus penyimpanan tidak menghapus kuncinya. Kunci penyimpanan yang sudah dihapus tetap bisa ditampilkan admin dengan nama penyimpanan itu, lewat tombol di bawah daftar penyimpanan.
+- Halaman Backup menyebut di tiap penyimpanan, jadwal, dan backup apakah terenkripsi. Admin juga melihat kunci enkripsi mana yang membuka tiap backup, dengan sidik jari yang sama seperti di **Tampilkan kunci**. Sidik jari `APP_KEY` di backup Layer8 ditulis sebagai `APP_KEY`, bukan kunci.
+
+Menyalakan, mengganti, dan mematikan enkripsi menunggu pemeriksaan penyimpanan itu yang sedang berjalan, seperti menyimpan pengaturan.
+
+## Salinan kedua
+
+Tiap jadwal backup, termasuk jadwal Layer8, boleh punya penyimpanan kedua di **Salinan kedua di**, yang harus berbeda dari penyimpanan pertama. Setelah backup berhasil, file-nya disalin dari penyimpanan pertama ke penyimpanan kedua sebagai job tersendiri, tanpa dump baru. Salinannya dienkripsi kalau penyimpanan kedua mengenkripsi backup baru. Ukurannya dicocokkan, begitu juga checksum-nya kalau kedua sisi tidak terenkripsi dan punya jenis checksum yang sama. Salinan yang tidak cocok dihapus dan dianggap gagal.
+
+- Tiap backup menunjukkan salinannya: menunggu, sedang disalin, selesai, atau gagal dengan alasannya.
+- Salinan yang gagal dicoba lagi 15 menit kemudian, lalu satu jam kemudian. Kalau percobaan ketiga juga gagal, masalah **salinan kedua backup terakhir gagal** muncul di halaman Masalah dan dikabarkan seperti backup yang gagal. Salinan yang worker-nya mati di tengah jalan dihitung sebagai satu percobaan yang gagal, dan yang tercatat berjalan lebih dari 12 jam dianggap terputus.
+- Penghapusan otomatis berlaku di kedua penyimpanan, dan backup baru dilupakan setelah file-nya hilang dari keduanya. Tiga backup terbaru yang berhasil di tiap penyimpanan tidak pernah dihapus, begitu juga backup yang salinannya belum selesai. Di Google Drive dan OneDrive, backup yang dihapus masuk sampah dan tetap memakai ruang sampai dikosongkan: Google Drive paling lama 30 hari, OneDrive 30 hari untuk akun pribadi dan 93 hari untuk akun kantor atau sekolah. Halaman Backup menyebutnya di penyimpanan itu.
+- Kalau penyimpanan pertama sedang gagal dicek, backup yang salinannya selesai bisa dicoba dipulihkan dari salinan kedua. Unduhan bisa diambil dari salinan kedua kapan saja. Uji yang gagal dari salinan menyebut bahwa ia membaca salinan kedua. Untuk Layer8, `db:restore --storage` menerima penyimpanan kedua.
+- Penyimpanan yang dipakai jadwal, sebagai penyimpanan pertama atau kedua, termasuk jadwal Layer8, tidak bisa dihapus sebelum jadwal itu memilih penyimpanan lain. Dialog **Hapus** menyebut jadwal mana yang masih memakainya, dan alasan lain kalau penghapusan ditolak.
+- Menghapus penyimpanan pertama yang sudah mati tidak membuat Layer8 lupa salinannya. Backup yang salinannya sudah sampai pindah tercatat di penyimpanan kedua bersama kuncinya: tetap tampil, bisa dipulihkan dan dicoba, dan ikut penghapusan otomatis di sana. Hanya backup tanpa salinan yang dilupakan, file-nya tetap ada di penyimpanan itu. Dialog **Hapus** menyebut kedua jumlahnya sebelum dikonfirmasi. Ini berlaku juga untuk backup Layer8.
+- Jadwal yang berhenti menyalin menyisakan backup terakhirnya yang sudah tersalin di kedua penyimpanan.
+
 ## Cek berkala
 
 Tiap jam, Layer8 memeriksa tiap penyimpanan yang pernah berhasil dicek. Pemeriksaan ini berjalan sebagai job di queue, jadi `queue:work` harus jalan. Job untuk satu penyimpanan tidak bisa menumpuk: selama yang sebelumnya masih menunggu atau berjalan, yang baru dilewati.
@@ -109,4 +135,6 @@ Notifikasi untuk satu masalah hanya dikirim sekali, dan baru dikirim lagi kalau 
 - Migrasi juga menambahkan `usage_read_at`, waktu sisa ruang terakhir dibaca. Penyimpanan yang sudah punya data ruang memakai waktu cek terakhirnya.
 - Pemeriksaan pertama berjalan di jam berikutnya. Penyimpanan yang 90% atau lebih sudah terpakai diberitahukan sekali setelah pemeriksaan itu, jadi dalam jam pertama setelah pembaruan. Ini disengaja. Masalah "tidak bisa dihubungi" baru muncul setelah gagal selama 3 jam.
 - Penyimpanan SFTP yang sebelum pembaruan sudah gagal karena kuncinya berbeda juga mendapat **Terima kunci baru**.
+- Migrasi menambahkan tabel `backup_keys` dan `backup_copies`, serta kolom kunci enkripsi dan penyimpanan kedua yang kosong. Penyimpanan, jadwal, dan backup yang sudah ada tidak berubah: tidak terenkripsi dan tanpa salinan kedua sampai admin memilihnya.
+- Penghapusan otomatis backup database server kini menyisakan tiga backup terbaru yang berhasil, sama seperti backup Layer8, bukan hanya yang terakhir.
 - Variabel lingkungan baru: `RCLONE_PATH`, opsional. `MICROSOFT_TENANT` dari Laravel for Rust ikut dipakai untuk OneDrive, dan defaultnya `common`. Docker Compose meneruskan keduanya dari `.env`.

@@ -22,6 +22,7 @@ interface Props {
 export function PlanForm({ plan, destinations, onClose }: Props) {
     const { data, setData, errors, processing, put } = useForm<Schedule>({
         backup_destination_id: plan.backup_destination_id,
+        copy_destination_id: plan.copy_destination_id,
         frequency: plan.frequency,
         hour: plan.hour,
         timezone: plan.timezone,
