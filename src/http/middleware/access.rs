@@ -107,7 +107,7 @@ fn within_access(
             }
         }
 
-        if !is_read {
+        if !is_read && carries_input(&request) {
             request.load_input().await?;
             let input: HashMap<String, Value> = request.parse()?;
             let check = Check {
@@ -119,6 +119,18 @@ fn within_access(
 
         Ok((request, Some(Arc::clone(&graph))))
     })
+}
+
+/// Whether a body is input that names items, as JSON or a form. Any other body, such as a file that is
+/// uploaded, is left for the handler to stream, and holds no input to read anyway.
+pub(super) fn carries_input(request: &Request) -> bool {
+    let kind = request.header("content-type").unwrap_or_default().to_ascii_lowercase();
+    let kind = kind.split(';').next().unwrap_or_default().trim();
+
+    matches!(
+        kind,
+        "application/json" | "application/x-www-form-urlencoded" | "multipart/form-data"
+    ) || kind.ends_with("+json")
 }
 
 /// The item that a route parameter names. A parameter that this doesn't know names nothing, so that

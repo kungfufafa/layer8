@@ -558,7 +558,10 @@ impl ConditionKind {
             ),
             Self::Backup => ("/backups", lang::get!(":count backups failed", count = count)),
             Self::Overdue => ("/backups", lang::get!(":count backups are overdue", count = count)),
-            Self::Storage => ("/backups", lang::get!(":count storages need attention", count = count)),
+            Self::Storage => (
+                "/backup-destinations",
+                lang::get!(":count storages need attention", count = count),
+            ),
             Self::Tunnel => ("/hops", lang::get!(":count tunnels lost connections", count = count)),
             Self::Token => (
                 "/syncs",

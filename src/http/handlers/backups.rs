@@ -7,16 +7,15 @@ use laravel::validation::invalid;
 use laravel::{lang, task};
 use serde_json::{Value, json};
 
-use crate::actions::{rclone_installation, start_backup};
+use crate::actions::start_backup;
 use crate::graph::{Graph, SelfBackupState};
-use crate::http::handlers::backup_destinations::authorization;
 use crate::http::inventory::toast;
 use crate::models::{
     Backup, BackupDestination, BackupPlan, BackupStatus, Clearance, ComputeNode, DataStore, EntityKey, Role,
     SelfBackup, SshKey,
 };
 use crate::sources::{FoundStore, find_databases};
-use crate::support::{credentials, rclone};
+use crate::support::credentials;
 
 /// How many backups of a plan are listed.
 const SHOWN: usize = 30;
@@ -75,31 +74,14 @@ pub async fn index() -> laravel::Result<Page> {
         .get()
         .await?;
     destinations.retain(|destination| access.may_view_storage(destination.id));
-    // Only admins accept a server's new key and install rclone, and why that failed can name folders of
-    // the server...
     let is_admin = access.role == Role::Admin;
-    let new_host_keys: Vec<u64> = destinations
-        .iter()
-        .filter(|destination| is_admin && destination.has_new_host_key())
-        .map(|destination| destination.id)
-        .collect();
-    let installation = match is_admin {
-        true => rclone_installation().await?,
-        false => None,
-    };
 
     Ok(inertia::render(
         "Backups/Index",
         props! {
             plans,
             destinations,
-            new_host_keys,
             "has_servers" => !graph.connections.is_empty(),
-            "google_callback" => laravel::url::to(authorization::GOOGLE_CALLBACK),
-            "microsoft_callback" => laravel::url::to(authorization::MICROSOFT_CALLBACK),
-            "rclone" => inertia::defer(rclone::version),
-            "rclone_installation" => installation,
-            ssh_key => inertia::optional(SshKey::current),
             found => inertia::optional(found),
             "directory" => graph.directory(),
             "self_backup" => if is_admin { Some(self_backup(&graph).await?) } else { None },

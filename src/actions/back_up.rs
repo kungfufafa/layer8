@@ -357,7 +357,7 @@ async fn is_test_due(plan: &BackupPlan) -> laravel::Result<bool> {
 }
 
 /// Makes a name safe to use as a file's, at every kind of destination.
-fn file_name(name: &str) -> String {
+pub(crate) fn file_name(name: &str) -> String {
     let words: Vec<&str> = name
         .split(|character: char| !character.is_alphanumeric() && !matches!(character, '_' | '.'))
         .filter(|word| !word.is_empty())

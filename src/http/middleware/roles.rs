@@ -6,6 +6,7 @@ use laravel::auth::Auth;
 use laravel::http::{Method, Next, middleware};
 use laravel::prelude::*;
 
+use super::access::carries_input;
 use crate::models::{Role, User};
 
 /// What anyone may change: their own login and their own chats with the AI, which only does for
@@ -63,9 +64,18 @@ const INVENTORY: [&str; 39] = [
     "/findings/{finding}/dismissal",
 ];
 
+/// What editors may change at a storage that an admin let them manage, which `authorize_storage` decides
+/// for each storage.
+const STORAGE_FILES: [&str; 1] = ["/backup-destinations/{backup_destination}/files"];
+
 /// What only admins may open, although it's read: a backup holds a whole database, a login at Google
 /// opens where backups are kept, and the people who can log in are managed there.
-const ADMIN_PAGES: [&str; 4] = ["/backups/{backup}/files", "/backup-destinations", "/auth", "/users"];
+const ADMIN_PAGES: [&str; 4] = [
+    "/backups/{backup}/files",
+    "/backup-destinations/{backup_destination}/authorization",
+    "/auth",
+    "/users",
+];
 
 #[laravel::input]
 struct PublishInput {
@@ -106,7 +116,7 @@ impl Role {
         match self {
             Role::Admin => true,
             _ if is_read => !ADMIN_PAGES.iter().any(|page| is_under(uri, page)),
-            Role::Editor => is_one_of(uri, &INVENTORY) || is_one_of(uri, &OWN),
+            Role::Editor => is_one_of(uri, &INVENTORY) || is_one_of(uri, &OWN) || is_one_of(uri, &STORAGE_FILES),
             Role::Viewer => is_one_of(uri, &OWN),
         }
     }
@@ -134,6 +144,9 @@ fn is_one_of(uri: &str, routes: &[&str]) -> bool {
 async fn asks_to_publish(request: &mut Request) -> laravel::Result<bool> {
     if request.query::<PublishQuery>().await?.publish {
         return Ok(true);
+    }
+    if !carries_input(request) {
+        return Ok(false);
     }
 
     request.load_input().await?;

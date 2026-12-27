@@ -1,5 +1,7 @@
 //! Keeps files at other places with the `rclone` program, which knows dozens of them.
 
+mod files;
+
 use std::collections::BTreeMap;
 use std::env::{self, consts};
 use std::fmt::Write;
@@ -15,6 +17,8 @@ use tempfile::{NamedTempFile, TempDir};
 
 use crate::config::services::Rclone;
 use crate::support::ssh::private_file;
+
+pub use files::{FileEntry, Found, StoragePath, too_large};
 
 /// The options of `rclone`, as the environment variables that it reads them from.
 const OPTIONS: [(&str, &str); 7] = [
@@ -469,6 +473,28 @@ pub fn is_unsafe(config: &str) -> bool {
             .filter_map(|part| Some(part.split_once('=')?.0));
 
         is_unsafe(key) || inner.any(is_unsafe)
+    })
+}
+
+/// Whether settings reach the files of the computer that Layer8 runs on, by themselves or through another
+/// place, such as an alias of a folder there.
+pub fn reaches_this_computer(config: &str) -> bool {
+    let is_local = |reference: &str| match reference.split_once(':') {
+        None => true,
+        // A place described in the value itself, such as `:local:` or `:s3,provider=AWS:`...
+        Some(("", _)) => reference.starts_with(":local"),
+        // A drive letter on Windows...
+        Some((name, _)) => name.len() == 1,
+    };
+
+    sections(config).values().any(|settings| {
+        settings.get("type").is_some_and(|kind| kind == "local")
+            || ["remote", "upstreams"]
+                .iter()
+                .filter_map(|key| settings.get(*key))
+                .flat_map(|value| value.split_whitespace())
+                .map(|reference| reference.split_once('=').map_or(reference, |(_, place)| place))
+                .any(is_local)
     })
 }
 

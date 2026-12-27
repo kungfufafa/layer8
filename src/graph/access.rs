@@ -398,7 +398,13 @@ impl Graph {
             },
             (None, None) => (lang::get!("something"), String::new(), false),
         };
-        let sentence = said(change.action, &name);
+        // What is deleted at a storage is a file or a folder in it, and never the storage itself...
+        let sentence = match (change.subject_type, change.action) {
+            (Some(SubjectType::Storage), ChangeAction::Delete) => {
+                lang::get!("A file or folder was deleted from :name.", name = name)
+            }
+            _ => said(change.action, &name),
+        };
 
         match is_named {
             true => (sentence, subject),

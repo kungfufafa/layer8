@@ -1,0 +1,430 @@
+//! What people do with the files of a place: look through them, fetch, keep, and delete them.
+
+use std::process::Stdio;
+use std::time::Duration;
+use std::{fmt, io};
+
+use laravel::axum::body::Bytes;
+use laravel::lang;
+use laravel::process::{Process, ProcessTimedOut};
+use laravel::stream::{Stream, StreamExt, try_stream};
+use laravel::task;
+use serde::{Deserialize, Serialize, Serializer};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::process::{ChildStderr, Command};
+use tokio::task::JoinHandle;
+
+use super::{OPTIONS, SKIP_TRASH, Storage, explain, is_missing, is_not_installed, run};
+
+/// What looking through a place leaves out or speeds up. Links on a server and shortcuts at Google can lead
+/// into a folder that the person mustn't see, and S3 would otherwise ask for the time of every file by itself.
+/// What is deleted at Google and Microsoft goes to their trash, as the page promises, whatever this computer sets.
+const BROWSING: [(&str, &str); 5] = [
+    ("RCLONE_SFTP_SKIP_LINKS", "true"),
+    ("RCLONE_DRIVE_SKIP_SHORTCUTS", "true"),
+    ("RCLONE_USE_SERVER_MODTIME", "true"),
+    ("RCLONE_DRIVE_USE_TRASH", "true"),
+    ("RCLONE_ONEDRIVE_HARD_DELETE", "false"),
+];
+
+/// How long a folder may take to be listed, within the time that a page has.
+const LIST_LIMIT: Duration = Duration::from_secs(25);
+
+/// How many bytes of a file are read at a time while it's sent on.
+const PIECE: usize = 64 * 1024;
+
+const MAX_NAME_BYTES: usize = 255;
+
+const MAX_NAMES: usize = 64;
+
+/// A file or folder below where a place is looked through, by the names that lead to it. Text from a browser
+/// becomes one only when no name is empty, `.` or `..`, or holds a slash or a control character, so that it
+/// can't leave that folder or be read as anything but a name.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct StoragePath(Vec<String>);
+
+/// A file or folder that `rclone lsjson` told.
+#[derive(Clone, Debug, Deserialize)]
+pub struct FileEntry {
+    /// Below the folder that was listed, such as `a/b.txt` when listing went deeper.
+    #[serde(rename = "Path")]
+    pub path: String,
+    #[serde(rename = "Name")]
+    pub name: String,
+    /// Less than zero when the place doesn't tell, as for folders and Google Docs.
+    #[serde(rename = "Size")]
+    pub size: i64,
+    #[serde(rename = "ModTime", default)]
+    pub modified_at: Option<String>,
+    #[serde(rename = "IsDir")]
+    pub is_folder: bool,
+}
+
+/// What a search below a folder found, and whether it stopped before it looked everywhere.
+pub struct Found {
+    pub entries: Vec<FileEntry>,
+    pub is_complete: bool,
+}
+
+impl StoragePath {
+    pub fn parse(text: &str) -> Option<Self> {
+        if text.is_empty() {
+            return Some(Self::default());
+        }
+
+        let names: Vec<String> = text.split('/').map(str::to_owned).collect();
+        let is_name = |name: &String| {
+            !name.is_empty()
+                && name != "."
+                && name != ".."
+                && name.len() <= MAX_NAME_BYTES
+                && !name
+                    .chars()
+                    .any(|character| character.is_control() || character == '\\')
+        };
+
+        (names.len() <= MAX_NAMES && names.iter().all(is_name)).then_some(Self(names))
+    }
+
+    pub fn names(&self) -> &[String] {
+        &self.0
+    }
+
+    pub fn is_root(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The name of the file or folder itself, which the root doesn't have.
+    pub fn name(&self) -> Option<&str> {
+        self.0.last().map(String::as_str)
+    }
+
+    pub fn parent(&self) -> Self {
+        Self(self.0[..self.0.len().saturating_sub(1)].to_vec())
+    }
+
+    /// What is in this folder under that name, unless it isn't a name.
+    pub fn join(&self, name: &str) -> Option<Self> {
+        let joined = Self::parse(name).filter(|path| path.0.len() == 1)?;
+
+        Some(Self([self.0.clone(), joined.0].concat()))
+    }
+
+    /// What lies below this folder at a path that a listing of it told.
+    fn below(&self, path: &str) -> Option<Self> {
+        let below = Self::parse(path)?;
+
+        Some(Self([self.0.clone(), below.0].concat()))
+    }
+}
+
+impl fmt::Display for StoragePath {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.0.join("/"))
+    }
+}
+
+impl Serialize for StoragePath {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl FileEntry {
+    /// Where it is, below the folder that was listed.
+    pub fn at(&self, folder: &StoragePath) -> Option<StoragePath> {
+        folder.below(&self.path)
+    }
+
+    pub fn size(&self) -> Option<u64> {
+        u64::try_from(self.size).ok().filter(|_| !self.is_folder)
+    }
+}
+
+impl Storage {
+    /// What is directly in a folder, or `None` when it doesn't exist.
+    pub async fn entries(&self, folder: &StoragePath) -> Result<Option<Vec<FileEntry>>, String> {
+        let listing = self.browse(["lsjson", "--no-mimetype", "--", &self.at(folder)]);
+
+        match run(listing.timeout(LIST_LIMIT)).await {
+            Ok(listed) => serde_json::from_slice(listed.output_bytes())
+                .map(Some)
+                .map_err(|error| error.to_string()),
+            Err(failure) if is_missing(&failure) => Ok(None),
+            Err(failure) => Err(failure),
+        }
+    }
+
+    /// The file or folder at a path, or `None` when there's nothing there.
+    pub async fn entry(&self, path: &StoragePath) -> Result<Option<FileEntry>, String> {
+        let stat = self.browse(["lsjson", "--stat", "--no-mimetype", "--", &self.at(path)]);
+
+        match run(stat.timeout(LIST_LIMIT)).await {
+            Ok(found) => serde_json::from_slice(found.output_bytes())
+                .map(Some)
+                .map_err(|error| error.to_string()),
+            Err(failure) if is_missing(&failure) => Ok(None),
+            Err(failure) => Err(failure),
+        }
+    }
+
+    /// The files and folders below a folder, at any depth, that `matches` lets through. It stops at `limit`
+    /// of them, or after `time`, and then says that it didn't look everywhere.
+    pub async fn search(
+        &self,
+        folder: &StoragePath,
+        matches: impl Fn(&FileEntry) -> bool,
+        limit: usize,
+        time: Duration,
+    ) -> Result<Found, String> {
+        let listing = self.browse(["lsjson", "-R", "--no-mimetype", "--", &self.at(folder)]);
+        let mut process = listing
+            .timeout(time)
+            .start()
+            .map_err(|error| match is_not_installed(&error) {
+                true => not_installed(),
+                false => error.to_string(),
+            })?;
+        let mut chunks = process.chunks();
+        let (mut entries, mut line) = (Vec::new(), Vec::new());
+
+        while let Some(chunk) = chunks.next().await {
+            for &byte in chunk.bytes() {
+                if byte != b'\n' {
+                    line.push(byte);
+                    continue;
+                }
+
+                // `rclone` writes one entry a line, with a comma after all but the last...
+                let text = String::from_utf8_lossy(&line);
+                let found = serde_json::from_str::<FileEntry>(text.trim().trim_end_matches(','));
+                line.clear();
+
+                if let Ok(entry) = found
+                    && matches(&entry)
+                {
+                    entries.push(entry);
+                }
+                if entries.len() >= limit {
+                    return Ok(Found {
+                        entries,
+                        is_complete: false,
+                    });
+                }
+            }
+        }
+
+        match process.wait().await {
+            Ok(ended) if ended.successful() => Ok(Found {
+                entries,
+                is_complete: true,
+            }),
+            Err(error) if error.is::<ProcessTimedOut>() => Ok(Found {
+                entries,
+                is_complete: false,
+            }),
+            Ok(ended) => Err(explain(&ended.error_output())),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
+    /// The contents of a file at the pace that they're read, which ends with an error rather than early when
+    /// `rclone` fails or less than `size` came. Dropping it stops `rclone`.
+    pub fn fetch(
+        self,
+        path: &StoragePath,
+        size: Option<u64>,
+    ) -> Result<impl Stream<Item = laravel::Result<Bytes>> + Send + 'static, String> {
+        let mut rclone = self
+            .piped(["cat", "--", &self.at(path)])
+            .stdout(Stdio::piped())
+            .spawn()
+            .map_err(not_started)?;
+        let mut output = rclone
+            .stdout
+            .take()
+            .ok_or_else(|| lang::get!("It stopped without saying why."))?;
+        let errors = read_errors(rclone.stderr.take());
+
+        Ok(try_stream! {
+            // The settings file lives as long as `rclone` reads it...
+            let _storage = self;
+            let mut piece = vec![0; PIECE];
+            let mut sent = 0;
+
+            loop {
+                let read = output.read(&mut piece).await?;
+                if read == 0 {
+                    break;
+                }
+
+                sent += read as u64;
+                yield Bytes::copy_from_slice(&piece[..read]);
+            }
+
+            if !rclone.wait().await?.success() {
+                Err(laravel::Error::msg(explain(&errors.await.unwrap_or_default())))?;
+            }
+            if size.is_some_and(|size| size != sent) {
+                Err(laravel::Error::msg("the file changed while it was read"))?;
+            }
+        })
+    }
+
+    /// Keeps what a stream holds as a file, and returns its size. It goes under a name of its own first, so
+    /// that nothing is at `path` unless all of it arrived. More than `limit` bytes, or a file that someone else
+    /// put at `path` meanwhile when `replaces` is false, ends it without a trace.
+    pub async fn keep<S, E>(&self, path: &StoragePath, contents: S, limit: u64, replaces: bool) -> Result<u64, String>
+    where
+        S: Stream<Item = Result<Bytes, E>> + Unpin,
+    {
+        let partial = path
+            .parent()
+            .join(&format!(
+                ".layer8-upload-{}.partial",
+                laravel::str::random(12).to_lowercase()
+            ))
+            .ok_or_else(|| lang::get!("It stopped without saying why."))?;
+        let kept = match self.receive_stream(&partial, contents, limit).await {
+            Ok(size) => self.put_in_place(&partial, path, replaces).await.map(|()| size),
+            Err(failure) => Err(failure),
+        };
+
+        if kept.is_err() {
+            // There may be nothing to delete, and the reason above matters more...
+            let _ = run(self.browse(["deletefile", "--", &self.at(&partial)]).envs(SKIP_TRASH)).await;
+        }
+
+        kept
+    }
+
+    pub async fn delete_file(&self, path: &StoragePath) -> Result<(), String> {
+        run(self.browse(["deletefile", "--", &self.at(path)]).forever()).await?;
+
+        Ok(())
+    }
+
+    pub async fn delete_folder(&self, path: &StoragePath) -> Result<(), String> {
+        run(self.browse(["purge", "--", &self.at(path)]).forever()).await?;
+
+        Ok(())
+    }
+
+    pub async fn delete_empty_folder(&self, path: &StoragePath) {
+        let _ = run(self.browse(["rmdir", "--", &self.at(path)])).await;
+    }
+
+    /// Gives a file that arrived whole its name, unless something took that name meanwhile and mustn't be replaced.
+    async fn put_in_place(&self, partial: &StoragePath, path: &StoragePath, replaces: bool) -> Result<(), String> {
+        if !replaces && self.entry(path).await?.is_some() {
+            let name = path.name().unwrap_or_default();
+            return Err(lang::get!("There's already something called :name here.", name = name));
+        }
+
+        run(self.browse(["moveto", "--", &self.at(partial), &self.at(path)])).await?;
+
+        Ok(())
+    }
+
+    async fn receive_stream<S, E>(&self, partial: &StoragePath, mut contents: S, limit: u64) -> Result<u64, String>
+    where
+        S: Stream<Item = Result<Bytes, E>> + Unpin,
+    {
+        let mut rclone = self
+            .piped(["rcat", "--", &self.at(partial)])
+            .stdin(Stdio::piped())
+            .spawn()
+            .map_err(not_started)?;
+        let mut input = rclone
+            .stdin
+            .take()
+            .ok_or_else(|| lang::get!("It stopped without saying why."))?;
+        let errors = read_errors(rclone.stderr.take());
+        let mut received = 0;
+
+        while let Some(piece) = contents.next().await {
+            let Ok(piece) = piece else {
+                return Err(lang::get!("The upload was interrupted."));
+            };
+            received += piece.len() as u64;
+
+            if received > limit {
+                return Err(too_large(limit));
+            }
+            // A closed input means that `rclone` stopped, which says why below...
+            if input.write_all(&piece).await.is_err() {
+                break;
+            }
+        }
+
+        drop(input);
+        let ended = rclone.wait().await.map_err(|error| error.to_string())?;
+
+        match ended.success() {
+            true => Ok(received),
+            false => Err(explain(&errors.await.unwrap_or_default())),
+        }
+    }
+
+    fn browse<const N: usize>(&self, arguments: [&str; N]) -> Process {
+        self.rclone(arguments).envs(BROWSING)
+    }
+
+    /// `rclone` with its errors to read, for what streams through it. It stops when this is dropped.
+    fn piped<const N: usize>(&self, arguments: [&str; N]) -> Command {
+        let mut command = Command::new(&self.program);
+        command
+            .args(arguments)
+            .envs(OPTIONS)
+            .envs(BROWSING)
+            .env("RCLONE_CONFIG", self.config.path())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+
+        command
+    }
+
+    fn at(&self, path: &StoragePath) -> String {
+        match path.is_root() {
+            true => self.root.clone(),
+            false => self.path(&path.to_string()),
+        }
+    }
+}
+
+/// Says how large a file may be at most, such as "The file is larger than 1 GB."
+pub fn too_large(limit: u64) -> String {
+    const MB: u64 = 1024 * 1024;
+    let size = match limit % (1024 * MB) {
+        0 => format!("{} GB", limit / (1024 * MB)),
+        _ => format!("{} MB", limit / MB),
+    };
+
+    lang::get!("The file is larger than :size.", size = size)
+}
+
+fn not_started(error: io::Error) -> String {
+    match error.kind() {
+        io::ErrorKind::NotFound => not_installed(),
+        _ => error.to_string(),
+    }
+}
+
+fn not_installed() -> String {
+    lang::get!("rclone isn't installed on the computer Layer8 runs on.")
+}
+
+/// Reads what `rclone` complains about while it runs, so that it never waits for someone to read it.
+fn read_errors(errors: Option<ChildStderr>) -> JoinHandle<String> {
+    task::spawn(async move {
+        let mut read = Vec::new();
+
+        if let Some(mut errors) = errors {
+            let _ = errors.read_to_end(&mut read).await;
+        }
+
+        String::from_utf8_lossy(&read).into_owned()
+    })
+}

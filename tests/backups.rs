@@ -213,9 +213,11 @@ async fn a_destination_must_work_and_keeps_its_secrets(app: Application) -> lara
     assert!(destination.decrypted()?.contains("provider = Cloudflare"));
     assert!(files.lock().unwrap().is_empty());
 
-    let page = app.get("/backups").acting_as(&user).await;
-    page.assert_ok();
-    assert!(!page.text().contains("very-secret"));
+    for page in ["/backups", "/backup-destinations"] {
+        let page = app.get(page).acting_as(&user).await;
+        page.assert_ok();
+        assert!(!page.text().contains("very-secret"));
+    }
 
     // A new name doesn't need the secret again, but another address does...
     let mut change = bucket();
@@ -506,7 +508,7 @@ async fn google_drive_is_ready_after_logging_in(app: Application) -> laravel::Re
             .acting_as(&user)
             .with_cookies_from(&started)
             .await
-            .assert_redirect_to("/backups");
+            .assert_redirect_to("/backup-destinations");
     }
     let mut destination = BackupDestination::query().first_or_fail().await?;
     assert_eq!(destination.checked_at, None);
@@ -520,7 +522,7 @@ async fn google_drive_is_ready_after_logging_in(app: Application) -> laravel::Re
         .acting_as(&user)
         .with_cookies_from(&again)
         .await
-        .assert_redirect_to("/backups");
+        .assert_redirect_to("/backup-destinations");
     destination.refresh().await?;
     assert!(destination.checked_at.is_some());
     assert!(destination.decrypted()?.contains("\ntoken = {\"access_token\":"));

@@ -11,6 +11,9 @@ pub struct Rclone {
     /// The `rclone` program to run instead of the one on the `PATH` or the copy that Layer8 installs.
     #[env("RCLONE_PATH")]
     pub path: Option<String>,
+    /// How large a file that someone uploads to a storage may be, in megabytes.
+    #[env("STORAGE_UPLOAD_LIMIT_MB", default = 1024)]
+    pub upload_limit_mb: u64,
 }
 
 /// The SMTP server that sends email when `MAIL_MAILER=smtp`.

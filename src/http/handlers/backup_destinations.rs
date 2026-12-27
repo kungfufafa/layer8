@@ -1,16 +1,40 @@
 pub mod authorization;
 pub mod check;
+pub mod files;
 pub mod host_key;
 
+use std::collections::BTreeMap;
+
+use laravel::inertia::{self, Page, props};
 use laravel::lang;
 use laravel::prelude::*;
 use laravel::validation::invalid;
 use serde_json::{Value, json};
 
-use crate::actions::{NewDestination, delete_destination, relabel_destination, save_destination};
+use crate::actions::{
+    Files, NewDestination, delete_destination, rclone_installation, relabel_destination, save_destination, upload_limit,
+};
+use crate::graph::Graph;
 use crate::http::inventory::toast;
-use crate::models::{Access, BackupDestination, DestinationKind, SshKey};
-use crate::support::rclone;
+use crate::models::{Access, BackupDestination, Clearance, DataStore, DestinationKind, Role, SelfBackupPlan, SshKey};
+use crate::support::rclone::{self, StoragePath};
+
+/// How many files and folders a page of a folder shows.
+const PER_PAGE: usize = 200;
+
+/// Which part of a storage to show: a folder, what in it has these words in its name, or what below it does.
+#[laravel::query]
+pub struct FolderQuery {
+    #[default]
+    #[validate(max_length(4000))]
+    path: String,
+    #[validate(max_length(200))]
+    filter: Option<String>,
+    #[validate(max_length(200))]
+    search: Option<String>,
+    #[default]
+    page: usize,
+}
 
 /// What Layer8 calls the place in the settings that it writes itself.
 const REMOTE: &str = "layer8";
@@ -54,6 +78,83 @@ pub struct DestinationInput {
     client_secret: Option<String>,
     #[validate(max_length(20000), label = "settings")]
     config: Option<String>,
+}
+
+/// Every storage that someone may see, side by side, with how it's doing.
+pub async fn index() -> laravel::Result<Page> {
+    let access = Clearance::current()?;
+    let is_admin = access.role == Role::Admin;
+    let mut destinations = BackupDestination::query()
+        .order_by(BackupDestination::name)
+        .get()
+        .await?;
+    destinations.retain(|destination| access.may_view_storage(destination.id));
+    let storages: Vec<Value> = destinations
+        .iter()
+        .map(|destination| shown(destination, &access))
+        .collect::<laravel::Result<_>>()?;
+    // Only admins accept a server's new key and install rclone, and why that failed can name folders of the
+    // server...
+    let new_host_keys: Vec<u64> = destinations
+        .iter()
+        .filter(|destination| is_admin && destination.has_new_host_key())
+        .map(|destination| destination.id)
+        .collect();
+    let installation = match is_admin {
+        true => rclone_installation().await?,
+        false => None,
+    };
+    let used_by = match is_admin {
+        true => Some(used_by().await?),
+        false => None,
+    };
+
+    Ok(inertia::render(
+        "Storages/Index",
+        props! {
+            storages,
+            new_host_keys,
+            used_by,
+            "google_callback" => laravel::url::to(authorization::GOOGLE_CALLBACK),
+            "microsoft_callback" => laravel::url::to(authorization::MICROSOFT_CALLBACK),
+            "rclone" => inertia::defer(rclone::version),
+            "rclone_installation" => installation,
+            ssh_key => inertia::optional(SshKey::current),
+        },
+    ))
+}
+
+/// A storage with the folder that someone opened in it. Its files are only shown where everything that is
+/// kept there may be looked through, and to whoever was given the storage.
+pub async fn show(backup_destination: BackupDestination, Query(query): Query<FolderQuery>) -> laravel::Result<Page> {
+    let access = Clearance::current()?;
+    let folder = StoragePath::parse(&query.path).ok_or_else(|| laravel::abort(404))?;
+    let may_browse = backup_destination.may_be_browsed_by(&access);
+    let may_manage = may_browse && access.may_manage_storage(backup_destination.id);
+    let storage = shown(&backup_destination, &access)?;
+    let (filter, search) = (query.filter.clone(), query.search.clone());
+    let path = folder.clone();
+    let is_admin = access.role == Role::Admin;
+    // Google and Microsoft keep what is deleted in a trash, where S3 and servers don't have one...
+    let deletes_to_trash = backup_destination.kind.needs_login();
+
+    Ok(inertia::render(
+        "Storages/Show",
+        props! {
+            storage,
+            path,
+            filter,
+            search,
+            may_manage,
+            is_admin,
+            deletes_to_trash,
+            "upload_limit" => upload_limit(),
+            listing => inertia::defer(async move || match may_browse {
+                true => listing(backup_destination, &access, &folder, &query).await,
+                false => Ok(Value::Null),
+            }),
+        },
+    ))
 }
 
 pub async fn store(session: Session, Valid(input): Valid<DestinationInput>) -> laravel::Result<Redirect> {
@@ -135,6 +236,74 @@ fn saved(destination: &BackupDestination, session: &Session, message: String) ->
     } else {
         toast(&message)
     }
+}
+
+/// A storage as the pages show it, with what this person may do there.
+fn shown(destination: &BackupDestination, access: &Clearance) -> laravel::Result<Value> {
+    let mut shown = serde_json::to_value(destination)?;
+    shown["may_browse"] = json!(destination.may_be_browsed_by(access));
+    shown["may_manage"] = json!(access.may_manage_storage(destination.id));
+
+    Ok(shown)
+}
+
+/// What each storage keeps the backups of, which has to move before the storage may be removed.
+async fn used_by() -> laravel::Result<BTreeMap<u64, Vec<String>>> {
+    let graph = Graph::visible().await?;
+    let mut used_by: BTreeMap<u64, Vec<String>> = BTreeMap::new();
+
+    for plan in &graph.backup_plans {
+        if let Some(store) = graph.find::<DataStore>(plan.data_store_id) {
+            used_by
+                .entry(plan.backup_destination_id)
+                .or_default()
+                .push(store.name.clone());
+        }
+    }
+    if let Some(plan) = SelfBackupPlan::current().await? {
+        used_by
+            .entry(plan.backup_destination_id)
+            .or_default()
+            .push("Layer8".to_owned());
+    }
+
+    Ok(used_by)
+}
+
+/// One page of what is in a folder, or of what a search below it found, or why it couldn't be read.
+async fn listing(
+    destination: BackupDestination,
+    access: &Clearance,
+    folder: &StoragePath,
+    query: &FolderQuery,
+) -> laravel::Result<Value> {
+    let mut files = match Files::open(destination, access).await? {
+        Ok(files) => files,
+        Err(failure) => return Ok(json!({ "failure": failure })),
+    };
+
+    if let Some(words) = query.search.as_deref().filter(|words| !words.trim().is_empty()) {
+        return Ok(match files.search(folder, words.trim()).await? {
+            Ok(found) => json!({ "entries": found.entries, "is_complete": found.is_complete }),
+            Err(failure) => json!({ "failure": failure }),
+        });
+    }
+
+    let mut entries = match files.list(folder).await? {
+        Ok(Some(entries)) => entries,
+        Ok(None) => Vec::new(),
+        Err(failure) => return Ok(json!({ "failure": failure })),
+    };
+    if let Some(words) = query.filter.as_deref().map(str::to_lowercase) {
+        entries.retain(|entry| entry.name.to_lowercase().contains(words.trim()));
+    }
+    entries.sort_by_cached_key(|entry| (!entry.is_folder, entry.name.to_lowercase()));
+    let pages = entries.len().div_ceil(PER_PAGE).max(1);
+    let page = query.page.clamp(1, pages);
+    let total = entries.len();
+    let entries: Vec<_> = entries.into_iter().skip((page - 1) * PER_PAGE).take(PER_PAGE).collect();
+
+    Ok(json!({ "entries": entries, "total": total, "page": page, "pages": pages }))
 }
 
 async fn reject_taken_name(name: &str, own_id: Option<u64>) -> laravel::Result<()> {

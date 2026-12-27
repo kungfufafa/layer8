@@ -2,6 +2,7 @@ mod apply_differences;
 mod apply_template;
 mod assign_project;
 mod back_up;
+mod backup_folders;
 mod backup_plans;
 mod check_mail;
 mod check_monitors;
@@ -30,6 +31,7 @@ mod save_destination;
 mod self_backup;
 mod send_alerts;
 pub(crate) mod snapshot;
+mod storage_files;
 mod sync_accounts;
 mod two_factor;
 mod users;
@@ -38,6 +40,7 @@ pub use apply_differences::{apply_differences, apply_safe_differences};
 pub use apply_template::{TemplateInput, apply_template};
 pub use assign_project::assign_project;
 pub use back_up::{back_up, fail_backup, fail_test, start_backup, start_due_backups, start_test, test_backup};
+pub use backup_folders::{BackupFolders, backup_folders, start_folder};
 pub use backup_plans::{Schedule, add_backup_plan, describe_plan, remove_backup_plan};
 pub use check_mail::{check_mail, check_mail_of};
 pub use check_monitors::{add_monitors, check_monitors, forget_old_checks};
@@ -75,6 +78,7 @@ pub use self_backup::{
     storage_of,
 };
 pub use send_alerts::send_alerts;
+pub use storage_files::{Files, Searched, Shown, upload_limit};
 pub use sync_accounts::{refresh_inventory, sync_accounts};
 pub use two_factor::{
     confirm_two_factor, pass_code, renew_recovery_codes, start_two_factor, turn_off_two_factor, use_recovery_code,
