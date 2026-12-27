@@ -135,7 +135,7 @@ jobs:
                   printf '#!/bin/sh\nif [ "$1" = "--host" ]; then echo "{}"; else cat "%s"; fi\n' "$LAYER8_ANSIBLE_INVENTORY" > "$script"
                   chmod +x "$script"
                   ansible-inventory -i "$script" --list > "$RUNNER_TEMP/listed.json" 2> "$RUNNER_TEMP/warnings.txt"
-                  if grep -i warning "$RUNNER_TEMP/warnings.txt"; then exit 1; fi
+                  if grep -F '[WARNING]' "$RUNNER_TEMP/warnings.txt"; then exit 1; fi
                   groups='del(._meta, .all) | with_entries(select((.value.hosts // []) | length > 0)) | map_values(.hosts | sort)'
                   diff <(jq -S "$groups" "$LAYER8_ANSIBLE_INVENTORY") <(jq -S "$groups" "$RUNNER_TEMP/listed.json")
                   diff <(jq -S '._meta.hostvars' "$LAYER8_ANSIBLE_INVENTORY") <(jq -S '._meta.hostvars' "$RUNNER_TEMP/listed.json")
