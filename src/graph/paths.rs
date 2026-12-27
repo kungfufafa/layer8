@@ -123,13 +123,15 @@ impl Path {
         self.steps.iter().any(|step| step.note == Some(note))
     }
 
-    fn found(&mut self, kind: StepKind, entity: impl Into<EntityKey>, label: Words, detail: Option<Words>) {
+    /// A step on the item that its label comes from, so that whoever doesn't see the item isn't told the
+    /// step either.
+    fn found(&mut self, kind: StepKind, label: Words, detail: Option<Words>) {
         self.steps.push(Step {
             kind,
             status: StepStatus::Ok,
+            entity: label.from.items().first().copied(),
             label,
             detail,
-            entity: Some(entity.into()),
             note: None,
         });
     }
@@ -199,7 +201,6 @@ impl Graph {
             path.reached.insert(workload.into());
             path.found(
                 StepKind::Workload,
-                workload,
                 Words::label(self, workload),
                 workload_detail(workload),
             );
@@ -555,7 +556,6 @@ impl Graph {
 
             path.found(
                 StepKind::Dns,
-                record,
                 Words::of(record, &record.target),
                 Some(Words::of(record, &record.record_type)),
             );
@@ -566,7 +566,6 @@ impl Graph {
                 path.workload_id = Some(workload.id);
                 path.found(
                     StepKind::Workload,
-                    workload,
                     Words::label(self, workload),
                     Some(Words::of(
                         workload,
@@ -621,7 +620,7 @@ impl Graph {
                         let entity = provider.map_or(edge.into(), EntityKey::from);
                         // That it's a bucket at R2 is what the record's target says...
                         let bucket = Words::of(record, "R2");
-                        path.found(StepKind::Hosting, entity, Words::label(self, entity), Some(bucket));
+                        path.found(StepKind::Hosting, Words::label(self, entity), Some(bucket));
                     }
                     None => path.stuck(
                         StepKind::Dns,
@@ -654,7 +653,7 @@ impl Graph {
     /// Goes through the edge of a provider, if there is one on the way.
     fn pass(&self, edge: Option<&Hop>, path: &mut Path) {
         if let Some(edge) = edge {
-            path.found(StepKind::Hop, edge, Words::label(self, edge), None);
+            path.found(StepKind::Hop, Words::label(self, edge), None);
         }
     }
 
@@ -677,7 +676,7 @@ impl Graph {
         };
 
         let network = ip.network_id.map(|id| Words::label(self, EntityType::Network.key(id)));
-        path.found(StepKind::Ip, ip, Words::of(ip, &ip.address), network);
+        path.found(StepKind::Ip, Words::of(ip, &ip.address), network);
 
         let mut listeners = self.entrances_at(ip.into(), &path.host);
 
@@ -697,7 +696,7 @@ impl Graph {
                     return self.end_at(server, path);
                 }
             } else if let Some(provider) = self.hosting_of(&path.host) {
-                return path.found(StepKind::Hosting, provider, Words::label(self, provider), None);
+                return path.found(StepKind::Hosting, Words::label(self, provider), None);
             }
 
             return path.stuck(
@@ -731,12 +730,7 @@ impl Graph {
             let port = listener.and_then(|listener| Some(Words::of(listener, format!(":{}", listener.port?))));
             let service = rule.and_then(|rule| Some(Words::of(rule, rule.service()?)));
 
-            path.found(
-                StepKind::Hop,
-                EntityType::Hop.key(hop_id),
-                label.clone(),
-                port.or(service),
-            );
+            path.found(StepKind::Hop, label.clone(), port.or(service));
             path.listeners.extend(listener.map(|listener| listener.id));
 
             let hop = self.find::<Hop>(hop_id);
@@ -762,7 +756,6 @@ impl Graph {
 
                 return path.found(
                     StepKind::Workload,
-                    workload,
                     Words::label(self, workload),
                     workload_detail(workload),
                 );
@@ -850,7 +843,6 @@ impl Graph {
         path.servers.push(server.id);
         path.found(
             StepKind::Server,
-            server,
             Words::label(self, server),
             place.map(|place| Words::of(server, place)),
         );

@@ -598,13 +598,9 @@ impl Graph {
         path
     }
 
-    /// A step as the part tells it, when it sees the step's item and where its label comes from. The
+    /// A step as the part tells it, when it sees where its label comes from, which is the step's item. The
     /// detail is left out when the part doesn't see where it comes from.
     fn told_step(&self, step: &Step) -> Option<Step> {
-        if step.entity.is_some_and(|key| self.row(key).is_none()) {
-            return None;
-        }
-
         Some(Step {
             label: self.told_words(&step.label)?,
             detail: step.detail.as_ref().and_then(|detail| self.told_words(detail)),
