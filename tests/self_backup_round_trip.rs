@@ -276,11 +276,9 @@ fn rclone(places: &[(String, PathBuf)], process: &Invocation) -> FakeResult {
         ["cat", target] => {
             read_at(places, &config, target).map_or_else(missing, |contents| process::result().output(contents))
         }
-        ["lsjson", "--stat", target] => {
-            let size = read_at(places, &config, target).expect("the file is there").len();
-
-            process::result().output(json!({ "Size": size }).to_string())
-        }
+        ["lsjson", "--stat", target] => read_at(places, &config, target).map_or_else(missing, |contents| {
+            process::result().output(json!({ "Size": contents.len() }).to_string())
+        }),
         ["lsjson", "--files-only", target] => match fs::read_dir(local(target)) {
             Ok(entries) => {
                 let files: Vec<Value> = entries
