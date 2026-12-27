@@ -36,12 +36,23 @@ describe('momentOf', () => {
 });
 
 describe('stateOf', () => {
-    const window = { starts_at: '2026-12-24T15:00:00Z', ends_at: '2026-12-24T21:00:00Z' } as MaintenanceWindow;
+    const window = {
+        starts_at: '2026-12-24T15:00:00Z',
+        ends_at: '2026-12-24T21:00:00Z',
+        state: 'planned',
+    } as MaintenanceWindow;
 
     it('is open from its start until just before its end', () => {
         expect(stateOf(window, Date.parse('2026-12-24T14:59:59Z'))).toBe('planned');
         expect(stateOf(window, Date.parse('2026-12-24T15:00:00Z'))).toBe('open');
         expect(stateOf(window, Date.parse('2026-12-24T21:00:00Z'))).toBe('over');
+    });
+
+    it('is never behind what the server answered, also when the clock of the reader is', () => {
+        const ended = { ...window, ends_at: '2026-12-24T16:00:00Z', state: 'over' } as MaintenanceWindow;
+
+        expect(stateOf(ended, Date.parse('2026-12-24T15:59:00Z'))).toBe('over');
+        expect(stateOf({ ...window, state: 'open' }, Date.parse('2026-12-24T14:59:00Z'))).toBe('open');
     });
 });
 

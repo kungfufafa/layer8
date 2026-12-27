@@ -1167,6 +1167,11 @@ async fn every_window_is_in_the_history_with_its_author_and_times_and_its_reason
         .acting_as(&editor)
         .await
         .assert_valid(&[]);
+    app.get("/maintenance-windows")
+        .acting_as(&editor)
+        .await
+        .assert_inertia()
+        .equals("windows.0.state", "over");
     let planned = mute(
         &app,
         &admin,

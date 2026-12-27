@@ -16,22 +16,20 @@ import { Status } from '@/components/ui/status';
 import { useNow } from '@/hooks/use-now';
 import { useRole } from '@/hooks/use-role';
 import { formatDateTime, zoneName } from '@/lib/inventory';
-import { reachNote, stateOf, targetLabel, type WindowState } from '@/lib/maintenance';
-import type { MaintenanceWindow, WindowTargets } from '@/types/maintenance';
+import { reachNote, stateOf, targetLabel } from '@/lib/maintenance';
+import type { MaintenanceWindow, WindowState, WindowTargets } from '@/types/maintenance';
 
 interface Props {
     windows: MaintenanceWindow[];
     targets: WindowTargets;
     can_mute_everything: boolean;
     longest_days: number;
-    /** When the server answered, which the page's clock never falls behind. */
-    now: string;
 }
 
 const kinds = { client: 'Klien', project: 'Project', compute_node: 'Server' };
 
-export default function Index({ windows, targets, can_mute_everything, longest_days, now: answeredAt }: Props) {
-    const now = useNow(15_000, answeredAt);
+export default function Index({ windows, targets, can_mute_everything, longest_days }: Props) {
+    const now = useNow();
     const { canEdit } = useRole();
     const [editing, setEditing] = useState<MaintenanceWindow | 'new' | null>(null);
     const canAdd = can_mute_everything || Object.values(targets).some((choices) => choices.length > 0);

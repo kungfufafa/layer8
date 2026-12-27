@@ -1,4 +1,4 @@
-import type { MaintenanceWindow } from '@/types/maintenance';
+import type { MaintenanceWindow, WindowState } from '@/types/maintenance';
 
 const pad = (number: number) => String(number).padStart(2, '0');
 
@@ -22,15 +22,16 @@ export function momentOf(local: string) {
     return { at, isMoved: localValue(at) !== local.slice(0, 16) };
 }
 
-export type WindowState = 'open' | 'planned' | 'over';
+const states: WindowState[] = ['planned', 'open', 'over'];
 
-/** Open from its start until just before its end. */
-export function stateOf({ starts_at, ends_at }: MaintenanceWindow, now: number): WindowState {
-    if (Date.parse(ends_at) <= now) {
-        return 'over';
-    }
+/**
+ * Open from its start until just before its end. The reader's clock only moves a window on from what the server
+ * answered, so that one ended with a click is over at once, also when that clock is behind.
+ */
+export function stateOf({ starts_at, ends_at, state }: MaintenanceWindow, now: number): WindowState {
+    const byClock = Date.parse(ends_at) <= now ? 'over' : Date.parse(starts_at) <= now ? 'open' : 'planned';
 
-    return Date.parse(starts_at) <= now ? 'open' : 'planned';
+    return states[Math.max(states.indexOf(byClock), states.indexOf(state))];
 }
 
 /** What a window is for, or only its kind when the reader doesn't see it. */

@@ -77,7 +77,6 @@ pub async fn index(Authenticated(me): Authenticated<User>) -> laravel::Result<Pa
             "targets" => targets(&graph, &access),
             "can_mute_everything" => access.role == Role::Admin,
             "longest_days" => LONGEST_WINDOW_DAYS,
-            "now" => now,
         },
     ))
 }
@@ -228,6 +227,7 @@ pub fn shown(
                 "target": target.map(|key| json!({ "entity_type": key.entity_type, "id": null, "label": null })),
                 "starts_at": window.starts_at,
                 "ends_at": window.ends_at,
+                "state": state_of(window),
                 "reason": null,
                 "author": null,
                 "reach": null,
@@ -242,6 +242,7 @@ pub fn shown(
         "target": target.map(|key| json!({ "entity_type": key.entity_type, "id": key.id, "label": graph.label(key) })),
         "starts_at": window.starts_at,
         "ends_at": window.ends_at,
+        "state": state_of(window),
         "reason": reads_reason.then_some(&window.reason),
         "author": windows.author(window),
         "reach": whole.reach_of(windows, window),
@@ -333,6 +334,16 @@ async fn name_of(target: Option<EntityKey>) -> laravel::Result<String> {
         Some(key) => Graph::as_found().await?.label(key),
         None => lang::get!("everything"),
     })
+}
+
+/// Whether a window is planned, open, or over when the server answers, which the page's clock only moves on from.
+fn state_of(window: &MaintenanceWindow) -> &'static str {
+    let now = laravel::now().timestamp();
+    match (window.starts_at <= now, window.ends_at <= now) {
+        (_, true) => "over",
+        (true, false) => "open",
+        (false, false) => "planned",
+    }
 }
 
 /// A moment as the history tells it, where the person who made the change is.

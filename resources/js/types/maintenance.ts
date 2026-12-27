@@ -8,6 +8,8 @@ export interface MaintenanceWindow {
     target: { entity_type: WindowTargetType; id: number | null; label: string | null } | null;
     starts_at: string;
     ends_at: string;
+    /** Whether it was planned, open, or over when the server answered. */
+    state: WindowState;
     /** Free text, which only those who see every client and who answers for it read. */
     reason: string | null;
     /** Who made it or changed it last, and so answers for it, while they are there. */
@@ -18,6 +20,8 @@ export interface MaintenanceWindow {
 }
 
 export type WindowTargetType = 'client' | 'project' | 'compute_node';
+
+export type WindowState = 'planned' | 'open' | 'over';
 
 /** A window mutes only what whoever answers for it may change. */
 export type WindowReach = 'whole' | 'part' | 'nothing';
