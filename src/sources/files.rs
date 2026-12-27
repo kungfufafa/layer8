@@ -258,15 +258,15 @@ pub fn archive_failure(status: Option<i32>, said: &str, server: &str) -> String 
         nothing_to_archive(server)
     } else if said.contains("layer8: a link to what is not kept") {
         lang::get!(
-            "A path of the plan is a link to /, /proc, /sys, or /dev, which aren't backed up. Name the folders that you mean."
+            "A path of the plan is a link to /, /proc, /sys, or /dev, which aren't backed up. Stop this backup, then add it again with the folders that you mean."
         )
     } else if said.contains("layer8: a link with a line break") {
         lang::get!(
-            "A path of the plan is a link, and it or what it leads to has a line break in its name, so it can't be followed. Name what it leads to itself."
+            "A path of the plan is a link, and it or what it leads to has a line break in its name, so it can't be followed. Stop this backup, then add it again with what the link leads to."
         )
     } else if said.contains("layer8: links to one name") {
         lang::get!(
-            "Two paths of the plan are links to things of the same name, so they can't both be followed. Name one of them itself."
+            "Two paths of the plan are links to things of the same name, so they can't both be followed. Stop this backup, then add it again with what one of them leads to."
         )
     } else if said.contains("layer8: the volume has no folder") {
         lang::get!(
@@ -287,7 +287,7 @@ pub fn archive_failure(status: Option<i32>, said: &str, server: &str) -> String 
         lang::get!("Docker isn't installed on :server.", server = server)
     } else if said.to_lowercase().contains("no such volume") {
         lang::get!(
-            "This Docker volume doesn't exist on :server. Check the name of the volume.",
+            "This Docker volume doesn't exist on :server. If its name is wrong, stop this backup, then add the right volume.",
             server = server
         )
     } else if said.contains("layer8: the folder exists") {
@@ -302,7 +302,7 @@ pub fn archive_failure(status: Option<i32>, said: &str, server: &str) -> String 
         )
     } else if !missing.is_empty() {
         lang::get!(
-            ":paths doesn't exist on :server. Fix the paths of the plan.",
+            ":paths doesn't exist on :server. Stop this backup, then add it again with the right paths.",
             paths = listed(&missing),
             server = server
         )
@@ -325,7 +325,7 @@ pub fn archive_failure(status: Option<i32>, said: &str, server: &str) -> String 
 /// Why a backup that would hold nothing failed.
 pub fn nothing_to_archive(server: &str) -> String {
     lang::get!(
-        "There was nothing to back up on :server: the paths are empty, or everything in them is left out. Check the paths and what is left out.",
+        "There was nothing to back up on :server: the paths are empty, or everything in them is left out. Stop this backup, then add it again with other paths or less left out.",
         server = server
     )
 }

@@ -756,11 +756,12 @@ fn note(notes: &TempDir, name: &str) -> String {
     fs::read_to_string(notes.path().join(name)).unwrap_or_default()
 }
 
-/// Whether the first command of a pipeline only ended because the second one did.
+/// Whether the first command of a pipeline only ended because the second one did: it said nothing, or it
+/// couldn't write to the second anymore, which each system words its own way.
 fn was_interrupted(notes: &TempDir) -> bool {
     let errors = note(notes, "errors");
 
-    errors.trim().is_empty() || errors.contains("broken pipe")
+    errors.trim().is_empty() || errors.contains("write /dev/stdout") || errors.contains("broken pipe")
 }
 
 fn is_on_path() -> bool {

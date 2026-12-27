@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use app::actions::{end_stale_restores, fail_backup, restore_files};
+use app::actions::{end_stale_restores, fail_backup, fail_restore, restore_files};
 use app::graph::{Graph, ProblemCode};
 use app::models::{
     Backup, BackupDestination, BackupFile, BackupPlan, BackupSource, BackupStatus, ComputeCategory, ComputeNode,
@@ -112,7 +112,15 @@ fn pipeline(files: &Files, answers: &Answers, commands: &Commands, process: &Inv
     match command[0].as_str() {
         "ssh" if command.last().is_some_and(|remote| remote.contains("pg_restore")) => process::result().output("2\n"),
         _ if answer.status == 0 => process::result().output(answer.printed),
-        _ => process::result().exit_code(answer.status).error_output(answer.said),
+        _ => {
+            // The server stopped reading first, so rclone couldn't write the rest, as Windows words it...
+            note("status", "1\n");
+            note(
+                "errors",
+                "ERROR : archive.tar.gz: Failed to send to output: write /dev/stdout: The pipe is being closed.\n",
+            );
+            process::result().exit_code(answer.status).error_output(answer.said)
+        }
     }
 }
 
@@ -436,7 +444,9 @@ async fn what_goes_wrong_on_the_server_is_told_with_what_to_do(app: Application)
     assert_eq!(backup.status, BackupStatus::Failed);
     assert_eq!(
         backup.failure.as_deref(),
-        Some("/srv/app tidak ada di vps-1. Perbaiki path di jadwal backup-nya.")
+        Some(
+            "/srv/app tidak ada di vps-1. Pilih “Berhenti backup” di jadwal ini, lalu tambahkan lagi dengan path yang benar."
+        )
     );
     assert!(backup.files.0.is_empty());
     // What the server printed before it failed isn't kept, under any name...
@@ -452,7 +462,7 @@ async fn what_goes_wrong_on_the_server_is_told_with_what_to_do(app: Application)
         (
             0,
             "layer8-entries 0\n",
-            "Tidak ada yang bisa di-backup di vps-1: path-nya kosong, atau semua isinya dikecualikan. Periksa path dan pengecualiannya.",
+            "Tidak ada yang bisa di-backup di vps-1: path-nya kosong, atau semua isinya dikecualikan. Pilih “Berhenti backup” di jadwal ini, lalu tambahkan lagi dengan path atau pengecualian lain.",
         ),
         (
             255,
@@ -897,6 +907,50 @@ async fn retention_waits_for_a_backup_that_is_being_read(app: Application) -> la
     Ok(())
 }
 
+/// A tar that doesn't count what it read, as BusyBox's doesn't, makes no backup, so it never takes the place of a
+/// real one among those that retention keeps.
+#[laravel::test]
+async fn a_run_that_doesnt_count_what_it_read_never_pushes_a_backup_out(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let fakes = Fakes::new();
+    app.travel_to(at("2026-12-23T03:00:00Z"));
+    let (plan, first) = folders(&app, &user).await?;
+    let back_up = async |moment: &str| {
+        app.travel_to(at(moment));
+        app.post("/backups")
+            .json(json!({ "backup_plan_id": plan.id }))
+            .acting_as(&user)
+            .await
+            .assert_valid(&[]);
+        plan.latest_backup().await
+    };
+    let second = back_up("2026-12-24T03:00:00Z").await?.expect("it was backed up");
+    let kept = fakes.kept();
+    assert_eq!(kept.len(), 2);
+
+    for (moment, said) in [
+        ("2027-01-05T03:00:00Z", ""),
+        ("2027-01-06T03:00:00Z", "layer8-entries\n"),
+        ("2027-01-07T03:00:00Z", "tar: blocking factor ignored\n"),
+    ] {
+        fakes.answer(0, said, "");
+        let run = back_up(moment).await?.expect("it ran");
+        assert_eq!(run.status, BackupStatus::Failed, "{said:?}");
+        assert_eq!(
+            run.failure.as_deref(),
+            Some(
+                "Layer8 tidak tahu apa saja yang dimasukkan tar di vps-1 ke arsip, jadi arsipnya tidak disimpan. Layer8 butuh GNU tar di sana (di Alpine: apk add tar)."
+            )
+        );
+    }
+
+    assert!(Backup::find(first.id).await?.is_some());
+    assert!(Backup::find(second.id).await?.is_some());
+    assert_eq!(fakes.kept(), kept);
+
+    Ok(())
+}
+
 /// A restore that no worker runs anymore ends, and its job does nothing when it comes back.
 #[laravel::test]
 async fn a_restore_ends_once_no_worker_runs(app: Application) -> laravel::Result<()> {
@@ -933,6 +987,56 @@ async fn a_restore_ends_once_no_worker_runs(app: Application) -> laravel::Result
         BackupStatus::Failed
     );
     assert!(!fakes.last_remote().contains("tar -x"));
+
+    Ok(())
+}
+
+/// A restore whose job failed, or that ran longer than its job may while a worker runs, ends as interrupted, and
+/// one that already ended keeps how it ended.
+#[laravel::test]
+async fn a_restore_whose_job_failed_or_ran_too_long_ends(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let _fakes = Fakes::new();
+    app.travel_to(at("2026-12-23T03:00:00Z"));
+    let (_, backup) = folders(&app, &user).await?;
+    let server = ComputeNode::query().first_or_fail().await?;
+    let restore = async |status: BackupStatus| {
+        create!(FileRestore {
+            backup_id: backup.id,
+            compute_node_id: server.id,
+            folder: "/srv/restored",
+            status: status,
+            user_id: user.id,
+            started_at: laravel::now().timestamp(),
+        })
+        .await
+    };
+    let failed = restore(BackupStatus::Running).await?;
+    let finished = restore(BackupStatus::Succeeded).await?;
+    let long = restore(BackupStatus::Running).await?;
+    let error = laravel::Error::msg("the worker was stopped");
+
+    fail_restore(failed.clone(), &error).await?;
+    fail_restore(finished.clone(), &error).await?;
+    let failed = FileRestore::find_or_fail(failed.id).await?;
+    assert_eq!(
+        (failed.status, failed.failure.as_deref()),
+        (BackupStatus::Failed, Some("Terhenti sebelum selesai."))
+    );
+    assert!(failed.finished_at.is_some());
+    assert_eq!(
+        FileRestore::find_or_fail(finished.id).await?.status,
+        BackupStatus::Succeeded
+    );
+
+    for hours in [11, 12] {
+        app.travel_to(at("2026-12-23T03:00:00Z") + (hours * 60 + 1).minutes());
+        Heartbeat::record(Process::Worker).await?;
+        Heartbeat::record(Process::Scheduler).await?;
+        end_stale_restores().await?;
+        let status = FileRestore::find_or_fail(long.id).await?.status;
+        assert_eq!(status == BackupStatus::Running, hours < 12, "after {hours} hours");
+    }
 
     Ok(())
 }

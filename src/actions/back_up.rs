@@ -378,27 +378,32 @@ impl Route {
             Err(failure) => return Ok(Some(failure)),
         };
 
-        match entries(&received.said).filter(|entries| *entries > 0 && received.size > 0) {
-            Some(entries) => {
-                let files = BackupFiles(vec![BackupFile::Archive {
-                    path,
-                    size: received.size,
-                    entries,
-                    remark: remark(&received.said),
-                }]);
-                update!(backup { files }).await?;
-
-                Ok(None)
-            }
-            None => {
+        let entries = match entries(&received.said) {
+            Some(entries) if entries > 0 && received.size > 0 => entries,
+            counted => {
                 let _ = self
                     .storage
                     .delete(&stored(&path, backup.encryption_key_id.is_some()))
                     .await;
 
-                Ok(Some(nothing_to_archive(&self.server)))
+                return Ok(Some(match counted {
+                    Some(_) => nothing_to_archive(&self.server),
+                    None => lang::get!(
+                        "Layer8 couldn't tell what tar on :server put into the archive, so it wasn't kept. Layer8 needs GNU tar there (on Alpine: apk add tar).",
+                        server = self.server
+                    ),
+                }));
             }
-        }
+        };
+        let files = BackupFiles(vec![BackupFile::Archive {
+            path,
+            size: received.size,
+            entries,
+            remark: remark(&received.said),
+        }]);
+        update!(backup { files }).await?;
+
+        Ok(None)
     }
 
     /// Remembers the folder of the server at the storage, which is about to hold a backup.

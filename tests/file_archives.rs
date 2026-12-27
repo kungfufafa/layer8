@@ -250,7 +250,7 @@ async fn a_volume_is_read_where_docker_keeps_it(_app: Application) {
     assert_eq!(missing.status, 3, "{}", missing.said);
     assert_eq!(
         archive_failure(Some(missing.status), &missing.said, SERVER),
-        "Volume Docker ini tidak ada di vps-1. Periksa nama volumenya."
+        "Volume Docker ini tidak ada di vps-1. Kalau namanya salah, pilih “Berhenti backup” di jadwal ini, lalu tambahkan volume yang benar."
     );
 }
 
@@ -294,7 +294,7 @@ async fn a_path_that_doesnt_exist_fails_the_backup_by_its_name(_app: Application
     assert_eq!(
         archive_failure(Some(made.status), &made.said, SERVER),
         format!(
-            "{} tidak ada di vps-1. Perbaiki path di jadwal backup-nya.",
+            "{} tidak ada di vps-1. Pilih “Berhenti backup” di jadwal ini, lalu tambahkan lagi dengan path yang benar.",
             folder.path("gone")
         )
     );
@@ -464,7 +464,7 @@ async fn an_archive_that_would_hold_nothing_fails(_app: Application) {
     assert_eq!(entries(&made.said), Some(0), "{}", made.said);
     assert_eq!(
         archive_failure(Some(made.status), &made.said, SERVER),
-        "Tidak ada yang bisa di-backup di vps-1: path-nya kosong, atau semua isinya dikecualikan. Periksa path dan pengecualiannya."
+        "Tidak ada yang bisa di-backup di vps-1: path-nya kosong, atau semua isinya dikecualikan. Pilih “Berhenti backup” di jadwal ini, lalu tambahkan lagi dengan path atau pengecualian lain."
     );
 }
 
@@ -559,19 +559,19 @@ test ! -e "$copy/real""#);
             ["dangling"].as_slice(),
             2,
             format!(
-                "{} tidak ada di vps-1. Perbaiki path di jadwal backup-nya.",
+                "{} tidak ada di vps-1. Pilih “Berhenti backup” di jadwal ini, lalu tambahkan lagi dengan path yang benar.",
                 folder.path("dangling")
             ),
         ),
         (
             &["one", "two"],
             3,
-            "Dua path di jadwal backup ini adalah link ke tujuan yang namanya sama, jadi keduanya tidak bisa diikuti. Tulis salah satu tujuannya langsung.".to_owned(),
+            "Dua path di jadwal backup ini adalah link ke tujuan yang namanya sama, jadi keduanya tidak bisa diikuti. Pilih “Berhenti backup” di jadwal ini, lalu tambahkan lagi dengan tujuan salah satunya.".to_owned(),
         ),
         (
             &["to root"],
             3,
-            "Salah satu path di jadwal backup ini adalah link ke /, /proc, /sys, atau /dev, yang tidak di-backup. Tulis folder yang dimaksud.".to_owned(),
+            "Salah satu path di jadwal backup ini adalah link ke /, /proc, /sys, atau /dev, yang tidak di-backup. Pilih “Berhenti backup” di jadwal ini, lalu tambahkan lagi dengan folder yang dimaksud.".to_owned(),
         ),
     ] {
         let paths: Vec<String> = names.iter().map(|name| folder.path(name)).collect();
