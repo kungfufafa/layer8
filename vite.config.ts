@@ -5,7 +5,7 @@ import laravel from 'laravel-vite-plugin';
 import icons from 'unplugin-icons/vite';
 import { defineConfig, lazyPlugins } from 'vite-plus';
 
-export default defineConfig(({ isSsrBuild }) => ({
+export default defineConfig(({ isSsrBuild, mode }) => ({
     lint: {
         ignorePatterns: ['public/**', 'bootstrap/ssr/**', 'storage/**', 'target/**'],
         options: { denyWarnings: true, typeAware: true, typeCheck: true },
@@ -17,11 +17,13 @@ export default defineConfig(({ isSsrBuild }) => ({
         ignorePatterns: ['**/*.md', 'resources/views/**'],
     },
     plugins: lazyPlugins(() => [
-        laravel({
-            input: 'resources/js/app.tsx',
-            refresh: ['resources/views/**'],
-            detectTls: false,
-        }),
+        // It serves the app, which tests don't need, and refuses to run in CI. Tests get its alias below.
+        mode !== 'test' &&
+            laravel({
+                input: 'resources/js/app.tsx',
+                refresh: ['resources/views/**'],
+                detectTls: false,
+            }),
         inertia(),
         react(),
         tailwindcss(),
@@ -31,6 +33,7 @@ export default defineConfig(({ isSsrBuild }) => ({
     test: {
         include: ['resources/js/**/*.test.{ts,tsx}'],
         environment: 'jsdom',
+        alias: { '@': '/resources/js' },
     },
     server: {
         host: 'localhost',
