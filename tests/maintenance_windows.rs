@@ -268,7 +268,12 @@ async fn overlapping_and_touching_windows_mute_until_the_last_of_them_ends(app: 
     app.travel_to(at("2026-12-24T03:00:00Z"));
     run(&app, 1, MINUTE, 200, true).await?;
     let server = json!(toko.server.id);
-    mute(&app, &admin, json!({ "compute_node_id": server, "ends_at": "2026-12-24T04:00:00Z" })).await?;
+    mute(
+        &app,
+        &admin,
+        json!({ "compute_node_id": server, "ends_at": "2026-12-24T04:00:00Z" }),
+    )
+    .await?;
     mute(
         &app,
         &admin,
@@ -670,7 +675,10 @@ async fn an_editor_with_one_client_mutes_ends_and_extends_only_what_they_may_cha
         .acting_as(&editor)
         .await
         .assert_valid(&[]);
-    assert_eq!(MaintenanceWindow::find_or_fail(own.id).await?.ends_at, at("2026-12-24T03:00:00Z"));
+    assert_eq!(
+        MaintenanceWindow::find_or_fail(own.id).await?.ends_at,
+        at("2026-12-24T03:00:00Z")
+    );
 
     let post = async |fields: Value| {
         let mut body = json!({ "ends_at": ends_at, "reason": "Coba" });
@@ -680,8 +688,12 @@ async fn an_editor_with_one_client_mutes_ends_and_extends_only_what_they_may_cha
         app.post("/maintenance-windows").json(body).acting_as(&editor).await
     };
     post(json!({})).await.assert_invalid(&["target"]);
-    post(json!({ "compute_node_id": shared.id })).await.assert_invalid(&["target"]);
-    post(json!({ "project_id": lain.project.id })).await.assert_client_error();
+    post(json!({ "compute_node_id": shared.id }))
+        .await
+        .assert_invalid(&["target"]);
+    post(json!({ "project_id": lain.project.id }))
+        .await
+        .assert_client_error();
     for window in [&theirs, &everything] {
         let path = format!("/maintenance-windows/{}", window.id);
         app.delete(&path).acting_as(&editor).await.assert_not_found();
@@ -694,7 +706,10 @@ async fn an_editor_with_one_client_mutes_ends_and_extends_only_what_they_may_cha
     let path = format!("/maintenance-windows/{}", on_shared.id);
     app.delete(&path).acting_as(&editor).await.assert_invalid(&["item"]);
     assert_eq!(MaintenanceWindow::query().count().await?, 4);
-    assert_eq!(MaintenanceWindow::find_or_fail(on_shared.id).await?.ends_at, at("2026-12-24T06:00:00Z"));
+    assert_eq!(
+        MaintenanceWindow::find_or_fail(on_shared.id).await?.ends_at,
+        at("2026-12-24T06:00:00Z")
+    );
 
     app.post("/maintenance-windows")
         .json(json!({ "client_id": toko.client.id, "ends_at": ends_at, "reason": "Coba" }))
@@ -874,7 +889,10 @@ async fn hear(model: &mut Model, heard: &[String], toko: &Side, context: &str) -
     let now = laravel::now().timestamp();
     let status = shop_status().await?;
     for message in heard {
-        assert!(!is_shop_muted(toko, now).await?, "{context}: {message} was told in a window");
+        assert!(
+            !is_shop_muted(toko, now).await?,
+            "{context}: {message} was told in a window"
+        );
         assert!(!model.is_paused, "{context}: {message} was told to a paused channel");
         match message.as_str() {
             DOWN => {
@@ -895,7 +913,12 @@ async fn hear(model: &mut Model, heard: &[String], toko: &Side, context: &str) -
 
 /// Once nothing holds it back, the channel's last word is what is true: "down" while the shop is down, and "up"
 /// once it came back after "down".
-async fn ensure_caught_up(model: &Model, channel: &NotificationChannel, toko: &Side, context: &str) -> laravel::Result<()> {
+async fn ensure_caught_up(
+    model: &Model,
+    channel: &NotificationChannel,
+    toko: &Side,
+    context: &str,
+) -> laravel::Result<()> {
     let now = laravel::now().timestamp();
     let channel = NotificationChannel::find_or_fail(channel.id).await?;
     if model.is_paused || channel.failing_since.is_some() || is_shop_muted(toko, now).await? {
@@ -928,7 +951,15 @@ async fn ensure_planned_as_begun(model: &mut Model, toko: &Side, context: &str) 
     Ok(())
 }
 
-async fn take(app: &Application, admin: &User, model: &mut Model, dice: &mut Dice, toko: &Side, lain: &Side, step: Move) -> laravel::Result<()> {
+async fn take(
+    app: &Application,
+    admin: &User,
+    model: &mut Model,
+    dice: &mut Dice,
+    toko: &Side,
+    lain: &Side,
+    step: Move,
+) -> laravel::Result<()> {
     let now = laravel::now().timestamp();
     let windows = MaintenanceWindow::query().get().await?;
     let window_path = |window: &MaintenanceWindow| format!("/maintenance-windows/{}", window.id);
@@ -957,7 +988,11 @@ async fn take(app: &Application, admin: &User, model: &mut Model, dice: &mut Dic
             let open: Vec<&MaintenanceWindow> = windows.iter().filter(|window| window.is_open_at(now)).collect();
             if let Some(window) = dice.pick(&open) {
                 match step {
-                    Move::EndEarly => app.delete(&window_path(window)).acting_as(admin).await.assert_valid(&[]),
+                    Move::EndEarly => app
+                        .delete(&window_path(window))
+                        .acting_as(admin)
+                        .await
+                        .assert_valid(&[]),
                     _ => app
                         .put(&window_path(window))
                         .json(json!({ "ends_at": window.ends_at + 30.minutes(), "reason": "Lebih lama" }))
@@ -970,7 +1005,10 @@ async fn take(app: &Application, admin: &User, model: &mut Model, dice: &mut Dic
         Move::TakeBack => {
             let planned: Vec<&MaintenanceWindow> = windows.iter().filter(|window| window.starts_at > now).collect();
             if let Some(window) = dice.pick(&planned) {
-                app.delete(&window_path(window)).acting_as(admin).await.assert_valid(&[]);
+                app.delete(&window_path(window))
+                    .acting_as(admin)
+                    .await
+                    .assert_valid(&[]);
             }
         }
         Move::Telegram => model.is_telegram_up = !model.is_telegram_up,
@@ -1060,7 +1098,10 @@ async fn every_generated_history_of_windows_tells_what_is_true_once_and_nothing_
         }
 
         let channel = NotificationChannel::find_or_fail(channel.id).await?;
-        assert_eq!(channel.failing_since, None, "seed {seed}: the channel is still failing at the end");
+        assert_eq!(
+            channel.failing_since, None,
+            "seed {seed}: the channel is still failing at the end"
+        );
     }
 
     Ok(())

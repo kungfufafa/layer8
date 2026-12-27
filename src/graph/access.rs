@@ -398,7 +398,11 @@ impl Graph {
             (Some(SubjectType::Channel), _) => (lang::get!("a channel"), String::new(), false),
             (Some(SubjectType::Window), _) => {
                 let name = start.unwrap_or_else(|| lang::get!("everything"));
-                (lang::get!("a maintenance window for :name", name = name), String::new(), false)
+                (
+                    lang::get!("a maintenance window for :name", name = name),
+                    String::new(),
+                    false,
+                )
             }
             (None, Some(entity_type)) if change.entity_id.is_none() => (
                 lang::get!("several :kind", kind = entity_type.label()),

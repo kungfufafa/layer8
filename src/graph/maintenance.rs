@@ -135,7 +135,9 @@ impl Graph {
 
         nearest
             .into_iter()
-            .flat_map(|server| std::iter::once(server.id).chain(self.servers_of(server).into_iter().map(|host| host.id)))
+            .flat_map(|server| {
+                std::iter::once(server.id).chain(self.servers_of(server).into_iter().map(|host| host.id))
+            })
             .collect()
     }
 

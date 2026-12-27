@@ -108,7 +108,9 @@ pub async fn update(
     ensure_not_over(&maintenance_window, now)?;
     let starts_at = match maintenance_window.starts_at <= now {
         true => maintenance_window.starts_at,
-        false => input.starts_at.map_or(maintenance_window.starts_at, |starts_at| starts_at.max(now)),
+        false => input
+            .starts_at
+            .map_or(maintenance_window.starts_at, |starts_at| starts_at.max(now)),
     };
     let ends_at = check_times(starts_at, input.ends_at, now)?;
 
@@ -118,7 +120,10 @@ pub async fn update(
         reason: input.reason.trim(),
     })
     .await?;
-    let summary = lang::get!("The maintenance window for :name was changed.", name = name_of(target).await?);
+    let summary = lang::get!(
+        "The maintenance window for :name was changed.",
+        name = name_of(target).await?
+    );
     Change::record_window(&maintenance_window, ChangeAction::Update, summary).await?;
 
     toast(&lang::get!("The maintenance window was saved."))

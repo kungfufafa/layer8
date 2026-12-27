@@ -122,7 +122,12 @@ pub async fn announce(
     told: impl AsyncFnOnce() -> laravel::Result<()>,
 ) -> laravel::Result<()> {
     let items = alert.items.iter().map(|item| Subject::Item(item.subject.clone()));
-    let subjects: Vec<String> = about.iter().cloned().chain(items).map(|subject| subject.to_string()).collect();
+    let subjects: Vec<String> = about
+        .iter()
+        .cloned()
+        .chain(items)
+        .map(|subject| subject.to_string())
+        .collect();
     let payload = crypt::encrypt_string(&serde_json::to_string(&with_clients(alert, graph))?)?;
     let now = laravel::now().timestamp();
     let rows = channels.iter().map(|channel| {

@@ -497,7 +497,11 @@ async fn a_resumed_chat_hears_the_last_word_about_a_site(app: Application) -> la
     pause(&app, &telegram, true).await?;
     run(&app, 5, MINUTE, 502, true).await?;
     run(&app, 30, MINUTE, 200, true).await?;
-    let after = [pause(&app, &telegram, false).await?, run(&app, 3, HOUR, 200, true).await?].concat();
+    let after = [
+        pause(&app, &telegram, false).await?,
+        run(&app, 3, HOUR, 200, true).await?,
+    ]
+    .concat();
     assert_eq!(after, Vec::<String>::new());
 
     Ok(())

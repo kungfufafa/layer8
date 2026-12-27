@@ -742,8 +742,14 @@ async fn a_resumed_channel_hears_at_once_what_is_still_true(app: Application) ->
         .filter(Subscription::plan_name.eq("gamma.example"))
         .first_or_fail()
         .await?;
-    update!(gamma { expires_on: on("2028-06-01") }).await?;
-    update!(alfa { expires_on: on("2028-06-01") }).await?;
+    update!(gamma {
+        expires_on: on("2028-06-01")
+    })
+    .await?;
+    update!(alfa {
+        expires_on: on("2028-06-01")
+    })
+    .await?;
     app.travel(1.days());
     send_alerts().await?;
     assert_eq!(receiver.heard().len(), 1);
@@ -761,7 +767,11 @@ async fn a_resumed_channel_hears_at_once_what_is_still_true(app: Application) ->
     assert_eq!(heard.len(), 2);
     assert!(heard[1].body.contains("beta.example"), "{}", heard[1].body);
     assert_eq!(
-        sendings().await?.iter().map(|sending| sending.state).collect::<Vec<_>>(),
+        sendings()
+            .await?
+            .iter()
+            .map(|sending| sending.state)
+            .collect::<Vec<_>>(),
         [SendingState::Dropped, SendingState::Sent, SendingState::Dropped]
     );
     app.get("/monitors")
@@ -775,7 +785,8 @@ async fn a_resumed_channel_hears_at_once_what_is_still_true(app: Application) ->
 }
 
 /// A channel that comes back hears what waited for it at once and in its order, whether a sending or "Kirim tes"
-/// arrived first. While it fails, it's tried with its oldest sending alone, so that it costs one time limit.
+/// arrived first. While it fails, it's tried with its oldest sending alone when that one's turn comes, so that it
+/// costs one time limit, and what is new for it doesn't make it be tried sooner.
 #[laravel::test]
 async fn a_channel_that_works_again_hears_what_waited_at_once_and_in_its_order(
     app: Application,
@@ -784,8 +795,13 @@ async fn a_channel_that_works_again_hears_what_waited_at_once_and_in_its_order(
     let receiver = Receiver::start().await;
     let webhook = add_webhook(&app, &admin, &receiver.url(), None).await?;
     app.travel_to(at("2026-12-24T03:00:00Z"));
-    receiver.answer_with([Answer::Status(503); 6]);
-    for (minutes, name) in [(0, "alfa.example"), (1, "beta.example"), (5, "gamma.example"), (15, "delta.example")] {
+    receiver.answer_with([Answer::Status(503); 5]);
+    for (minutes, name) in [
+        (0, "alfa.example"),
+        (1, "beta.example"),
+        (5, "gamma.example"),
+        (15, "delta.example"),
+    ] {
         app.travel(minutes.minutes());
         subscription(name, "2027-01-10").await?;
         send_alerts().await?;
@@ -796,6 +812,7 @@ async fn a_channel_that_works_again_hears_what_waited_at_once_and_in_its_order(
     app.travel(1.minutes());
     subscription("epsilon.example", "2027-01-10").await?;
     send_alerts().await?;
+    assert_eq!(receiver.heard().len(), 4);
     app.post("/channel-tests")
         .json(json!({ "notification_channel_id": webhook.id }))
         .acting_as(&admin)
@@ -807,7 +824,7 @@ async fn a_channel_that_works_again_hears_what_waited_at_once_and_in_its_order(
         .await
         .assert_valid(&[]);
 
-    let order: Vec<String> = receiver.heard()[6..]
+    let order: Vec<String> = receiver.heard()[5..]
         .iter()
         .map(|heard| heard.headers["x-layer8-delivery"].clone())
         .collect();
