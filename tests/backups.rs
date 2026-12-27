@@ -4,8 +4,8 @@ use std::sync::{Arc, Mutex};
 use app::actions::start_due_backups;
 use app::graph::{Graph, ProblemCode};
 use app::models::{
-    Backup, BackupDestination, BackupPlan, BackupStatus, ComputeCategory, ComputeNode, DataResource, DataStore,
-    DnsRecord, ServerConnection, Subdomain, User,
+    Backup, BackupDestination, BackupPlace, BackupPlan, BackupStatus, ComputeCategory, ComputeNode, DataResource,
+    DataStore, DnsRecord, ServerConnection, Subdomain, User,
 };
 use app::sources::Specs;
 use laravel::auth::social::{self, Provider};
@@ -363,12 +363,19 @@ async fn databases_are_backed_up_and_the_backup_is_tried_out(app: Application) -
         .await
         .assert_not_found();
 
-    // The files stay when it's no longer backed up...
+    // The files stay when it's no longer backed up, and so does where they are...
     app.delete(format!("/backup-plans/{}", plan.id))
         .acting_as(&user)
         .await
         .assert_redirect();
     assert_eq!(files.lock().unwrap().len(), 2);
+    let remembered: Vec<_> = BackupPlace::query()
+        .get()
+        .await?
+        .into_iter()
+        .map(|place| (place.backup_destination_id, place.path))
+        .collect();
+    assert_eq!(remembered, [(plan.backup_destination_id, "vps-1".to_owned())]);
     assert_eq!(DataStore::find_or_fail(store.id).await?.backup_target, None);
 
     Ok(())

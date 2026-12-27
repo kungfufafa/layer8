@@ -33,6 +33,9 @@ const NOT_ITEMS: [&str; 5] = ["conversation", "template", "token", "fallback", "
 /// Input that names something besides an item, which everyone may name.
 const NOT_ITEM_IDS: [&str; 1] = ["ai_connection_id"];
 
+/// Routes whose body is a file, streamed by the handler as it comes.
+const FILE_BODIES: [&str; 1] = ["/backup-destinations/{backup_destination}/files"];
+
 #[middleware]
 pub async fn authorize_access(auth: Auth<User>, request: Request, next: Next) -> laravel::Result<Response> {
     let (request, graph) = within_access(auth, request).await?;
@@ -122,8 +125,17 @@ fn within_access(
 }
 
 /// Whether a body is input that names items, as JSON or a form. Any other body, such as a file that is
-/// uploaded, is left for the handler to stream, and holds no input to read anyway.
+/// uploaded, is left for the handler to stream, and holds no input to read anyway. A route that only takes
+/// files is never read here, whatever the body calls itself, because it has no limit for its size, and
+/// its handler refuses whoever may not send there before it reads anything.
 pub(super) fn carries_input(request: &Request) -> bool {
+    let takes_files = request
+        .current_route()
+        .is_some_and(|route| FILE_BODIES.contains(&route.uri()));
+    if takes_files {
+        return false;
+    }
+
     let kind = request.header("content-type").unwrap_or_default().to_ascii_lowercase();
     let kind = kind.split(';').next().unwrap_or_default().trim();
 

@@ -121,6 +121,40 @@ pub async fn set_access(user: &User, access: &AccessInput, field: &str) -> larav
     .await
 }
 
+/// Gives someone one storage to look through or to manage, or takes it from them, and leaves the rest of what they
+/// may do as it was.
+pub async fn set_storage_ability(
+    user: &User,
+    storage: &BackupDestination,
+    ability: Option<StorageAbility>,
+) -> laravel::Result<()> {
+    narrowing(user, async |user| {
+        if user.role == Role::Admin {
+            invalid!(ability => lang::get!(":name is an admin, who opens every storage.", name = user.name));
+        }
+        if user.role == Role::Viewer && ability == Some(StorageAbility::Manage) {
+            invalid!(ability => lang::get!("A viewer may only look at a storage."));
+        }
+
+        StoragePermission::query()
+            .filter(StoragePermission::user_id.eq(user.id))
+            .filter(StoragePermission::backup_destination_id.eq(storage.id))
+            .delete()
+            .await?;
+        if let Some(ability) = ability {
+            create!(StoragePermission {
+                user_id: user.id,
+                backup_destination_id: storage.id,
+                ability,
+            })
+            .await?;
+        }
+
+        Ok(())
+    })
+    .await
+}
+
 /// Changes what someone may do with their row locked, so that a role and an access saved at the same
 /// time are decided one after the other, each from what the other left. When it takes something away,
 /// that moment is kept...

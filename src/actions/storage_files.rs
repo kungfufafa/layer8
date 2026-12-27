@@ -72,10 +72,15 @@ impl Files {
 
         Ok(Ok(Self {
             storage: Storage::open(&config, &root)?,
-            backups: backup_folders(&destination).await?,
+            backups: backup_folders(&destination, &config).await?,
             sees_backups: access.role == Role::Admin,
             destination,
         }))
+    }
+
+    /// Whether a folder is one of backups, which nobody uploads into.
+    pub fn is_backup_folder(&self, folder: &StoragePath) -> bool {
+        !folder.is_root() && self.backups.hold(folder)
     }
 
     /// What is in a folder, or `None` when there's no such folder for this person.
@@ -89,10 +94,31 @@ impl Files {
             Ok(None) => return Ok(Ok(None)),
             Err(failure) => return Ok(Err(failure)),
         };
+        for entry in listed.iter().filter(|entry| entry.is_left_behind()) {
+            if let Some(path) = entry.at(folder) {
+                // Another try comes with the next look...
+                let _ = self.storage.delete_file(&path).await;
+            }
+        }
         let shown = self.shown(folder, listed).await;
         self.keep_login().await?;
 
         Ok(shown.map(Some))
+    }
+
+    /// What has one of these names in a folder, as this person sees it.
+    pub async fn taken(
+        &mut self,
+        folder: &StoragePath,
+        names: &[String],
+    ) -> laravel::Result<Result<Vec<Shown>, String>> {
+        Ok(self.list(folder).await?.map(|entries| {
+            entries
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|entry| names.contains(&entry.name))
+                .collect()
+        }))
     }
 
     /// The files and folders below a folder whose names hold these words.
@@ -160,14 +186,26 @@ impl Files {
             Ok(existing) => existing,
             Err(failure) => return Ok(Err(failure)),
         };
-        if existing.is_some_and(|entry| entry.is_folder) {
+        if existing.as_ref().is_some_and(|entry| entry.is_folder) {
             let name = path.name().unwrap_or_default();
             return Ok(Err(lang::get!("There's a folder called :name here.", name = name)));
         }
 
         let size = match self.storage.keep(path, contents, upload_limit(), replaces).await {
             Ok(size) => size,
-            Err(failure) => return Ok(Err(failure)),
+            Err(failure) => {
+                // A server may let go of the old file before the new one takes its place, and then fail...
+                if existing.is_some() && matches!(self.storage.entry(path).await, Ok(None)) {
+                    let summary = lang::get!(
+                        ":path was deleted from :storage, and the new file couldn't take its place.",
+                        path = path.to_string(),
+                        storage = self.destination.name.clone()
+                    );
+                    Change::record_about(&self.destination, ChangeAction::Delete, summary).await?;
+                }
+
+                return Ok(Err(failure));
+            }
         };
         self.keep_login().await?;
         let summary = lang::get!(
@@ -180,7 +218,8 @@ impl Files {
         Ok(Ok(size))
     }
 
-    /// Deletes a file, or a folder with everything in it but backups, and writes down that it was.
+    /// Deletes a file, or a folder with everything in it but backups, and writes down that it was, also when only
+    /// a part of a folder went before something failed.
     pub async fn delete(&mut self, path: &StoragePath) -> laravel::Result<Result<(), String>> {
         if let Err(refusal) = self.refuse_change(path) {
             return Ok(Err(refusal));
@@ -191,28 +230,35 @@ impl Files {
             Ok(None) => return Ok(Err(gone())),
             Err(failure) => return Ok(Err(failure)),
         };
-        let deleted = match (entry.is_folder, self.backups.are_below(path)) {
-            (true, true) => self.delete_around_backups(path).await,
-            (true, false) => self.storage.delete_folder(path).await,
-            (false, _) => self.storage.delete_file(path).await,
+        let deleted = match entry.is_folder {
+            true => self.delete_folder(path).await,
+            false => self.storage.delete_file(path).await.map_err(Unfinished::untouched),
         };
-        if let Err(failure) = deleted {
-            return Ok(Err(failure));
+        self.keep_login().await?;
+        let (shown, storage) = (path.to_string(), self.destination.name.clone());
+        let summary = match &deleted {
+            Ok(()) if entry.is_folder => Some(lang::get!(
+                "The folder :path was deleted from :storage.",
+                path = shown,
+                storage = storage
+            )),
+            Ok(()) => Some(lang::get!(
+                ":path was deleted from :storage.",
+                path = shown,
+                storage = storage
+            )),
+            Err(unfinished) if unfinished.is_partly => Some(lang::get!(
+                "Part of the folder :path was deleted from :storage before it failed.",
+                path = shown,
+                storage = storage
+            )),
+            Err(_) => None,
+        };
+        if let Some(summary) = summary {
+            Change::record_about(&self.destination, ChangeAction::Delete, summary).await?;
         }
 
-        self.keep_login().await?;
-        let (path, storage) = (path.to_string(), self.destination.name.clone());
-        let summary = match entry.is_folder {
-            true => lang::get!(
-                "The folder :path was deleted from :storage.",
-                path = path,
-                storage = storage
-            ),
-            false => lang::get!(":path was deleted from :storage.", path = path, storage = storage),
-        };
-        Change::record_about(&self.destination, ChangeAction::Delete, summary).await?;
-
-        Ok(Ok(()))
+        Ok(deleted.map_err(|unfinished| unfinished.failure))
     }
 
     /// Whether what is at a path is kept from this person, as backups are from whoever isn't an admin.
@@ -225,9 +271,7 @@ impl Files {
     fn refuse_change(&self, path: &StoragePath) -> Result<(), String> {
         match (path.is_root(), self.backups.hold(path), self.sees_backups) {
             (true, _, _) => Err(lang::get!("Choose a file or a folder in the storage.")),
-            (_, true, true) => Err(lang::get!(
-                "Backups are kept here. They're only changed by their schedule."
-            )),
+            (_, true, true) => Err(keeps_backups()),
             (_, true, false) => Err(gone()),
             _ => Ok(()),
         }
@@ -236,7 +280,7 @@ impl Files {
     async fn shown(&self, folder: &StoragePath, entries: Vec<FileEntry>) -> Result<Vec<Shown>, String> {
         let mut shown = Vec::new();
 
-        for entry in entries {
+        for entry in entries.into_iter().filter(|entry| !entry.is_uploading()) {
             let Some(path) = entry.at(folder) else { continue };
 
             if self.is_visible(&path, entry.is_folder).await? {
@@ -281,24 +325,70 @@ impl Files {
         })
     }
 
-    /// Deletes everything in a folder but the backups, and the folder itself if nothing is left in it.
-    fn delete_around_backups<'a>(&'a self, folder: &'a StoragePath) -> Answer<'a, ()> {
-        Box::pin(async move {
-            for entry in self.storage.entries(folder).await?.unwrap_or_default() {
-                let Some(path) = entry.at(folder) else { continue };
+    /// Deletes a folder with everything in it but what may be a backup, which is looked for at every depth, because
+    /// a backup can lie where no plan says. A folder that holds nothing else isn't deleted at all.
+    async fn delete_folder(&self, folder: &StoragePath) -> Result<(), Unfinished> {
+        let inside: Vec<(StoragePath, bool)> = self
+            .storage
+            .everything_in(folder)
+            .await
+            .map_err(Unfinished::untouched)?
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|entry| Some((entry.at(folder)?, entry.is_folder)))
+            .collect();
+        let kept: Vec<&StoragePath> = inside
+            .iter()
+            .map(|(path, _)| path)
+            .filter(|path| self.backups.hold(path))
+            .collect();
 
-                match (entry.is_folder, self.backups.hold(&path), self.backups.are_below(&path)) {
-                    (_, true, _) => {}
-                    (true, _, true) => self.delete_around_backups(&path).await?,
-                    (true, _, false) => self.storage.delete_folder(&path).await?,
-                    (false, _, _) => self.storage.delete_file(&path).await?,
-                }
+        if kept.is_empty() {
+            return match self.storage.delete_folder(folder).await {
+                Ok(()) => Ok(()),
+                Err(failure) => Err(self.unfinished(folder, inside.len(), failure).await),
+            };
+        }
+
+        let holds_kept = |path: &StoragePath| kept.iter().any(|backup| backup.is_inside(path));
+        let is_deleted = |path: &StoragePath| !self.backups.hold(path) && !holds_kept(path);
+        // What goes with a folder that is deleted needn't be deleted by itself...
+        let deleted: Vec<&(StoragePath, bool)> = inside
+            .iter()
+            .filter(|(path, _)| is_deleted(path) && !path.folders_in(folder).any(|above| is_deleted(&above)))
+            .collect();
+
+        if deleted.is_empty() {
+            return Err(Unfinished::untouched(match self.sees_backups {
+                true => keeps_backups(),
+                false => gone(),
+            }));
+        }
+
+        for (index, (path, is_folder)) in deleted.iter().enumerate() {
+            let result = match is_folder {
+                true => self.storage.delete_folder(path).await,
+                false => self.storage.delete_file(path).await,
+            };
+
+            if let Err(failure) = result {
+                let was_inside = inside.iter().filter(|(inner, _)| inner.is_inside(path)).count();
+                let is_partly =
+                    index > 0 || (*is_folder && self.unfinished(path, was_inside, String::new()).await.is_partly);
+
+                return Err(Unfinished { failure, is_partly });
             }
+        }
 
-            self.storage.delete_empty_folder(folder).await;
+        Ok(())
+    }
 
-            Ok(())
-        })
+    /// Why deleting a folder failed, and whether some of what was in it went anyway.
+    async fn unfinished(&self, folder: &StoragePath, before: usize, failure: String) -> Unfinished {
+        let left = self.storage.everything_in(folder).await;
+        let is_partly = !matches!(left, Ok(Some(left)) if left.len() == before);
+
+        Unfinished { failure, is_partly }
     }
 
     /// Keeps a login that `rclone` renewed, unless someone saved newer settings meanwhile.
@@ -317,4 +407,23 @@ pub fn upload_limit() -> u64 {
 
 fn gone() -> String {
     lang::get!("This isn't there anymore.")
+}
+
+fn keeps_backups() -> String {
+    lang::get!("Backups are kept here. They're only changed by their schedule.")
+}
+
+/// Why a deletion stopped, and whether something went before it did.
+struct Unfinished {
+    failure: String,
+    is_partly: bool,
+}
+
+impl Unfinished {
+    fn untouched(failure: String) -> Self {
+        Self {
+            failure,
+            is_partly: false,
+        }
+    }
 }

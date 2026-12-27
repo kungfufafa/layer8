@@ -35,8 +35,8 @@ pub use ai_connection::{AiConnection, AiProvider};
 pub use alert::{Alert, AlertKind, Announcement, format_time};
 pub use app::{App, AppFactory, Deployment, DeploymentFactory, Workload};
 pub use backup::{
-    Access, BACKUP_TIMEOUT_HOURS, Backup, BackupDestination, BackupFile, BackupFiles, BackupPlan, BackupStatus,
-    DestinationKind, Engine, Frequency, Timing,
+    Access, BACKUP_TIMEOUT_HOURS, Backup, BackupDestination, BackupFile, BackupFiles, BackupPlace, BackupPlan,
+    BackupStatus, DestinationKind, Engine, Frequency, Timing,
 };
 pub use catalog::{GraphKind, GraphSetting, StackTemplate};
 pub use change::{Change, ChangeAction, Check, FieldChange, Origin, Subject, SubjectType};

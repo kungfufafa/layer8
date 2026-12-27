@@ -5,12 +5,15 @@ use std::fs;
 use std::path::Path;
 
 use app::models::{
-    Access, BackupDestination, BackupPlan, Change, ChangeAction, ComputeCategory, ComputeNode, DataStore,
-    DestinationKind, Engine, Frequency, Role, StorageAbility, StoragePermission, SubjectType, User,
+    Access, Backup, BackupDestination, BackupFile, BackupFiles, BackupPlace, BackupPlan, BackupStatus, Change,
+    ChangeAction, ComputeCategory, ComputeNode, DataStore, DestinationKind, Engine, Frequency, Role, SelfBackup,
+    StorageAbility, StoragePermission, SubjectType, User,
 };
 use laravel::crypt;
+use laravel::db::{self, col};
 use laravel::model::{create, update};
 use laravel::process::{self, FakeResult, Invocation, ProcessFake};
+use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use serde_json::Value;
 use tempfile::TempDir;
@@ -18,6 +21,14 @@ use tempfile::TempDir;
 const CONFIG: &str = "[fil]\ntype = sftp\nhost = files.example\nuser = layer8\n";
 
 const BACKUP: &str = "arsip/layer8/layer8-2026.sqlite.gz";
+
+/// What Layer8 names a backup of its own, and of a database of the server Web 1.
+const OWN_BACKUP: &str = "cadangan/layer8/layer8-20261227T020000Z-0123456789ab-k3x9q2.sqlite.gz";
+
+const DUMP: &str = "cadangan/web-1/toko/toko-2026-12-27-020000.dump";
+
+/// What someone besides the admins reads of a storage that fails, whatever it answered.
+const OUT_OF_REACH: &str = "Penyimpanan ini sedang tidak bisa dihubungi. Minta admin memeriksanya.";
 
 /// A server with the files of an office in `arsip`, which is also where Layer8 keeps its backups.
 fn office() -> TempDir {
@@ -381,7 +392,10 @@ async fn backups_are_shown_to_admins_only_and_changed_by_nobody(app: Application
 
     for path in ["arsip/layer8", "arsip/LAYER8", "Arsip/Layer8"] {
         let listed = listing(&app, &manager, &folder_at(&office, path)).await;
-        assert_eq!(listed, json!({ "entries": [], "total": 0, "page": 1, "pages": 1 }));
+        assert_eq!(
+            listed,
+            json!({ "entries": [], "total": 0, "page": 1, "pages": 1, "may_upload": false })
+        );
     }
     let search = |words: &str| format!("/backup-destinations/{}?search={words}", office.id);
     assert_eq!(names(&listing(&app, &manager, &search("2026")).await), ["2026.pdf"]);
@@ -496,8 +510,9 @@ async fn the_backups_of_another_storage_on_the_same_login_are_backups_too(app: A
         .assert_not_found();
     app.delete(file_at(&office, "cadangan"))
         .acting_as(&admin)
+        .header("accept", "application/json")
         .await
-        .assert_redirect();
+        .assert_invalid_messages(&[("path", "Di sini tersimpan backup")]);
     assert!(kept.is_file());
 
     Ok(())
@@ -729,6 +744,102 @@ async fn giving_a_storage_and_taking_it_away_is_written_down_at_it(app: Applicat
 }
 
 #[laravel::test]
+async fn a_storage_is_given_and_taken_on_its_own_page(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let office = storage("Kantor", Access::AllFiles).await?;
+    let warehouse = storage("Gudang", Access::AllFiles).await?;
+    let editor = User::factory().editor().create().await?;
+    let viewer = User::factory().viewer().create().await?;
+    app.put(format!("/users/{}/access", editor.id))
+        .acting_as(&admin)
+        .json(json!({ "sees_all_clients": true, "storages": [{ "id": warehouse.id, "ability": "view" }] }))
+        .await
+        .assert_redirect();
+    let page = format!("/backup-destinations/{}", office.id);
+    let access = format!("{page}/access");
+    let give = async |user: &User, who: &User, ability: Value| {
+        app.put(&access)
+            .acting_as(user)
+            .header("accept", "application/json")
+            .json(json!({ "user_id": who.id, "ability": ability }))
+            .await
+    };
+    let people = async || -> Vec<(u64, Value)> {
+        let shown = app.get(&page).acting_as(&admin).await.assert_inertia();
+        let mut people: Vec<_> = shown
+            .prop("people")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .map(|person| (person["id"].as_u64().unwrap_or_default(), person["ability"].clone()))
+            .collect();
+        people.sort_by_key(|(id, _)| *id);
+
+        people
+    };
+
+    assert_eq!(people().await, [(editor.id, Value::Null), (viewer.id, Value::Null)]);
+    give(&admin, &editor, json!("manage")).await.assert_valid(&[]);
+    give(&admin, &viewer, json!("view")).await.assert_valid(&[]);
+    assert_eq!(
+        people().await,
+        [(editor.id, json!("manage")), (viewer.id, json!("view"))]
+    );
+
+    give(&admin, &viewer, json!("manage"))
+        .await
+        .assert_invalid_messages(&[("ability", "Peran Hanya melihat hanya bisa diberi akses Lihat.")]);
+    give(&admin, &admin, json!("view"))
+        .await
+        .assert_invalid_messages(&[("ability", "adalah admin")]);
+    give(&editor, &editor, json!("manage")).await.assert_forbidden();
+    give(&admin, &editor, Value::Null).await.assert_valid(&[]);
+
+    let mut given: Vec<_> = StoragePermission::query()
+        .get()
+        .await?
+        .into_iter()
+        .map(|permission| (permission.user_id, permission.backup_destination_id, permission.ability))
+        .collect();
+    given.sort();
+    assert_eq!(
+        given,
+        [
+            (editor.id, warehouse.id, StorageAbility::View),
+            (viewer.id, office.id, StorageAbility::View)
+        ]
+    );
+    let told: Vec<_> = Change::query()
+        .order_by(Change::id)
+        .get()
+        .await?
+        .into_iter()
+        .filter(|change| change.subject_id == Some(office.id))
+        .map(|change| (change.action, change.summary, change.changed_by))
+        .collect();
+    let by_admin = |action, summary: String| (action, summary, admin.name.clone());
+    assert_eq!(
+        told,
+        [
+            by_admin(
+                ChangeAction::Grant,
+                format!("{} boleh mengelola isi Kantor.", editor.name)
+            ),
+            by_admin(
+                ChangeAction::Grant,
+                format!("{} boleh melihat isi Kantor.", viewer.name)
+            ),
+            by_admin(
+                ChangeAction::Revoke,
+                format!("{} tidak bisa membuka Kantor lagi.", editor.name)
+            ),
+        ]
+    );
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn an_odd_name_reaches_rclone_as_one_name(app: Application) -> laravel::Result<()> {
     const ODD: &str = "-r \"kutip\" 'satu' a:b *.txt 😀";
     let entry = json!({ "Path": ODD, "Name": ODD, "Size": 3, "IsDir": false });
@@ -869,11 +980,16 @@ async fn what_s3_calls_a_folder_is_one_only_when_something_is_in_it(app: Applica
                 .map(|argument| argument.to_string_lossy().into_owned())
                 .collect();
             let nameless = json!({ "Path": "", "Name": "", "Size": -1, "IsDir": true });
-            let invoice = json!([{ "Path": "faktur.pdf", "Name": "faktur.pdf", "Size": 6, "IsDir": false }]);
+            let invoice = json!({ "Path": "faktur.pdf", "Name": "faktur.pdf", "Size": 6, "IsDir": false });
 
             match arguments.iter().map(String::as_str).collect::<Vec<_>>()[..] {
                 ["lsjson", "--stat", ..] => process::result().output(nameless.to_string()),
-                ["lsjson", "--no-mimetype", "--", "fil:arsip/2025"] => process::result().output(invoice.to_string()),
+                ["lsjson", "--no-mimetype", "--", "fil:arsip/2025"] => {
+                    process::result().output(json!([invoice]).to_string())
+                }
+                ["lsjson", "-R", "--no-mimetype", "--", "fil:arsip/2025"] => {
+                    process::result().output(as_lines(&[invoice]))
+                }
                 ["lsjson", "--no-mimetype", "--", _] => process::result().output("[]"),
                 ["purge", "--", "fil:arsip/2025"] => process::result(),
                 _ => panic!("unexpected: {}", process.command()),
@@ -909,6 +1025,572 @@ async fn what_s3_calls_a_folder_is_one_only_when_something_is_in_it(app: Applica
     Ok(())
 }
 
+/// A second storage on the server of the office, where Layer8 keeps its own backups and those of a server.
+async fn with_backups_of_web_1(folder: &Path) -> laravel::Result<BackupDestination> {
+    for (path, contents) in [(OWN_BACKUP, "cadangan layer8"), (DUMP, "cadangan toko")] {
+        let path = folder.join(path);
+        fs::create_dir_all(path.parent().expect("a file is in a folder"))?;
+        fs::write(path, contents)?;
+    }
+    let backups = create!(BackupDestination {
+        name: "Cadangan",
+        kind: DestinationKind::Sftp,
+        config: crypt::encrypt_string(CONFIG)?,
+        folder: "cadangan",
+        access: Access::BackupsOnly,
+        checked_at: laravel::now().timestamp(),
+    })
+    .await?;
+    plan_of_web_1(&backups).await?;
+
+    Ok(backups)
+}
+
+async fn plan_of_web_1(storage: &BackupDestination) -> laravel::Result<BackupPlan> {
+    let server = create!(ComputeNode {
+        name: "Web 1",
+        category: ComputeCategory::Host
+    })
+    .await?;
+    let store = create!(DataStore {
+        name: "toko",
+        kind: "postgresql"
+    })
+    .await?;
+
+    create!(BackupPlan {
+        data_store_id: store.id,
+        compute_node_id: server.id,
+        backup_destination_id: storage.id,
+        engine: Engine::Postgres,
+        frequency: Frequency::Daily,
+        hour: 2,
+        timezone: "Asia/Jakarta",
+        keep_days: 7,
+    })
+    .await
+}
+
+async fn upload_at(app: &Application, user: &User, url: String) -> TestResponse {
+    app.post(url)
+        .acting_as(user)
+        .header("accept", "application/json")
+        .body("palsu")
+        .await
+}
+
+async fn delete_at(app: &Application, user: &User, url: String) -> TestResponse {
+    app.delete(url)
+        .acting_as(user)
+        .header("accept", "application/json")
+        .await
+}
+
+#[laravel::test]
+async fn the_backups_of_a_storage_stay_hidden_however_another_one_reaches_them(
+    app: Application,
+) -> laravel::Result<()> {
+    let folder = office();
+    let _rclone = server(folder.path());
+    with_backups_of_web_1(folder.path()).await?;
+    let spellings = [
+        (
+            DestinationKind::Sftp,
+            "[fil]\ntype = sftp\nhost = FILES.example\nport = 22\nuser = layer8\n",
+        ),
+        (DestinationKind::Other, CONFIG),
+        (
+            DestinationKind::Other,
+            "[fil]\ntype = alias\nremote = server:\n\n[server]\ntype = sftp\nhost = files.example\nuser = layer8\n",
+        ),
+    ];
+
+    for (index, (kind, config)) in spellings.into_iter().enumerate() {
+        let files = create!(BackupDestination {
+            name: format!("Berkas {index}"),
+            kind,
+            config: crypt::encrypt_string(config)?,
+            folder: "kantor",
+            access: Access::AllFiles,
+            checked_at: laravel::now().timestamp(),
+        })
+        .await?;
+        let manager = given(&files, Role::Editor, StorageAbility::Manage).await?;
+
+        assert_eq!(names(&listing(&app, &manager, &folder_at(&files, "")).await), ["arsip"]);
+        for path in ["cadangan", "cadangan/layer8", "cadangan/web-1/toko"] {
+            let listed = listing(&app, &manager, &folder_at(&files, path)).await;
+            assert_eq!(names(&listed), Vec::<String>::new(), "{path} through {config}");
+        }
+        for words in ["20261227T", "toko", "cadangan"] {
+            let searched = listing(
+                &app,
+                &manager,
+                &format!("/backup-destinations/{}?search={words}", files.id),
+            )
+            .await;
+            assert_eq!(names(&searched), Vec::<String>::new(), "{words} through {config}");
+        }
+        for path in [OWN_BACKUP, DUMP] {
+            app.get(file_at(&files, path))
+                .acting_as(&manager)
+                .await
+                .assert_not_found();
+            for replaces in ["", "&replace=true"] {
+                upload_at(&app, &manager, format!("{}{replaces}", file_at(&files, path)))
+                    .await
+                    .assert_invalid_messages(&[("path", "Ini sudah tidak ada")]);
+            }
+        }
+        for path in [OWN_BACKUP, DUMP, "cadangan/web-1", "cadangan"] {
+            delete_at(&app, &manager, file_at(&files, path))
+                .await
+                .assert_invalid_messages(&[("path", "Ini sudah tidak ada")]);
+        }
+    }
+
+    assert_eq!(fs::read_to_string(folder.path().join(OWN_BACKUP))?, "cadangan layer8");
+    assert_eq!(fs::read_to_string(folder.path().join(DUMP))?, "cadangan toko");
+    assert_eq!(Change::query().count().await?, 0);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn backups_stay_hidden_after_their_plan_server_and_store_are_gone(app: Application) -> laravel::Result<()> {
+    let folder = office();
+    let forgotten = "arsip/lama/db/db-2025-12-01-020000.sql.gz";
+    for (path, contents) in [
+        ("arsip/web-1/toko/toko-2026-12-27-020000.dump", "cadangan toko"),
+        (forgotten, "cadangan lama"),
+        ("arsip/lama/catatan.txt", "catatan lama"),
+    ] {
+        let path = folder.path().join(path);
+        fs::create_dir_all(path.parent().expect("a file is in a folder"))?;
+        fs::write(path, contents)?;
+    }
+    let _rclone = server(folder.path());
+    let office = storage("Kantor", Access::AllFiles).await?;
+    let manager = given(&office, Role::Editor, StorageAbility::Manage).await?;
+    let plan = plan_of_web_1(&office).await?;
+    create!(Backup {
+        backup_plan_id: plan.id,
+        backup_destination_id: office.id,
+        status: BackupStatus::Succeeded,
+        files: BackupFiles(vec![BackupFile {
+            database: "toko".to_owned(),
+            path: "web-1/toko/toko-2026-12-27-020000.dump".to_owned(),
+            size: 13,
+        }]),
+        started_at: laravel::now().timestamp(),
+    })
+    .await?;
+    // As the backup that wrote it did...
+    create!(BackupPlace {
+        backup_destination_id: office.id,
+        path: "web-1"
+    })
+    .await?;
+
+    ComputeNode::find_or_fail(plan.compute_node_id).await?.delete().await?;
+    assert_eq!(BackupPlan::query().count().await?, 0);
+    assert_eq!(Backup::query().count().await?, 0);
+
+    assert_eq!(
+        names(&listing(&app, &manager, &folder_at(&office, "arsip")).await),
+        ["lama", "laporan", "catatan.txt"]
+    );
+    assert_eq!(
+        names(&listing(&app, &manager, &folder_at(&office, "arsip/lama/db")).await),
+        Vec::<String>::new()
+    );
+    for path in ["arsip/web-1/toko/toko-2026-12-27-020000.dump", forgotten] {
+        app.get(file_at(&office, path))
+            .acting_as(&manager)
+            .await
+            .assert_not_found();
+    }
+    delete_at(&app, &manager, file_at(&office, "arsip/web-1"))
+        .await
+        .assert_invalid_messages(&[("path", "Ini sudah tidak ada")]);
+    delete_at(&app, &manager, file_at(&office, "arsip/lama"))
+        .await
+        .assert_redirect();
+
+    assert!(
+        folder
+            .path()
+            .join("arsip/web-1/toko/toko-2026-12-27-020000.dump")
+            .is_file()
+    );
+    assert_eq!(fs::read_to_string(folder.path().join(forgotten))?, "cadangan lama");
+    assert!(!folder.path().join("arsip/lama/catatan.txt").exists());
+
+    Ok(())
+}
+
+fn app_for_upgrade() -> Application {
+    app::testing::on_own_database("upgrade_backup_places", env!("CARGO_TARGET_TMPDIR"))
+}
+
+#[laravel::test(app = app_for_upgrade)]
+async fn the_upgrade_remembers_where_the_backups_from_before_are(app: Application) -> laravel::Result<()> {
+    app.command("migrate:fresh --force").await.assert_successful();
+    let office = storage("Kantor", Access::AllFiles).await?;
+    let plan = plan_of_web_1(&office).await?;
+    let backed_up = |path: &str| BackupFile {
+        database: "toko".to_owned(),
+        path: path.to_owned(),
+        size: 13,
+    };
+    create!(Backup {
+        backup_plan_id: plan.id,
+        backup_destination_id: office.id,
+        status: BackupStatus::Succeeded,
+        files: BackupFiles(vec![
+            backed_up("web-1/toko/toko-2026-12-27-020000.dump"),
+            backed_up("web-1/toko/toko-2026-12-26-020000.dump"),
+        ]),
+        started_at: laravel::now().timestamp(),
+    })
+    .await?;
+    create!(SelfBackup {
+        backup_destination_id: office.id,
+        status: BackupStatus::Succeeded,
+        path: "layer8/layer8-20261227T020000Z-0123456789ab-k3x9q2.sqlite.gz",
+        size: 2048,
+        key_fingerprint: "0123456789ab",
+        started_at: laravel::now().timestamp(),
+        finished_at: laravel::now().timestamp(),
+    })
+    .await?;
+    create!(SelfBackup {
+        backup_destination_id: office.id,
+        status: BackupStatus::Failed,
+        key_fingerprint: "0123456789ab",
+        started_at: laravel::now().timestamp(),
+    })
+    .await?;
+
+    for _ in 0..2 {
+        db::table("migrations")
+            .filter(col("migration").eq("2026_12_27_100000_remember_where_backups_are_kept"))
+            .delete()
+            .await?;
+        app.command("migrate").await.assert_successful();
+    }
+
+    let mut remembered: Vec<_> = BackupPlace::query()
+        .get()
+        .await?
+        .into_iter()
+        .map(|place| (place.backup_destination_id, place.path))
+        .collect();
+    remembered.sort();
+    assert_eq!(
+        remembered,
+        [(office.id, "layer8".to_owned()), (office.id, "web-1".to_owned())]
+    );
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_folder_of_backups_alone_is_never_said_to_be_deleted(app: Application) -> laravel::Result<()> {
+    let folder = office();
+    let _rclone = server(folder.path());
+    with_backups_of_web_1(folder.path()).await?;
+    let office = storage("Kantor", Access::AllFiles).await?;
+    let manager = given(&office, Role::Editor, StorageAbility::Manage).await?;
+    let admin = User::factory().create().await?;
+
+    delete_at(&app, &manager, file_at(&office, "cadangan"))
+        .await
+        .assert_invalid_messages(&[("path", "Ini sudah tidak ada")]);
+    for path in ["cadangan", "cadangan/web-1", "arsip/layer8"] {
+        delete_at(&app, &admin, file_at(&office, path))
+            .await
+            .assert_invalid_messages(&[("path", "Di sini tersimpan backup")]);
+    }
+
+    assert_eq!(Change::query().count().await?, 0);
+    assert!(folder.path().join(OWN_BACKUP).is_file());
+    assert!(folder.path().join(DUMP).is_file());
+    assert!(folder.path().join(BACKUP).is_file());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_deletion_that_fails_halfway_is_written_down(app: Application) -> laravel::Result<()> {
+    let folder = office();
+    fs::write(folder.path().join("arsip/laporan/2025.pdf"), "laporan lama")?;
+    fs::create_dir_all(folder.path().join("arsip/lain"))?;
+    fs::write(folder.path().join("arsip/lain/a.txt"), "lain")?;
+    let at = folder.path().to_owned();
+    let _rclone = process::fake()
+        .with("rclone *", move |process: &Invocation| {
+            let is_purge = process.arguments().first().is_some_and(|argument| argument == "purge");
+            let is_laporan = process
+                .arguments()
+                .last()
+                .is_some_and(|argument| argument == "fil:arsip/laporan");
+
+            match (is_purge, is_laporan) {
+                // The connection drops after the first file went...
+                (true, true) => {
+                    fs::remove_file(at.join("arsip/laporan/2026.pdf")).expect("the file is there");
+                    process::result().exit_code(1).error_output("ERROR : connection lost")
+                }
+                (true, false) => process::result().exit_code(1).error_output("ERROR : connection lost"),
+                _ => rclone(&at, process),
+            }
+        })
+        .prevent_stray_processes();
+    let office = storage("Kantor", Access::AllFiles).await?;
+    let manager = given(&office, Role::Editor, StorageAbility::Manage).await?;
+
+    for path in ["arsip/laporan", "arsip/lain"] {
+        delete_at(&app, &manager, file_at(&office, path))
+            .await
+            .assert_invalid(&["path"]);
+    }
+
+    let told: Vec<_> = Change::query()
+        .get()
+        .await?
+        .into_iter()
+        .map(|change| (change.action, change.summary))
+        .collect();
+    assert_eq!(
+        told,
+        [(
+            ChangeAction::Delete,
+            "Sebagian isi folder arsip/laporan terhapus dari Kantor sebelum gagal.".to_owned()
+        )]
+    );
+    assert!(folder.path().join("arsip/lain/a.txt").is_file());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn what_an_upload_left_behind_is_never_shown_and_cleared_after_a_day(app: Application) -> laravel::Result<()> {
+    let folder = office();
+    let now = laravel::now().timestamp().as_second();
+    let fresh = format!(".layer8-upload-{now}-abcdefabcdef.partial");
+    let old = format!(".layer8-upload-{}-abcdefabcdef.partial", now - 2 * 24 * 60 * 60);
+    let older = ".layer8-upload-abcdefabcdef.partial".to_owned();
+    for name in [&fresh, &old, &older] {
+        fs::write(folder.path().join("arsip").join(name), "separuh")?;
+    }
+    let _rclone = server(folder.path());
+    let office = storage("Kantor", Access::AllFiles).await?;
+    let manager = given(&office, Role::Editor, StorageAbility::Manage).await?;
+
+    assert_eq!(
+        names(&listing(&app, &manager, &folder_at(&office, "arsip")).await),
+        ["laporan", "catatan.txt"]
+    );
+    let searched = listing(
+        &app,
+        &manager,
+        &format!("/backup-destinations/{}?search=partial", office.id),
+    )
+    .await;
+    assert_eq!(names(&searched), Vec::<String>::new());
+
+    assert!(folder.path().join("arsip").join(&fresh).is_file());
+    assert!(!folder.path().join("arsip").join(&old).exists());
+    assert!(!folder.path().join("arsip").join(&older).exists());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_search_at_a_storage_that_never_answers_is_not_an_empty_one(app: Application) -> laravel::Result<()> {
+    // `rclone` writes the start of its list before it asks the place anything...
+    let _rclone = process::fake()
+        .with("rclone lsjson -R *", process::result().output("[\n").timed_out())
+        .prevent_stray_processes();
+    let office = storage("Kantor", Access::AllFiles).await?;
+    let manager = given(&office, Role::Editor, StorageAbility::Manage).await?;
+    let admin = User::factory().create().await?;
+    let search = format!("/backup-destinations/{}?search=laporan", office.id);
+
+    assert_eq!(
+        listing(&app, &admin, &search).await,
+        json!({ "failure": "Terlalu lama, jadi dihentikan." })
+    );
+    assert_eq!(
+        listing(&app, &manager, &search).await,
+        json!({ "failure": OUT_OF_REACH })
+    );
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn who_is_not_an_admin_is_never_told_where_a_storage_is_or_how_it_failed(
+    app: Application,
+) -> laravel::Result<()> {
+    let failing = "dial tcp files.example:22: connect: connection refused";
+    let _rclone = process::fake()
+        .with(
+            "rclone *",
+            process::result()
+                .exit_code(1)
+                .error_output(format!("ERROR : {failing}")),
+        )
+        .prevent_stray_processes();
+    let mut office = storage("Kantor", Access::AllFiles).await?;
+    update!(office {
+        settings: json!({ "host": "files.example", "port": 22, "username": "layer8" }),
+        failure: Some(failing.to_owned()),
+        failing_since: laravel::now().timestamp(),
+    })
+    .await?;
+    let viewer = given(&office, Role::Viewer, StorageAbility::View).await?;
+    let admin = User::factory().create().await?;
+
+    let index = app
+        .get("/backup-destinations")
+        .acting_as(&viewer)
+        .await
+        .assert_inertia();
+    let page = app
+        .get(folder_at(&office, ""))
+        .acting_as(&viewer)
+        .await
+        .assert_inertia();
+    let listed = listing(&app, &viewer, &folder_at(&office, "")).await;
+    for storage in [
+        &index.prop("storages").cloned().unwrap_or_default()[0],
+        page.prop("storage").unwrap_or(&Value::Null),
+    ] {
+        assert_eq!(storage["settings"], json!({}));
+        assert_eq!(storage["folder"], "");
+        assert_eq!(storage["failure"], OUT_OF_REACH);
+    }
+    assert_eq!(listed, json!({ "failure": OUT_OF_REACH }));
+    assert_eq!(page.prop("people"), Some(&Value::Null));
+    for shown in [
+        index.prop("storages").cloned().unwrap_or_default(),
+        page.prop("storage").cloned().unwrap_or_default(),
+        listed,
+    ] {
+        let shown = shown.to_string();
+        assert!(
+            !shown.contains("files.example") && !shown.contains("refused"),
+            "{shown}"
+        );
+    }
+
+    let page = app.get(folder_at(&office, "")).acting_as(&admin).await.assert_inertia();
+    let storage = page.prop("storage").cloned().unwrap_or_default();
+    assert_eq!(storage["settings"]["host"], "files.example");
+    assert_eq!(storage["failure"], failing);
+    let listed = listing(&app, &admin, &folder_at(&office, "")).await;
+    assert_ne!(listed["failure"], OUT_OF_REACH);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn only_a_folder_that_takes_files_offers_to_upload(app: Application) -> laravel::Result<()> {
+    let folder = office();
+    let _rclone = server(folder.path());
+    let office = storage("Kantor", Access::AllFiles).await?;
+    let admin = User::factory().create().await?;
+    let manager = given(&office, Role::Editor, StorageAbility::Manage).await?;
+    let viewer = given(&office, Role::Viewer, StorageAbility::View).await?;
+
+    for (user, path, may_upload) in [
+        (&admin, "arsip", true),
+        (&admin, "arsip/layer8", false),
+        (&manager, "", true),
+        (&manager, "arsip", true),
+        (&manager, "arsip/layer8", false),
+        (&manager, "arsip/tidak-ada", false),
+        (&viewer, "arsip", false),
+    ] {
+        let listed = listing(&app, user, &folder_at(&office, path)).await;
+        assert_eq!(listed["may_upload"], may_upload, "{path} for {:?}", user.role);
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_names_an_upload_takes_are_known_beyond_the_page_that_is_open(app: Application) -> laravel::Result<()> {
+    let folder = office();
+    fs::create_dir_all(folder.path().join("arsip/banyak"))?;
+    for index in 0..250 {
+        fs::write(folder.path().join(format!("arsip/banyak/file-{index:03}.txt")), "isi")?;
+    }
+    let _rclone = server(folder.path());
+    let office = storage("Kantor", Access::AllFiles).await?;
+    let admin = User::factory().create().await?;
+    let manager = given(&office, Role::Editor, StorageAbility::Manage).await?;
+    let viewer = given(&office, Role::Viewer, StorageAbility::View).await?;
+    let asked = |path: &str, wanted: &[&str]| {
+        let wanted: String = wanted
+            .iter()
+            .map(|name| format!("&names[]={}", encoded(name)))
+            .collect();
+        format!(
+            "/backup-destinations/{}/names?path={}{wanted}",
+            office.id,
+            encoded(path)
+        )
+    };
+    let taken = async |user: &User, path: &str, wanted: &[&str]| -> Vec<(String, bool, bool)> {
+        let answer = app.get(asked(path, wanted)).acting_as(user).await.assert_ok().json();
+        let mut taken: Vec<_> = answer["taken"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|entry| {
+                let name = entry["name"].as_str().unwrap_or_default().to_owned();
+                (name, entry["is_folder"] == true, entry["is_backup"] == true)
+            })
+            .collect();
+        taken.sort();
+
+        taken
+    };
+
+    assert!(
+        !names(&listing(&app, &manager, &folder_at(&office, "arsip/banyak")).await)
+            .contains(&"file-249.txt".to_owned())
+    );
+    assert_eq!(
+        taken(&manager, "arsip/banyak", &["file-249.txt", "baru.txt"]).await,
+        [("file-249.txt".to_owned(), false, false)]
+    );
+    assert_eq!(
+        taken(&manager, "arsip", &["laporan", "catatan.txt", "layer8"]).await,
+        [
+            ("catatan.txt".to_owned(), false, false),
+            ("laporan".to_owned(), true, false)
+        ]
+    );
+    assert_eq!(
+        taken(&manager, "arsip/layer8", &["layer8-2026.sqlite.gz"]).await,
+        Vec::<(String, bool, bool)>::new()
+    );
+    assert_eq!(
+        taken(&admin, "arsip/layer8", &["layer8-2026.sqlite.gz"]).await,
+        [("layer8-2026.sqlite.gz".to_owned(), false, true)]
+    );
+    app.get(asked("arsip", &["catatan.txt"]))
+        .acting_as(&viewer)
+        .await
+        .assert_not_found();
+
+    Ok(())
+}
+
 fn small_uploads() -> Application {
     app::testing::configure()
         .with_env("STORAGE_UPLOAD_LIMIT_MB", "1")
@@ -937,6 +1619,38 @@ async fn a_file_over_the_limit_is_refused_before_it_arrives(app: Application) ->
     Ok(())
 }
 
+#[laravel::test(app = small_uploads)]
+async fn a_file_that_calls_itself_a_form_is_never_read_before_it_may_come(app: Application) -> laravel::Result<()> {
+    let processes = process::fake().prevent_stray_processes();
+    let office = storage("Kantor", Access::AllFiles).await?;
+    let manager = given(&office, Role::Editor, StorageAbility::Manage).await?;
+    let mut outsider = User::factory().create().await?;
+    update!(outsider { role: Role::Editor }).await?;
+    let large = vec![b'a'; 2 * 1024 * 1024];
+
+    for kind in [
+        "application/json",
+        "application/x-www-form-urlencoded",
+        "multipart/form-data; boundary=batas",
+    ] {
+        let send = |user: &User| {
+            app.post(file_at(&office, "arsip/data.json"))
+                .acting_as(user)
+                .header("accept", "application/json")
+                .header("content-type", kind)
+                .body(large.clone())
+        };
+
+        send(&outsider).await.assert_not_found();
+        send(&manager)
+            .await
+            .assert_invalid_messages(&[("path", "File ini lebih besar dari 1 MB.")]);
+    }
+    processes.assert_nothing_ran();
+
+    Ok(())
+}
+
 /// What streams through `rclone`, with a script in its place that keeps files in the folder that the settings
 /// of a storage name.
 #[cfg(unix)]
@@ -946,7 +1660,8 @@ mod streaming {
     use std::path::{Path, PathBuf};
     use std::sync::OnceLock;
 
-    use app::models::{Access, BackupDestination, Change, ChangeAction, Role, StorageAbility, User};
+    use app::actions::Files;
+    use app::models::{Access, BackupDestination, Change, ChangeAction, Clearance, Role, StorageAbility, User};
     use app::support::rclone::{Storage, StoragePath};
     use laravel::axum::body::Bytes;
     use laravel::stream::{self, StreamExt};
@@ -959,7 +1674,11 @@ mod streaming {
 root=$(sed -n 's/^root = //p' "$RCLONE_CONFIG")
 command=$1
 shift
-while [ $# -gt 0 ] && [ "$1" != "--" ]; do shift; done
+keep=
+while [ $# -gt 0 ] && [ "$1" != "--" ]; do
+    [ "$1" = "--ignore-existing" ] && keep=1
+    shift
+done
 [ $# -gt 0 ] && shift
 at() { printf '%s/%s' "$root" "${1#*:}"; }
 case $command in
@@ -969,11 +1688,25 @@ cat)
     esac
     exec cat "$(at "$1")" ;;
 rcat) exec cat > "$(at "$1")" ;;
-moveto) exec mv "$(at "$1")" "$(at "$2")" ;;
+moveto)
+    case $2 in
+    *gagal*) rm -f "$(at "$2")"; echo 'ERROR : connection reset by peer' >&2; exit 1 ;;
+    esac
+    # Like rclone, it leaves the file where it was when the name is taken...
+    [ -n "$keep" ] && [ -e "$(at "$2")" ] && exit 0
+    exec mv "$(at "$1")" "$(at "$2")" ;;
 deletefile) exec rm "$(at "$1")" ;;
 lsjson)
     target=$(at "$1")
     name=$(basename "$target")
+    # Another upload of the same name arrives right after the second look, before the move...
+    case $target in
+    */bersamaan.txt)
+        if [ -e "$target.dilihat" ] && [ ! -e "$target" ]; then
+            rm "$target.dilihat"; printf lain > "$target"; exit 3
+        fi
+        [ -e "$target" ] || { touch "$target.dilihat"; exit 3; } ;;
+    esac
     if [ -d "$target" ]; then
         printf '{"Path":"%s","Name":"%s","Size":-1,"IsDir":true}\n' "$name" "$name"
     elif [ -f "$target" ]; then
@@ -1100,6 +1833,74 @@ esac
         upload(true).await.assert_ok();
         assert_eq!(fs::read_to_string(folder.path().join("arsip/catatan.txt"))?, "baru");
         assert_eq!(left_in(folder.path()), ["catatan.txt"]);
+
+        Ok(())
+    }
+
+    #[laravel::test(app = with_script)]
+    async fn of_two_uploads_of_one_name_at_once_only_the_first_is_kept(app: Application) -> laravel::Result<()> {
+        let (folder, office, manager) = office().await?;
+
+        app.post(file_at(&office, "arsip/bersamaan.txt"))
+            .acting_as(&manager)
+            .header("accept", "application/json")
+            .body("baru")
+            .await
+            .assert_invalid_messages(&[("path", "Sudah ada bersamaan.txt di sini.")]);
+
+        assert_eq!(fs::read_to_string(folder.path().join("arsip/bersamaan.txt"))?, "lain");
+        assert_eq!(left_in(folder.path()), ["bersamaan.txt", "catatan.txt"]);
+        assert_eq!(Change::query().count().await?, 0);
+
+        Ok(())
+    }
+
+    #[laravel::test(app = with_script)]
+    async fn a_replace_whose_new_file_fails_to_take_the_place_is_written_down(app: Application) -> laravel::Result<()> {
+        let (folder, office, manager) = office().await?;
+        fs::write(folder.path().join("arsip/gagal.txt"), "lama")?;
+
+        app.post(format!("{}&replace=true", file_at(&office, "arsip/gagal.txt")))
+            .acting_as(&manager)
+            .header("accept", "application/json")
+            .body("baru")
+            .await
+            .assert_invalid(&["path"]);
+
+        assert_eq!(left_in(folder.path()), ["catatan.txt"]);
+        let told: Vec<_> = Change::query()
+            .get()
+            .await?
+            .into_iter()
+            .map(|change| (change.action, change.summary))
+            .collect();
+        assert_eq!(
+            told,
+            [(
+                ChangeAction::Delete,
+                "arsip/gagal.txt terhapus dari Kantor, tapi file barunya gagal menggantikannya.".to_owned()
+            )]
+        );
+
+        Ok(())
+    }
+
+    #[laravel::test(app = with_script)]
+    async fn an_upload_cancelled_before_its_last_byte_leaves_nothing(_app: Application) -> laravel::Result<()> {
+        let (folder, office, manager) = office().await?;
+        let access = Clearance::of(&manager).await?;
+        let mut files = Files::open(office, &access).await?.map_err(laravel::Error::msg)?;
+        let path = StoragePath::parse("arsip/batal.bin").expect("a path");
+        let contents = stream::iter([
+            Ok(Bytes::from_static(b"separuh")),
+            Err(std::io::Error::other("cancelled")),
+        ]);
+
+        let uploaded = files.upload(&path, contents, false).await?;
+
+        assert_eq!(uploaded, Err("Unggahan terputus.".to_owned()));
+        assert_eq!(left_in(folder.path()), ["catatan.txt"]);
+        assert_eq!(Change::query().count().await?, 0);
 
         Ok(())
     }

@@ -1,6 +1,7 @@
 //! Keeps files at other places with the `rclone` program, which knows dozens of them.
 
 mod files;
+mod place;
 
 use std::collections::BTreeMap;
 use std::env::{self, consts};
@@ -19,6 +20,7 @@ use crate::config::services::Rclone;
 use crate::support::ssh::private_file;
 
 pub use files::{FileEntry, Found, StoragePath, too_large};
+pub use place::{Alignment, Host, Place, names_of};
 
 /// The options of `rclone`, as the environment variables that it reads them from.
 const OPTIONS: [(&str, &str); 7] = [

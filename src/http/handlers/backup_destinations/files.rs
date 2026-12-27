@@ -90,7 +90,7 @@ pub async fn destroy(
 }
 
 /// The files of a storage, which answers like nothing is there for someone who may not look through them.
-async fn open(destination: BackupDestination) -> laravel::Result<Files> {
+pub(super) async fn open(destination: BackupDestination) -> laravel::Result<Files> {
     let access = Clearance::current()?;
     laravel::abort_unless(destination.may_be_browsed_by(&access), 404)?;
 

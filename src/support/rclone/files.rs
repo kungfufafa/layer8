@@ -31,6 +31,18 @@ const BROWSING: [(&str, &str); 5] = [
 /// How long a folder may take to be listed, within the time that a page has.
 const LIST_LIMIT: Duration = Duration::from_secs(25);
 
+/// How long everything below a folder may take to be listed before it's deleted, within the time that deleting has.
+const DEEP_LIST_LIMIT: Duration = Duration::from_secs(5 * 60);
+
+/// How long an upload may send nothing before it counts as broken off.
+const IDLE_LIMIT: Duration = Duration::from_secs(120);
+
+/// How the name of a file starts while it's uploaded, under which nobody sees it.
+const UPLOADING: &str = ".layer8-upload-";
+
+/// How long such a file may lie before it counts as left behind by a Layer8 that stopped meanwhile.
+const LEFT_BEHIND_AFTER_SECONDS: i64 = 24 * 60 * 60;
+
 /// How many bytes of a file are read at a time while it's sent on.
 const PIECE: usize = 64 * 1024;
 
@@ -111,6 +123,18 @@ impl StoragePath {
         Some(Self([self.0.clone(), joined.0].concat()))
     }
 
+    /// Whether this lies inside a folder, at any depth.
+    pub fn is_inside(&self, folder: &StoragePath) -> bool {
+        self.0.len() > folder.0.len() && self.0.starts_with(&folder.0)
+    }
+
+    /// The folders between one that this lies inside and this, from the outermost one.
+    pub fn folders_in<'a>(&'a self, folder: &StoragePath) -> impl Iterator<Item = StoragePath> + 'a {
+        let from = folder.0.len() + 1;
+
+        (from..self.0.len()).map(|depth| Self(self.0[..depth].to_vec()))
+    }
+
     /// What lies below this folder at a path that a listing of it told.
     fn below(&self, path: &str) -> Option<Self> {
         let below = Self::parse(path)?;
@@ -140,6 +164,23 @@ impl FileEntry {
     pub fn size(&self) -> Option<u64> {
         u64::try_from(self.size).ok().filter(|_| !self.is_folder)
     }
+
+    /// Whether it's a file that is still being uploaded, which isn't shown until it arrived whole.
+    pub fn is_uploading(&self) -> bool {
+        !self.is_folder && self.name.starts_with(UPLOADING) && self.name.ends_with(".partial")
+    }
+
+    /// Whether it's such a file that a Layer8 left behind when it stopped during the upload, a day ago or more.
+    pub fn is_left_behind(&self) -> bool {
+        let started = self
+            .name
+            .strip_prefix(UPLOADING)
+            .and_then(|rest| rest.split('-').next()?.parse::<i64>().ok());
+
+        self.is_uploading()
+            && started
+                .is_none_or(|started| laravel::now().timestamp().as_second() - started > LEFT_BEHIND_AFTER_SECONDS)
+    }
 }
 
 impl Storage {
@@ -148,6 +189,13 @@ impl Storage {
         let listing = self.browse(["lsjson", "--no-mimetype", "--", &self.at(folder)]);
 
         told(listing.timeout(LIST_LIMIT)).await
+    }
+
+    /// Everything below a folder at any depth, or `None` when it doesn't exist.
+    pub async fn everything_in(&self, folder: &StoragePath) -> Result<Option<Vec<FileEntry>>, String> {
+        let listing = self.browse(["lsjson", "-R", "--no-mimetype", "--", &self.at(folder)]);
+
+        told(listing.timeout(DEEP_LIST_LIMIT)).await
     }
 
     /// The file or folder at a path, or `None` when there's nothing there.
@@ -192,6 +240,7 @@ impl Storage {
             })?;
         let mut chunks = process.chunks();
         let (mut entries, mut line) = (Vec::new(), Vec::new());
+        let mut has_answered = false;
 
         while let Some(chunk) = chunks.next().await {
             for &byte in chunk.bytes() {
@@ -200,8 +249,10 @@ impl Storage {
                     continue;
                 }
 
-                // `rclone` writes one entry a line, with a comma after all but the last...
+                // `rclone` writes one entry a line, with a comma after all but the last, after a line of its own
+                // that it writes before it asks the place anything...
                 let text = String::from_utf8_lossy(&line);
+                has_answered |= text.trim() != "[";
                 let found = serde_json::from_str::<FileEntry>(text.trim().trim_end_matches(','));
                 line.clear();
 
@@ -224,6 +275,8 @@ impl Storage {
                 entries,
                 is_complete: true,
             }),
+            // A place that never said anything wasn't looked through at all...
+            Err(error) if error.is::<ProcessTimedOut>() && !has_answered => Err(lang::get!("It took too long.")),
             Err(error) if error.is::<ProcessTimedOut>() => Ok(Found {
                 entries,
                 is_complete: false,
@@ -286,7 +339,8 @@ impl Storage {
         let partial = path
             .parent()
             .join(&format!(
-                ".layer8-upload-{}.partial",
+                "{UPLOADING}{}-{}.partial",
+                laravel::now().timestamp().as_second(),
                 laravel::str::random(12).to_lowercase()
             ))
             .ok_or_else(|| lang::get!("It stopped without saying why."))?;
@@ -315,20 +369,29 @@ impl Storage {
         Ok(())
     }
 
-    pub async fn delete_empty_folder(&self, path: &StoragePath) {
-        let _ = run(self.browse(["rmdir", "--", &self.at(path)])).await;
-    }
-
     /// Gives a file that arrived whole its name, unless something took that name meanwhile and mustn't be replaced.
+    /// `rclone` looks once more as it moves the file, which leaves it where it was when the name was taken.
     async fn put_in_place(&self, partial: &StoragePath, path: &StoragePath, replaces: bool) -> Result<(), String> {
-        if !replaces && self.entry(path).await?.is_some() {
+        let taken = || {
             let name = path.name().unwrap_or_default();
-            return Err(lang::get!("There's already something called :name here.", name = name));
+            lang::get!("There's already something called :name here.", name = name)
+        };
+
+        if replaces {
+            run(self.browse(["moveto", "--", &self.at(partial), &self.at(path)])).await?;
+            return Ok(());
+        }
+        if self.entry(path).await?.is_some() {
+            return Err(taken());
         }
 
-        run(self.browse(["moveto", "--", &self.at(partial), &self.at(path)])).await?;
+        let (from, to) = (self.at(partial), self.at(path));
+        run(self.browse(["moveto", "--ignore-existing", "--", &from, &to])).await?;
 
-        Ok(())
+        match self.entry(partial).await? {
+            Some(_) => Err(taken()),
+            None => Ok(()),
+        }
     }
 
     async fn receive_stream<S, E>(&self, partial: &StoragePath, mut contents: S, limit: u64) -> Result<u64, String>
@@ -347,9 +410,12 @@ impl Storage {
         let errors = read_errors(rclone.stderr.take());
         let mut received = 0;
 
-        while let Some(piece) = contents.next().await {
-            let Ok(piece) = piece else {
-                return Err(lang::get!("The upload was interrupted."));
+        loop {
+            // A browser that sends nothing for long has gone, and mustn't keep the upload open...
+            let piece = match tokio::time::timeout(IDLE_LIMIT, contents.next()).await {
+                Ok(Some(Ok(piece))) => piece,
+                Ok(None) => break,
+                Ok(Some(Err(_))) | Err(_) => return Err(lang::get!("The upload was interrupted.")),
             };
             received += piece.len() as u64;
 

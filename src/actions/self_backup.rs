@@ -9,7 +9,9 @@ use laravel::{cache, db, lang, str};
 use regex::Regex;
 
 use crate::jobs::BackUpLayer8;
-use crate::models::{BackupDestination, BackupStatus, Heartbeat, Process, SelfBackup, SelfBackupPlan, User};
+use crate::models::{
+    BackupDestination, BackupPlace, BackupStatus, Heartbeat, Process, SelfBackup, SelfBackupPlan, User,
+};
 use crate::support::credentials::{self, Unopened};
 use crate::support::own_database::{Database, Dump, Engine, close_to_others, private_folder};
 use crate::support::rclone::Storage;
@@ -29,6 +31,11 @@ const MOMENT: &str = "%Y%m%dT%H%M%SZ";
 static FILE_NAME: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^layer8-(\d{8}T\d{6}Z)-([0-9a-f]{12})-[0-9a-z]{6}\.(?:sqlite|sql)\.gz$").expect("the pattern is valid")
 });
+
+/// Whether a file has the name that Layer8 gives the backups of its own database.
+pub(crate) fn is_self_backup(name: &str) -> bool {
+    FILE_NAME.is_match(name)
+}
 
 /// A backup of Layer8's own database at a storage.
 pub struct SelfBackupFile {
@@ -153,7 +160,7 @@ pub async fn self_backup_destination(name: Option<&str>) -> laravel::Result<Resu
 
     if destinations.is_empty() {
         return Ok(Err(lang::get!(
-            "There's no storage yet. Add one on the Backups page first."
+            "There's no storage yet. Add one on the Storages page first."
         )));
     }
 
@@ -319,6 +326,9 @@ async fn copy(backup: &SelfBackup, storage: &Storage) -> Result<(String, u64), S
     database.dump(&file).await?;
 
     let path = format!("{SELF_BACKUP_FOLDER}/{name}");
+    BackupPlace::remember(backup.backup_destination_id, SELF_BACKUP_FOLDER)
+        .await
+        .map_err(|error| error.to_string())?;
     let size = storage.upload(&file, &path).await?;
 
     Ok((path, size))

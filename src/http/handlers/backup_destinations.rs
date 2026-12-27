@@ -1,7 +1,9 @@
+pub mod access;
 pub mod authorization;
 pub mod check;
 pub mod files;
 pub mod host_key;
+pub mod names;
 
 use std::collections::BTreeMap;
 
@@ -16,7 +18,10 @@ use crate::actions::{
 };
 use crate::graph::Graph;
 use crate::http::inventory::toast;
-use crate::models::{Access, BackupDestination, Clearance, DataStore, DestinationKind, Role, SelfBackupPlan, SshKey};
+use crate::models::{
+    Access, BackupDestination, Clearance, DataStore, DestinationKind, Role, SelfBackupPlan, SshKey, StorageAbility,
+    StoragePermission, User,
+};
 use crate::support::rclone::{self, StoragePath};
 
 /// How many files and folders a page of a folder shows.
@@ -137,6 +142,11 @@ pub async fn show(backup_destination: BackupDestination, Query(query): Query<Fol
     let is_admin = access.role == Role::Admin;
     // Google and Microsoft keep what is deleted in a trash, where S3 and servers don't have one...
     let deletes_to_trash = backup_destination.kind.needs_login();
+    let has_new_host_key = is_admin && backup_destination.has_new_host_key();
+    let people = match is_admin {
+        true => Some(people(&backup_destination).await?),
+        false => None,
+    };
 
     Ok(inertia::render(
         "Storages/Show",
@@ -148,7 +158,12 @@ pub async fn show(backup_destination: BackupDestination, Query(query): Query<Fol
             may_manage,
             is_admin,
             deletes_to_trash,
+            has_new_host_key,
+            people,
             "upload_limit" => upload_limit(),
+            "google_callback" => laravel::url::to(authorization::GOOGLE_CALLBACK),
+            "microsoft_callback" => laravel::url::to(authorization::MICROSOFT_CALLBACK),
+            ssh_key => inertia::optional(SshKey::current),
             listing => inertia::defer(async move || match may_browse {
                 true => listing(backup_destination, &access, &folder, &query).await,
                 false => Ok(Value::Null),
@@ -238,13 +253,54 @@ fn saved(destination: &BackupDestination, session: &Session, message: String) ->
     }
 }
 
-/// A storage as the pages show it, with what this person may do there.
+/// A storage as the pages show it, with what this person may do there. Where it is, and what it answered when it
+/// failed, can name a server, a login, or its folders, which only the admins who fix it need.
 fn shown(destination: &BackupDestination, access: &Clearance) -> laravel::Result<Value> {
     let mut shown = serde_json::to_value(destination)?;
     shown["may_browse"] = json!(destination.may_be_browsed_by(access));
     shown["may_manage"] = json!(access.may_manage_storage(destination.id));
+    if access.role != Role::Admin {
+        shown["settings"] = json!({});
+        shown["folder"] = json!("");
+        if destination.failure.is_some() {
+            shown["failure"] = json!(out_of_reach());
+        }
+    }
 
     Ok(shown)
+}
+
+fn out_of_reach() -> String {
+    lang::get!("This storage can't be reached right now. Ask an admin to check it.")
+}
+
+/// Everyone besides the admins, who open every storage anyway, with what each may do at this one.
+async fn people(destination: &BackupDestination) -> laravel::Result<Vec<Value>> {
+    let given: BTreeMap<u64, StorageAbility> = StoragePermission::query()
+        .filter(StoragePermission::backup_destination_id.eq(destination.id))
+        .get()
+        .await?
+        .into_iter()
+        .map(|permission| (permission.user_id, permission.ability))
+        .collect();
+    let users = User::query()
+        .filter(User::role.ne(Role::Admin))
+        .order_by(User::name)
+        .get()
+        .await?;
+
+    Ok(users
+        .into_iter()
+        .map(|user| {
+            // A viewer only ever looks, whatever they were given before they became one...
+            let ability = given.get(&user.id).map(|&ability| match user.role {
+                Role::Viewer => StorageAbility::View,
+                _ => ability,
+            });
+
+            json!({ "id": user.id, "name": user.name, "email": user.email, "role": user.role, "ability": ability })
+        })
+        .collect())
 }
 
 /// What each storage keeps the backups of, which has to move before the storage may be removed.
@@ -270,30 +326,38 @@ async fn used_by() -> laravel::Result<BTreeMap<u64, Vec<String>>> {
     Ok(used_by)
 }
 
-/// One page of what is in a folder, or of what a search below it found, or why it couldn't be read.
+/// One page of what is in a folder, or of what a search below it found, or why it couldn't be read. Only an admin
+/// is told that in the words of the storage.
 async fn listing(
     destination: BackupDestination,
     access: &Clearance,
     folder: &StoragePath,
     query: &FolderQuery,
 ) -> laravel::Result<Value> {
+    let may_manage = access.may_manage_storage(destination.id);
+    let failed = |failure: String| match access.role {
+        Role::Admin => json!({ "failure": failure }),
+        _ => json!({ "failure": out_of_reach() }),
+    };
     let mut files = match Files::open(destination, access).await? {
         Ok(files) => files,
-        Err(failure) => return Ok(json!({ "failure": failure })),
+        Err(failure) => return Ok(failed(failure)),
     };
 
     if let Some(words) = query.search.as_deref().filter(|words| !words.trim().is_empty()) {
         return Ok(match files.search(folder, words.trim()).await? {
             Ok(found) => json!({ "entries": found.entries, "is_complete": found.is_complete }),
-            Err(failure) => json!({ "failure": failure }),
+            Err(failure) => failed(failure),
         });
     }
 
-    let mut entries = match files.list(folder).await? {
-        Ok(Some(entries)) => entries,
-        Ok(None) => Vec::new(),
-        Err(failure) => return Ok(json!({ "failure": failure })),
+    let (mut entries, exists) = match files.list(folder).await? {
+        Ok(Some(entries)) => (entries, true),
+        Ok(None) => (Vec::new(), false),
+        Err(failure) => return Ok(failed(failure)),
     };
+    // A storage that nothing was kept at yet has no folder to start from, until the first file makes it...
+    let may_upload = may_manage && (exists || folder.is_root()) && !files.is_backup_folder(folder);
     if let Some(words) = query.filter.as_deref().map(str::to_lowercase) {
         entries.retain(|entry| entry.name.to_lowercase().contains(words.trim()));
     }
@@ -303,7 +367,7 @@ async fn listing(
     let total = entries.len();
     let entries: Vec<_> = entries.into_iter().skip((page - 1) * PER_PAGE).take(PER_PAGE).collect();
 
-    Ok(json!({ "entries": entries, "total": total, "page": page, "pages": pages }))
+    Ok(json!({ "entries": entries, "total": total, "page": page, "pages": pages, "may_upload": may_upload }))
 }
 
 async fn reject_taken_name(name: &str, own_id: Option<u64>) -> laravel::Result<()> {

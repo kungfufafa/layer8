@@ -47,6 +47,13 @@ pub fn routes(route: &mut Router) {
             // An upload streams for as long as it takes, and deleting a large folder outlasts the usual limit.
             .middleware_for([Action::Store], (LimitBody::none(), Timeout::none()))
             .middleware_for([Action::Destroy], Timeout::after(10.minutes()));
+        resource!(backup_destinations::names)
+            .single()
+            .middleware(authorize_storage(StorageAbility::Manage));
+        // Who may use a storage is written down at it, like when it's given on the person's page...
+        resource!(backup_destinations::access)
+            .single()
+            .middleware(remember_author);
         route.get(
             "/backup-destinations/{backup_destination}/authorization",
             backup_destinations::authorization::create,
