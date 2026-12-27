@@ -266,20 +266,45 @@ async fn a_mail_server_that_is_not_there_can_not_be_reached(app: Application) ->
 async fn addresses_are_checked(app: Application) -> laravel::Result<()> {
     let admin = User::factory().create().await?;
 
-    for (addresses, field) in [
-        (json!(["ops@example.com\r\nBcc: evil@example.com"]), "addresses.0"),
-        (json!(["ops@example.com, oncall@example.com"]), "addresses.0"),
-        (json!(["Ops <ops@example.com>"]), "addresses.0"),
-        (json!(["not an address"]), "addresses.0"),
-        (json!(["ops@example.com", "ops@example.com"]), "addresses"),
-        (json!([]), "addresses"),
+    for (addresses, field, message) in [
+        (
+            json!(["ops@example.com\r\nBcc: evil@example.com"]),
+            "addresses.0",
+            "Alamat ke-1 bukan alamat email.",
+        ),
+        (
+            json!(["ok@example.com", "ops@example.com, oncall@example.com"]),
+            "addresses.1",
+            "Alamat ke-2 bukan alamat email.",
+        ),
+        (
+            json!(["Ops <ops@example.com>"]),
+            "addresses.0",
+            "Alamat ke-1 bukan alamat email.",
+        ),
+        (
+            json!(["not an address"]),
+            "addresses.0",
+            "Alamat ke-1 bukan alamat email.",
+        ),
+        (
+            json!(["ops@example.com", "ops@example.com"]),
+            "addresses",
+            "Tulis tiap alamat email sekali saja.",
+        ),
+        (json!([]), "addresses", "Alamat email wajib diisi."),
     ] {
         app.post("/notification-channels")
             .json(json!({ "name": "Tim ops", "kind": "email", "timezone": "Asia/Jakarta", "addresses": addresses }))
             .acting_as(&admin)
             .await
-            .assert_invalid(&[field]);
+            .assert_invalid_messages(&[(field, message)]);
     }
+    app.post("/channel-tests")
+        .json(json!({ "kind": "email", "addresses": ["not an address"] }))
+        .acting_as(&admin)
+        .await
+        .assert_invalid_messages(&[("addresses.0", "Alamat ke-1 bukan alamat email.")]);
     assert_eq!(NotificationChannel::query().count().await?, 0);
 
     Ok(())

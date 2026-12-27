@@ -47,8 +47,12 @@ pub struct ChannelInput {
     remove_secret: bool,
     #[validate(
         max_items(10),
-        distinct,
-        each(email, max_length(254), regex(r"\A[^\s,;<>]+\z")),
+        distinct.message("Write each email address only once."),
+        each(
+            email.message("Address :position isn't an email address."),
+            max_length(254).message("An email address has at most :max characters."),
+            regex(r"\A[^\s,;<>]+\z").message("Address :position isn't an email address."),
+        ),
         label = "addresses"
     )]
     addresses: Option<Vec<String>>,
