@@ -5,7 +5,7 @@ use laravel::validation::invalid;
 use laravel::{db, lang};
 
 use crate::actions::{Details, RecordEdit, delete_entity, publish_record};
-use crate::http::inventory::{self, toast_of};
+use crate::http::inventory::{self, Table, toast_of};
 use crate::models::{DnsRecord, EntityType, Subdomain};
 use crate::rules::DnsTarget;
 
@@ -36,8 +36,8 @@ pub struct DeleteOptions {
     publish: bool,
 }
 
-pub async fn index() -> laravel::Result<Page> {
-    inventory::page(EntityType::DnsRecord).await
+pub async fn index(Query(table): Query<Table>) -> laravel::Result<Page> {
+    inventory::page(EntityType::DnsRecord, table).await
 }
 
 pub async fn store(Valid(input): Valid<DnsRecordInput>) -> laravel::Result<Redirect> {

@@ -4,7 +4,7 @@ use laravel::prelude::*;
 use serde_json::json;
 
 use crate::actions::Details;
-use crate::http::inventory::{self, DeleteOptions};
+use crate::http::inventory::{self, DeleteOptions, Table};
 use crate::models::{ComputeCategory, ComputeNode, EntityType, Environment, HostType, Ownership, Provider};
 
 #[laravel::input(fills = ComputeNode)]
@@ -35,8 +35,8 @@ pub struct ComputeNodeInput {
     details: Details,
 }
 
-pub async fn index() -> laravel::Result<Page> {
-    inventory::page(EntityType::ComputeNode).await
+pub async fn index(Query(table): Query<Table>) -> laravel::Result<Page> {
+    inventory::page(EntityType::ComputeNode, table).await
 }
 
 pub async fn store(Valid(input): Valid<ComputeNodeInput>) -> laravel::Result<Redirect> {

@@ -4,7 +4,7 @@ use laravel::prelude::*;
 use laravel::validation::{Rule, Rules};
 
 use crate::actions::Details;
-use crate::http::inventory::{self, DeleteOptions};
+use crate::http::inventory::{self, DeleteOptions, Table};
 use crate::models::{EntityType, Hop, HopListener, HopRule, Workload};
 use crate::rules::HostName;
 
@@ -45,8 +45,8 @@ impl HopRuleInput {
     }
 }
 
-pub async fn index() -> laravel::Result<Page> {
-    inventory::page(EntityType::HopRule).await
+pub async fn index(Query(table): Query<Table>) -> laravel::Result<Page> {
+    inventory::page(EntityType::HopRule, table).await
 }
 
 pub async fn store(Valid(input): Valid<HopRuleInput>) -> laravel::Result<Redirect> {

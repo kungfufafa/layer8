@@ -457,7 +457,8 @@ impl Graph {
         self.whole().row(key).is_none()
     }
 
-    pub(super) fn offered(&self) -> &[Listing] {
+    /// What the person may pick without seeing it, such as the projects of their clients.
+    pub fn offered(&self) -> &[Listing] {
         self.limited.as_ref().map_or(&[], |limited| &limited.offered)
     }
 

@@ -3,7 +3,7 @@ use laravel::model::{create, update};
 use laravel::prelude::*;
 
 use crate::actions::Details;
-use crate::http::inventory::{self, DeleteOptions};
+use crate::http::inventory::{self, DeleteOptions, Table};
 use crate::models::{EntityType, ExternalService};
 
 #[laravel::input(fills = ExternalService)]
@@ -18,8 +18,8 @@ pub struct ExternalServiceInput {
     details: Details,
 }
 
-pub async fn index() -> laravel::Result<Page> {
-    inventory::page(EntityType::ExternalService).await
+pub async fn index(Query(table): Query<Table>) -> laravel::Result<Page> {
+    inventory::page(EntityType::ExternalService, table).await
 }
 
 pub async fn store(Valid(input): Valid<ExternalServiceInput>) -> laravel::Result<Redirect> {

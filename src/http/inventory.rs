@@ -1,8 +1,12 @@
 //! What the pages of every kind of entity share: listing, saving, and deleting.
 
+mod table;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
 
 use laravel::inertia::{self, Page, props};
+use laravel::pagination::Paginator;
 use laravel::prelude::*;
 use laravel::{db, lang};
 use serde::Serialize;
@@ -10,7 +14,11 @@ use serde_json::{Map, Value, json};
 
 use crate::actions::{Details, delete_entities, describe, record_edit};
 use crate::graph::{CheckedSuggestion, Graph, Path, Problem, ensure_within_access};
-use crate::models::{Change, ChangeAction, Clearance, EntityKey, EntityType, GraphKind, Ip, RelationType, SshKey};
+use crate::models::{
+    Change, ChangeAction, Clearance, DnsRecord, EntityKey, EntityType, GraphKind, Ip, RelationType, SshKey, Subdomain,
+};
+
+pub use table::Table;
 
 #[laravel::query]
 pub struct DeleteOptions {
@@ -25,42 +33,108 @@ struct Toast<'a> {
     undo: Option<u64>,
 }
 
-pub async fn page(entity_type: EntityType) -> laravel::Result<Page> {
+/// What a bulk action needs to know about each item that it acts on.
+#[derive(Serialize)]
+struct Picked {
+    id: u64,
+    label: String,
+    confirmed: bool,
+    /// The account where a DNS record could be deleted too.
+    dns_host: Option<String>,
+}
+
+/// One page of the items of a kind, as the table of the address lists them, with the open item besides.
+pub async fn page(entity_type: EntityType, table: Table) -> laravel::Result<Page> {
     let graph = Graph::visible_with_ages().await?;
     let paths = graph.paths();
     let problems = graph.problems(&paths);
-    let keys = graph.keys().filter(|key| key.entity_type == entity_type);
-    let items = items(&graph, keys, &paths, &problems);
+    let listed = table.listed(&graph, entity_type, &paths, &problems);
+    let per_page = table.per_page();
+    let current_page = table.page_in(listed.len());
+    let rows = listed
+        .iter()
+        .skip(((current_page - 1) * per_page) as usize)
+        .take(per_page as usize)
+        .copied();
+    let open = table
+        .item
+        .map(|id| entity_type.key(id))
+        .filter(|key| graph.row(*key).is_some());
+    let keys: BTreeSet<EntityKey> = rows.clone().chain(open).collect();
 
+    let mut shown = items(&graph, rows.chain(open), &paths, &problems);
+    let open_item = open.and_then(|_| shown.pop());
+    let items = Paginator::new(shown, listed.len() as u64, per_page, current_page);
     let problems: Vec<_> = problems
         .into_iter()
-        .filter(|problem| problem.entity.entity_type == entity_type)
+        .filter(|problem| keys.contains(&problem.entity))
         .collect();
+    let selectable = listed.iter().filter(|key| graph.may_change(**key)).count();
+    // What a new item gets opened by after it's saved, wherever it's listed.
+    let newest = graph
+        .keys()
+        .filter(|key| key.entity_type == entity_type)
+        .map(|key| key.id)
+        .max();
     // Where the records of every subdomain can be changed, so that the page needn't work out zones itself.
-    let dns_hosts: BTreeMap<u64, &str> = match entity_type {
+    let dns_hosts: BTreeMap<u64, String> = match entity_type {
         EntityType::DnsRecord => graph
             .subdomains
             .iter()
-            .filter_map(|subdomain| Some((subdomain.id, graph.dns_host_of(&subdomain.hostname)?.name.as_str())))
+            .filter_map(|subdomain| Some((subdomain.id, graph.dns_host_of(&subdomain.hostname)?.name.clone())))
             .collect(),
         _ => BTreeMap::new(),
     };
     let kinds = GraphKind::query().order_by(GraphKind::label).get().await?;
+    let directory = graph.directory();
+    let graph = Arc::new(graph);
 
     Ok(inertia::render(
         "Inventory/Index",
         props! {
             "type" => entity_type,
             items,
+            open_item,
             problems,
+            selectable,
+            newest,
+            selection => inertia::optional(async move || picked(&graph, &listed)),
             kinds,
             dns_hosts,
-            "directory" => graph.directory(),
+            directory,
             if entity_type == EntityType::ComputeNode {
                 ssh_key => inertia::optional(SshKey::current),
             }
         },
     ))
+}
+
+/// Every listed item that the person may select, for a bulk action on all of them.
+fn picked(graph: &Graph, listed: &[EntityKey]) -> Vec<Picked> {
+    let confirmed = graph.compare().confirmed;
+    let dns_host = |key: EntityKey| {
+        let record = graph
+            .find::<DnsRecord>(key.id)
+            .filter(|_| key.entity_type == EntityType::DnsRecord)?;
+        let subdomain = graph.find::<Subdomain>(record.subdomain_id)?;
+
+        ["A", "AAAA", "CNAME"]
+            .contains(&record.record_type.as_str())
+            .then(|| graph.dns_host_of(&subdomain.hostname))
+            .flatten()
+            .map(|account| account.name.clone())
+    };
+
+    listed
+        .iter()
+        .filter(|key| graph.may_change(**key))
+        .map(|key| Picked {
+            id: key.id,
+            label: graph.label(*key),
+            confirmed: confirmed.contains_key(key),
+            dns_host: dns_host(*key),
+        })
+        .collect()
 }
 
 /// Everything that is shown about entities, which is also what their forms start with.

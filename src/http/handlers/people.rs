@@ -3,7 +3,7 @@ use laravel::model::{create, update};
 use laravel::prelude::*;
 
 use crate::actions::Details;
-use crate::http::inventory::{self, DeleteOptions};
+use crate::http::inventory::{self, DeleteOptions, Table};
 use crate::models::{EntityType, Person};
 
 #[laravel::input(fills = Person)]
@@ -16,8 +16,8 @@ pub struct PersonInput {
     details: Details,
 }
 
-pub async fn index() -> laravel::Result<Page> {
-    inventory::page(EntityType::Person).await
+pub async fn index(Query(table): Query<Table>) -> laravel::Result<Page> {
+    inventory::page(EntityType::Person, table).await
 }
 
 pub async fn store(Valid(input): Valid<PersonInput>) -> laravel::Result<Redirect> {

@@ -4,7 +4,7 @@ use laravel::prelude::*;
 use laravel::validation::{DatabaseRules, Rule, Rules};
 
 use crate::actions::{Details, Renewal, renew_domain};
-use crate::http::inventory::{self, DeleteOptions};
+use crate::http::inventory::{self, DeleteOptions, Table};
 use crate::models::{Domain, EntityType, RelationType};
 use crate::rules::{HostName, RegistrableDomain};
 
@@ -41,8 +41,8 @@ impl DomainInput {
     }
 }
 
-pub async fn index() -> laravel::Result<Page> {
-    inventory::page(EntityType::Domain).await
+pub async fn index(Query(table): Query<Table>) -> laravel::Result<Page> {
+    inventory::page(EntityType::Domain, table).await
 }
 
 pub async fn store(Valid(input): Valid<DomainInput>) -> laravel::Result<Redirect> {

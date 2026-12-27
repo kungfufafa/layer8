@@ -38,11 +38,10 @@ async fn an_editor_marks_an_item_as_checked(app: Application) -> laravel::Result
     assert_eq!(check.summary, "example.com sudah dicek.");
     assert_eq!(check.changed_by, "Sari");
 
-    app.get("/domains")
-        .acting_as(&sari)
-        .await
-        .assert_inertia()
-        .equals("items.0.checked", json!({ "by": "Sari", "at": "2027-01-10T08:00:00Z" }));
+    app.get("/domains").acting_as(&sari).await.assert_inertia().equals(
+        "items.data.0.checked",
+        json!({ "by": "Sari", "at": "2027-01-10T08:00:00Z" }),
+    );
 
     Ok(())
 }

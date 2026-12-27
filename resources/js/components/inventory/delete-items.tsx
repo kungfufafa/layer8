@@ -12,15 +12,14 @@ import {
     AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import { Checkbox } from '@/components/ui/checkbox';
-import { useDnsHost } from '@/hooks/use-dns-host';
 import { useRole } from '@/hooks/use-role';
 import { entities } from '@/lib/entities';
-import type { EntityType, Item } from '@/types/inventory';
+import type { EntityType, Picked } from '@/types/inventory';
 
 /** How many names fit in the question before the rest is only counted. */
 const MAX_NAMES = 5;
 
-function namesOf(items: Item[]) {
+function namesOf(items: Picked[]) {
     const names = items.slice(0, MAX_NAMES).map(({ label }) => label);
     const rest = items.length - names.length;
 
@@ -29,7 +28,7 @@ function namesOf(items: Item[]) {
 
 interface Props {
     type: EntityType;
-    items: Item[];
+    items: Picked[];
     onClose: () => void;
     onDeleted: () => void;
 }
@@ -39,15 +38,11 @@ export function DeleteItems({ type, items, onClose, onDeleted }: Props) {
     const [errors, setErrors] = useState<Record<string, string>>({});
     const [isDeleting, setIsDeleting] = useState(false);
     const [shouldPublish, setShouldPublish] = useState(false);
-    const findDnsHost = useDnsHost();
     const { isAdmin } = useRole();
     const [item] = items;
     const isSingle = items.length === 1;
     const subject = isSingle ? item.label : `${items.length} item`;
-    const dnsHost =
-        type === 'dns_record'
-            ? items.map(({ values }) => findDnsHost(values.subdomain_id, values.record_type)).find(Boolean)
-            : undefined;
+    const dnsHost = type === 'dns_record' ? items.map(({ dns_host }) => dns_host).find(Boolean) : undefined;
     const isRestricted = Boolean(errors.restricted);
     const problem = Object.values(errors).join(' ');
 

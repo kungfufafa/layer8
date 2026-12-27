@@ -63,7 +63,7 @@ pub use projects::EffectiveProjects;
 pub use renewals::Renewals;
 pub use said::{Said, Source, Words};
 pub use suggestions::{CheckedDraft, CheckedSuggestion, Draft, DraftValue, FieldKind, Link, amount, link_of};
-pub use trace::Trace;
+pub use trace::{Trace, findings};
 pub use zones::{IssueKind, ZoneIssue, ZoneReview};
 
 pub trait Entity: Sized + 'static {

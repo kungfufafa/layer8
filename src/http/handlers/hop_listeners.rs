@@ -3,7 +3,7 @@ use laravel::model::{create, update};
 use laravel::prelude::*;
 
 use crate::actions::Details;
-use crate::http::inventory::{self, DeleteOptions};
+use crate::http::inventory::{self, DeleteOptions, Table};
 use crate::models::{EntityType, Hop, HopListener, Ip};
 
 #[laravel::input(fills = HopListener)]
@@ -21,8 +21,8 @@ pub struct HopListenerInput {
     details: Details,
 }
 
-pub async fn index() -> laravel::Result<Page> {
-    inventory::page(EntityType::HopListener).await
+pub async fn index(Query(table): Query<Table>) -> laravel::Result<Page> {
+    inventory::page(EntityType::HopListener, table).await
 }
 
 pub async fn store(Valid(input): Valid<HopListenerInput>) -> laravel::Result<Redirect> {

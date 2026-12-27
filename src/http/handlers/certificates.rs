@@ -4,7 +4,7 @@ use laravel::prelude::*;
 use laravel::time::civil::Date;
 
 use crate::actions::Details;
-use crate::http::inventory::{self, DeleteOptions};
+use crate::http::inventory::{self, DeleteOptions, Table};
 use crate::models::{Certificate, EntityType, HopListener};
 
 #[laravel::input(fills = Certificate)]
@@ -25,8 +25,8 @@ pub struct CertificateInput {
     details: Details,
 }
 
-pub async fn index() -> laravel::Result<Page> {
-    inventory::page(EntityType::Certificate).await
+pub async fn index(Query(table): Query<Table>) -> laravel::Result<Page> {
+    inventory::page(EntityType::Certificate, table).await
 }
 
 pub async fn store(Valid(input): Valid<CertificateInput>) -> laravel::Result<Redirect> {

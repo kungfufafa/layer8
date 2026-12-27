@@ -3,7 +3,7 @@ use laravel::model::{create, update};
 use laravel::prelude::*;
 
 use crate::actions::Details;
-use crate::http::inventory::{self, DeleteOptions};
+use crate::http::inventory::{self, DeleteOptions, Table};
 use crate::models::{EntityType, Network};
 use crate::rules::CidrRange;
 
@@ -22,8 +22,8 @@ pub struct NetworkInput {
     details: Details,
 }
 
-pub async fn index() -> laravel::Result<Page> {
-    inventory::page(EntityType::Network).await
+pub async fn index(Query(table): Query<Table>) -> laravel::Result<Page> {
+    inventory::page(EntityType::Network, table).await
 }
 
 pub async fn store(Valid(input): Valid<NetworkInput>) -> laravel::Result<Redirect> {
