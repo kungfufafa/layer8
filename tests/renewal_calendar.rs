@@ -6,7 +6,7 @@ use app::models::{
 };
 use ical::IcalParser;
 use ical::parser::ical::component::IcalEvent;
-use laravel::model::create;
+use laravel::model::{create, update};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use laravel::time::Timestamp;
@@ -225,6 +225,129 @@ async fn the_calendar_shows_what_its_person_may_see_when_it_is_read(app: Applica
 
     let everything = uids(&read(&app, &make_address(&app, &admin).await).await.text());
     assert_eq!(everything.len(), 2);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn hidden_items_leave_no_trace_in_a_limited_calendar(app: Application) -> laravel::Result<()> {
+    app.travel_to(at("2026-12-27T05:00:00Z"));
+    let admin = User::factory().create().await?;
+    let viewer = User::factory().viewer().create().await?;
+    let (alfa, _) = client_with(&admin, &app, "Alfa").await?;
+    let (_, mut beta_domain) = client_with(&admin, &app, "Beta").await?;
+    let hop = create!(Hop {
+        name: "proxy",
+        category: HopCategory::Proxy
+    })
+    .await?;
+    let ip = create!(Ip { address: "192.0.2.10" }).await?;
+    let listener = create!(HopListener {
+        hop: &hop,
+        ip: &ip,
+        port: 443u16
+    })
+    .await?;
+    let mut certificate = create!(Certificate {
+        listener: &listener,
+        hostnames: "kasir.example",
+        expires_at: on("2027-02-28"),
+    })
+    .await?;
+    limit(&app, &admin, &viewer, &alfa).await;
+    let path = make_address(&app, &viewer).await;
+    let before = read(&app, &path).await.text();
+    assert_eq!(events(&before).len(), 1);
+
+    update!(beta_domain {
+        plan_name: "lain.example",
+        expires_on: on("2027-03-01"),
+        auto_renew: true,
+    })
+    .await?;
+    update!(certificate {
+        hostnames: "rahasia.example",
+        expires_at: on("2027-01-05"),
+        auto_renew: true,
+    })
+    .await?;
+    client_with(&admin, &app, "Gamma").await?;
+
+    assert_eq!(read(&app, &path).await.text(), before);
+
+    Ok(())
+}
+
+/// The sequences of what people and an admin do with addresses, which a few seeds make up.
+fn steps(mut seed: u64) -> impl Iterator<Item = (usize, usize)> {
+    std::iter::repeat_with(move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+
+        ((seed % 4) as usize, (seed >> 8) as usize % 2)
+    })
+    .take(16)
+}
+
+#[laravel::test]
+async fn an_address_opens_a_calendar_only_while_it_is_its_persons_latest(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+
+    for seed in [7, 1_234_567, 987_654_321] {
+        let people = [
+            User::factory().viewer().create().await?,
+            User::factory().editor().create().await?,
+        ];
+        let mut removed = [false; 2];
+        // The rule: an address opens a calendar while it's the latest that its person made, nobody took it back,
+        // and its person is still there.
+        let mut latest: [Option<String>; 2] = [None, None];
+        let mut made = Vec::new();
+
+        for (action, who) in steps(seed) {
+            if removed[who] {
+                continue;
+            }
+            let person = &people[who];
+            match action {
+                0 => {
+                    let path = make_address(&app, person).await;
+                    latest[who] = Some(path.clone());
+                    made.push(path);
+                }
+                1 => {
+                    app.delete("/calendar-feed").acting_as(person).await.assert_redirect();
+                    latest[who] = None;
+                }
+                2 => {
+                    app.delete(format!("/users/{}/calendar-feed", person.id))
+                        .acting_as(&admin)
+                        .await
+                        .assert_redirect();
+                    latest[who] = None;
+                }
+                _ => {
+                    app.delete(format!("/users/{}", person.id))
+                        .acting_as(&admin)
+                        .await
+                        .assert_redirect();
+                    removed[who] = true;
+                    latest[who] = None;
+                }
+            }
+
+            app.travel(1.minutes());
+            for path in &made {
+                let opens = latest.contains(&Some(path.clone()));
+                assert_eq!(
+                    read(&app, path).await.status().as_u16(),
+                    if opens { 200 } else { 404 },
+                    "seed {seed}, after action {action} of person {who}: {path}"
+                );
+            }
+        }
+    }
 
     Ok(())
 }
