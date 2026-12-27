@@ -1,4 +1,5 @@
-use std::fs;
+use std::fs::{self, File};
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -7,33 +8,41 @@ use laravel::prelude::*;
 use laravel::time::Dates;
 use laravel::{cache, db, lang, str};
 use regex::Regex;
+use tempfile::TempDir;
 
+use crate::actions::{Aged, crypt_key, delete_copy, expired, key_file, open_storage, plan_copy_of_layer8};
 use crate::jobs::BackUpLayer8;
-use crate::models::{BackupDestination, BackupStatus, Heartbeat, Process, SelfBackup, SelfBackupPlan, User};
+use crate::models::{
+    BackupCopy, BackupDestination, BackupKey, BackupStatus, CopyStatus, CryptKey, Heartbeat, Process, SelfBackup,
+    SelfBackupPlan, User,
+};
 use crate::support::credentials::{self, Unopened};
 use crate::support::own_database::{Database, Dump, Engine, close_to_others, private_folder};
-use crate::support::rclone::Storage;
+use crate::support::rclone::{ENCRYPTED_SUFFIX, Storage, section, stored};
 
 /// The folder of Layer8's own backups at a storage.
 pub const SELF_BACKUP_FOLDER: &str = "layer8";
 
-/// So many of the newest backups that succeeded stay whatever their age, so that a run of failures never
-/// leaves none.
-const KEPT_AT_LEAST: usize = 3;
+/// How a file that `rclone crypt` encrypted starts.
+const ENCRYPTED_HEADER: &[u8] = b"RCLONE\0\0";
 
 /// How the names of backups say when they were made, in UTC, so that they sort in time.
 const MOMENT: &str = "%Y%m%dT%H%M%SZ";
 
 /// Says when a backup was made in UTC, and the fingerprint of the key that its secrets need. The random
-/// end keeps two servers that share a folder from writing the same file.
+/// end keeps two servers that share a folder from writing the same file. An encrypted one ends in
+/// [`ENCRYPTED_SUFFIX`] where it's kept.
 static FILE_NAME: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^layer8-(\d{8}T\d{6}Z)-([0-9a-f]{12})-[0-9a-z]{6}\.(?:sqlite|sql)\.gz$").expect("the pattern is valid")
+    Regex::new(r"^layer8-(\d{8}T\d{6}Z)-([0-9a-f]{12})-[0-9a-z]{6}\.(?:sqlite|sql)\.gz(\.bin)?$")
+        .expect("the pattern is valid")
 });
 
 /// A backup of Layer8's own database at a storage.
 pub struct SelfBackupFile {
+    /// As it lies at the storage.
     pub name: String,
     pub size: u64,
+    pub is_encrypted: bool,
     /// When it was made, such as "20261226T020000Z".
     pub made_at: String,
     pub key_fingerprint: String,
@@ -70,9 +79,10 @@ pub async fn begin_self_backup(backup_destination_id: u64) -> laravel::Result<Op
                 return Ok(None);
             }
 
+            let destination = BackupDestination::find_or_fail(backup_destination_id).await?;
             let fingerprint = credentials::current_fingerprint()?;
 
-            SelfBackup::start(backup_destination_id, &fingerprint).await.map(Some)
+            SelfBackup::start(&destination, &fingerprint).await.map(Some)
         })
         .await?;
 
@@ -93,38 +103,46 @@ pub async fn start_due_self_backup() -> laravel::Result<()> {
     Ok(())
 }
 
-pub async fn back_up_self(mut backup: SelfBackup) -> laravel::Result<SelfBackup> {
+/// Backs Layer8 up, and returns the copy that is to go to the second storage of the schedule, if there is one.
+pub async fn back_up_self(mut backup: SelfBackup) -> laravel::Result<(SelfBackup, Option<BackupCopy>)> {
     backup.refresh().await?;
 
     if backup.status != BackupStatus::Running {
-        return Ok(backup);
+        return Ok((backup, None));
     }
 
     let mut destination = BackupDestination::find_or_fail(backup.backup_destination_id).await?;
-    let storage = match storage_of(&destination) {
-        Ok(storage) => storage,
+    let opened = match crypt_key(backup.encryption_key_id).await? {
+        Ok(key) => open_storage(&destination, key.as_ref())
+            .await
+            .map(|storage| (storage, key)),
+        Err(failure) => Err(failure),
+    };
+    let (storage, key) = match opened {
+        Ok(opened) => opened,
         Err(failure) => {
             finish(&mut backup, Err(failure)).await?;
 
-            return Ok(backup);
+            return Ok((backup, None));
         }
     };
-    let copied = copy(&backup, &storage).await;
-    let is_copied = copied.is_ok();
-    finish(&mut backup, copied).await?;
+    let uploaded = upload_dump(&backup, &storage, key.as_ref()).await;
+    let is_uploaded = uploaded.is_ok();
+    finish(&mut backup, uploaded).await?;
 
-    let plan = SelfBackupPlan::current().await?;
-    let keep_days = plan
-        .filter(|plan| plan.backup_destination_id == destination.id)
-        .map(|plan| plan.keep_days);
+    let plan = SelfBackupPlan::current().await?.filter(|_| is_uploaded);
+    let copy = match &plan {
+        Some(plan) => plan_copy_of_layer8(&backup, plan.copy_destination_id).await?,
+        None => None,
+    };
 
-    if let Some(keep_days) = keep_days.filter(|_| is_copied) {
-        delete_expired(&storage, &destination, keep_days).await?;
+    if let Some(plan) = plan.filter(|plan| plan.backup_destination_id == destination.id) {
+        delete_expired(&storage, &destination, plan.keep_days).await?;
     }
 
     destination.keep_config(&storage).await?;
 
-    Ok(backup)
+    Ok((backup, copy))
 }
 
 /// Records that a backup didn't get to its end, such as when the computer was turned off.
@@ -193,6 +211,7 @@ pub async fn self_backup_files(storage: &Storage) -> Result<Vec<SelfBackupFile>,
             Some(SelfBackupFile {
                 made_at: captures[1].to_owned(),
                 key_fingerprint: captures[2].to_owned(),
+                is_encrypted: captures.get(3).is_some(),
                 size: entry.size,
                 name: entry.name,
             })
@@ -203,39 +222,88 @@ pub async fn self_backup_files(storage: &Storage) -> Result<Vec<SelfBackupFile>,
     Ok(files)
 }
 
-/// Restores a backup that is kept at a storage.
+/// Restores a backup that is kept at a storage, by the name that `db:backups` lists. An encrypted one is
+/// opened with the key that lies next to it.
 pub async fn restore_self_from(
     destination: &BackupDestination,
     name: &str,
     force: bool,
     ignore_heartbeats: bool,
 ) -> laravel::Result<Result<Restored, String>> {
-    if !FILE_NAME.is_match(name) {
+    let Some(captures) = FILE_NAME.captures(name) else {
         return Ok(Err(lang::get!("This file isn't a backup of Layer8's database.")));
-    }
+    };
+    let name = name
+        .strip_suffix(ENCRYPTED_SUFFIX)
+        .filter(|_| captures.get(3).is_some());
+    let (name, is_encrypted) = name.map_or((captures[0].to_owned(), false), |name| (name.to_owned(), true));
+    let path = format!("{SELF_BACKUP_FOLDER}/{name}");
 
-    let storage = match storage_of(destination) {
+    let key = match is_encrypted {
+        true => match key_beside_at(destination, &path).await {
+            Ok(key) => Some(key),
+            Err(failure) => return Ok(Err(failure)),
+        },
+        false => None,
+    };
+    let storage = match open_storage(destination, key.as_ref()).await {
         Ok(storage) => storage,
         Err(failure) => return Ok(Err(failure)),
     };
     let folder = private_folder()?;
-    let file = folder.path().join(name);
+    let file = folder.path().join(&name);
 
-    if let Err(failure) = storage.download(&format!("{SELF_BACKUP_FOLDER}/{name}"), &file).await {
+    if let Err(failure) = storage.download(&path, &file).await {
         return Ok(Err(failure));
     }
 
-    restore_self(&file, force, ignore_heartbeats).await
+    restore_self(&file, None, force, ignore_heartbeats).await
 }
 
-/// Replaces Layer8's database with a backup, after checking the backup. A database that it fails to
-/// replace stays as it was. Only `force` replaces one with users in it, and only `ignore_heartbeats` goes on
-/// while web, queue, or scheduler still beat.
-pub async fn restore_self(
-    file: &Path,
+/// Restores a backup that arrives on the standard input, which keeps the file closed to everyone but whoever
+/// sends it.
+pub async fn restore_self_from_input(
+    key: Option<&str>,
     force: bool,
     ignore_heartbeats: bool,
 ) -> laravel::Result<Result<Restored, String>> {
+    let folder = private_folder()?;
+    let file = folder.path().join("layer8-input");
+    let read = {
+        let file = file.clone();
+        laravel::task::spawn_blocking(move || io::copy(&mut io::stdin().lock(), &mut File::create(file)?)).await?
+    };
+
+    if let Err(error) = read {
+        return Ok(Err(lang::get!(
+            "The backup couldn't be read: :reason",
+            reason = error.to_string()
+        )));
+    }
+
+    restore_self(&file, key, force, ignore_heartbeats).await
+}
+
+/// Replaces Layer8's database with a backup, after checking the backup. An encrypted backup is opened with
+/// `key`, the contents of the key file that lies next to it at the storage, or else with that file beside it. A
+/// database that it fails to replace stays as it was. Only `force` replaces one with users in it, and only
+/// `ignore_heartbeats` goes on while web, queue, or scheduler still beat.
+pub async fn restore_self(
+    file: &Path,
+    key: Option<&str>,
+    force: bool,
+    ignore_heartbeats: bool,
+) -> laravel::Result<Result<Restored, String>> {
+    let decrypted = match is_encrypted(file) {
+        Ok(true) => match decrypt(file, key).await? {
+            Ok(decrypted) => Some(decrypted),
+            Err(failure) => return Ok(Err(failure)),
+        },
+        Ok(false) => None,
+        Err(failure) => return Ok(Err(failure)),
+    };
+    let file = decrypted.as_ref().map_or(file, |(_, file)| file.as_path());
+
     let dump = match Dump::open(file) {
         Ok(dump) => dump,
         Err(failure) => return Ok(Err(failure)),
@@ -299,6 +367,58 @@ pub async fn restore_self(
     }))
 }
 
+/// Writes the key files next to this Layer8's own encrypted backups and their copies again, with the current
+/// `APP_KEY`. Returns how many were written, and the storages where that failed with why.
+pub async fn rewrite_key_files() -> laravel::Result<(usize, Vec<(String, String)>)> {
+    let backups = SelfBackup::query()
+        .filter(SelfBackup::is_inherited.eq(false))
+        .filter(SelfBackup::status.eq(BackupStatus::Succeeded))
+        .get()
+        .await?;
+    let mut kept = Vec::new();
+
+    for backup in backups {
+        let Some(path) = backup.path.clone() else {
+            continue;
+        };
+        kept.push((backup.backup_destination_id, backup.encryption_key_id, path.clone()));
+
+        let copy = BackupCopy::query()
+            .filter(BackupCopy::self_backup_id.eq(backup.id))
+            .filter(BackupCopy::status.eq(CopyStatus::Succeeded))
+            .first()
+            .await?;
+        if let Some(copy) = copy {
+            kept.push((copy.backup_destination_id, copy.encryption_key_id, path));
+        }
+    }
+
+    let (mut written, mut failed) = (0, Vec::new());
+    for (destination_id, key_id, path) in kept {
+        let Some(key_id) = key_id else {
+            continue;
+        };
+        let mut destination = BackupDestination::find_or_fail(destination_id).await?;
+        let rewritten = match (crypt_key(Some(key_id)).await?, storage_of(&destination)) {
+            (Ok(Some(key)), Ok(storage)) => {
+                let done = storage.write_plain(&key_file(&path), &key.encrypted()?).await;
+                destination.keep_config(&storage).await?;
+                done
+            }
+            (Err(failure), _) | (_, Err(failure)) => Err(failure),
+            (Ok(None), _) => Ok(()),
+        };
+
+        match rewritten {
+            Ok(()) => written += 1,
+            Err(failure) => failed.push((destination.name, failure)),
+        }
+    }
+    failed.dedup();
+
+    Ok((written, failed))
+}
+
 /// Opens a storage, or says in words why its settings can't be read.
 pub fn storage_of(destination: &BackupDestination) -> Result<Storage, String> {
     let config = destination.decrypted().map_err(|_| {
@@ -311,7 +431,9 @@ pub fn storage_of(destination: &BackupDestination) -> Result<Storage, String> {
     Storage::open(&config, &destination.folder).map_err(|error| error.to_string())
 }
 
-async fn copy(backup: &SelfBackup, storage: &Storage) -> Result<(String, u64), String> {
+/// Dumps the database and keeps it at the storage. The key of an encrypted backup lies there first, so that
+/// the backup is never there without it.
+async fn upload_dump(backup: &SelfBackup, storage: &Storage, key: Option<&CryptKey>) -> Result<(String, u64), String> {
     let database = Database::current().await?;
     let folder = private_folder().map_err(|error| error.to_string())?;
     let name = file_name(backup, database.engine);
@@ -319,9 +441,110 @@ async fn copy(backup: &SelfBackup, storage: &Storage) -> Result<(String, u64), S
     database.dump(&file).await?;
 
     let path = format!("{SELF_BACKUP_FOLDER}/{name}");
-    let size = storage.upload(&file, &path).await?;
 
-    Ok((path, size))
+    if let Some(key) = key {
+        let encrypted = key.encrypted().map_err(|error| error.to_string())?;
+        storage.write_plain(&key_file(&path), &encrypted).await?;
+    }
+
+    match storage.upload(&file, &path).await {
+        Ok(size) => Ok((path, size)),
+        Err(failure) => {
+            if key.is_some() {
+                let _ = storage.delete(&key_file(&path)).await;
+            }
+
+            Err(failure)
+        }
+    }
+}
+
+/// The key that lies next to a backup at a storage.
+async fn key_beside_at(destination: &BackupDestination, path: &str) -> Result<CryptKey, String> {
+    let storage = storage_of(destination)?;
+    let encrypted = storage.read_plain(&key_file(path)).await.map_err(|failure| {
+        lang::get!(
+            "The key that lies next to the backup couldn't be read: :reason",
+            reason = failure
+        )
+    })?;
+
+    open_key(&encrypted)
+}
+
+fn open_key(encrypted: &str) -> Result<CryptKey, String> {
+    CryptKey::decrypt(encrypted.trim()).map_err(|_| {
+        lang::get!("APP_KEY doesn't open the key of this backup. Use the APP_KEY whose fingerprint is in its name.")
+    })
+}
+
+/// Whether a file is one that `rclone crypt` encrypted.
+fn is_encrypted(file: &Path) -> Result<bool, String> {
+    let mut head = Vec::with_capacity(ENCRYPTED_HEADER.len());
+    let opened = File::open(file).and_then(|file| file.take(ENCRYPTED_HEADER.len() as u64).read_to_end(&mut head));
+
+    match opened {
+        Ok(_) => Ok(head == ENCRYPTED_HEADER),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Err(lang::get!(
+            "There's no file at :path.",
+            path = file.display().to_string()
+        )),
+        Err(error) => Err(lang::get!(
+            "The backup couldn't be read: :reason",
+            reason = error.to_string()
+        )),
+    }
+}
+
+/// Decrypts a backup with `rclone` into a folder that only Layer8 may open, with the key given, or else with
+/// the key file beside it.
+async fn decrypt(file: &Path, key: Option<&str>) -> laravel::Result<Result<(TempDir, PathBuf), String>> {
+    let encrypted = match key {
+        Some(key) => key.to_owned(),
+        None => match fs::read_to_string(key_beside(file)) {
+            Ok(encrypted) => encrypted,
+            Err(_) => {
+                return Ok(Err(lang::get!(
+                    "This backup is encrypted. Its key lies next to it at the storage, in the file with the same name and .key at the end. Put that file next to it, or give its contents with --key."
+                )));
+            }
+        },
+    };
+    let key = match open_key(&encrypted) {
+        Ok(key) => key,
+        Err(failure) => return Ok(Err(failure)),
+    };
+
+    let folder = private_folder()?;
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    let name = name
+        .strip_suffix(ENCRYPTED_SUFFIX)
+        .unwrap_or("layer8-backup")
+        .to_owned();
+    fs::copy(file, folder.path().join(stored(&name, true)))?;
+
+    let config = section("here", &[("type", "local")]);
+    let storage = match Storage::open_encrypted(&config, &folder.path().display().to_string(), &key).await {
+        Ok(storage) => storage,
+        Err(failure) => return Ok(Err(failure)),
+    };
+    let target = folder.path().join(&name);
+
+    Ok(match storage.download(&name, &target).await {
+        Ok(()) => Ok((folder, target)),
+        Err(failure) => Err(lang::get!(
+            "The backup couldn't be decrypted: :reason",
+            reason = failure
+        )),
+    })
+}
+
+/// Where the key of a downloaded backup lies when it was downloaded with it.
+fn key_beside(file: &Path) -> PathBuf {
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    let name = name.strip_suffix(ENCRYPTED_SUFFIX).unwrap_or(&name);
+
+    file.with_file_name(key_file(name))
 }
 
 async fn finish(backup: &mut SelfBackup, copied: Result<(String, u64), String>) -> laravel::Result<()> {
@@ -340,8 +563,8 @@ async fn finish(backup: &mut SelfBackup, copied: Result<(String, u64), String>) 
     .await
 }
 
-/// Deletes the backups at a storage that this Layer8 made and kept long enough, with their history, but
-/// never the newest ones that succeeded. Another Layer8 may share the folder, so its files stay.
+/// Deletes the backups at a storage that this Layer8 made and kept long enough, with their copies and their
+/// history, as [`expired`] says. Another Layer8 may share the folder, so its files stay.
 async fn delete_expired(storage: &Storage, destination: &BackupDestination, keep_days: i64) -> laravel::Result<()> {
     let expiry = (laravel::now() - keep_days.days()).timestamp();
     let own = SelfBackup::query()
@@ -351,32 +574,58 @@ async fn delete_expired(storage: &Storage, destination: &BackupDestination, keep
         .latest(SelfBackup::started_at)
         .get()
         .await?;
-    let newest: Vec<u64> = own
+    let ids: Vec<u64> = own.iter().map(|backup| backup.id).collect();
+    let mut copies = BackupCopy::query()
+        .filter(BackupCopy::self_backup_id.is_in(ids))
+        .get()
+        .await?;
+    let copy_of = |backup: &SelfBackup, copies: &[BackupCopy]| {
+        copies.iter().position(|copy| copy.self_backup_id == Some(backup.id))
+    };
+    let aged: Vec<Aged> = own
         .iter()
-        .filter(|backup| backup.status == BackupStatus::Succeeded)
-        .take(KEPT_AT_LEAST)
-        .map(|backup| backup.id)
+        .map(|backup| Aged {
+            id: backup.id,
+            is_old: backup.started_at < expiry,
+            has_succeeded: backup.status == BackupStatus::Succeeded,
+            copy: copy_of(backup, &copies).map(|at| copies[at].status),
+        })
         .collect();
-    let expired = own
-        .into_iter()
-        .filter(|backup| backup.started_at < expiry && !newest.contains(&backup.id));
+    let expired = expired(&aged);
 
-    for backup in expired {
-        if let Some(path) = &backup.path
-            && let Err(failure) = storage.delete(path).await
+    for backup in own.into_iter().filter(|backup| expired.contains(&backup.id)) {
+        let files: Vec<String> = backup.path.iter().cloned().collect();
+
+        if let Some(at) = copy_of(&backup, &copies)
+            && !delete_copy(copies.remove(at), &files, true).await?
         {
-            tracing::warn!(path, failure, "an expired backup of Layer8 couldn't be deleted");
             continue;
         }
 
-        backup.delete().await?;
+        let is_encrypted = backup.encryption_key_id.is_some();
+        let mut paths: Vec<String> = files.iter().map(|path| stored(path, is_encrypted)).collect();
+        if is_encrypted {
+            paths.extend(files.iter().map(|path| key_file(path)));
+        }
+
+        let mut is_deleted = true;
+        for path in &paths {
+            if let Err(failure) = storage.delete(path).await {
+                tracing::warn!(path, failure, "an expired backup of Layer8 couldn't be deleted");
+                is_deleted = false;
+            }
+        }
+
+        if is_deleted {
+            backup.delete().await?;
+        }
     }
 
     if let Err(failure) = storage.tidy(SELF_BACKUP_FOLDER).await {
         tracing::warn!(failure, "leftovers of backups of Layer8 couldn't be deleted");
     }
 
-    Ok(())
+    BackupKey::forget_unused(destination.id).await
 }
 
 /// The backup that made a copy was still running in it, and is over, because the copy is here. When it ended
