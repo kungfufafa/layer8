@@ -7,13 +7,14 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use app::models::{
-    BackupDestination, BackupStatus, Change, ChangeAction, ComputeCategory, ComputeNode, DestinationKind, SelfBackup,
-    SubjectType, User,
+    BackupCopy, BackupDestination, BackupKey, BackupStatus, Change, ChangeAction, ComputeCategory, ComputeNode,
+    CopyStatus, CryptKey, DestinationKind, Frequency, SelfBackup, SelfBackupPlan, SubjectType, User,
 };
+use app::support::rclone::sections;
 use app::support::own_database::{Database, Engine};
 use laravel::crypt::{Cipher, Encrypter};
 use laravel::db::{AssertSqlSafe, Json};
-use laravel::model::create;
+use laravel::model::{create, update};
 use laravel::process::{self, FakeResult, Invocation, ProcessFake};
 use laravel::testing::prelude::*;
 use laravel::{crypt, db};
@@ -21,6 +22,9 @@ use serde_json::Value;
 use tempfile::TempDir;
 
 const CONFIG: &str = "[lokal]\ntype = local\n";
+
+/// How `rclone crypt` starts what it encrypts. The stand-in keeps the rest readable, which the real one doesn't.
+const HEADER: &[u8] = b"RCLONE\0\0";
 
 /// A key that the backup doesn't have.
 const LOST_KEY: &str = "base64:AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM=";
@@ -52,6 +56,10 @@ fn older_database() -> Application {
 #[cfg(windows)]
 fn held_database() -> Application {
     database_named("layer8_round_trip_held")
+}
+
+fn encrypted_database() -> Application {
+    database_named("layer8_round_trip_encrypted")
 }
 
 fn missing_database() -> Application {
@@ -105,8 +113,19 @@ fn server_engine() -> Option<Engine> {
 
 /// Lets the programs of the database run, and keeps what `rclone` would keep in a folder.
 fn programs(folder: &Path) -> ProcessFake {
-    let folder = folder.to_owned();
-    let mut fake = process::fake().with("rclone *", move |process: &Invocation| rclone(&folder, process));
+    programs_at(&[("lokal", folder)])
+}
+
+/// Keeps what `rclone` would keep at each of these places in its own folder.
+fn programs_at(places: &[(&str, &Path)]) -> ProcessFake {
+    let places: Vec<(String, PathBuf)> = places
+        .iter()
+        .map(|(name, folder)| ((*name).to_owned(), folder.to_path_buf()))
+        .collect();
+    let piped = places.clone();
+    let mut fake = process::fake()
+        .with("rclone *", move |process: &Invocation| rclone(&places, process))
+        .with("sh *", move |process: &Invocation| pipe(&piped, process));
 
     for program in ["pg_dump", "psql", "mysqldump", "mysql", "mariadb-dump", "mariadb"] {
         fake = fake.with(&format!("{program} *"), run);
@@ -134,14 +153,83 @@ fn run(process: &Invocation) -> FakeResult {
         .exit_code(output.status.code().unwrap_or(1))
 }
 
-fn rclone(folder: &Path, process: &Invocation) -> FakeResult {
-    let arguments: Vec<String> = process
+fn arguments(process: &Invocation) -> Vec<String> {
+    process
         .arguments()
         .iter()
         .map(|argument| argument.to_string_lossy().into_owned())
-        .collect();
-    let at = |path: &str| path.strip_prefix("lokal:").map(|path| folder.join(path));
-    let local = |path: &str| at(path).unwrap_or_else(|| PathBuf::from(path));
+        .collect()
+}
+
+/// The settings that a run of `rclone` reads, from the file that it's given.
+fn settings_in(file: &str) -> String {
+    fs::read_to_string(file).unwrap_or_default()
+}
+
+/// The file that a path of `rclone` names with these settings, and whether `rclone crypt` encrypts it there.
+fn file_at(places: &[(String, PathBuf)], config: &str, path: &str) -> (PathBuf, bool) {
+    let named = path
+        .split_once(':')
+        .and_then(|(name, rest)| Some((sections(config).get(name)?.clone(), name, rest)));
+    let Some((settings, name, rest)) = named else {
+        return (PathBuf::from(path), false);
+    };
+
+    if settings.get("type").map(String::as_str) == Some("crypt") {
+        let remote = &settings["remote"];
+        let separator = if remote.ends_with([':', '/']) { "" } else { "/" };
+        let (file, _) = file_at(places, config, &format!("{remote}{separator}{rest}"));
+
+        return (PathBuf::from(format!("{}.bin", file.display())), true);
+    }
+
+    match places.iter().find(|(place, _)| place == name) {
+        Some((_, folder)) => (folder.join(rest), false),
+        None => (PathBuf::from(rest), false),
+    }
+}
+
+fn read_at(places: &[(String, PathBuf)], config: &str, path: &str) -> Option<Vec<u8>> {
+    let (file, is_encrypted) = file_at(places, config, path);
+    let stored = fs::read(file).ok()?;
+
+    Some(match is_encrypted {
+        true => stored.strip_prefix(HEADER).expect("it was encrypted").to_vec(),
+        false => stored,
+    })
+}
+
+fn write_at(places: &[(String, PathBuf)], config: &str, path: &str, contents: &[u8]) {
+    let (file, is_encrypted) = file_at(places, config, path);
+    fs::create_dir_all(file.parent().expect("a file is in a folder")).expect("the folder can be made");
+    let stored = match is_encrypted {
+        true => [HEADER, contents].concat(),
+        false => contents.to_vec(),
+    };
+
+    fs::write(file, stored).expect("the file can be written");
+}
+
+/// Copies a file from one storage to another, as `rclone cat` into `rclone rcat` does.
+fn pipe(places: &[(String, PathBuf)], process: &Invocation) -> FakeResult {
+    let arguments = arguments(process);
+    let [_, script, _, _, target, notes, env, source_config, _, cat, source] = &arguments[..] else {
+        panic!("unexpected: {}", process.command());
+    };
+    assert!(script.contains(" rcat ") && env == "env" && cat == "cat");
+    fs::write(format!("{notes}/status"), "0\n").expect("the notes can be written");
+    let source_config = settings_in(source_config.strip_prefix("RCLONE_CONFIG=").expect("its settings"));
+    let target_config = settings_in(&process.env("RCLONE_CONFIG").expect("there are settings").to_string_lossy());
+    let contents = read_at(places, &source_config, source).expect("the backup is there");
+    write_at(places, &target_config, target, &contents);
+
+    process::result()
+}
+
+fn rclone(places: &[(String, PathBuf)], process: &Invocation) -> FakeResult {
+    let arguments = arguments(process);
+    let config = settings_in(&process.env("RCLONE_CONFIG").unwrap_or_default().to_string_lossy());
+    let local = |path: &str| file_at(places, &config, path).0;
     let missing = || {
         process::result()
             .exit_code(1)
@@ -149,10 +237,10 @@ fn rclone(folder: &Path, process: &Invocation) -> FakeResult {
     };
 
     match arguments.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        ["obscure", "-"] => process::result().output("hidden\n"),
         ["copyto", from, to] | ["moveto", from, to] => {
-            let to = local(to);
-            fs::create_dir_all(to.parent().expect("a file is in a folder")).expect("the folder can be made");
-            fs::copy(local(from), &to).expect("the file can be copied");
+            let contents = read_at(places, &config, from).expect("the file is there");
+            write_at(places, &config, to, &contents);
 
             if arguments[0] == "moveto" {
                 fs::remove_file(local(from)).expect("the file can be moved");
@@ -160,8 +248,14 @@ fn rclone(folder: &Path, process: &Invocation) -> FakeResult {
 
             process::result()
         }
+        ["rcat", target] => {
+            write_at(places, &config, target, process.input().unwrap_or_default());
+
+            process::result()
+        }
+        ["cat", target] => read_at(places, &config, target).map_or_else(missing, |contents| process::result().output(contents)),
         ["lsjson", "--stat", target] => {
-            let size = fs::metadata(local(target)).expect("the file is there").len();
+            let size = read_at(places, &config, target).expect("the file is there").len();
 
             process::result().output(json!({ "Size": size }).to_string())
         }
@@ -177,7 +271,7 @@ fn rclone(folder: &Path, process: &Invocation) -> FakeResult {
             Err(_) => missing(),
         },
         ["deletefile", target] => fs::remove_file(local(target)).map_or_else(|_| missing(), |()| process::result()),
-        ["delete", _, "--include", "*.partial", "--min-age", "1d"] => process::result(),
+        ["delete", _, "--include", "*.partial{,.bin}", "--min-age", "1d"] => process::result(),
         _ => panic!("unexpected: {}", process.command()),
     }
 }
@@ -348,6 +442,97 @@ async fn layer8_comes_back_from_its_own_backup(app: Application) -> laravel::Res
         assert_eq!(fs::metadata(folder)?.permissions().mode() & 0o077, 0);
     }
     for copy in copies {
+        fs::remove_file(copy)?;
+    }
+
+    Ok(())
+}
+
+/// Layer8 encrypts its backups at one storage and copies them to another as they are there. Either one brings it
+/// back, with the key that lies next to the encrypted one and APP_KEY, and so does that file once it's downloaded.
+#[laravel::test(app = encrypted_database)]
+async fn layer8_comes_back_from_an_encrypted_storage_and_from_its_copy(app: Application) -> laravel::Result<()> {
+    app.command("migrate:fresh --force").await.assert_successful();
+    let (first, second, downloads) = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    let _programs = programs_at(&[("lokal", first.path()), ("kedua", second.path())]);
+    let earlier_copies = previous_copies();
+
+    User::factory().create().await?;
+    let mut lokal = create!(BackupDestination {
+        name: "Lokal",
+        kind: DestinationKind::Other,
+        config: crypt::encrypt_string(CONFIG)?,
+    })
+    .await?;
+    let kedua = create!(BackupDestination {
+        name: "Kedua",
+        kind: DestinationKind::Other,
+        config: crypt::encrypt_string("[kedua]\ntype = local\n")?,
+    })
+    .await?;
+    let key = BackupKey::keep(&lokal, &CryptKey::random()?).await?;
+    update!(lokal { encryption_key_id: key.id }).await?;
+    create!(SelfBackupPlan {
+        backup_destination_id: lokal.id,
+        copy_destination_id: kedua.id,
+        frequency: Frequency::Daily,
+        hour: 2,
+        timezone: "Asia/Jakarta",
+        keep_days: 7,
+    })
+    .await?;
+    let kept = rows().await?;
+
+    app.command("db:backup")
+        .await
+        .assert_successful()
+        .assert_error_output_contains("Salinannya juga disimpan di Kedua.");
+    let backup = SelfBackup::latest().await?.expect("a backup was made");
+    assert_eq!(backup.encryption_key_id, Some(key.id));
+    let copy = BackupCopy::query().first_or_fail().await?;
+    assert_eq!((copy.status, copy.encryption_key_id), (CopyStatus::Succeeded, None));
+    let path = backup.path.expect("it's kept");
+    let name = path.strip_prefix("layer8/").expect("it's in the folder of Layer8");
+    let encrypted = first.path().join(format!("{path}.bin"));
+    let key_file = first.path().join(format!("{path}.key"));
+    assert!(fs::read(&encrypted)?.starts_with(HEADER));
+    assert!(CryptKey::decrypt(&fs::read_to_string(&key_file)?)? == BackupKey::find_or_fail(key.id).await?.decrypted()?);
+    assert!(!fs::read(second.path().join(&path))?.starts_with(HEADER));
+    app.command("db:backups --storage=Lokal")
+        .await
+        .assert_successful()
+        .assert_output_contains(&format!("{name}.bin"))
+        .assert_output_contains("Ya");
+
+    for (backup, storage) in [(format!("{name}.bin"), "Lokal"), (name.to_owned(), "Kedua")] {
+        User::factory().create().await?;
+        app.command(&format!("db:restore {backup} --storage={storage} --force"))
+            .await
+            .assert_successful();
+        assert_eq!(rows().await?, kept, "{storage}");
+    }
+
+    let downloaded = downloads.path().join(format!("{name}.bin"));
+    fs::copy(&encrypted, &downloaded)?;
+    let restore = ["db:restore", &downloaded.display().to_string(), "--force"];
+    app.command_args(restore)
+        .await
+        .assert_exit_code(1)
+        .assert_error_output_contains("terenkripsi");
+    fs::copy(&key_file, downloads.path().join(format!("{name}.key")))?;
+    User::factory().create().await?;
+    app.command_args(restore).await.assert_successful();
+    assert_eq!(rows().await?, kept);
+
+    fs::remove_file(downloads.path().join(format!("{name}.key")))?;
+    User::factory().create().await?;
+    let given = format!("--key={}", fs::read_to_string(&key_file)?);
+    app.command_args([restore[0], restore[1], restore[2], &given])
+        .await
+        .assert_successful();
+    assert_eq!(rows().await?, kept);
+
+    for copy in previous_copies().difference(&earlier_copies) {
         fs::remove_file(copy)?;
     }
 
