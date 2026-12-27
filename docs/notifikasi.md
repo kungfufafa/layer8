@@ -120,3 +120,5 @@ Isinya selalu sesuai apa yang boleh dilihat orang itu saat kalendernya dibaca. K
 Alamatnya hanya ditampilkan sekali. Layer8 hanya menyimpan hash-nya, jadi alamat yang hilang tidak bisa dilihat lagi, hanya diganti. **Ganti alamat** membuat yang baru dan langsung mematikan yang lama. **Hapus alamat** mematikannya. Admin melihat siapa saja yang punya alamat di dialog yang sama, dan bisa mencabutnya. Alamat orang yang dihapus dari Layer8 ikut mati.
 
 Alamat yang salah, yang sudah diganti atau dicabut, dan milik orang yang sudah dihapus dijawab sama persis: `404`. Alamat kalender tidak memakai session atau cookie, dan tiap alamat IP hanya boleh membaca 30 kali per menit.
+
+Alamatnya berbentuk `/calendar.ics?token=…`. Token-nya ada di query, bukan di path, karena log Layer8 mencatat path tiap permintaan tanpa query-nya. Reverse proxy di depan Layer8 biasanya mencatat alamat lengkap di log aksesnya, jadi jaga log itu sama seperti alamatnya.

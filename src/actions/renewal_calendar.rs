@@ -3,10 +3,12 @@
 
 use laravel::lang;
 use laravel::model::{create, update};
+use laravel::prelude::route;
 use laravel::time::civil::Date;
 use laravel::url;
 
 use crate::graph::Graph;
+use crate::http::handlers::calendar;
 use crate::models::{CalendarFeed, Clearance, Lifecycle, ServiceKind, User};
 use crate::support::ics;
 use crate::support::tokens::{hash_token, random_token};
@@ -35,7 +37,7 @@ pub async fn issue_calendar_feed(user: &User) -> laravel::Result<String> {
     )
     .await?;
 
-    Ok(url::to(&format!("/calendar/{token}.ics")).to_string())
+    route!(calendar::show, token = &token)
 }
 
 /// The address stops working, and nothing tells it apart from one that never did.

@@ -83,7 +83,7 @@ const CHANGED: [(&str, &str, &str); 2] = [
 /// that hand over to another service or send a file.
 const NOT_PAGES: [&str; 9] = [
     "/setup",
-    "/calendar/{token}",
+    "/calendar.ics",
     "/{fallback}",
     "/api/{fallback}",
     "/_workflow/resume",

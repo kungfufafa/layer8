@@ -31,7 +31,7 @@ const ROUTES: &[(&str, Who)] = &[
     ("GET /two-factor-challenge", Outside),
     ("POST /two-factor-challenge", Outside),
     ("GET /reset-password/{token}", Outside),
-    ("GET /calendar/{token}", Outside),
+    ("GET /calendar.ics", Outside),
     ("PUT /reset-password/{token}", Outside),
     ("GET /api/version", Outside),
     ("POST /broadcasting/auth", Outside),

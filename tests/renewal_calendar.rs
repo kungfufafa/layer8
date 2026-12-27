@@ -20,16 +20,15 @@ fn on(date: &str) -> Date {
     date.parse().expect("the date is valid")
 }
 
-/// The path of the address that a page shows once. A page escapes its slashes.
+/// The address that a page shows once, without its host.
 fn path_in(text: &str) -> String {
-    let address =
-        regex::Regex::new(r"calendar(?:/|\\/|&#x2F;|&#47;)([A-Za-z0-9_-]{43})\.ics").expect("a valid pattern");
+    let address = regex::Regex::new(r"calendar\.ics(?:\?|\\u003f)token=([A-Za-z0-9_-]{43})").expect("a valid pattern");
     let token = address.captures(text).expect("the address is shown")[1].to_owned();
 
-    format!("/calendar/{token}.ics")
+    format!("/calendar.ics?token={token}")
 }
 
-/// Makes someone's address, and returns its path as their page shows it.
+/// Makes someone's address, and returns it as their page shows it.
 async fn make_address(app: &Application, user: &User) -> String {
     let made = app.post("/calendar-feed").acting_as(user).await;
     made.assert_redirect();
@@ -116,7 +115,7 @@ async fn an_address_is_shown_once_kept_as_a_hash_and_replaced(app: Application) 
     subscription("toko.example", "2027-01-10").await?;
 
     let first = make_address(&app, &viewer).await;
-    let token = first.trim_start_matches("/calendar/").trim_end_matches(".ics");
+    let token = first.trim_start_matches("/calendar.ics?token=");
     let feed = CalendarFeed::query().first_or_fail().await?;
     assert_eq!(feed.user_id, viewer.id);
     assert_eq!(feed.token_hash.len(), 64);
@@ -144,7 +143,7 @@ async fn an_address_is_shown_once_kept_as_a_hash_and_replaced(app: Application) 
 async fn a_wrong_a_taken_back_and_a_removed_persons_address_answer_alike(app: Application) -> laravel::Result<()> {
     let admin = User::factory().create().await?;
     let viewer = User::factory().viewer().create().await?;
-    let wrong = read(&app, "/calendar/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.ics").await;
+    let wrong = read(&app, "/calendar.ics?token=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA").await;
     wrong.assert_not_found();
     let answer = |response: &TestResponse| {
         let mut headers: Vec<(String, String)> = response
@@ -157,6 +156,8 @@ async fn a_wrong_a_taken_back_and_a_removed_persons_address_answer_alike(app: Ap
 
         (response.status(), headers, response.text())
     };
+
+    assert_eq!(answer(&read(&app, "/calendar.ics").await), answer(&wrong));
 
     let own = make_address(&app, &viewer).await;
     app.delete("/calendar-feed").acting_as(&viewer).await.assert_redirect();
@@ -461,7 +462,7 @@ async fn reading_calendars_is_rate_limited(app: Application) -> laravel::Result<
     let path = make_address(&app, &viewer).await;
 
     for _ in 0..30 {
-        read(&app, "/calendar/wrong.ics").await.assert_not_found();
+        read(&app, "/calendar.ics?token=wrong").await.assert_not_found();
     }
 
     read(&app, &path).await.assert_status(429);

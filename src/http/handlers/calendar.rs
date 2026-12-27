@@ -1,13 +1,19 @@
 //! A calendar of renewals at someone's secret address, which calendar programs read without logging in. A wrong
-//! address, one that was replaced or taken back, and one of somebody who was removed all answer the same.
+//! address, one that was replaced or taken back, and one of somebody who was removed all answer the same. The
+//! token is in the query, because the logs write the path of every request.
 
 use laravel::prelude::*;
 
 use crate::actions::{open_calendar_feed, renewal_calendar};
 
-pub async fn show(Params(token): Params<String>) -> laravel::Result<Response> {
-    let token = token.strip_suffix(".ics").unwrap_or(&token);
-    let Some(user) = open_calendar_feed(token).await? else {
+#[laravel::query]
+pub struct CalendarAddress {
+    #[default]
+    token: String,
+}
+
+pub async fn show(Query(address): Query<CalendarAddress>) -> laravel::Result<Response> {
+    let Some(user) = open_calendar_feed(&address.token).await? else {
         return Ok("Not Found"
             .with_status(StatusCode::NOT_FOUND)
             .with_header("cache-control", "no-store"));
