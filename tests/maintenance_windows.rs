@@ -309,7 +309,7 @@ async fn a_window_ended_early_tells_at_once_what_is_still_down(app: Application)
     .await?;
     assert_eq!(run(&app, 29, MINUTE, 502, true).await?, Vec::<String>::new());
 
-    app.delete(&format!("/maintenance-windows/{}", window.id))
+    app.delete(format!("/maintenance-windows/{}", window.id))
         .acting_as(&admin)
         .await
         .assert_redirect();
@@ -344,12 +344,12 @@ async fn a_longer_window_mutes_longer_and_one_taken_back_never_mutes(app: Applic
     .await?;
     run(&app, 49, MINUTE, 200, true).await?;
 
-    app.put(&format!("/maintenance-windows/{}", window.id))
+    app.put(format!("/maintenance-windows/{}", window.id))
         .json(json!({ "ends_at": "2026-12-24T05:00:00Z", "reason": "Ganti disk, lebih lama" }))
         .acting_as(&admin)
         .await
         .assert_valid(&[]);
-    app.delete(&format!("/maintenance-windows/{}", planned.id))
+    app.delete(format!("/maintenance-windows/{}", planned.id))
         .acting_as(&admin)
         .await
         .assert_redirect();
@@ -605,7 +605,7 @@ async fn a_window_ends_after_it_starts_in_the_future_and_within_thirty_days(app:
 
     let window = mute(&app, &admin, json!({ "ends_at": "2027-01-23T03:00:00Z" })).await?;
     app.travel_to(at("2027-01-23T03:00:00Z"));
-    app.put(&format!("/maintenance-windows/{}", window.id))
+    app.put(format!("/maintenance-windows/{}", window.id))
         .json(json!({ "ends_at": "2027-01-24T03:00:00Z", "reason": "Ganti disk" }))
         .acting_as(&admin)
         .await
@@ -666,12 +666,12 @@ async fn an_editor_with_one_client_mutes_ends_and_extends_only_what_they_may_cha
         .assert_inertia()
         .equals("windows.2.reason", "Pindah server")
         .equals("windows.2.may_change", true);
-    app.put(&format!("/maintenance-windows/{}", own.id))
+    app.put(format!("/maintenance-windows/{}", own.id))
         .json(json!({ "ends_at": "2026-12-24T08:00:00Z", "reason": "Pindah server" }))
         .acting_as(&editor)
         .await
         .assert_valid(&[]);
-    app.delete(&format!("/maintenance-windows/{}", own.id))
+    app.delete(format!("/maintenance-windows/{}", own.id))
         .acting_as(&editor)
         .await
         .assert_valid(&[]);
@@ -741,12 +741,12 @@ async fn every_window_is_in_the_history_with_its_author_and_its_reason_only_for_
         json!({ "compute_node_id": toko.server.id, "ends_at": "2026-12-24T05:00:00Z", "reason": "rahasia disk" }),
     )
     .await?;
-    app.put(&format!("/maintenance-windows/{}", window.id))
+    app.put(format!("/maintenance-windows/{}", window.id))
         .json(json!({ "ends_at": "2026-12-24T06:00:00Z", "reason": "rahasia disk" }))
         .acting_as(&admin)
         .await
         .assert_valid(&[]);
-    app.delete(&format!("/maintenance-windows/{}", window.id))
+    app.delete(format!("/maintenance-windows/{}", window.id))
         .acting_as(&editor)
         .await
         .assert_valid(&[]);
@@ -756,7 +756,7 @@ async fn every_window_is_in_the_history_with_its_author_and_its_reason_only_for_
         json!({ "starts_at": "2026-12-25T03:00:00Z", "ends_at": "2026-12-25T05:00:00Z", "reason": "rahasia semua" }),
     )
     .await?;
-    app.delete(&format!("/maintenance-windows/{}", planned.id))
+    app.delete(format!("/maintenance-windows/{}", planned.id))
         .acting_as(&admin)
         .await
         .assert_valid(&[]);
@@ -1009,13 +1009,9 @@ async fn take(
             let open: Vec<&MaintenanceWindow> = windows.iter().filter(|window| window.is_open_at(now)).collect();
             if let Some(window) = dice.pick(&open) {
                 match step {
-                    Move::EndEarly => app
-                        .delete(&window_path(window))
-                        .acting_as(admin)
-                        .await
-                        .assert_valid(&[]),
+                    Move::EndEarly => app.delete(window_path(window)).acting_as(admin).await.assert_valid(&[]),
                     _ => app
-                        .put(&window_path(window))
+                        .put(window_path(window))
                         .json(json!({ "ends_at": window.ends_at + 30.minutes(), "reason": "Lebih lama" }))
                         .acting_as(admin)
                         .await
@@ -1026,10 +1022,7 @@ async fn take(
         Move::TakeBack => {
             let planned: Vec<&MaintenanceWindow> = windows.iter().filter(|window| window.starts_at > now).collect();
             if let Some(window) = dice.pick(&planned) {
-                app.delete(&window_path(window))
-                    .acting_as(admin)
-                    .await
-                    .assert_valid(&[]);
+                app.delete(window_path(window)).acting_as(admin).await.assert_valid(&[]);
             }
         }
         Move::Telegram => model.is_telegram_up = !model.is_telegram_up,
@@ -1091,7 +1084,7 @@ async fn every_generated_history_of_windows_tells_what_is_true_once_and_nothing_
                 let now = laravel::now().timestamp();
                 for window in MaintenanceWindow::query().get().await? {
                     if window.ends_at > now {
-                        app.delete(&format!("/maintenance-windows/{}", window.id))
+                        app.delete(format!("/maintenance-windows/{}", window.id))
                             .acting_as(&admin)
                             .await
                             .assert_valid(&[]);
