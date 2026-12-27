@@ -16,6 +16,7 @@ x-layer8: &layer8
         METRICS_TOKEN: ${METRICS_TOKEN:-}
         LOG_LEVEL: ${LOG_LEVEL:-info,rustls_platform_verifier=off}
         LOG_FORMAT: ${LOG_FORMAT:-}
+        LOG_CHANNEL: ${LOG_CHANNEL:-}
         SERVER_SHUTDOWN_TIMEOUT: ${SERVER_SHUTDOWN_TIMEOUT:-}
         MAIL_MAILER: ${MAIL_MAILER:-}
         MAIL_HOST: ${MAIL_HOST:-}

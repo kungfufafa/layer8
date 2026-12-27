@@ -46,7 +46,7 @@ pub async fn index(request: Request) -> laravel::Result<Response> {
     text.family(
         "layer8_http_requests_total",
         "counter",
-        "Answers of the web process since it started, by status class.",
+        "Answers of the web process since it started, by status class, besides /up.",
     );
     for (class, count) in ["1xx", "2xx", "3xx", "4xx", "5xx"].into_iter().zip(answers_by_class()) {
         text.sample("layer8_http_requests_total", &[("class", class)], count);

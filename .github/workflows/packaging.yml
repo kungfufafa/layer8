@@ -53,6 +53,9 @@ jobs:
                       echo "DB_PASSWORD=$(openssl rand -hex 24)"
                       echo "MAIL_HOST=smtp.example.com"
                       echo "METRICS_TOKEN=$(openssl rand -hex 32)"
+                      echo "LOG_LEVEL=debug"
+                      echo "LOG_FORMAT=json"
+                      echo "LOG_CHANNEL=stdout"
                   } > .env
 
             - name: Start
@@ -80,6 +83,14 @@ jobs:
                       sleep 5
                   done
                   beats && exit 1
+
+            - name: Write nothing but JSON lines to stdout
+              run: |
+                  for service in web queue scheduler; do
+                      docker logs "$(docker compose ps -q "$service")" 2> /dev/null > "$service.log"
+                      test -s "$service.log"
+                      jq -c 'if (.level | type) == "string" and (.message | type) == "string" then empty else error("not a log line") end' "$service.log"
+                  done
 
             - name: Read the metrics as Prometheus does
               run: |
