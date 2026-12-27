@@ -12,10 +12,10 @@ use laravel::{crypt, db, lang, task};
 use crate::actions::{send_email, send_one};
 use crate::graph::Graph;
 use crate::jobs::DeliverAlerts;
-use crate::support::tokens::random_token;
 use crate::models::{
     Alert, AlertSending, Destination, EntityType, Heartbeat, NotificationChannel, Process, SendingState,
 };
+use crate::support::tokens::random_token;
 
 /// How often a sending is tried before it counts as failed.
 pub const ATTEMPTS: i32 = 4;
