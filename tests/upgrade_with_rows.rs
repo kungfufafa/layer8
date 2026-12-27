@@ -2003,7 +2003,7 @@ async fn listed(app: &Application, user: &User, uri: &str, prop: &str) -> Vec<Va
 
     loop {
         let props = app
-            .get(&format!("{uri}?page={page}&per_page=25"))
+            .get(format!("{uri}?page={page}&per_page=25"))
             .acting_as(user)
             .await
             .assert_ok()

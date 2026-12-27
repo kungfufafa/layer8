@@ -14,7 +14,7 @@ async fn listed(app: &Application, user: &User, address: &str) -> Vec<String> {
 
     loop {
         let props = app
-            .get(&format!("{address}&page={page}"))
+            .get(format!("{address}&page={page}"))
             .acting_as(user)
             .await
             .assert_ok()
@@ -125,7 +125,7 @@ async fn a_table_lists_everything_it_finds_one_page_at_a_time(app: Application) 
     for (kind, id) in [("project", project.id), ("client", project.client_id)] {
         let page = app
             .get("/domains")
-            .cookie("layer8_scope", &format!("{kind}:{id}"))
+            .cookie("layer8_scope", format!("{kind}:{id}"))
             .acting_as(&admin)
             .await;
         let page = page.assert_inertia();
@@ -170,7 +170,7 @@ async fn the_open_item_stays_open_on_any_page(app: Application) -> laravel::Resu
     let (domains, _) = sixty_shops().await?;
     let last = &domains[59];
 
-    app.get(&format!("/domains?per_page=25&q=toko1&item={}", last.id))
+    app.get(format!("/domains?per_page=25&q=toko1&item={}", last.id))
         .acting_as(&admin)
         .await
         .assert_inertia()
