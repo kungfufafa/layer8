@@ -109,7 +109,7 @@ pub async fn back_up_self(mut backup: SelfBackup) -> laravel::Result<SelfBackup>
             return Ok(backup);
         }
     };
-    let copied = copy(&backup, &storage).await;
+    let copied = copy(&mut backup, &storage).await;
     let is_copied = copied.is_ok();
     finish(&mut backup, copied).await?;
 
@@ -311,33 +311,49 @@ pub fn storage_of(destination: &BackupDestination) -> Result<Storage, String> {
     Storage::open(&config, &destination.folder).map_err(|error| error.to_string())
 }
 
-async fn copy(backup: &SelfBackup, storage: &Storage) -> Result<(String, u64), String> {
+async fn copy(backup: &mut SelfBackup, storage: &Storage) -> Result<(String, u64), String> {
     let database = Database::current().await?;
     let folder = private_folder().map_err(|error| error.to_string())?;
     let name = file_name(backup, database.engine);
     let file = folder.path().join(&name);
     database.dump(&file).await?;
 
+    // Saved before the file gets its name, so that a backup stopped right then still has its file deleted when it
+    // expires.
     let path = format!("{SELF_BACKUP_FOLDER}/{name}");
+    update!(backup {
+        path: Some(path.clone())
+    })
+    .await
+    .map_err(|error| error.to_string())?;
     let size = storage.upload(&file, &path).await?;
 
     Ok((path, size))
 }
 
 async fn finish(backup: &mut SelfBackup, copied: Result<(String, u64), String>) -> laravel::Result<()> {
-    let (status, path, size, failure) = match copied {
-        Ok((path, size)) => (BackupStatus::Succeeded, Some(path), Some(size), None),
-        Err(failure) => (BackupStatus::Failed, None, None, Some(failure)),
-    };
+    let finished_at = laravel::now().timestamp();
 
-    update!(backup {
-        status,
-        path,
-        size,
-        failure,
-        finished_at: laravel::now().timestamp(),
-    })
-    .await
+    match copied {
+        Ok((path, size)) => {
+            update!(backup {
+                status: BackupStatus::Succeeded,
+                path: Some(path),
+                size: Some(size),
+                failure: None,
+                finished_at,
+            })
+            .await
+        }
+        Err(failure) => {
+            update!(backup {
+                status: BackupStatus::Failed,
+                failure: Some(failure),
+                finished_at,
+            })
+            .await
+        }
+    }
 }
 
 /// Deletes the backups at a storage that this Layer8 made and kept long enough, with their history, but
