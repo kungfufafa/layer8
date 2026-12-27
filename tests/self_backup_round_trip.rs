@@ -314,6 +314,10 @@ fn broken_backup(engine: Engine) -> Vec<u8> {
     format!("{start}{migrations}CREATE TABLE halfway (id integer);\nSELECT * FROM nowhere;\n{end}").into_bytes()
 }
 
+/// The tests that restore share the folder of [`previous_copies`], where a restore that fails on MySQL and
+/// MariaDB reads its copy back, and each test deletes what is new there since it began. So they take turns.
+static RESTORES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// The copies that restores keep of the database as it was before.
 fn previous_copies() -> BTreeSet<PathBuf> {
     let folder = laravel::config().app.storage_path("app/restore");
@@ -367,6 +371,7 @@ async fn layer8_comes_back_from_its_own_backup(app: Application) -> laravel::Res
     })
     .await?;
     let kept = rows().await?;
+    let _turn = RESTORES.lock().await;
     let earlier_copies = previous_copies();
 
     app.command("db:backup --storage=Lokal").await.assert_successful();
@@ -464,6 +469,7 @@ async fn layer8_comes_back_from_an_encrypted_storage_and_from_its_copy(app: Appl
     app.command("migrate:fresh --force").await.assert_successful();
     let (first, second, downloads) = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
     let _programs = programs_at(&[("lokal", first.path()), ("kedua", second.path())]);
+    let _turn = RESTORES.lock().await;
     let earlier_copies = previous_copies();
 
     User::factory().create().await?;
@@ -628,6 +634,7 @@ async fn credentials_reencrypt_writes_the_key_files_again(app: Application) -> l
 async fn a_backup_of_an_older_layer8_is_restored(app: Application) -> laravel::Result<()> {
     let folder = TempDir::new()?;
     let _programs = programs(folder.path());
+    let _turn = RESTORES.lock().await;
     let earlier_copies = previous_copies();
 
     for older in [
@@ -740,6 +747,7 @@ async fn a_restore_that_can_not_swap_the_file_leaves_nothing_behind(app: Applica
 
     let folder = TempDir::new()?;
     let _programs = programs(folder.path());
+    let _turn = RESTORES.lock().await;
     let earlier_copies = previous_copies();
     let backup = folder.path().join("layer8.sqlite.gz");
     database.dump(&backup).await.map_err(laravel::Error::msg)?;
