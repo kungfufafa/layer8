@@ -51,7 +51,7 @@
         "@svgr/plugin-jsx": "^8.1.0",
         "@testing-library/dom": "^10.4.2",
         "@testing-library/react": "^16.3.3",
-        "@types/node": "^22.13.5",
+        "@types/node": "^26.6.12",
         "concurrently": "^10.0.6",
         "jsdom": "^31.3.0",
         "laravel-vite-plugin": "^3.2.0",
