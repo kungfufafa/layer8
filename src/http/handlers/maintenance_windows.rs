@@ -10,8 +10,8 @@ use serde_json::{Value, json};
 use crate::graph::Graph;
 use crate::http::inventory::toast;
 use crate::models::{
-    Change, ChangeAction, Clearance, Client, ComputeNode, EntityKey, EntityType, LONGEST_WINDOW_DAYS, Lifecycle,
-    MaintenanceWindow, Project, Role, User,
+    Change, ChangeAction, Clearance, Client, ComputeNode, EntityKey, EntityType, FieldChange, LONGEST_WINDOW_DAYS,
+    Lifecycle, MaintenanceWindow, Project, Role, User,
 };
 
 /// How long a window that ended is still listed.
@@ -31,6 +31,9 @@ pub struct WindowInput {
     ends_at: Option<Timestamp>,
     #[validate(required, max_length(500), label = "reason")]
     reason: String,
+    /// Where the person is, to tell the times of a window in the history.
+    #[validate(timezone)]
+    timezone: Option<String>,
 }
 
 #[laravel::input]
@@ -41,6 +44,14 @@ pub struct ChangedWindowInput {
     ends_at: Option<Timestamp>,
     #[validate(required, max_length(500), label = "reason")]
     reason: String,
+    #[validate(timezone)]
+    timezone: Option<String>,
+}
+
+#[laravel::query]
+pub struct Ending {
+    #[validate(timezone)]
+    timezone: Option<String>,
 }
 
 pub async fn index(Authenticated(me): Authenticated<User>) -> laravel::Result<Page> {
@@ -72,7 +83,7 @@ pub async fn store(
     let target = target_of(&input)?;
     let graph = Graph::visible().await?;
     ensure_may_mute(&graph, &Clearance::current()?, target)?;
-    let now = laravel::now().timestamp();
+    let (now, zone) = (laravel::now().timestamp(), input.timezone.as_deref());
     let starts_at = input.starts_at.map_or(now, |starts_at| starts_at.max(now));
     let ends_at = check_times(starts_at, input.ends_at, now)?;
 
@@ -87,12 +98,22 @@ pub async fn store(
         created_at: now,
     })
     .await?;
-    let summary = lang::get!(
-        "A maintenance window for :name was planned: :reason",
-        name = name_of(target).await?,
-        reason = window.reason
-    );
-    Change::record_window(&window, ChangeAction::Create, summary).await?;
+    let name = name_of(target).await?;
+    let summary = match starts_at <= now {
+        true => lang::get!(
+            "A maintenance window for :name started, until :end.",
+            name = name,
+            end = moment(ends_at, zone)?
+        ),
+        false => lang::get!(
+            "A maintenance window for :name was planned from :start until :end.",
+            name = name,
+            start = moment(starts_at, zone)?,
+            end = moment(ends_at, zone)?
+        ),
+    };
+    let reason = FieldChange::new("reason".to_owned(), Value::Null, json!(window.reason));
+    Change::record_window(&window, ChangeAction::Create, summary, vec![reason]).await?;
 
     toast(&lang::get!("The maintenance window was saved."))
 }
@@ -104,33 +125,52 @@ pub async fn update(
 ) -> laravel::Result<Redirect> {
     let target = maintenance_window.target();
     ensure_may_mute(&Graph::visible().await?, &Clearance::current()?, target)?;
-    let now = laravel::now().timestamp();
+    let (now, zone) = (laravel::now().timestamp(), input.timezone.as_deref());
     ensure_not_over(&maintenance_window, now)?;
-    let starts_at = match maintenance_window.starts_at <= now {
+    let has_started = maintenance_window.starts_at <= now;
+    let starts_at = match has_started {
         true => maintenance_window.starts_at,
         false => input
             .starts_at
             .map_or(maintenance_window.starts_at, |starts_at| starts_at.max(now)),
     };
     let ends_at = check_times(starts_at, input.ends_at, now)?;
+    let reason = input.reason.trim();
+    let diff: Vec<FieldChange> = (reason != maintenance_window.reason)
+        .then(|| FieldChange::new("reason".to_owned(), json!(maintenance_window.reason), json!(reason)))
+        .into_iter()
+        .collect();
 
     update!(maintenance_window {
         starts_at,
         ends_at,
-        reason: input.reason.trim(),
+        reason,
     })
     .await?;
-    let summary = lang::get!(
-        "The maintenance window for :name was changed.",
-        name = name_of(target).await?
-    );
-    Change::record_window(&maintenance_window, ChangeAction::Update, summary).await?;
+    let name = name_of(target).await?;
+    let summary = match has_started {
+        true => lang::get!(
+            "The maintenance window for :name now ends at :end.",
+            name = name,
+            end = moment(ends_at, zone)?
+        ),
+        false => lang::get!(
+            "The maintenance window for :name now runs from :start until :end.",
+            name = name,
+            start = moment(starts_at, zone)?,
+            end = moment(ends_at, zone)?
+        ),
+    };
+    Change::record_window(&maintenance_window, ChangeAction::Update, summary, diff).await?;
 
     toast(&lang::get!("The maintenance window was saved."))
 }
 
 /// Ends a window that is open now, which stays listed, and takes back one that hasn't started.
-pub async fn destroy(mut maintenance_window: MaintenanceWindow) -> laravel::Result<Redirect> {
+pub async fn destroy(
+    mut maintenance_window: MaintenanceWindow,
+    Query(ending): Query<Ending>,
+) -> laravel::Result<Redirect> {
     let target = maintenance_window.target();
     ensure_may_mute(&Graph::visible().await?, &Clearance::current()?, target)?;
     let now = laravel::now().timestamp();
@@ -139,14 +179,18 @@ pub async fn destroy(mut maintenance_window: MaintenanceWindow) -> laravel::Resu
 
     if maintenance_window.starts_at <= now {
         update!(maintenance_window { ends_at: now }).await?;
-        let summary = lang::get!("The maintenance window for :name was ended early.", name = name);
-        Change::record_window(&maintenance_window, ChangeAction::Update, summary).await?;
+        let summary = lang::get!(
+            "The maintenance window for :name was ended early, at :time.",
+            name = name,
+            time = moment(now, ending.timezone.as_deref())?
+        );
+        Change::record_window(&maintenance_window, ChangeAction::Update, summary, Vec::new()).await?;
 
         return toast(&lang::get!("The maintenance window was ended."));
     }
 
     let summary = lang::get!("The maintenance window for :name was taken back.", name = name);
-    Change::record_window(&maintenance_window, ChangeAction::Delete, summary).await?;
+    Change::record_window(&maintenance_window, ChangeAction::Delete, summary, Vec::new()).await?;
     maintenance_window.delete().await?;
 
     toast(&lang::get!("The maintenance window was taken back."))
@@ -241,6 +285,11 @@ async fn name_of(target: Option<EntityKey>) -> laravel::Result<String> {
         Some(key) => Graph::as_found().await?.label(key),
         None => lang::get!("everything"),
     })
+}
+
+/// A moment as the history tells it, where the person who made the change is.
+fn moment(at: Timestamp, zone: Option<&str>) -> laravel::Result<String> {
+    Ok(at.in_tz(zone.unwrap_or("UTC"))?.strftime("%d/%m/%Y %H.%M %Z").to_string())
 }
 
 /// The clients, projects, and servers that someone may mute.

@@ -766,32 +766,36 @@ async fn an_editor_with_one_client_mutes_ends_and_extends_only_what_they_may_cha
 }
 
 #[laravel::test]
-async fn every_window_is_in_the_history_with_its_author_and_its_reason_only_for_those_who_see_everything(
+async fn every_window_is_in_the_history_with_its_author_and_times_and_its_reason_only_for_those_who_see_everything(
     app: Application,
 ) -> laravel::Result<()> {
     let admin = User::factory().create().await?;
     let (toko, _) = two_sides().await?;
     app.travel_to(at("2026-12-24T03:00:00Z"));
     let editor = limited_to(&toko.client, Role::Editor).await?;
+    let reason = "Pindah datacenter. Sandi root yang baru kudaterbang99, ganti besok";
     let window = mute(
         &app,
         &editor,
-        json!({ "compute_node_id": toko.server.id, "ends_at": "2026-12-24T05:00:00Z", "reason": "rahasia disk" }),
+        json!({ "compute_node_id": toko.server.id, "ends_at": "2026-12-24T05:00:00Z", "reason": reason,
+            "timezone": "Asia/Jakarta" }),
     )
     .await?;
     app.put(format!("/maintenance-windows/{}", window.id))
-        .json(json!({ "ends_at": "2026-12-24T06:00:00Z", "reason": "rahasia disk" }))
+        .json(json!({ "ends_at": "2026-12-24T06:00:00Z", "reason": format!("{reason}.") }))
         .acting_as(&admin)
         .await
         .assert_valid(&[]);
-    app.delete(format!("/maintenance-windows/{}", window.id))
+    app.travel(30.minutes());
+    app.delete(format!("/maintenance-windows/{}?timezone=Asia/Jayapura", window.id))
         .acting_as(&editor)
         .await
         .assert_valid(&[]);
     let planned = mute(
         &app,
         &admin,
-        json!({ "starts_at": "2026-12-25T03:00:00Z", "ends_at": "2026-12-25T05:00:00Z", "reason": "rahasia semua" }),
+        json!({ "everything": true, "starts_at": "2026-12-25T03:00:00Z", "ends_at": "2026-12-25T05:00:00Z",
+            "reason": "rahasia semua" }),
     )
     .await?;
     app.delete(format!("/maintenance-windows/{}", planned.id))
@@ -812,19 +816,46 @@ async fn every_window_is_in_the_history_with_its_author_and_its_reason_only_for_
     assert_eq!(
         told,
         [
-            ("Pemeliharaan untuk vps-toko-maju dijadwalkan: rahasia disk", by_editor),
-            ("Pemeliharaan untuk vps-toko-maju diubah.", by_admin),
-            ("Pemeliharaan untuk vps-toko-maju diakhiri lebih awal.", by_editor),
-            ("Pemeliharaan untuk semua dijadwalkan: rahasia semua", by_admin),
+            (
+                "Pemeliharaan untuk vps-toko-maju dimulai, sampai 24/12/2026 12.00 WIB.",
+                by_editor
+            ),
+            (
+                "Pemeliharaan untuk vps-toko-maju kini selesai 24/12/2026 06.00 UTC.",
+                by_admin
+            ),
+            (
+                "Pemeliharaan untuk vps-toko-maju diakhiri lebih awal pada 24/12/2026 12.30 WIT.",
+                by_editor
+            ),
+            (
+                "Pemeliharaan untuk semua dijadwalkan 25/12/2026 03.00 UTC sampai 25/12/2026 05.00 UTC.",
+                by_admin
+            ),
             ("Pemeliharaan untuk semua dibatalkan.", by_admin),
         ]
     );
+    for row in &rows {
+        let stored = format!("{} {}", row.summary, serde_json::to_string(&row.diff)?);
+        assert!(
+            !stored.contains("kudaterbang99") && !stored.contains("rahasia"),
+            "{stored}"
+        );
+        assert!(!row.is_restorable(), "{}", row.summary);
+    }
+    assert!(rows[0].secret_diff.is_some() && rows[1].secret_diff.is_some());
 
     let history = app.get("/changes").acting_as(&editor).await;
-    history.assert_ok();
+    history.assert_dont_see("kudaterbang99");
     history.assert_dont_see("rahasia");
-    history.assert_see("pemeliharaan untuk vps-toko-maju");
-    app.get("/changes").acting_as(&admin).await.assert_see("rahasia disk");
+    history
+        .assert_inertia()
+        .has_count("changes.data", 3)
+        .equals("changes.data.2.summary", told[0].0)
+        .equals("changes.data.2.diff.0.hidden", true);
+    let history = app.get("/changes").acting_as(&admin).await;
+    history.assert_see("rahasia semua");
+    history.assert_dont_see("kudaterbang99");
 
     Ok(())
 }

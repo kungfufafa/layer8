@@ -106,7 +106,8 @@ function WindowRow({ window, state, onEdit }: { window: MaintenanceWindow; state
 
     const end = () => {
         setRefusal(null);
-        router.delete(`/maintenance-windows/${window.id}`, {
+        const timezone = encodeURIComponent(Intl.DateTimeFormat().resolvedOptions().timeZone);
+        router.delete(`/maintenance-windows/${window.id}?timezone=${timezone}`, {
             preserveScroll: true,
             onError: (errors) => setRefusal(Object.values(errors).join(' ')),
         });

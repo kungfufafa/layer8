@@ -56,6 +56,7 @@ export function WindowForm({ changing, targets, canMuteEverything, longestDays, 
             starts_at: starts_now || hasStarted ? null : (starts?.at.toISOString() ?? null),
             ends_at: ends?.at.toISOString() ?? null,
             reason,
+            timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
         };
     });
 

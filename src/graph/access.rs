@@ -323,6 +323,13 @@ impl Graph {
         let hidden = self.hidden_names(limited);
 
         (change.summary, change.subject_name) = self.retold(&change, item, gone);
+        if change.subject_type == Some(SubjectType::Window)
+            && let Some(Json(fields)) = &mut change.diff
+        {
+            for field in fields.iter_mut() {
+                (field.hidden, field.before, field.after) = (true, Value::Null, Value::Null);
+            }
+        }
         if item.is_some_and(|key| is_shared(&limited.whole, &limited.projects, key))
             && let Some(Json(fields)) = &mut change.diff
         {
@@ -361,6 +368,10 @@ impl Graph {
     /// What a change says, and what its subject is called, from nothing but what it's about: an item
     /// by its name here, or by its own name when a deletion of theirs took it away, else by its kind.
     fn retold(&self, change: &Change, item: Option<EntityKey>, gone: &HashMap<EntityKey, String>) -> (String, String) {
+        // A window's summary names only what it's for, which the reader sees, and its times, never its reason.
+        if change.subject_type == Some(SubjectType::Window) && item.is_some() {
+            return (change.summary.clone(), String::new());
+        }
         let kind = |entity_type: EntityType| lang::get!("a :kind", kind = entity_type.label());
         let start = item
             .map(|key| self.label(key))
