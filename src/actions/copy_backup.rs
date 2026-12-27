@@ -1,5 +1,7 @@
 //! The second copy of a backup, which goes from the storage of the backup to another one without a new dump.
 
+use std::collections::BTreeMap;
+
 use laravel::lang;
 use laravel::prelude::*;
 use laravel::time::Timestamp;
@@ -7,7 +9,7 @@ use laravel::time::Timestamp;
 use crate::actions::{crypt_key, open_storage, storage_of};
 use crate::jobs::CopyBackup;
 use crate::models::{
-    Backup, BackupCopy, BackupDestination, BackupKey, BackupPlan, COPY_TRIES, CopyStatus, CryptKey, KEPT_AT_LEAST,
+    Backup, BackupCopy, BackupDestination, BackupPlan, BackupStatus, COPY_TRIES, CopyStatus, CryptKey, KEPT_AT_LEAST,
     SelfBackup,
 };
 use crate::support::rclone::{Storage, stored};
@@ -119,6 +121,29 @@ pub async fn copy_backup(copy: BackupCopy) -> laravel::Result<BackupCopy> {
     Ok(copy)
 }
 
+/// How a copy that a command tried stands, as an error when it failed. The queue may have taken it first.
+pub fn copy_told(copy: &BackupCopy, storage: &str) -> Result<String, String> {
+    let storage = storage.to_owned();
+
+    match (copy.status, copy.failure.clone()) {
+        (CopyStatus::Succeeded, _) => Ok(lang::get!("A copy is kept at :storage too.", storage = storage)),
+        (CopyStatus::Waiting, Some(reason)) => Err(lang::get!(
+            "The copy to :storage failed and is tried again later: :reason",
+            storage = storage,
+            reason = reason
+        )),
+        (CopyStatus::Failed, Some(reason)) => Err(lang::get!(
+            "The copy to :storage failed: :reason",
+            storage = storage,
+            reason = reason
+        )),
+        _ => Ok(lang::get!(
+            "The queue copies the backup to :storage.",
+            storage = storage
+        )),
+    }
+}
+
 /// Records that a try didn't get to its end, such as when its worker was stopped.
 pub async fn fail_copy(copy: BackupCopy, error: &laravel::Error) -> laravel::Result<()> {
     tracing::warn!(copy = copy.id, %error, "a copy of a backup was interrupted");
@@ -158,15 +183,35 @@ pub async fn start_due_copies() -> laravel::Result<()> {
 
 /// Deletes the files of a copy, then the copy. Returns whether it's gone.
 pub async fn delete_copy(copy: BackupCopy, files: &[String], is_layer8: bool) -> laravel::Result<bool> {
-    let mut destination = BackupDestination::find_or_fail(copy.backup_destination_id).await?;
+    let is_encrypted = copy.encryption_key_id.is_some();
+    let is_deleted = delete_files_at(copy.backup_destination_id, files, is_encrypted, is_layer8).await?;
+
+    if is_deleted {
+        copy.delete().await?;
+    }
+
+    Ok(is_deleted)
+}
+
+/// Deletes what a backup keeps at a storage, with the key files of Layer8's own. Returns whether it's gone.
+pub async fn delete_files_at(
+    destination_id: u64,
+    files: &[String],
+    is_encrypted: bool,
+    is_layer8: bool,
+) -> laravel::Result<bool> {
+    let mut destination = BackupDestination::find_or_fail(destination_id).await?;
     let storage = match storage_of(&destination) {
         Ok(storage) => storage,
         Err(failure) => {
-            tracing::warn!(copy = copy.id, failure, "an expired copy couldn't be deleted");
+            tracing::warn!(
+                destination = destination_id,
+                failure,
+                "an expired backup couldn't be deleted"
+            );
             return Ok(false);
         }
     };
-    let is_encrypted = copy.encryption_key_id.is_some();
     let mut paths: Vec<String> = files.iter().map(|path| stored(path, is_encrypted)).collect();
     if is_layer8 && is_encrypted {
         paths.extend(files.iter().map(|path| key_file(path)));
@@ -175,18 +220,100 @@ pub async fn delete_copy(copy: BackupCopy, files: &[String], is_layer8: bool) ->
     let mut is_deleted = true;
     for path in &paths {
         if let Err(failure) = storage.delete(path).await {
-            tracing::warn!(path, failure, "an expired copy couldn't be deleted");
+            tracing::warn!(path, failure, "an expired backup couldn't be deleted");
             is_deleted = false;
         }
     }
     destination.keep_config(&storage).await?;
 
-    if is_deleted {
-        copy.delete().await?;
-        BackupKey::forget_unused(destination.id).await?;
+    Ok(is_deleted)
+}
+
+/// What removing a storage does to the backups kept there that succeeded.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct Removal {
+    /// Whose copy arrived, which stay known at the storage of the copy.
+    pub kept: usize,
+    /// Without a copy, which Layer8 forgets, although their files stay.
+    pub forgotten: usize,
+}
+
+/// What removing each storage does to the backups kept there, by storage.
+pub async fn removals() -> laravel::Result<BTreeMap<u64, Removal>> {
+    let copied: Vec<(Option<u64>, Option<u64>)> = BackupCopy::query()
+        .filter(BackupCopy::status.eq(CopyStatus::Succeeded))
+        .get()
+        .await?
+        .into_iter()
+        .map(|copy| (copy.backup_id, copy.self_backup_id))
+        .collect();
+    let backups = Backup::query()
+        .filter(Backup::status.eq(BackupStatus::Succeeded))
+        .get()
+        .await?
+        .into_iter()
+        .map(|backup| (backup.backup_destination_id, copied.contains(&(Some(backup.id), None))));
+    let own = SelfBackup::query()
+        .filter(SelfBackup::status.eq(BackupStatus::Succeeded))
+        .get()
+        .await?
+        .into_iter()
+        .map(|backup| (backup.backup_destination_id, copied.contains(&(None, Some(backup.id)))));
+
+    let mut removals: BTreeMap<u64, Removal> = BTreeMap::new();
+    for (destination, is_copied) in backups.chain(own) {
+        let removal = removals.entry(destination).or_default();
+        match is_copied {
+            true => removal.kept += 1,
+            false => removal.forgotten += 1,
+        }
     }
 
-    Ok(is_deleted)
+    Ok(removals)
+}
+
+/// Before a storage is removed, each backup kept there whose copy arrived becomes a backup at the storage of
+/// that copy, with its key. The copies of the others are forgotten with them.
+pub async fn keep_copies_of(destination: &BackupDestination) -> laravel::Result<()> {
+    let backups: Vec<u64> = Backup::query()
+        .filter(Backup::backup_destination_id.eq(destination.id))
+        .pluck(Backup::id)
+        .await?;
+    let own: Vec<u64> = SelfBackup::query()
+        .filter(SelfBackup::backup_destination_id.eq(destination.id))
+        .pluck(SelfBackup::id)
+        .await?;
+    let copies = BackupCopy::query()
+        .filter(BackupCopy::backup_id.is_in(backups) | BackupCopy::self_backup_id.is_in(own))
+        .get()
+        .await?;
+
+    for copy in copies {
+        if copy.status == CopyStatus::Succeeded {
+            match (copy.backup_id, copy.self_backup_id) {
+                (Some(id), _) => {
+                    Backup::query()
+                        .filter(Backup::id.eq(id))
+                        .update()
+                        .backup_destination_id(copy.backup_destination_id)
+                        .encryption_key_id(copy.encryption_key_id)
+                        .await?;
+                }
+                (None, Some(id)) => {
+                    SelfBackup::query()
+                        .filter(SelfBackup::id.eq(id))
+                        .update()
+                        .backup_destination_id(copy.backup_destination_id)
+                        .encryption_key_id(copy.encryption_key_id)
+                        .await?;
+                }
+                (None, None) => {}
+            }
+        }
+        copy.delete().await?;
+    }
+
+    Ok(())
 }
 
 /// Where the key of one of Layer8's own backups lies, encrypted with `APP_KEY`, next to the backup.

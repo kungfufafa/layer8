@@ -10,15 +10,17 @@ use laravel::{cache, db, lang, str};
 use regex::Regex;
 use tempfile::TempDir;
 
-use crate::actions::{Aged, crypt_key, delete_copy, expired, key_file, open_storage, plan_copy_of_layer8};
+use crate::actions::{
+    Aged, crypt_key, delete_copy, delete_files_at, expired, key_file, open_storage, plan_copy_of_layer8,
+};
 use crate::jobs::BackUpLayer8;
 use crate::models::{
-    BackupCopy, BackupDestination, BackupKey, BackupStatus, CopyStatus, CryptKey, Heartbeat, Process, SelfBackup,
-    SelfBackupPlan, User,
+    BackupCopy, BackupDestination, BackupStatus, CopyStatus, CryptKey, Heartbeat, Process, SelfBackup, SelfBackupPlan,
+    User,
 };
 use crate::support::credentials::{self, Unopened};
 use crate::support::own_database::{Database, Dump, Engine, close_to_others, private_folder};
-use crate::support::rclone::{ENCRYPTED_SUFFIX, Storage, section, stored};
+use crate::support::rclone::{ENCRYPTED_SUFFIX, Entry, Storage, section, stored};
 
 /// The folder of Layer8's own backups at a storage.
 pub const SELF_BACKUP_FOLDER: &str = "layer8";
@@ -137,7 +139,7 @@ pub async fn back_up_self(mut backup: SelfBackup) -> laravel::Result<(SelfBackup
     };
 
     if let Some(plan) = plan.filter(|plan| plan.backup_destination_id == destination.id) {
-        delete_expired(&storage, &destination, plan.keep_days).await?;
+        delete_expired(&storage, &destination, &plan).await?;
     }
 
     destination.keep_config(&storage).await?;
@@ -233,6 +235,21 @@ pub async fn restore_self_from(
     let Some(captures) = FILE_NAME.captures(name) else {
         return Ok(Err(lang::get!("This file isn't a backup of Layer8's database.")));
     };
+    let kept = match storage_of(destination) {
+        Ok(storage) => storage.list(SELF_BACKUP_FOLDER).await.map(|kept| (storage, kept)),
+        Err(failure) => Err(failure),
+    };
+    let (plain, kept) = match kept {
+        Ok(kept) => kept,
+        Err(failure) => return Ok(Err(failure)),
+    };
+    if !kept.iter().any(|entry| entry.name == name) {
+        return Ok(Err(lang::get!(
+            "The backup :name isn't at :storage. db:backups --storage=:storage lists the backups that are there.",
+            name = name,
+            storage = destination.name.clone()
+        )));
+    }
     let name = name
         .strip_suffix(ENCRYPTED_SUFFIX)
         .filter(|_| captures.get(3).is_some());
@@ -240,7 +257,7 @@ pub async fn restore_self_from(
     let path = format!("{SELF_BACKUP_FOLDER}/{name}");
 
     let key = match is_encrypted {
-        true => match key_beside_at(destination, &path).await {
+        true => match key_beside_at(destination, &plain, &path, &kept).await {
             Ok(key) => Some(key),
             Err(failure) => return Ok(Err(failure)),
         },
@@ -254,7 +271,7 @@ pub async fn restore_self_from(
     let file = folder.path().join(&name);
 
     if let Err(failure) = storage.download(&path, &file).await {
-        return Ok(Err(failure));
+        return Ok(Err(undecryptable(failure)));
     }
 
     restore_self(&file, None, force, ignore_heartbeats).await
@@ -459,17 +476,49 @@ async fn upload_dump(backup: &SelfBackup, storage: &Storage, key: Option<&CryptK
     }
 }
 
-/// The key that lies next to a backup at a storage.
-async fn key_beside_at(destination: &BackupDestination, path: &str) -> Result<CryptKey, String> {
-    let storage = storage_of(destination)?;
-    let encrypted = storage.read_plain(&key_file(path)).await.map_err(|failure| {
+/// The key that lies next to a backup at a storage, among what is `kept` in Layer8's folder there.
+async fn key_beside_at(
+    destination: &BackupDestination,
+    storage: &Storage,
+    path: &str,
+    kept: &[Entry],
+) -> Result<CryptKey, String> {
+    let file = key_file(path);
+    let name = file.rsplit('/').next().unwrap_or_default();
+    let missing = || {
         lang::get!(
+            "The key file :name isn't next to the backup at :storage, or it's empty. Copy it there from where the backup came from, or give its contents with --key.",
+            name = name,
+            storage = destination.name.clone()
+        )
+    };
+
+    if !kept.iter().any(|entry| entry.name == name && entry.size > 0) {
+        return Err(missing());
+    }
+
+    match storage.read_plain(&file).await {
+        Ok(encrypted) if !encrypted.trim().is_empty() => open_key(&encrypted),
+        Ok(_) => Err(missing()),
+        Err(failure) => Err(lang::get!(
             "The key that lies next to the backup couldn't be read: :reason",
             reason = failure
-        )
-    })?;
+        )),
+    }
+}
 
-    open_key(&encrypted)
+/// What `rclone crypt` says of a file that a key doesn't open, or that ends too soon, in the words of a person.
+fn undecryptable(failure: String) -> String {
+    const SIGNS: [&str; 3] = [
+        "failed to authenticate decrypted block",
+        "file is too short to be encrypted",
+        "not an encrypted file",
+    ];
+
+    match SIGNS.iter().any(|sign| failure.contains(sign)) {
+        true => lang::get!("Its key doesn't open this backup, or the file is cut short."),
+        false => failure,
+    }
 }
 
 fn open_key(encrypted: &str) -> Result<CryptKey, String> {
@@ -502,8 +551,8 @@ async fn decrypt(file: &Path, key: Option<&str>) -> laravel::Result<Result<(Temp
     let encrypted = match key {
         Some(key) => key.to_owned(),
         None => match fs::read_to_string(key_beside(file)) {
-            Ok(encrypted) => encrypted,
-            Err(_) => {
+            Ok(encrypted) if !encrypted.trim().is_empty() => encrypted,
+            _ => {
                 return Ok(Err(lang::get!(
                     "This backup is encrypted. Its key lies next to it at the storage, in the file with the same name and .key at the end. Put that file next to it, or give its contents with --key."
                 )));
@@ -530,13 +579,16 @@ async fn decrypt(file: &Path, key: Option<&str>) -> laravel::Result<Result<(Temp
     };
     let target = folder.path().join(&name);
 
-    Ok(match storage.download(&name, &target).await {
-        Ok(()) => Ok((folder, target)),
-        Err(failure) => Err(lang::get!(
-            "The backup couldn't be decrypted: :reason",
-            reason = failure
-        )),
-    })
+    Ok(storage
+        .download(&name, &target)
+        .await
+        .map(|()| (folder, target))
+        .map_err(|failure| {
+            lang::get!(
+                "The backup couldn't be decrypted: :reason",
+                reason = undecryptable(failure)
+            )
+        }))
 }
 
 /// Where the key of a downloaded backup lies when it was downloaded with it.
@@ -563,12 +615,21 @@ async fn finish(backup: &mut SelfBackup, copied: Result<(String, u64), String>) 
     .await
 }
 
-/// Deletes the backups at a storage that this Layer8 made and kept long enough, with their copies and their
-/// history, as [`expired`] says. Another Layer8 may share the folder, so its files stay.
-async fn delete_expired(storage: &Storage, destination: &BackupDestination, keep_days: i64) -> laravel::Result<()> {
-    let expiry = (laravel::now() - keep_days.days()).timestamp();
+/// Deletes the backups at the storages of the schedule that this Layer8 made and kept long enough, with their
+/// copies and their history, as [`expired`] says. A backup without a copy at the second storage, such as one
+/// whose own storage was removed, counts as a copy there. Another Layer8 may share the folder, so its files stay.
+async fn delete_expired(
+    storage: &Storage,
+    destination: &BackupDestination,
+    plan: &SelfBackupPlan,
+) -> laravel::Result<()> {
+    let expiry = (laravel::now() - plan.keep_days.days()).timestamp();
+    let storages: Vec<u64> = [Some(destination.id), plan.copy_destination_id]
+        .into_iter()
+        .flatten()
+        .collect();
     let own = SelfBackup::query()
-        .filter(SelfBackup::backup_destination_id.eq(destination.id))
+        .filter(SelfBackup::backup_destination_id.is_in(storages))
         .filter(SelfBackup::is_inherited.eq(false))
         .filter(SelfBackup::status.ne(BackupStatus::Running))
         .latest(SelfBackup::started_at)
@@ -582,19 +643,40 @@ async fn delete_expired(storage: &Storage, destination: &BackupDestination, keep
     let copy_of = |backup: &SelfBackup, copies: &[BackupCopy]| {
         copies.iter().position(|copy| copy.self_backup_id == Some(backup.id))
     };
+    let is_first = |backup: &SelfBackup| backup.backup_destination_id == destination.id;
+    let own: Vec<SelfBackup> = own
+        .into_iter()
+        .filter(|backup| is_first(backup) || copy_of(backup, &copies).is_none())
+        .collect();
     let aged: Vec<Aged> = own
         .iter()
-        .map(|backup| Aged {
-            id: backup.id,
-            is_old: backup.started_at < expiry,
-            has_succeeded: backup.status == BackupStatus::Succeeded,
-            copy: copy_of(backup, &copies).map(|at| copies[at].status),
+        .map(|backup| match is_first(backup) {
+            true => Aged {
+                id: backup.id,
+                is_old: backup.started_at < expiry,
+                has_succeeded: backup.status == BackupStatus::Succeeded,
+                copy: copy_of(backup, &copies).map(|at| copies[at].status),
+            },
+            false => Aged {
+                id: backup.id,
+                is_old: backup.started_at < expiry,
+                has_succeeded: false,
+                copy: (backup.status == BackupStatus::Succeeded).then_some(CopyStatus::Succeeded),
+            },
         })
         .collect();
     let expired = expired(&aged);
 
     for backup in own.into_iter().filter(|backup| expired.contains(&backup.id)) {
         let files: Vec<String> = backup.path.iter().cloned().collect();
+        let is_encrypted = backup.encryption_key_id.is_some();
+
+        if !is_first(&backup) {
+            if delete_files_at(backup.backup_destination_id, &files, is_encrypted, true).await? {
+                backup.delete().await?;
+            }
+            continue;
+        }
 
         if let Some(at) = copy_of(&backup, &copies)
             && !delete_copy(copies.remove(at), &files, true).await?
@@ -602,7 +684,6 @@ async fn delete_expired(storage: &Storage, destination: &BackupDestination, keep
             continue;
         }
 
-        let is_encrypted = backup.encryption_key_id.is_some();
         let mut paths: Vec<String> = files.iter().map(|path| stored(path, is_encrypted)).collect();
         if is_encrypted {
             paths.extend(files.iter().map(|path| key_file(path)));
@@ -625,7 +706,7 @@ async fn delete_expired(storage: &Storage, destination: &BackupDestination, keep
         tracing::warn!(failure, "leftovers of backups of Layer8 couldn't be deleted");
     }
 
-    BackupKey::forget_unused(destination.id).await
+    Ok(())
 }
 
 /// The backup that made a copy was still running in it, and is over, because the copy is here. When it ended

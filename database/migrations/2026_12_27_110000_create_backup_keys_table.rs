@@ -7,10 +7,14 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     tx.schema()
         .create("backup_keys", |table| {
             table.id();
-            table.foreign_id("backup_destination_id").constrained().cascade_on_delete();
+            // A key outlives its storage, for the files that it encrypted there.
+            table.foreign_id("backup_destination_id");
+            table.text("storage_name").nullable();
             table.text("secret");
             table.text("fingerprint");
             table.timestamp_tz("created_at");
+
+            table.index(["backup_destination_id"]);
         })
         .await
 }

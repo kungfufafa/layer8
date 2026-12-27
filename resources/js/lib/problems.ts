@@ -206,7 +206,7 @@ const describers: Record<string, Describe> = {
     backup_failed: (label, { reason }) => ({ title: `${label}: backup terakhir gagal`, hint: String(reason) }),
     backup_copy_failed: (label, { reason }) => ({
         title: `${label}: salinan kedua backup terakhir gagal`,
-        hint: `Backup-nya ada, tapi hanya di satu penyimpanan. ${String(reason)}`,
+        hint: `Backup-nya ada, tapi hanya di satu penyimpanan. ${String(reason)} Perbaiki penyimpanan keduanya, lalu pilih “Cek sekarang” di halaman Backup. Backup berikutnya disalin lagi ke sana.`,
     }),
     backup_overdue: (label, { is_running, since }) =>
         is_running

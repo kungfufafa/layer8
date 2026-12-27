@@ -123,12 +123,38 @@ export interface SelfBackup {
     copy: BackupCopy | null;
 }
 
+/** What removing a storage does to the backups kept there that succeeded. */
+export interface Removal {
+    /** Whose copy arrived, which stay known at the storage of the copy. */
+    kept: number;
+    /** Without a copy, which Layer8 forgets, although their files stay. */
+    forgotten: number;
+}
+
+/** The encryption keys that Layer8 keeps, which only admins get. */
+export interface StorageKeys {
+    /** How many each storage keeps, by its id. */
+    counts: Record<number, number>;
+    /** The names of the removed storages whose keys are kept. */
+    removed: string[];
+    /** Of each key by its id, as "Tampilkan kunci" names it. */
+    fingerprints: Record<number, string>;
+}
+
+/** The keys of a storage, under its name, which may be one that was removed. */
+export interface ShownKeys {
+    storage_name: string;
+    keys: DisclosedKey[];
+}
+
 /** A key that a storage encrypts backups with, which opens them with rclone alone. */
 export interface DisclosedKey {
     fingerprint: string;
     password: string;
     salt: string;
     is_current: boolean;
+    /** rclone settings that open what the key encrypted, unless rclone is missing. */
+    settings: string | null;
 }
 
 /** The backups of Layer8 itself, which only admins get. */

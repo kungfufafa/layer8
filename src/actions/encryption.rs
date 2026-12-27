@@ -6,8 +6,11 @@ use laravel::validation::invalid;
 use serde::Serialize;
 
 use crate::actions::{after_checks, check_lock};
-use crate::models::{BackupDestination, BackupKey, Change, ChangeAction, CryptKey};
-use crate::support::rclone::{Storage, Visit};
+use crate::models::{BackupDestination, BackupKey, Change, ChangeAction, CryptKey, Subject, SubjectType};
+use crate::support::rclone::{Storage, Visit, crypt_section};
+
+/// What the settings of a disclosed key call the storage, which the admin names as their own `rclone` does.
+const STORAGE: &str = "PENYIMPANAN";
 
 /// A key as an admin keeps it elsewhere, which opens the backups that need it with `rclone` alone.
 #[derive(Serialize)]
@@ -17,6 +20,16 @@ pub struct DisclosedKey {
     pub salt: String,
     /// Whether new backups are encrypted with it.
     pub is_current: bool,
+    /// The settings of an `rclone` place that opens what the key encrypted, unless `rclone` isn't installed to
+    /// write them.
+    pub settings: Option<String>,
+}
+
+/// The keys of a storage, under its name.
+#[derive(Serialize)]
+pub struct StorageKeys {
+    pub storage_name: String,
+    pub keys: Vec<DisclosedKey>,
 }
 
 /// Opens a storage the way that a backup is kept there: encrypted with this key, or as it is.
@@ -81,7 +94,7 @@ async fn encrypt(destination: &mut BackupDestination) -> laravel::Result<()> {
     };
     Change::record_about(&*destination, ChangeAction::Update, summary).await?;
 
-    BackupKey::forget_unused(destination.id).await
+    Ok(())
 }
 
 /// Keeps what is kept at a storage from now on as it is. What was encrypted stays so, and keeps its key.
@@ -98,34 +111,83 @@ pub async fn stop_encrypting(destination: &mut BackupDestination) -> laravel::Re
         );
         Change::record_about(&*destination, ChangeAction::Update, summary).await?;
 
-        BackupKey::forget_unused(destination.id).await
+        Ok(())
     })
     .await
 }
 
 /// The keys of a storage, newest first, for an admin to keep elsewhere. That it happened is recorded.
-pub async fn disclose_keys(destination: &BackupDestination) -> laravel::Result<Vec<DisclosedKey>> {
+pub async fn disclose_keys(destination: &BackupDestination) -> laravel::Result<StorageKeys> {
     let keys = BackupKey::query()
         .filter(BackupKey::backup_destination_id.eq(destination.id))
         .latest(BackupKey::id)
         .get()
         .await?;
-    let disclosed = keys
-        .iter()
-        .map(|key| {
-            let CryptKey { password, salt } = key.decrypted()?;
-
-            Ok(DisclosedKey {
-                fingerprint: key.fingerprint.clone(),
-                password,
-                salt,
-                is_current: Some(key.id) == destination.encryption_key_id,
-            })
-        })
-        .collect::<laravel::Result<Vec<_>>>()?;
+    let remote = format!("{STORAGE}:{}", destination.folder);
+    let disclosed = disclosed(&keys, destination.encryption_key_id, &remote).await?;
 
     let summary = lang::get!("The encryption keys of :name were shown.", name = destination.name);
     Change::record_about(destination, ChangeAction::Grant, summary).await?;
+
+    Ok(StorageKeys {
+        storage_name: destination.name.clone(),
+        keys: disclosed,
+    })
+}
+
+/// The keys of the storages that were removed, under the names that they had, newest first. That it happened
+/// is recorded for each.
+pub async fn disclose_removed_keys() -> laravel::Result<Vec<StorageKeys>> {
+    let keys = BackupKey::query()
+        .filter(BackupKey::storage_name.is_not_null())
+        .latest(BackupKey::id)
+        .get()
+        .await?;
+    let mut storages: Vec<(u64, String)> = Vec::new();
+    for key in &keys {
+        let storage = (key.backup_destination_id, key.storage_name.clone().unwrap_or_default());
+        if !storages.contains(&storage) {
+            storages.push(storage);
+        }
+    }
+
+    let mut removed = Vec::new();
+    for (id, storage_name) in storages {
+        let own: Vec<BackupKey> = keys
+            .iter()
+            .filter(|key| key.backup_destination_id == id)
+            .cloned()
+            .collect();
+        let keys = disclosed(&own, None, &format!("{STORAGE}:FOLDER")).await?;
+        let summary = lang::get!("The encryption keys of :name were shown.", name = storage_name.clone());
+        let subject = Subject {
+            subject_type: SubjectType::Storage,
+            id,
+            name: storage_name.clone(),
+        };
+        Change::record_about(subject, ChangeAction::Grant, summary).await?;
+        removed.push(StorageKeys { storage_name, keys });
+    }
+
+    Ok(removed)
+}
+
+async fn disclosed(keys: &[BackupKey], current: Option<u64>, remote: &str) -> laravel::Result<Vec<DisclosedKey>> {
+    let mut disclosed = Vec::new();
+
+    for key in keys {
+        let crypt = key.decrypted()?;
+        let settings = crypt_section(&format!("layer8-{}", key.fingerprint), remote, &crypt)
+            .await
+            .ok();
+        disclosed.push(DisclosedKey {
+            fingerprint: key.fingerprint.clone(),
+            password: crypt.password,
+            salt: crypt.salt,
+            is_current: Some(key.id) == current,
+            settings,
+        });
+    }
 
     Ok(disclosed)
 }

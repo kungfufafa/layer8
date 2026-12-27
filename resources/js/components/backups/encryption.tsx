@@ -1,5 +1,5 @@
-import { router, useForm } from '@inertiajs/react';
-import { type SubmitEvent, useState } from 'react';
+import { router, useHttp, usePage } from '@inertiajs/react';
+import { type SubmitEvent } from 'react';
 
 import { CopyBlock } from '@/components/copy-block';
 import { FormField } from '@/components/form-field';
@@ -24,7 +24,22 @@ import {
     DialogHeader,
     DialogTitle,
 } from '@/components/ui/dialog';
-import type { Destination, DisclosedKey } from '@/types/backups';
+import type { Destination, ShownKeys, StorageKeys } from '@/types/backups';
+
+/** Where Layer8's own backup is set up, on the same page. */
+export const SELF_BACKUP_SECTION = 'backup-layer8';
+
+/** Whether a backup is encrypted, and for an admin with which key, as "Tampilkan kunci" names it. */
+export function EncryptionBadge({ keyId }: { keyId: number | null }) {
+    const { keys } = usePage().props as { keys?: StorageKeys | null };
+    const fingerprint = keyId === null ? undefined : keys?.fingerprints[keyId];
+
+    if (keyId === null) {
+        return <Badge>Tidak terenkripsi</Badge>;
+    }
+
+    return <Badge>{fingerprint ? `Terenkripsi, kunci enkripsi ${fingerprint}` : 'Terenkripsi'}</Badge>;
+}
 
 /** Turning the encryption of new backups on, giving it a new key, or turning it off. */
 export type EncryptionChange = 'on' | 'renew' | 'off';
@@ -32,12 +47,12 @@ export type EncryptionChange = 'on' | 'renew' | 'off';
 const changes: Record<EncryptionChange, { title: string; text: string; button: string }> = {
     on: {
         title: 'Enkripsi backup baru di',
-        text: 'Backup baru dienkripsi dengan rclone crypt sebelum disimpan. Nama file tetap terbaca, supaya daftar dan penghapusan otomatis tetap jalan, tapi isinya hanya terbuka dengan kuncinya. Kuncinya disimpan Layer8 terenkripsi dengan APP_KEY. Backup yang sudah ada tetap seperti sekarang.',
+        text: 'Backup baru dienkripsi dengan rclone crypt sebelum disimpan. Nama file tetap terbaca, supaya daftar dan penghapusan otomatis tetap jalan, tapi isinya hanya terbuka dengan kuncinya. Backup yang sudah ada tetap seperti sekarang.',
         button: 'Enkripsi',
     },
     renew: {
         title: 'Ganti kunci enkripsi',
-        text: 'Backup baru dienkripsi dengan kunci baru. Backup lama tetap memakai kunci lamanya, yang disimpan sampai tidak ada backup yang membutuhkannya.',
+        text: 'Backup baru dienkripsi dengan kunci baru. Backup lama tetap memakai kunci lamanya, yang tetap disimpan Layer8.',
         button: 'Ganti kunci',
     },
     off: {
@@ -47,15 +62,15 @@ const changes: Record<EncryptionChange, { title: string; text: string; button: s
     },
 };
 
-export function EncryptionDialog({
-    destination,
-    change,
-    onClose,
-}: {
+interface EncryptionDialogProps {
     destination: Destination;
     change: EncryptionChange;
+    /** Whether Layer8 backs up its own database, where the keys are. */
+    hasSelfBackup: boolean;
     onClose: () => void;
-}) {
+}
+
+export function EncryptionDialog({ destination, change, hasSelfBackup, onClose }: EncryptionDialogProps) {
     const { title, text, button } = changes[change];
     const url = `/backup-destinations/${destination.id}/encryption`;
     const options = { preserveScroll: true, onSuccess: onClose };
@@ -68,6 +83,25 @@ export function EncryptionDialog({
                         {title} {destination.name}?
                     </AlertDialogTitle>
                     <AlertDialogDescription>{text}</AlertDialogDescription>
+                    {change !== 'off' && (
+                        <AlertDialogDescription>
+                            Kuncinya hanya ada di database Layer8, terenkripsi dengan APP_KEY. Jadi backup juga Layer8
+                            sendiri, atau simpan kunci dari "Tampilkan kunci" di tempat lain.
+                            {!hasSelfBackup && (
+                                <>
+                                    {' '}
+                                    Layer8 belum punya jadwal backup sendiri.{' '}
+                                    <a
+                                        href={`#${SELF_BACKUP_SECTION}`}
+                                        onClick={onClose}
+                                        className="text-primary hover:underline"
+                                    >
+                                        Atur jadwalnya
+                                    </a>
+                                </>
+                            )}
+                        </AlertDialogDescription>
+                    )}
                 </AlertDialogHeader>
                 <AlertDialogFooter>
                     <AlertDialogCancel>Batal</AlertDialogCancel>
@@ -83,78 +117,91 @@ export function EncryptionDialog({
     );
 }
 
-/** Asks for the admin's password before the keys of a storage are shown. */
-export function KeysDialog({ destination, onClose }: { destination: Destination; onClose: () => void }) {
-    const { data, setData, errors, processing, post } = useForm({ current_password: '' });
-    const show = (event: SubmitEvent<HTMLFormElement>) => {
+/**
+ * Shows the keys at `url` after the admin typed their password. They come in the answer to that request alone, so
+ * that they rest neither in the session nor in the page.
+ */
+export function KeysDialog({ title, url, onClose }: { title: string; url: string; onClose: () => void }) {
+    const { data, setData, errors, setError, processing, post, response } = useHttp<
+        { current_password: string },
+        ShownKeys[]
+    >({ current_password: '' });
+    const show = async (event: SubmitEvent<HTMLFormElement>) => {
         event.preventDefault();
-        post(`/backup-destinations/${destination.id}/key-disclosure`, { preserveScroll: true, onSuccess: onClose });
+        try {
+            await post(url);
+        } catch {
+            setError('current_password', 'Kuncinya tidak bisa diambil. Coba lagi.');
+        }
     };
 
     return (
         <Dialog open onOpenChange={(isOpen) => !isOpen && onClose()}>
-            <DialogContent showCloseButton={false}>
+            <DialogContent showCloseButton={response !== null} className={response ? 'sm:max-w-2xl' : undefined}>
                 <DialogHeader>
-                    <DialogTitle>Tampilkan kunci {destination.name}</DialogTitle>
+                    <DialogTitle>{title}</DialogTitle>
                     <DialogDescription>
-                        Dengan kunci ini backup terenkripsi bisa dibuka tanpa Layer8. Ketik password Anda dulu. Tercatat
-                        di riwayat siapa yang membukanya.
+                        {response
+                            ? 'Simpan di password manager. Untuk membuka backup tanpa Layer8, tempel pengaturan rclone-nya ke file pengaturan rclone Anda (letaknya ditunjukkan rclone config file). Ganti PENYIMPANAN dengan nama remote penyimpanan itu di rclone Anda, dan FOLDER dengan folder backup-nya kalau tertulis. Lalu salin backup-nya lewat remote layer8- dengan sidik jari kunci enkripsi yang tertulis di backup itu.'
+                            : 'Dengan kunci ini backup terenkripsi bisa dibuka tanpa Layer8. Ketik password Anda dulu. Tercatat di riwayat siapa yang membukanya.'}
                     </DialogDescription>
                 </DialogHeader>
-                <form noValidate onSubmit={show} className="flex flex-col gap-4">
-                    <FormField id="current_password" label="Password Anda" error={errors.current_password}>
-                        <PasswordInput
-                            id="current_password"
-                            autoComplete="current-password"
-                            value={data.current_password}
-                            aria-invalid={Boolean(errors.current_password)}
-                            onChange={(event) => setData('current_password', event.target.value)}
-                        />
-                    </FormField>
-                    <DialogFooter>
-                        <Button type="button" variant="outline" onClick={onClose}>
-                            Batal
-                        </Button>
-                        <Button type="submit" disabled={processing}>
-                            Tampilkan
-                        </Button>
-                    </DialogFooter>
-                </form>
+                {response ? (
+                    <Keys storages={response} />
+                ) : (
+                    <form noValidate onSubmit={show} className="flex flex-col gap-4">
+                        <FormField id="current_password" label="Password Anda" error={errors.current_password}>
+                            <PasswordInput
+                                id="current_password"
+                                autoComplete="current-password"
+                                value={data.current_password}
+                                aria-invalid={Boolean(errors.current_password)}
+                                onChange={(event) => setData('current_password', event.target.value)}
+                            />
+                        </FormField>
+                        <DialogFooter>
+                            <Button type="button" variant="outline" onClick={onClose}>
+                                Batal
+                            </Button>
+                            <Button type="submit" disabled={processing || !data.current_password}>
+                                Tampilkan
+                            </Button>
+                        </DialogFooter>
+                    </form>
+                )}
             </DialogContent>
         </Dialog>
     );
 }
 
-/** The keys of a storage, shown once after the password, with how to open a backup with rclone alone. */
-export function DisclosedKeys({ destination, keys }: { destination: Destination; keys: DisclosedKey[] }) {
-    const [isOpen, setIsOpen] = useState(true);
-
+function Keys({ storages }: { storages: ShownKeys[] }) {
     return (
-        <Dialog open={isOpen} onOpenChange={setIsOpen}>
-            <DialogContent className="sm:max-w-2xl">
-                <DialogHeader>
-                    <DialogTitle>Kunci {destination.name}</DialogTitle>
-                    <DialogDescription>
-                        Simpan di password manager. Untuk membuka backup tanpa Layer8, buat remote rclone dengan
-                        perintah ini, ganti PENYIMPANAN dengan nama remote penyimpanan ini di rclone Anda, lalu salin
-                        file-nya dari remote layer8-kunci. Kunci ini tidak ditampilkan lagi setelah ditutup.
-                    </DialogDescription>
-                </DialogHeader>
-                <ul className="flex min-w-0 flex-col gap-3">
-                    {keys.map(({ fingerprint, password, salt, is_current }) => (
-                        <li key={fingerprint} className="flex min-w-0 flex-col gap-1.5">
-                            <p className="flex items-center gap-2 text-xs">
-                                <span className="font-mono">kunci {fingerprint}</span>
-                                {is_current ? <Badge variant="green">Dipakai sekarang</Badge> : <Badge>Lama</Badge>}
-                            </p>
-                            <CopyBlock
-                                label={`Perintah rclone untuk kunci ${fingerprint}`}
-                                text={`rclone config create layer8-kunci crypt remote=PENYIMPANAN:${destination.folder} password=${password} password2=${salt} filename_encryption=off directory_name_encryption=false suffix=.bin --obscure`}
-                            />
-                        </li>
-                    ))}
-                </ul>
-            </DialogContent>
-        </Dialog>
+        <div className="flex max-h-[60vh] min-w-0 flex-col gap-4 overflow-y-auto">
+            {storages.map(({ storage_name, keys }) => (
+                <section key={storage_name} aria-label={storage_name} className="flex min-w-0 flex-col gap-3">
+                    {storages.length > 1 && <h3 className="font-medium">{storage_name}</h3>}
+                    <ul className="flex min-w-0 flex-col gap-3">
+                        {keys.map(({ fingerprint, password, salt, is_current, settings }) => (
+                            <li key={fingerprint} className="flex min-w-0 flex-col gap-1.5">
+                                <p className="flex items-center gap-2 text-xs">
+                                    <span className="font-mono">kunci enkripsi {fingerprint}</span>
+                                    {is_current && <Badge variant="green">Dipakai sekarang</Badge>}
+                                </p>
+                                <CopyBlock
+                                    label={`Kunci enkripsi ${fingerprint}`}
+                                    text={`password = ${password}\nsalt = ${salt}`}
+                                />
+                                {settings && (
+                                    <CopyBlock
+                                        label={`Pengaturan rclone untuk kunci enkripsi ${fingerprint}`}
+                                        text={settings}
+                                    />
+                                )}
+                            </li>
+                        ))}
+                    </ul>
+                </section>
+            ))}
+        </div>
     );
 }

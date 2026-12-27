@@ -61,7 +61,7 @@ Yang perlu diketahui:
 - [Node.js](https://nodejs.org) 24
 - Salah satu database: PostgreSQL 17 ke atas, MySQL 8.4 ke atas, MariaDB 11.8 ke atas, atau SQLite yang tidak perlu dipasang
 - `ssh`, untuk membaca server dan mem-backup database
-- [rclone](https://rclone.org/install/), hanya untuk backup. Kalau belum ada, admin bisa memasangnya dari halaman **Backup**, atau dengan `rclone:install`. Untuk rclone yang tidak ada di `PATH`, isi `RCLONE_PATH`.
+- [rclone](https://rclone.org/install/), untuk backup dan untuk memulihkan backup yang terenkripsi. Kalau belum ada, admin bisa memasangnya dari halaman **Backup**, atau dengan `rclone:install`. Untuk rclone yang tidak ada di `PATH`, isi `RCLONE_PATH`.
 
 ## Memasang di komputer sendiri
 
@@ -234,6 +234,8 @@ sudo systemctl restart layer8-web layer8-queue layer8-scheduler
 ```
 
 Backup yang sedang berjalan diberi waktu 10 menit untuk selesai. Yang lebih lama dihentikan dan tercatat gagal, lalu jalan lagi di jadwal berikutnya.
+
+Pembaruan bisa mengubah cara kerja backup. Yang perlu diketahui ada di [docs/penyimpanan.md](docs/penyimpanan.md#pembaruan-dari-versi-sebelumnya), misalnya bahwa penghapusan otomatis kini selalu menyisakan tiga backup terbaru yang berhasil.
 
 ### Yang perlu disimpan
 

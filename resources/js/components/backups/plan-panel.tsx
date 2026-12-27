@@ -2,6 +2,7 @@ import { Link } from '@inertiajs/react';
 import { IconCopy, IconDatabase, IconDownload } from '@tabler/icons-react';
 
 import { CopyBlock } from '@/components/copy-block';
+import { EncryptionBadge } from '@/components/backups/encryption';
 import { SidePanel } from '@/components/side-panel';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -35,8 +36,7 @@ function Files({ backup, destinations }: { backup: Backup; destinations: Destina
                 <p className="font-medium">{formatDateTime(started_at)}</p>
                 {files.length > 0 && <span className="text-xs text-muted-foreground">{sizeOf(backup)}</span>}
                 <span className="ml-auto flex gap-1.5">
-                    {status === 'succeeded' &&
-                        (encryption_key_id ? <Badge>Terenkripsi</Badge> : <Badge>Tidak terenkripsi</Badge>)}
+                    {status === 'succeeded' && <EncryptionBadge keyId={encryption_key_id} />}
                     {status === 'running' && <Badge variant="sky">Sedang berjalan</Badge>}
                     {status === 'failed' && <Badge variant="red">Gagal</Badge>}
                 </span>

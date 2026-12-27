@@ -49,14 +49,17 @@ pub use check_storages::check_storages;
 pub use check_zones::{check_zones, check_zones_at, check_zones_of};
 pub use connect_server::{NewConnection, connect_server};
 pub use copy_backup::{
-    Aged, copy_after_backup, copy_backup, delete_copy, expired, fail_copy, key_file, plan_copy_of_layer8, start_copy,
-    start_due_copies,
+    Aged, Removal, copy_after_backup, copy_backup, copy_told, delete_copy, delete_files_at, expired, fail_copy,
+    keep_copies_of, key_file, plan_copy_of_layer8, removals, start_copy, start_due_copies,
 };
 pub use create_first_user::create_first_user;
 pub use delete_entity::{delete_entities, delete_entity};
 pub use describe::{Details, LinkTarget, Links, describe, protect};
 pub use edit_zone::{ZoneWish, edit_zone, undo_zone_edit};
-pub use encryption::{DisclosedKey, crypt_key, disclose_keys, encrypt_storage, open_storage, stop_encrypting};
+pub use encryption::{
+    DisclosedKey, StorageKeys, crypt_key, disclose_keys, disclose_removed_keys, encrypt_storage, open_storage,
+    stop_encrypting,
+};
 pub use evaluate_inventory::{evaluate, fail_evaluation, start_evaluation, start_weekly_evaluations};
 pub use install_rclone::{
     Installation, finish_rclone_installation, install_rclone, installation_lock, place_rclone,

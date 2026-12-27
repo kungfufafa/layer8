@@ -3,11 +3,11 @@ use laravel::model::{create, update};
 use laravel::prelude::*;
 
 use crate::actions::backup_plans::describe_plan;
-use crate::actions::{Aged, copy_after_backup, crypt_key, delete_copy, expired, open_storage};
+use crate::actions::{Aged, copy_after_backup, crypt_key, delete_copy, delete_files_at, expired, open_storage};
 use crate::jobs::{BackUp, TestBackup};
 use crate::models::{
-    Backup, BackupCopy, BackupDestination, BackupFile, BackupKey, BackupPlan, BackupStatus, Change, ChangeAction,
-    ComputeNode, CopyStatus, DataResource, DataStore, ServerConnection, SshKey,
+    Backup, BackupCopy, BackupDestination, BackupFile, BackupPlan, BackupStatus, Change, ChangeAction, ComputeNode,
+    CopyStatus, DataResource, DataStore, ServerConnection, SshKey,
 };
 use crate::sources::{FoundDatabase, dump_script, find_databases, restore_script};
 use crate::support::rclone::{Storage, stored};
@@ -130,7 +130,11 @@ pub async fn test_backup(mut backup: Backup, side: Side) -> laravel::Result<()> 
         }
     };
     let has_passed = failures.is_empty();
-    finish_test(&mut backup, (!has_passed).then(|| failures.join("\n"))).await?;
+    let failure = (!has_passed).then(|| match side {
+        Side::First => failures.join("\n"),
+        Side::Copy => lang::get!("From the second copy: :failure", failure = failures.join("\n")),
+    });
+    finish_test(&mut backup, failure).await?;
 
     if has_passed {
         let plan = BackupPlan::find_or_fail(backup.backup_plan_id).await?;
@@ -353,36 +357,61 @@ pub async fn kept_at(backup: &Backup, side: Side) -> laravel::Result<Result<(Bac
         .map(|storage| (destination, storage)))
 }
 
-/// Deletes the backups of the plan at its storage that were kept long enough, with their copies, as [`expired`]
-/// says. What a plan kept at a storage that it doesn't use anymore stays there.
+/// Deletes the backups of the plan at its storages that were kept long enough, with their copies, as [`expired`]
+/// says. A backup without a copy at the second storage, such as one whose own storage was removed, counts as a
+/// copy there. What a plan kept at a storage that it doesn't use anymore stays there.
 async fn delete_expired(route: &Route) -> laravel::Result<()> {
     let expiry = (laravel::now() - route.plan.keep_days.days()).timestamp();
-    let backups = Backup::query()
-        .filter(Backup::backup_plan_id.eq(route.plan.id))
-        .filter(Backup::backup_destination_id.eq(route.destination.id))
-        .filter(Backup::status.ne(BackupStatus::Running))
-        .latest(Backup::started_at)
-        .get()
-        .await?;
+    let storages: Vec<u64> = [Some(route.destination.id), route.plan.copy_destination_id]
+        .into_iter()
+        .flatten()
+        .collect();
     let mut copies = BackupCopy::query()
         .filter(BackupCopy::backup_plan_id.eq(route.plan.id))
         .get()
         .await?;
     let copy_of =
         |backup: &Backup, copies: &[BackupCopy]| copies.iter().position(|copy| copy.backup_id == Some(backup.id));
+    let is_first = |backup: &Backup| backup.backup_destination_id == route.destination.id;
+    let backups: Vec<Backup> = Backup::query()
+        .filter(Backup::backup_plan_id.eq(route.plan.id))
+        .filter(Backup::backup_destination_id.is_in(storages))
+        .filter(Backup::status.ne(BackupStatus::Running))
+        .latest(Backup::started_at)
+        .get()
+        .await?
+        .into_iter()
+        .filter(|backup| is_first(backup) || copy_of(backup, &copies).is_none())
+        .collect();
     let aged: Vec<Aged> = backups
         .iter()
-        .map(|backup| Aged {
-            id: backup.id,
-            is_old: backup.started_at < expiry,
-            has_succeeded: backup.status == BackupStatus::Succeeded,
-            copy: copy_of(backup, &copies).map(|at| copies[at].status),
+        .map(|backup| match is_first(backup) {
+            true => Aged {
+                id: backup.id,
+                is_old: backup.started_at < expiry,
+                has_succeeded: backup.status == BackupStatus::Succeeded,
+                copy: copy_of(backup, &copies).map(|at| copies[at].status),
+            },
+            false => Aged {
+                id: backup.id,
+                is_old: backup.started_at < expiry,
+                has_succeeded: false,
+                copy: (backup.status == BackupStatus::Succeeded).then_some(CopyStatus::Succeeded),
+            },
         })
         .collect();
     let expired = expired(&aged);
 
     for backup in backups.into_iter().filter(|backup| expired.contains(&backup.id)) {
         let files: Vec<String> = backup.files.0.iter().map(|file| file.path.clone()).collect();
+        let is_encrypted = backup.encryption_key_id.is_some();
+
+        if !is_first(&backup) {
+            if delete_files_at(backup.backup_destination_id, &files, is_encrypted, false).await? {
+                backup.delete().await?;
+            }
+            continue;
+        }
 
         if let Some(at) = copy_of(&backup, &copies)
             && !delete_copy(copies.remove(at), &files, false).await?
@@ -393,11 +422,7 @@ async fn delete_expired(route: &Route) -> laravel::Result<()> {
         let mut is_deleted = true;
 
         for path in &files {
-            if let Err(failure) = route
-                .storage
-                .delete(&stored(path, backup.encryption_key_id.is_some()))
-                .await
-            {
+            if let Err(failure) = route.storage.delete(&stored(path, is_encrypted)).await {
                 tracing::warn!(path, failure, "an expired backup couldn't be deleted");
                 is_deleted = false;
             }
@@ -412,7 +437,7 @@ async fn delete_expired(route: &Route) -> laravel::Result<()> {
         tracing::warn!(folder = route.folder, failure, "leftovers couldn't be deleted");
     }
 
-    BackupKey::forget_unused(route.destination.id).await
+    Ok(())
 }
 
 async fn is_test_due(plan: &BackupPlan) -> laravel::Result<bool> {

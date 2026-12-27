@@ -18,6 +18,7 @@ import type {
     DestinationKind,
     Frequency,
     Plan,
+    Removal,
     Schedule,
     SelfBackups,
     SelfSchedule,
@@ -153,18 +154,32 @@ export function encryptionOf(
     return `terenkripsi di ${(isEncrypted(first) ? first : second).name}`;
 }
 
+/** What removing a storage does to the backups kept there, for the person who removes it. */
+export function describeRemoval({ kept, forgotten }: Removal) {
+    return [
+        kept > 0 && `${kept} backup yang salinannya sudah sampai tetap tercatat di penyimpanan salinannya.`,
+        forgotten > 0 && `${forgotten} backup tanpa salinan tidak tercatat lagi di Layer8.`,
+    ]
+        .filter(Boolean)
+        .join(' ');
+}
+
 /** Where the second copy of a backup stands. */
 export function describeCopy(copy: BackupCopy, destinations: Destination[]) {
     const { status, failure, retry_at, backup_destination_id } = copy;
-    const name = nameAt(destinations, backup_destination_id) ?? 'penyimpanan kedua';
+    const name = nameAt(destinations, backup_destination_id);
+    const place = name ?? 'penyimpanan kedua';
+    // Someone who wasn't given the second storage hears neither its name nor why the copy failed...
+    const why = name ? `: ${failure}` : '. Admin bisa melihat sebabnya.';
+    const encrypted = copy.encryption_key_id ? ', terenkripsi' : '';
 
     return {
         waiting: failure
-            ? `Salinan ke ${name} gagal, dicoba lagi ${retry_at ? formatDateTime(retry_at) : 'nanti'}: ${failure}`
-            : `Menunggu disalin ke ${name}`,
-        running: `Sedang disalin ke ${name}...`,
-        succeeded: `Salinan kedua di ${name}${copy.encryption_key_id ? ', terenkripsi' : ''}`,
-        failed: `Salinan ke ${name} gagal: ${failure}`,
+            ? `Salinan ke ${place} gagal, dicoba lagi ${retry_at ? formatDateTime(retry_at) : 'nanti'}${why}`
+            : `Menunggu disalin ke ${place}`,
+        running: `Sedang disalin ke ${place}...`,
+        succeeded: name ? `Salinan kedua di ${name}${encrypted}` : `Ada salinan kedua${encrypted}`,
+        failed: `Salinan ke ${place} gagal${why}`,
     }[status];
 }
 
@@ -200,12 +215,13 @@ export function sizeOf({ files }: Backup) {
     return formatSize(files.reduce((total, { size }) => total + size, 0));
 }
 
-export type PlanStatus = 'overdue' | 'running' | 'failed' | 'succeeded' | 'waiting';
+export type PlanStatus = 'overdue' | 'running' | 'failed' | 'uncopied' | 'succeeded' | 'waiting';
 
 export const planStatuses = {
     overdue: { label: 'Terlambat', color: 'orange' },
     running: { label: 'Sedang berjalan', color: 'sky' },
     failed: { label: 'Gagal', color: 'red' },
+    uncopied: { label: 'Salinan gagal', color: 'orange' },
     succeeded: { label: 'Aman', color: 'green' },
     waiting: { label: 'Belum ada', color: 'gray' },
 } as const satisfies Record<PlanStatus, unknown>;
@@ -220,7 +236,11 @@ export function statusOf({ is_overdue, backups: [latest] }: Plan): PlanStatus {
     }
 
     // A backup that can't be restored isn't one...
-    return latest.status === 'succeeded' && latest.test_failure ? 'failed' : latest.status;
+    if (latest.status === 'succeeded' && latest.test_failure) {
+        return 'failed';
+    }
+
+    return latest.status === 'succeeded' && latest.copy?.status === 'failed' ? 'uncopied' : latest.status;
 }
 
 export function selfStatusOf({ is_overdue, backups: [latest] }: SelfBackups): PlanStatus {
@@ -228,7 +248,11 @@ export function selfStatusOf({ is_overdue, backups: [latest] }: SelfBackups): Pl
         return 'waiting';
     }
 
-    return is_overdue ? 'overdue' : latest.status;
+    if (is_overdue) {
+        return 'overdue';
+    }
+
+    return latest.status === 'succeeded' && latest.copy?.status === 'failed' ? 'uncopied' : latest.status;
 }
 
 export const isBusy = ({ backups }: Plan) =>

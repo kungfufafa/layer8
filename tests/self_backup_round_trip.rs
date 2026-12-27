@@ -246,6 +246,12 @@ fn rclone(places: &[(String, PathBuf)], process: &Invocation) -> FakeResult {
     match arguments.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["obscure", "-"] => process::result().output("hidden\n"),
         ["copyto", from, to] | ["moveto", from, to] => {
+            let (file, is_encrypted) = file_at(places, &config, from);
+            if is_encrypted && !fs::read(file).is_ok_and(|stored| stored.starts_with(HEADER)) {
+                return process::result()
+                    .exit_code(1)
+                    .error_output("ERROR : Failed to copy: failed to authenticate decrypted block - bad password?");
+            }
             let contents = read_at(places, &config, from).expect("the file is there");
             write_at(places, &config, to, &contents);
 
@@ -529,6 +535,37 @@ async fn layer8_comes_back_from_an_encrypted_storage_and_from_its_copy(app: Appl
             .assert_successful();
         assert_eq!(rows().await?, kept, "{storage}");
     }
+
+    // What is missing or wrong at the storage is said in words, and the database stays as it was...
+    let restore = |backup: &str| app.command(&format!("db:restore {backup} --storage=Lokal --force"));
+    restore(&format!("{}.bin", name.replacen("layer8-2", "layer8-1", 1)))
+        .await
+        .assert_exit_code(1)
+        .assert_error_output_contains("tidak ada di Lokal");
+    let key_text = fs::read_to_string(&key_file)?;
+    let (missing_key, cut) = (
+        "tidak ada di sebelah backup di Lokal, atau kosong",
+        "Kuncinya tidak membuka backup ini, atau file-nya terpotong.",
+    );
+    fs::write(&key_file, "")?;
+    restore(&format!("{name}.bin"))
+        .await
+        .assert_exit_code(1)
+        .assert_error_output_contains(missing_key);
+    fs::remove_file(&key_file)?;
+    restore(&format!("{name}.bin"))
+        .await
+        .assert_exit_code(1)
+        .assert_error_output_contains(missing_key);
+    fs::write(&key_file, &key_text)?;
+    let stored = fs::read(&encrypted)?;
+    fs::write(&encrypted, b"cut")?;
+    restore(&format!("{name}.bin"))
+        .await
+        .assert_exit_code(1)
+        .assert_error_output_contains(cut);
+    fs::write(&encrypted, stored)?;
+    assert_eq!(rows().await?, kept);
 
     let downloaded = downloads.path().join(format!("{name}.bin"));
     fs::copy(&encrypted, &downloaded)?;

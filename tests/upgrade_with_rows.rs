@@ -1831,6 +1831,8 @@ async fn assert_nothing_encrypted_or_copied() -> laravel::Result<()> {
         ("backup_destinations", "encryption_key_id"),
         ("backups", "encryption_key_id"),
         ("backup_plans", "copy_destination_id"),
+        ("self_backup_plans", "copy_destination_id"),
+        ("self_backups", "encryption_key_id"),
     ] {
         let set: Vec<u64> = db::table(table).filter(col(column).is_not_null()).pluck("id").await?;
         assert!(set.is_empty(), "{table}.{column} is set for {set:?}");
@@ -2057,6 +2059,73 @@ async fn an_installation_from_before_the_swarm_upgrades_without_losing_anything(
         .await;
     app.assert_database_has("policy_attachments", json!({ "id": 900, "target_id": 1002 }))
         .await;
+
+    Ok(())
+}
+
+fn app_from_before_keys_and_copies() -> Application {
+    app::testing::on_own_database("before_keys_and_copies", env!("CARGO_TARGET_TMPDIR"))
+}
+
+/// Layer8's own backups came before encryption and second copies. Those that it made then stay where they are,
+/// unencrypted, without a copy, and the schedule copies nowhere until an admin chooses a second storage.
+#[laravel::test(app = app_from_before_keys_and_copies)]
+async fn layer8s_own_backups_from_before_stay_plain_and_uncopied(app: Application) -> laravel::Result<()> {
+    let keys_and_copies: Vec<String> = newer()
+        .into_iter()
+        .filter(|name| name.starts_with("2026_12_27_11"))
+        .collect();
+    assert_eq!(keys_and_copies.len(), 3, "{keys_and_copies:?}");
+    app.command("migrate:fresh --force --schema-only")
+        .await
+        .assert_successful();
+    db::default_connection()?
+        .schema()
+        .create("migrations", |table| {
+            table.increments("id");
+            table.string("migration");
+            table.integer("batch");
+        })
+        .await?;
+    pretend_ran(&keys_and_copies).await?;
+    app.command("migrate --force").await.assert_successful();
+    forget(&keys_and_copies).await?;
+
+    let storage = add(
+        "backup_destinations",
+        values! {
+            name: "Drive kantor", kind: "drive", config: crypt::encrypt_string("[layer8]\ntype = drive\n")?,
+            folder: "layer8", access: "backups_only", checked_at: at("2026-12-26T01:00:00Z"),
+        },
+    )
+    .await?;
+    add(
+        "self_backup_plans",
+        values! { backup_destination_id: storage, frequency: "daily", hour: 2, timezone: "Asia/Jakarta", keep_days: 14 },
+    )
+    .await?;
+    let backup = add(
+        "self_backups",
+        values! {
+            backup_destination_id: storage, status: "succeeded", path: "layer8/layer8-20261226T190000Z-1a2b3c4d5e6f-k3x9q2.sql.gz",
+            size: 2048, key_fingerprint: "1a2b3c4d5e6f", started_at: at("2026-12-26T19:00:00Z"),
+            finished_at: at("2026-12-26T19:01:00Z"),
+        },
+    )
+    .await?;
+
+    app.command("migrate --force").await.assert_successful();
+    let plans: Vec<(u64, Option<u64>)> = db::table("self_backup_plans")
+        .select(["backup_destination_id", "copy_destination_id"])
+        .get()
+        .await?;
+    assert_eq!(plans, [(storage, None)]);
+    let backups: Vec<(u64, u64, Option<u64>)> = db::table("self_backups")
+        .select(["id", "backup_destination_id", "encryption_key_id"])
+        .get()
+        .await?;
+    assert_eq!(backups, [(backup, storage, None)]);
+    assert_nothing_encrypted_or_copied().await?;
 
     Ok(())
 }

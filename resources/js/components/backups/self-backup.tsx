@@ -2,6 +2,7 @@ import { router, useForm } from '@inertiajs/react';
 import { IconClock, IconDatabase, IconDotsVertical, IconKey, IconPlayerPlay, IconTrash } from '@tabler/icons-react';
 import { type SubmitEvent, useState } from 'react';
 
+import { EncryptionBadge } from '@/components/backups/encryption';
 import { defaultSchedule, ScheduleFields } from '@/components/backups/schedule-fields';
 import {
     AlertDialog,
@@ -198,16 +199,15 @@ function Run({ backup, isRunning, currentKey, destinations }: RunProps) {
                         {formatDuration(Date.parse(finished_at) - Date.parse(started_at))}
                     </span>
                 )}
-                <span className="font-mono text-muted-foreground">kunci {key_fingerprint}</span>
+                <span className="font-mono text-muted-foreground">APP_KEY {key_fingerprint}</span>
                 <span className="ml-auto flex gap-1.5">
-                    {status === 'succeeded' &&
-                        (encryption_key_id ? <Badge>Terenkripsi</Badge> : <Badge>Tidak terenkripsi</Badge>)}
+                    {status === 'succeeded' && <EncryptionBadge keyId={encryption_key_id} />}
                     {is_inherited && (
                         <Badge title="Dibuat sebelum database ini dipulihkan. File-nya tidak dihapus otomatis.">
                             Sebelum pemulihan
                         </Badge>
                     )}
-                    {key_fingerprint !== currentKey && <Badge variant="orange">Kunci lama</Badge>}
+                    {key_fingerprint !== currentKey && <Badge variant="orange">APP_KEY lama</Badge>}
                     {isRunning && <Badge variant="sky">Sedang berjalan</Badge>}
                     {(status === 'failed' || (status === 'running' && !isRunning)) && (
                         <Badge variant="red">Gagal</Badge>

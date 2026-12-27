@@ -102,6 +102,7 @@ const ROUTES: &[(&str, Who)] = &[
     ("POST /backup-destinations/{backup_destination}/encryption", Admins),
     ("DELETE /backup-destinations/{backup_destination}/encryption", Admins),
     ("POST /backup-destinations/{backup_destination}/key-disclosure", Admins),
+    ("POST /removed-storage-keys", Admins),
     ("POST /rclone-installation", Admins),
     ("POST /backup-plans", Admins),
     ("PUT|PATCH /backup-plans/{backup_plan}", Admins),

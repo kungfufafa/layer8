@@ -170,28 +170,29 @@ function Glances({
     const countStores = (...codes: string[]) =>
         new Set(problems.filter(({ code }) => codes.includes(code)).map(({ entity }) => keyOf(entity))).size;
     const countApart = (code: AdminProblem['code']) => admin_problems.filter((problem) => problem.code === code).length;
-    const failed =
-        countStores('backup_failed', 'backup_copy_failed', 'restore_failed') +
-        countApart('backup_failed') +
-        countApart('backup_copy_failed');
+    const failed = countStores('backup_failed', 'restore_failed') + countApart('backup_failed');
+    // A backup whose copy failed is still there, at one storage...
+    const uncopied = countStores('backup_copy_failed') + countApart('backup_copy_failed');
     const overdue = countStores('backup_overdue') + countApart('backup_overdue');
 
-    if (stores.length + failed + overdue > 0) {
+    if (stores.length + failed + uncopied + overdue > 0) {
         const isStopped = hasStopped(interruptions, 'scheduler', 'worker');
 
         glances.push({
             icon: IconDatabaseExport,
             label: 'Backup',
             href: '/backups',
-            tone: failed + overdue > 0 ? 'error' : isStopped ? 'warning' : 'good',
+            tone: failed + overdue > 0 ? 'error' : uncopied > 0 || isStopped ? 'warning' : 'good',
             value:
                 failed > 0
                     ? `${failed} gagal`
                     : overdue > 0
                       ? `${overdue} terlambat`
-                      : isStopped
-                        ? 'Tidak jalan'
-                        : 'Terjadwal',
+                      : uncopied > 0
+                        ? `${uncopied} salinan gagal`
+                        : isStopped
+                          ? 'Tidak jalan'
+                          : 'Terjadwal',
             note: stores.length > 0 ? `${stores.length} database` : 'Database Layer8',
         });
     }

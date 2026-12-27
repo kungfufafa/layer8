@@ -3,8 +3,8 @@ use laravel::lang;
 use laravel::prelude::*;
 use laravel::time::Timestamp;
 
-use crate::actions::{back_up_self, begin_self_backup, copy_backup, self_backup_destination};
-use crate::models::{BACKUP_TIMEOUT_HOURS, BackupDestination, BackupStatus, CopyStatus, SelfBackup};
+use crate::actions::{back_up_self, begin_self_backup, copy_backup, copy_told, self_backup_destination};
+use crate::models::{BACKUP_TIMEOUT_HOURS, BackupDestination, BackupStatus, SelfBackup};
 
 /// Back up Layer8's own database to a storage now. The backup doesn't hold APP_KEY, which the logins and
 /// keys in it need, so keep APP_KEY somewhere else too.
@@ -71,18 +71,9 @@ async fn back_up_database(
         )
         .await?;
 
-    match copy.status {
-        CopyStatus::Succeeded => console.info(lang::get!("A copy is kept at :storage too.", storage = second.name)),
-        CopyStatus::Waiting => console.warn(lang::get!(
-            "The copy to :storage failed and is tried again later: :reason",
-            storage = second.name,
-            reason = copy.failure.unwrap_or_default()
-        )),
-        _ => console.warn(lang::get!(
-            "The copy to :storage failed: :reason",
-            storage = second.name,
-            reason = copy.failure.unwrap_or_default()
-        )),
+    match copy_told(&copy, &second.name) {
+        Ok(told) => console.info(told),
+        Err(trouble) => console.warn(trouble),
     }
 
     Ok(0)

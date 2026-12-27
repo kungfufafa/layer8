@@ -170,18 +170,7 @@ impl Storage {
             })
             .find(|name| !names.contains_key(name))
             .unwrap_or_default();
-        let encrypting = section(
-            &name,
-            &[
-                ("type", "crypt"),
-                ("remote", &plain.root),
-                ("password", &obscure(&key.password).await?),
-                ("password2", &obscure(&key.salt).await?),
-                ("filename_encryption", "off"),
-                ("directory_name_encryption", "false"),
-                ("suffix", ENCRYPTED_SUFFIX),
-            ],
-        );
+        let encrypting = crypt_section(&name, &plain.root, key).await?;
 
         Ok(Self {
             config: private_file(&format!("{}\n\n{encrypting}", config.trim_end()))
@@ -497,6 +486,23 @@ pub fn section(name: &str, settings: &[(&str, &str)]) -> String {
     section
 }
 
+/// The settings of a place on top of `remote` whose files are encrypted with this key as Layer8 keeps backups,
+/// which also opens them with `rclone` alone.
+pub async fn crypt_section(name: &str, remote: &str, key: &CryptKey) -> Result<String, String> {
+    Ok(section(
+        name,
+        &[
+            ("type", "crypt"),
+            ("remote", remote),
+            ("password", &obscure(&key.password).await?),
+            ("password2", &obscure(&key.salt).await?),
+            ("filename_encryption", "off"),
+            ("directory_name_encryption", "false"),
+            ("suffix", ENCRYPTED_SUFFIX),
+        ],
+    ))
+}
+
 /// Hides a password the way that `rclone` expects it in its settings.
 pub async fn obscure(password: &str) -> Result<String, String> {
     let process = Process::new([program().as_str(), "obscure", "-"]).input(password.to_owned());
@@ -648,9 +654,9 @@ async fn run(process: Process) -> Result<ProcessResult, String> {
     match process.run().await {
         Ok(result) if result.successful() => Ok(result),
         Ok(result) => Err(explain(&result.error_output())),
-        Err(error) if is_not_installed(&error) => {
-            Err(lang::get!("rclone isn't installed on the computer Layer8 runs on."))
-        }
+        Err(error) if is_not_installed(&error) => Err(lang::get!(
+            "rclone isn't installed on the computer Layer8 runs on. rclone:install installs it."
+        )),
         Err(error) if error.is::<ProcessTimedOut>() => Err(lang::get!("It took too long.")),
         Err(error) => Err(error.to_string()),
     }

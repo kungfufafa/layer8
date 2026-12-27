@@ -3,15 +3,17 @@ use laravel::model::{create, model};
 use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use crate::models::{Backup, BackupCopy, BackupDestination, SelfBackup};
+use crate::models::BackupDestination;
 use crate::support::credentials;
 
 /// What `rclone crypt` encrypts the backups at a storage with. A storage gets a new one each time encryption is
-/// turned on or renewed, and keeps the old ones for as long as a backup needs them.
+/// turned on or renewed. None is ever deleted, since files that Layer8 doesn't know of may still need it.
 #[model]
 pub struct BackupKey {
     pub id: u64,
     pub backup_destination_id: u64,
+    /// The name of its storage once that was removed.
+    pub storage_name: Option<String>,
     /// A [`CryptKey`], encrypted with `APP_KEY`.
     #[serde(skip)]
     pub secret: String,
@@ -44,34 +46,13 @@ impl BackupKey {
         CryptKey::decrypt(&self.secret)
     }
 
-    /// Deletes the keys of a storage that it doesn't encrypt with anymore and that no backup needs.
-    pub async fn forget_unused(destination_id: u64) -> laravel::Result<()> {
-        let current = BackupDestination::find(destination_id)
-            .await?
-            .and_then(|destination| destination.encryption_key_id);
-        let keys = Self::query()
-            .filter(Self::backup_destination_id.eq(destination_id))
-            .get()
+    /// Keeps the keys of a storage that is removed, under the name that it had.
+    pub async fn outlive(destination: &BackupDestination) -> laravel::Result<()> {
+        Self::query()
+            .filter(Self::backup_destination_id.eq(destination.id))
+            .update()
+            .storage_name(destination.name.clone())
             .await?;
-
-        for key in keys.into_iter().filter(|key| Some(key.id) != current) {
-            let is_needed = Backup::query()
-                .filter(Backup::encryption_key_id.eq(key.id))
-                .exists()
-                .await?
-                || SelfBackup::query()
-                    .filter(SelfBackup::encryption_key_id.eq(key.id))
-                    .exists()
-                    .await?
-                || BackupCopy::query()
-                    .filter(BackupCopy::encryption_key_id.eq(key.id))
-                    .exists()
-                    .await?;
-
-            if !is_needed {
-                key.delete().await?;
-            }
-        }
 
         Ok(())
     }

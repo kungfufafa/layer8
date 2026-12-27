@@ -14,7 +14,7 @@ pub struct SelfScheduleInput {
     backup_destination_id: u64,
     #[validate(
         exists(BackupDestination::id),
-        different(backup_destination_id),
+        different(backup_destination_id).message("The second storage has to differ from the first."),
         label = "second storage"
     )]
     copy_destination_id: Option<u64>,
