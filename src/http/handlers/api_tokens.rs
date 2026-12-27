@@ -4,6 +4,7 @@ use laravel::db::{self, col};
 use laravel::inertia::{self, Page, props};
 use laravel::lang;
 use laravel::prelude::*;
+use laravel::validation::invalid;
 use serde_json::{Value, json};
 
 use crate::graph::Graph;
@@ -96,6 +97,9 @@ pub async fn store(
     Authenticated(user): Authenticated<User>,
     Valid(input): Valid<TokenInput>,
 ) -> laravel::Result<Response> {
+    if input.clients.as_ref().is_some_and(Vec::is_empty) {
+        invalid!(clients => lang::get!("Choose at least one client."));
+    }
     let expires_at = input
         .expires_in_days
         .map(|days| laravel::now().timestamp() + (i64::from(days) * 24).hours());

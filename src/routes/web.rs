@@ -105,7 +105,8 @@ pub fn routes(route: &mut Router) {
             resource!(self_backup_plan).single();
             resource!(self_backups);
 
-            resource!(api_tokens);
+            resource!(api_tokens::{index, store});
+            route.delete("/api-tokens/{api_token:id}", api_tokens::destroy);
             resource!(conversations);
             resource!(conversations::messages);
             resource!(evaluations);

@@ -494,6 +494,7 @@
     "Choose the kind of item.": "Pilih jenis item.",
     "Name the item, or give its id.": "Sebutkan nama item atau id-nya.",
     "Several items have this name. Ask for one by its id.": "Ada beberapa item dengan nama ini. Minta salah satunya dengan id-nya.",
+    "Choose at least one client.": "Pilih setidaknya satu klien.",
     "This item was deleted since. Restore it first.": "Item ini sudah dihapus. Pulihkan dulu.",
     "This points at an item that you can't see.": "Ini mengarah ke item yang tidak bisa Anda lihat.",
     "This kind is already on the list.": "Jenis ini sudah ada di daftar.",

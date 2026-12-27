@@ -579,6 +579,7 @@ async fn someone_with_limits_narrows_a_token_only_to_clients_they_see(app: Appli
     for clients in [
         json!([{ "entity_type": "client", "id": two.beta.id }]),
         json!([{ "entity_type": "project", "id": 1 }]),
+        json!([]),
     ] {
         app.post("/api-tokens")
             .acting_as(&viewer)

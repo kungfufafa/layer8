@@ -55,7 +55,7 @@ const ROUTES: &[(&str, Who)] = &[
     ("POST /two-factor/recovery-codes", Anyone),
     ("GET /api-tokens", Anyone),
     ("POST /api-tokens", Anyone),
-    ("DELETE /api-tokens/{api_token}", Anyone),
+    ("DELETE /api-tokens/{api_token:id}", Anyone),
     ("GET /", Anyone),
     ("GET /backups", Anyone),
     ("GET /conversations", Anyone),
