@@ -3,9 +3,9 @@
 
 use app::actions::{check_monitors, relate, send_alerts};
 use app::models::{
-    Change, Client, ComputeCategory, ComputeNode, DnsRecord, Domain, Ip, LinkedAccount, MaintenanceWindow, Monitor,
-    MonitorStatus, NotificationChannel, Outage, Project, Relation, RelationType, Role, ServerConnection, ServiceKind,
-    Source, Subdomain, SubjectType, Subscription, SyncFailure, User,
+    AlertSending, Change, Client, ComputeCategory, ComputeNode, DnsRecord, Domain, Ip, LinkedAccount,
+    MaintenanceWindow, Monitor, MonitorStatus, NotificationChannel, Outage, Project, Relation, RelationType, Role,
+    SendingState, ServerConnection, ServiceKind, Source, Subdomain, SubjectType, Subscription, SyncFailure, User,
 };
 use laravel::http::client::{self, HttpFake};
 use laravel::model::{create, update};
@@ -855,6 +855,8 @@ struct Model {
     is_telegram_up: bool,
     is_paused: bool,
     last_word: Option<&'static str>,
+    /// The outage whose "down" the channel heard last.
+    told_down: Option<u64>,
     outages: usize,
 }
 
@@ -876,6 +878,15 @@ async fn is_shop_muted(toko: &Side, at: Timestamp) -> laravel::Result<bool> {
         .any(|window| window.is_open_at(at) && covers(window, toko)))
 }
 
+/// The outage that lasts now, if the shop is down.
+async fn open_outage() -> laravel::Result<Option<u64>> {
+    Ok(Outage::query()
+        .filter(Outage::ended_at.is_null())
+        .first()
+        .await?
+        .map(|outage| outage.id))
+}
+
 async fn shop_status() -> laravel::Result<MonitorStatus> {
     Ok(Monitor::query()
         .first()
@@ -884,10 +895,11 @@ async fn shop_status() -> laravel::Result<MonitorStatus> {
 }
 
 /// Holds what Telegram took to what was true when it took it: nothing about the shop while a window covers it or
-/// the channel is paused, "down" only while it's down and the last word wasn't "down", and "up" only after "down".
+/// the channel is paused, "down" once for each outage while it lasts, and "up" only after "down".
 async fn hear(model: &mut Model, heard: &[String], toko: &Side, context: &str) -> laravel::Result<()> {
     let now = laravel::now().timestamp();
     let status = shop_status().await?;
+    let outage = open_outage().await?;
     for message in heard {
         assert!(
             !is_shop_muted(toko, now).await?,
@@ -897,7 +909,8 @@ async fn hear(model: &mut Model, heard: &[String], toko: &Side, context: &str) -
         match message.as_str() {
             DOWN => {
                 assert_eq!(status, MonitorStatus::Down, "{context}: down was told while it isn't");
-                assert_ne!(model.last_word, Some(DOWN), "{context}: down was told twice");
+                assert_ne!(model.told_down, outage, "{context}: down was told twice for one outage");
+                model.told_down = outage;
             }
             UP => {
                 assert_eq!(status, MonitorStatus::Up, "{context}: up was told while it isn't");
@@ -911,22 +924,30 @@ async fn hear(model: &mut Model, heard: &[String], toko: &Side, context: &str) -
     Ok(())
 }
 
-/// Once nothing holds it back, the channel's last word is what is true: "down" while the shop is down, and "up"
-/// once it came back after "down".
-async fn ensure_caught_up(
-    model: &Model,
-    channel: &NotificationChannel,
-    toko: &Side,
-    context: &str,
-) -> laravel::Result<()> {
+async fn is_anything_waiting() -> laravel::Result<bool> {
+    Ok(AlertSending::query()
+        .filter(AlertSending::state.is_in([SendingState::Queued, SendingState::Sending]))
+        .exists()
+        .await?)
+}
+
+/// Once nothing holds it back, the channel's last word is what is true: "down" of the outage that lasts while the shop
+/// is down, and "up" once it came back after "down".
+async fn ensure_caught_up(model: &Model, toko: &Side, context: &str) -> laravel::Result<()> {
     let now = laravel::now().timestamp();
-    let channel = NotificationChannel::find_or_fail(channel.id).await?;
-    if model.is_paused || channel.failing_since.is_some() || is_shop_muted(toko, now).await? {
+    if model.is_paused || is_anything_waiting().await? || is_shop_muted(toko, now).await? {
         return Ok(());
     }
 
     match shop_status().await? {
-        MonitorStatus::Down => assert_eq!(model.last_word, Some(DOWN), "{context}: down wasn't told"),
+        MonitorStatus::Down => {
+            assert_eq!(model.last_word, Some(DOWN), "{context}: down wasn't told");
+            assert_eq!(
+                model.told_down,
+                open_outage().await?,
+                "{context}: this outage's down wasn't told"
+            );
+        }
         MonitorStatus::Up => assert_ne!(model.last_word, Some(DOWN), "{context}: up wasn't told"),
         MonitorStatus::Pending => {}
     }
@@ -1038,7 +1059,7 @@ async fn every_generated_history_of_windows_tells_what_is_true_once_and_nothing_
     app: Application,
 ) -> laravel::Result<()> {
     let admin = User::factory().create().await?;
-    let channel = add_telegram(&app, &admin).await?;
+    add_telegram(&app, &admin).await?;
     let (toko, lain) = two_sides().await?;
     app.travel_to(at("2026-12-24T03:00:00Z"));
     let seeds = std::env::var("WINDOW_SEEDS")
@@ -1050,6 +1071,7 @@ async fn every_generated_history_of_windows_tells_what_is_true_once_and_nothing_
         is_telegram_up: true,
         is_paused: false,
         last_word: None,
+        told_down: None,
         outages: 0,
     };
 
@@ -1092,15 +1114,14 @@ async fn every_generated_history_of_windows_tells_what_is_true_once_and_nothing_
                 let heard = told(&http);
                 hear(&mut model, &heard[seen..], &toko, &context).await?;
                 seen = heard.len();
-                ensure_caught_up(&model, &channel, &toko, &context).await?;
+                ensure_caught_up(&model, &toko, &context).await?;
                 app.travel(if number == STEPS { HOUR } else { MINUTE }.minutes());
             }
         }
 
-        let channel = NotificationChannel::find_or_fail(channel.id).await?;
-        assert_eq!(
-            channel.failing_since, None,
-            "seed {seed}: the channel is still failing at the end"
+        assert!(
+            !is_anything_waiting().await?,
+            "seed {seed}: something still waits at the end"
         );
     }
 
