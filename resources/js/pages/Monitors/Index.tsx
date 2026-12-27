@@ -14,8 +14,8 @@ import { Card, CardContent, CardFooter } from '@/components/ui/card';
 import { useConnecting } from '@/hooks/use-connecting';
 import { useNow } from '@/hooks/use-now';
 import { useRole } from '@/hooks/use-role';
-import { formatDateTime, keyOf, zoneName } from '@/lib/inventory';
-import { isStale, stateOf } from '@/lib/monitors';
+import { formatDateTime, keyOf } from '@/lib/inventory';
+import { describeCounts, isStale, stateOf } from '@/lib/monitors';
 import { queryOf } from '@/lib/navigation';
 import type { Channel, WatchedMonitor } from '@/types/monitors';
 
@@ -83,19 +83,6 @@ function summarize(monitors: WatchedMonitor[]) {
     return states.some((state) => state === 'up' || state === 'checking')
         ? 'Tidak ada yang mati'
         : 'Belum ada yang dicek';
-}
-
-function describeCounts(monitors: WatchedMonitor[]) {
-    const count = (...states: string[]) => monitors.filter((monitor) => states.includes(stateOf(monitor))).length;
-    const counts = [
-        [count('up', 'checking'), 'nyala'],
-        [count('pending'), 'belum pernah nyala'],
-        [count('paused'), 'dijeda'],
-    ]
-        .filter(([count]) => count)
-        .map(([count, label]) => `${count} ${label}`);
-
-    return [...counts, 'dicek tiap menit', `jam dalam ${zoneName()}`].join(' · ');
 }
 
 function Channels({ channels, canEmail }: { channels: Channel[]; canEmail: boolean }) {

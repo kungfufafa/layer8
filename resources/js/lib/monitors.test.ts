@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vite-plus/test';
 
-import { formatDateTime } from '@/lib/inventory';
-import { describeFailure, isFailing } from '@/lib/monitors';
-import type { Channel } from '@/types/monitors';
+import { formatDateTime, zoneName } from '@/lib/inventory';
+import { describeCounts, describeFailure, isFailing } from '@/lib/monitors';
+import type { Channel, WatchedMonitor } from '@/types/monitors';
 
 const failing = {
     failure: 'Alamatnya menjawab dengan status 503.',
@@ -12,6 +12,16 @@ const failing = {
     is_waiting: true,
     is_paused: false,
 } as Channel;
+
+describe('describeCounts', () => {
+    it('names the time zone that the times on the page are in', () => {
+        const up = { status: 'up', is_paused: false, failing_since: null } as WatchedMonitor;
+
+        expect(describeCounts([up, { ...up, is_paused: true }])).toBe(
+            `1 nyala · 1 dijeda · dicek tiap menit · jam dalam ${zoneName()}`,
+        );
+    });
+});
 
 describe('describeFailure', () => {
     it('says since when a channel fails, not when it last failed, and when it is tried again', () => {

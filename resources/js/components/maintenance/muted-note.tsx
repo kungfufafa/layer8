@@ -9,8 +9,8 @@ export function MutedNote({ subject }: { subject: string }) {
 
     return (
         until && (
-            <p className="flex items-center gap-1 text-xs text-muted-foreground">
-                <IconBellOff aria-hidden className="size-3.5 shrink-0" />
+            <p className="flex items-start gap-1 text-xs text-muted-foreground">
+                <IconBellOff aria-hidden className="mt-px size-3.5 shrink-0" />
                 Dibisukan sampai {formatMoment(new Date(until))}
             </p>
         )

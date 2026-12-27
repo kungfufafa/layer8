@@ -1,4 +1,4 @@
-import { formatDateTime } from '@/lib/inventory';
+import { formatDateTime, zoneName } from '@/lib/inventory';
 import type { AlertKind, Channel, Monitor, Period, WatchedMonitor } from '@/types/monitors';
 
 /** After this long without a check, checking has stopped. */
@@ -29,6 +29,20 @@ export function sortMonitors(monitors: WatchedMonitor[]) {
     return monitors.toSorted(
         (a, b) => order.indexOf(stateOf(a)) - order.indexOf(stateOf(b)) || a.name.localeCompare(b.name),
     );
+}
+
+/** How many monitors are in which state, how often they are checked, and in which time zone the page tells times. */
+export function describeCounts(monitors: WatchedMonitor[]) {
+    const count = (...states: string[]) => monitors.filter((monitor) => states.includes(stateOf(monitor))).length;
+    const counts = [
+        [count('up', 'checking'), 'nyala'],
+        [count('pending'), 'belum pernah nyala'],
+        [count('paused'), 'dijeda'],
+    ]
+        .filter(([count]) => count)
+        .map(([count, label]) => `${count} ${label}`);
+
+    return [...counts, 'dicek tiap menit', `jam dalam ${zoneName()}`].join(' · ');
 }
 
 export function isStale(checkedAt: string | null, now: number) {
