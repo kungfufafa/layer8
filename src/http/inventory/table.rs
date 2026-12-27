@@ -468,10 +468,9 @@ impl Source {
             ),
             Self::Links(rel) => labels(
                 graph
-                    .relations
-                    .iter()
-                    .filter(|relation| relation.from_key() == key && relation.rel_type.name() == *rel)
-                    .map(|relation| relation.to_key())
+                    .edges_from(key)
+                    .filter(|edge| edge.via == *rel)
+                    .map(|edge| edge.to)
                     .collect(),
             ),
             Self::Protects => labels(
