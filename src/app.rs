@@ -7,7 +7,7 @@ use laravel::{inertia, model};
 use crate::actions::keep_watch;
 use crate::ai::wait_for_thinking;
 use crate::config::services::Smtp;
-use crate::http::inventory::SCOPE_COOKIE;
+use crate::http::SCOPE_COOKIE;
 use crate::http::middleware::{HandleInertiaRequests, authorize_access, authorize_role, count_requests, require_setup};
 use crate::models::{Process, User};
 use crate::routes;
