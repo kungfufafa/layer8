@@ -6,8 +6,8 @@ use laravel::time::Timestamp;
 use laravel::{db, task};
 
 use crate::actions::drop_what_is_over;
-use crate::graph::{Graph, Target};
-use crate::models::{EntityType, MaintenanceWindow, Monitor, MonitorHour, MonitorStatus, Outage, SshKey};
+use crate::graph::{Graph, Target, Windows};
+use crate::models::{EntityType, Monitor, MonitorHour, MonitorStatus, Outage, SshKey};
 use crate::sources::{Finding, Probe, Prober, explain_status};
 
 const CONCURRENCY: usize = 20;
@@ -63,10 +63,7 @@ pub async fn check_monitors() -> laravel::Result<()> {
         return Ok(());
     }
 
-    let windows = MaintenanceWindow::query()
-        .filter(MaintenanceWindow::ends_at.gt(now - 24.hours()))
-        .get()
-        .await?;
+    let windows = Windows::ending_after(now - 24.hours()).await?;
     let fallen_places: HashSet<&str> = checks
         .iter()
         .filter(|check| check.is_confirmed(now))

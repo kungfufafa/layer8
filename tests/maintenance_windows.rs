@@ -2,10 +2,13 @@
 //! is told once. Each history runs the scheduler as the schedule does, with the clock moved.
 
 use app::actions::{check_monitors, relate, send_alerts};
+use app::graph::{Graph, Windows};
 use app::models::{
-    AlertSending, Change, Client, ComputeCategory, ComputeNode, DnsRecord, Domain, Ip, LinkedAccount,
-    MaintenanceWindow, Monitor, MonitorStatus, NotificationChannel, Outage, Project, Relation, RelationType, Role,
-    SendingState, ServerConnection, ServiceKind, Source, Subdomain, SubjectType, Subscription, SyncFailure, User,
+    AlertSending, BackupDestination, BackupPlan, Change, Client, ComputeCategory, ComputeNode, DataStore, Deployment,
+    DestinationKind, DnsRecord, Domain, Engine, EntityKey, Frequency, Hop, HopCategory, HopListener, HopRule, Ip,
+    LinkedAccount, MaintenanceWindow, Monitor, MonitorStatus, NotificationChannel, Outage, Project, Relation,
+    RelationType, Role, SendingState, ServerConnection, ServiceKind, Source, Subdomain, SubjectType, Subscription,
+    SyncFailure, User, Workload,
 };
 use laravel::http::client::{self, HttpFake};
 use laravel::model::{create, update};
@@ -73,22 +76,29 @@ async fn side(name: &str, address: &str) -> laravel::Result<Side> {
     })
 }
 
-/// Toko Maju, whose shop runs on its server, and Toko Lain, which has nothing to do with it.
-async fn two_sides() -> laravel::Result<(Side, Side)> {
-    let shop_side = side("Toko Maju", "192.0.2.10").await?;
-    let domain = create!(Domain { name: "example.com" }).await?;
+/// A site of a side, whose domain is in the side's project and whose DNS points at an address.
+async fn site_of(side: &Side, domain: &str, hostname: &str, address: &str) -> laravel::Result<Subdomain> {
+    let domain = create!(Domain { name: domain }).await?;
+    relate(&domain, RelationType::BelongsToProject, &side.project).await?;
     let subdomain = create!(Subdomain {
-        hostname: SHOP,
+        hostname,
         domain: &domain
     })
     .await?;
     create!(DnsRecord {
         subdomain: &subdomain,
         record_type: "A",
-        target: "192.0.2.10",
+        target: address,
     })
     .await?;
-    relate(&domain, RelationType::BelongsToProject, &shop_side.project).await?;
+
+    Ok(subdomain)
+}
+
+/// Toko Maju, whose shop runs on its server, and Toko Lain, which has nothing to do with it.
+async fn two_sides() -> laravel::Result<(Side, Side)> {
+    let shop_side = side("Toko Maju", "192.0.2.10").await?;
+    site_of(&shop_side, "example.com", SHOP, "192.0.2.10").await?;
 
     Ok((shop_side, side("Toko Lain", "198.51.100.20").await?))
 }
@@ -123,7 +133,10 @@ async fn run(
     site: u16,
     is_telegram_up: bool,
 ) -> laravel::Result<Vec<String>> {
-    let http = world(site, is_telegram_up);
+    run_in(app, steps, step, world(site, is_telegram_up)).await
+}
+
+async fn run_in(app: &Application, steps: usize, step: i64, http: HttpFake) -> laravel::Result<Vec<String>> {
     for _ in 0..steps {
         check_monitors().await?;
         send_alerts().await?;
@@ -529,6 +542,207 @@ async fn a_server_that_moves_to_another_client_in_a_window_is_told_from_then_on(
     Ok(())
 }
 
+/// A window over a server covers what runs on it, the sites whose visitors pass through it, and the databases
+/// backed up from it, as long as whoever answers for the window may change them.
+#[laravel::test]
+async fn a_window_over_a_server_covers_what_goes_down_with_it_that_its_answerer_may_change(
+    app: Application,
+) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    app.travel_to(at("2026-12-24T03:00:00Z"));
+    let now = laravel::now().timestamp();
+    let (toko, lain) = two_sides().await?;
+    let editor = limited_to(&toko.client, Role::Editor).await?;
+    let shop = Subdomain::query()
+        .filter(Subdomain::hostname.eq(SHOP))
+        .first_or_fail()
+        .await?;
+    let lain_on_toko = site_of(&lain, "lain.example", "lain.example", "192.0.2.10").await?;
+
+    let store = create!(DataStore {
+        name: "db-toko",
+        kind: "postgresql"
+    })
+    .await?;
+    relate(&store, RelationType::BelongsToProject, &toko.project).await?;
+    relate(&store, RelationType::RunsOn, &lain.server).await?;
+    let storage = create!(BackupDestination {
+        name: "R2",
+        kind: DestinationKind::S3,
+        config: "",
+    })
+    .await?;
+    create!(BackupPlan {
+        data_store_id: store.id,
+        compute_node_id: toko.server.id,
+        backup_destination_id: storage.id,
+        engine: Engine::Postgres,
+        frequency: Frequency::Daily,
+        hour: 2,
+        timezone: "Asia/Jakarta",
+        keep_days: 7,
+    })
+    .await?;
+
+    let proxy_server = create!(ComputeNode {
+        name: "proxy-server",
+        category: ComputeCategory::Host,
+        attributes: json!({ "recorded_public_ip": "203.0.113.5" }),
+    })
+    .await?;
+    let app_server = create!(ComputeNode {
+        name: "app-server",
+        category: ComputeCategory::Host
+    })
+    .await?;
+    let ip = create!(Ip { address: "203.0.113.5" }).await?;
+    let through_proxy = site_of(&toko, "toko.example", "app.toko.example", "203.0.113.5").await?;
+    let proxy = create!(Hop {
+        name: "nginx",
+        category: HopCategory::Proxy
+    })
+    .await?;
+    relate(&proxy, RelationType::RunsOn, &proxy_server).await?;
+    let listener = create!(HopListener {
+        hop: &proxy,
+        ip: &ip,
+        port: 443u16
+    })
+    .await?;
+    let deployment = Deployment::factory().create().await?;
+    let workload = create!(Workload {
+        deployment: &deployment,
+        role: "web"
+    })
+    .await?;
+    relate(&workload, RelationType::RunsOn, &app_server).await?;
+    create!(HopRule {
+        listener: &listener,
+        match_host: "app.toko.example",
+        target_workload: &workload,
+        target_port: 8080u16
+    })
+    .await?;
+
+    let mut names = Vec::new();
+    for (name, server, by) in [
+        ("toko by admin", &toko.server, &admin),
+        ("toko by editor", &toko.server, &editor),
+        ("lain by admin", &lain.server, &admin),
+        ("proxy by admin", &proxy_server, &admin),
+        ("app by admin", &app_server, &admin),
+    ] {
+        let window = create!(MaintenanceWindow {
+            compute_node_id: server.id,
+            starts_at: now,
+            ends_at: now + 2.hours(),
+            reason: "Ganti disk",
+            user_id: by.id,
+            created_at: now,
+        })
+        .await?;
+        names.push((window.id, name));
+    }
+    let (graph, windows) = (Graph::load().await?, Windows::open_at(now).await?);
+    let covering = |item: EntityKey| -> Vec<&str> {
+        names
+            .iter()
+            .filter(|(id, _)| {
+                windows
+                    .iter()
+                    .any(|window| window.id == *id && graph.covers(&windows, window, Some(item)))
+            })
+            .map(|(_, name)| *name)
+            .collect()
+    };
+
+    assert_eq!(covering(EntityKey::from(&shop)), ["toko by admin", "toko by editor"]);
+    assert_eq!(covering(EntityKey::from(&lain_on_toko)), ["toko by admin"]);
+    assert_eq!(
+        covering(EntityKey::from(&store)),
+        ["toko by admin", "toko by editor", "lain by admin"]
+    );
+    assert_eq!(
+        covering(EntityKey::from(&through_proxy)),
+        ["proxy by admin", "app by admin"]
+    );
+
+    Ok(())
+}
+
+/// An editor's window over their server leaves the site of another client on it to be told, and the page says
+/// that it does. Whoever sees a site sees the window that mutes it, without what they may not see, and a window
+/// whose maker is gone mutes nothing.
+#[laravel::test]
+async fn a_window_mutes_only_what_whoever_answers_for_it_may_change(app: Application) -> laravel::Result<()> {
+    const LAIN: &str = "lain.example";
+    let admin = User::factory().create().await?;
+    add_telegram(&app, &admin).await?;
+    let (toko, lain) = two_sides().await?;
+    site_of(&lain, LAIN, LAIN, "192.0.2.10").await?;
+    let editor = limited_to(&toko.client, Role::Editor).await?;
+    let lain_viewer = limited_to(&lain.client, Role::Viewer).await?;
+    let both = |status: u16| world(status, true).with(LAIN, status);
+    app.travel_to(at("2026-12-24T03:00:00Z"));
+    run_in(&app, 1, MINUTE, both(200)).await?;
+
+    let by_editor = mute(
+        &app,
+        &editor,
+        json!({ "compute_node_id": toko.server.id, "ends_at": "2026-12-24T06:00:00Z" }),
+    )
+    .await?;
+    assert_eq!(run_in(&app, 5, MINUTE, both(502)).await?, ["MATI lain.example"]);
+    for user in [&admin, &editor] {
+        app.get("/maintenance-windows")
+            .acting_as(user)
+            .await
+            .assert_inertia()
+            .equals("windows.0.reach", "part")
+            .equals("windows.0.author", editor.name.as_str());
+    }
+    app.get("/maintenance-windows")
+        .acting_as(&lain_viewer)
+        .await
+        .assert_inertia()
+        .has_count("windows", 0);
+
+    editor.delete().await?;
+    assert_eq!(run_in(&app, 1, MINUTE, both(502)).await?, [DOWN]);
+    app.get("/maintenance-windows")
+        .acting_as(&admin)
+        .await
+        .assert_inertia()
+        .equals("windows.0.id", by_editor.id)
+        .equals("windows.0.reach", "nothing")
+        .equals("windows.0.author", Value::Null);
+
+    mute(
+        &app,
+        &admin,
+        json!({ "compute_node_id": toko.server.id, "ends_at": "2026-12-24T06:00:00Z", "reason": "rahasia rak" }),
+    )
+    .await?;
+    let unseen = json!({ "entity_type": "compute_node", "id": null, "label": null });
+    let page = app.get("/maintenance-windows").acting_as(&lain_viewer).await;
+    page.assert_dont_see("rahasia");
+    page.assert_dont_see("vps-toko-maju");
+    page.assert_inertia()
+        .has_count("windows", 1)
+        .equals("windows.0.target", unseen.clone())
+        .equals("windows.0.author", Value::Null)
+        .equals("windows.0.reason", Value::Null);
+    app.get("/")
+        .acting_as(&lain_viewer)
+        .await
+        .assert_inertia()
+        .has_count("open_windows", 1)
+        .equals("open_windows.0.target", unseen)
+        .equals("open_windows.0.ends_at", "2026-12-24T06:00:00Z");
+
+    Ok(())
+}
+
 #[laravel::test]
 async fn what_is_apart_from_the_inventory_is_muted_only_by_a_window_for_everything(
     app: Application,
@@ -557,7 +771,12 @@ async fn what_is_apart_from_the_inventory_is_muted_only_by_a_window_for_everythi
     refused("Cloudflare dua").await?;
     assert_eq!(run(&app, 1, MINUTE, 200, true).await?, ["MASALAH Cloudflare dua"]);
 
-    mute(&app, &admin, json!({ "ends_at": "2026-12-24T05:00:00Z" })).await?;
+    mute(
+        &app,
+        &admin,
+        json!({ "everything": true, "ends_at": "2026-12-24T05:00:00Z" }),
+    )
+    .await?;
     refused("Cloudflare tiga").await?;
     // 03:02 to 04:59...
     assert_eq!(run(&app, 118, MINUTE, 200, true).await?, Vec::<String>::new());
@@ -576,20 +795,27 @@ async fn masalah_and_beranda_say_until_when_a_problem_is_muted(app: Application)
         expires_on: "2027-01-01".parse::<Date>().expect("the date is valid"),
     })
     .await?;
-    mute(&app, &admin, json!({ "ends_at": "2026-12-24T05:00:00Z" })).await?;
+    let never_alerted = create!(Domain { name: "toko.example" }).await?;
     mute(
         &app,
         &admin,
-        json!({ "starts_at": "2026-12-24T04:30:00Z", "ends_at": "2026-12-24T06:00:00Z" }),
+        json!({ "everything": true, "ends_at": "2026-12-24T05:00:00Z" }),
+    )
+    .await?;
+    mute(
+        &app,
+        &admin,
+        json!({ "everything": true, "starts_at": "2026-12-24T04:30:00Z", "ends_at": "2026-12-24T06:00:00Z" }),
     )
     .await?;
     let key = format!("muted.subscription:{}", subscription.id);
 
-    app.get("/problems")
-        .acting_as(&admin)
-        .await
+    let problems = app.get("/problems").acting_as(&admin).await;
+    problems.assert_see("domain_registrar_unknown");
+    problems
         .assert_inertia()
-        .equals(&key, "2026-12-24T06:00:00Z");
+        .equals(&key, "2026-12-24T06:00:00Z")
+        .missing(&format!("muted.domain:{}", never_alerted.id));
     app.get("/")
         .acting_as(&admin)
         .await
@@ -614,7 +840,7 @@ async fn a_window_ends_after_it_starts_in_the_future_and_within_thirty_days(app:
     let (toko, _) = two_sides().await?;
     app.travel_to(at("2026-12-24T03:00:00Z"));
     let refused = async |fields: Value, field: &str| {
-        let mut body = json!({ "reason": "Ganti disk" });
+        let mut body = json!({ "reason": "Ganti disk", "everything": true });
         body.as_object_mut()
             .expect("the body is an object")
             .extend(fields.as_object().cloned().unwrap_or_default());
@@ -641,7 +867,12 @@ async fn a_window_ends_after_it_starts_in_the_future_and_within_thirty_days(app:
     refused(json!({ "ends_at": "2026-12-24T04:00:00Z", "reason": "" }), "reason").await;
     assert_eq!(MaintenanceWindow::query().count().await?, 0);
 
-    let window = mute(&app, &admin, json!({ "ends_at": "2027-01-23T03:00:00Z" })).await?;
+    let window = mute(
+        &app,
+        &admin,
+        json!({ "everything": true, "ends_at": "2027-01-23T03:00:00Z" }),
+    )
+    .await?;
     app.travel_to(at("2027-01-23T03:00:00Z"));
     app.put(format!("/maintenance-windows/{}", window.id))
         .json(json!({ "ends_at": "2027-01-24T03:00:00Z", "reason": "Ganti disk" }))
@@ -674,7 +905,9 @@ async fn an_editor_with_one_client_mutes_ends_and_extends_only_what_they_may_cha
     let mut fields = secret("bersama");
     fields["compute_node_id"] = json!(shared.id);
     let on_shared = mute(&app, &admin, fields).await?;
-    let everything = mute(&app, &admin, secret("semua")).await?;
+    let mut fields = secret("semua");
+    fields["everything"] = json!(true);
+    let everything = mute(&app, &admin, fields).await?;
     let editor = limited_to(&toko.client, Role::Editor).await?;
     let viewer = limited_to(&toko.client, Role::Viewer).await?;
 
@@ -682,12 +915,21 @@ async fn an_editor_with_one_client_mutes_ends_and_extends_only_what_they_may_cha
     page.assert_dont_see("rahasia");
     page.assert_dont_see("Toko Lain");
     page.assert_inertia()
-        .has_count("windows", 2)
-        .equals("windows.0.id", on_shared.id)
-        .equals("windows.0.target.label", "vps-bersama")
+        .has_count("windows", 3)
+        .equals("windows.0.id", theirs.id)
+        .equals(
+            "windows.0.target",
+            json!({ "entity_type": "client", "id": null, "label": null }),
+        )
+        .equals("windows.0.author", Value::Null)
         .equals("windows.0.may_change", false)
-        .equals("windows.1.target", Value::Null)
+        .equals("windows.1.id", on_shared.id)
+        .equals("windows.1.target.label", "vps-bersama")
+        .equals("windows.1.author", admin.name.as_str())
+        .equals("windows.1.reach", "whole")
         .equals("windows.1.may_change", false)
+        .equals("windows.2.target", Value::Null)
+        .equals("windows.2.may_change", false)
         .equals("can_mute_everything", false)
         .has_count("targets.client", 1)
         .has_count("targets.compute_node", 1);
@@ -702,8 +944,9 @@ async fn an_editor_with_one_client_mutes_ends_and_extends_only_what_they_may_cha
         .acting_as(&editor)
         .await
         .assert_inertia()
-        .equals("windows.2.reason", "Pindah server")
-        .equals("windows.2.may_change", true);
+        .equals("windows.3.reason", "Pindah server")
+        .equals("windows.3.author", editor.name.as_str())
+        .equals("windows.3.may_change", true);
     app.put(format!("/maintenance-windows/{}", own.id))
         .json(json!({ "ends_at": "2026-12-24T08:00:00Z", "reason": "Pindah server" }))
         .acting_as(&editor)
@@ -726,6 +969,7 @@ async fn an_editor_with_one_client_mutes_ends_and_extends_only_what_they_may_cha
         app.post("/maintenance-windows").json(body).acting_as(&editor).await
     };
     post(json!({})).await.assert_invalid(&["target"]);
+    post(json!({ "everything": true })).await.assert_invalid(&["target"]);
     post(json!({ "compute_node_id": shared.id }))
         .await
         .assert_invalid(&["target"]);
@@ -758,8 +1002,9 @@ async fn an_editor_with_one_client_mutes_ends_and_extends_only_what_they_may_cha
         .acting_as(&viewer)
         .await
         .assert_inertia()
-        .has_count("windows", 3)
-        .equals("windows.2.reason", Value::Null)
+        .has_count("windows", 4)
+        .equals("windows.3.reason", Value::Null)
+        .equals("windows.3.author", editor.name.as_str())
         .has_count("targets.client", 0);
 
     Ok(())
@@ -1071,7 +1316,7 @@ async fn take(
                 json!({ "compute_node_id": toko.server.id }),
                 json!({ "project_id": toko.project.id }),
                 json!({ "client_id": toko.client.id }),
-                json!({}),
+                json!({ "everything": true }),
                 json!({ "project_id": lain.project.id }),
             ];
             let mut fields = dice.pick(&targets).unwrap_or_default();

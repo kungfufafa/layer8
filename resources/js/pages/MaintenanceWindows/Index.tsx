@@ -14,8 +14,9 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Status } from '@/components/ui/status';
 import { useNow } from '@/hooks/use-now';
+import { useRole } from '@/hooks/use-role';
 import { formatDateTime, zoneName } from '@/lib/inventory';
-import { stateOf, targetLabel, type WindowState } from '@/lib/maintenance';
+import { reachNote, stateOf, targetLabel, type WindowState } from '@/lib/maintenance';
 import type { MaintenanceWindow, WindowTargets } from '@/types/maintenance';
 
 interface Props {
@@ -23,12 +24,15 @@ interface Props {
     targets: WindowTargets;
     can_mute_everything: boolean;
     longest_days: number;
+    /** When the server answered, which the page's clock never falls behind. */
+    now: string;
 }
 
 const kinds = { client: 'Klien', project: 'Project', compute_node: 'Server' };
 
-export default function Index({ windows, targets, can_mute_everything, longest_days }: Props) {
-    const now = useNow();
+export default function Index({ windows, targets, can_mute_everything, longest_days, now: answeredAt }: Props) {
+    const now = useNow(15_000, answeredAt);
+    const { canEdit } = useRole();
     const [editing, setEditing] = useState<MaintenanceWindow | 'new' | null>(null);
     const canAdd = can_mute_everything || Object.values(targets).some((choices) => choices.length > 0);
     const inState = (state: WindowState) => windows.filter((window) => stateOf(window, now) === state);
@@ -51,7 +55,7 @@ export default function Index({ windows, targets, can_mute_everything, longest_d
             <Sections>
                 <Section
                     title="Sedang berjalan"
-                    description={`Peringatan tentang yang dicakupnya tidak dikirim sampai selesai. Setelah itu, yang masih bermasalah dikabari sekali. Jam dalam ${zoneName()}.`}
+                    description={`Peringatan tentang yang dicakupnya tidak dikirim sampai selesai. Setelah itu, yang masih bermasalah dikabari sekali.${canEdit ? '' : ' Yang mengaturnya admin, dan editor untuk yang boleh diubahnya.'} Jam dalam ${zoneName()}.`}
                 >
                     {list('open', 'Tidak ada pemeliharaan yang sedang berjalan.')}
                 </Section>
@@ -102,7 +106,8 @@ function WindowList({ windows, state, empty, onEdit }: ListProps) {
 
 function WindowRow({ window, state, onEdit }: { window: MaintenanceWindow; state: WindowState; onEdit: () => void }) {
     const [refusal, setRefusal] = useState<string | null>(null);
-    const { target, starts_at, ends_at, reason, may_change } = window;
+    const { target, starts_at, ends_at, reason, author, may_change } = window;
+    const note = reachNote(window);
 
     const end = () => {
         setRefusal(null);
@@ -117,12 +122,14 @@ function WindowRow({ window, state, onEdit }: { window: MaintenanceWindow; state
         <li aria-label={targetLabel(window)} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2.5 pr-2 pl-3">
             <div className="min-w-0 flex-1 basis-56">
                 <p className="truncate font-medium">
-                    {target ? `${kinds[target.entity_type]} · ${target.label}` : 'Semua'}
+                    {target?.label ? `${kinds[target.entity_type]} · ${target.label}` : targetLabel(window)}
                 </p>
                 <p className="text-xs text-muted-foreground">
                     {formatDateTime(starts_at)} – {formatDateTime(ends_at)}
+                    {author && ` · oleh ${author}`}
                 </p>
                 {reason && <p className="text-xs wrap-anywhere text-foreground-secondary">{reason}</p>}
+                {note && <p className="text-xs wrap-anywhere text-foreground-secondary">{note}</p>}
                 {refusal && (
                     <p role="alert" className="text-xs wrap-anywhere text-destructive">
                         {refusal}
@@ -130,7 +137,7 @@ function WindowRow({ window, state, onEdit }: { window: MaintenanceWindow; state
                 )}
             </div>
             <div className="ml-auto flex items-center gap-3">
-                {state === 'open' && <Status color="orange">Dibisukan</Status>}
+                {state === 'open' && window.reach !== 'nothing' && <Status color="orange">Dibisukan</Status>}
                 {may_change && state !== 'over' && (
                     <DropdownMenu>
                         <DropdownMenuTrigger

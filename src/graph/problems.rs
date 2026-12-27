@@ -218,6 +218,23 @@ pub enum ProblemCode {
     ProjectMissing,
 }
 
+impl ProblemCode {
+    /// Whether Layer8 alerts about a problem of the inventory with this code, rather than only listing it.
+    pub fn is_alerted(self) -> bool {
+        matches!(
+            self,
+            Self::SubscriptionExpiry
+                | Self::SubscriptionExpiryCritical
+                | Self::SubscriptionExpiryPast
+                | Self::BackupFailed
+                | Self::BackupOverdue
+                | Self::BackupCopyFailed
+                | Self::RestoreFailed
+                | Self::TunnelDown
+        )
+    }
+}
+
 impl Graph {
     /// Everything in the inventory that is wrong, risky, or still unknown, most severe first. A part
     /// tells what the whole inventory finds, and finds itself only what it read for too long and how it

@@ -29,14 +29,17 @@ interface Props {
 }
 
 export function WindowForm({ changing, targets, canMuteEverything, longestDays, onClose }: Props) {
-    const choices = Object.fromEntries(
-        (Object.keys(kinds) as WindowTargetType[]).flatMap((kind) =>
-            targets[kind].map(({ id, label }) => [`${kind}:${id}`, `${kinds[kind]} · ${label}`]),
+    const choices: Record<string, string> = {
+        ...(canMuteEverything && { everything: 'Semua' }),
+        ...Object.fromEntries(
+            (Object.keys(kinds) as WindowTargetType[]).flatMap((kind) =>
+                targets[kind].map(({ id, label }) => [`${kind}:${id}`, `${kinds[kind]} · ${label}`]),
+            ),
         ),
-    );
+    };
     const hasStarted = changing ? Date.parse(changing.starts_at) <= Date.now() : false;
     const { data, setData, transform, post, put, processing, errors } = useForm(() => ({
-        target: canMuteEverything ? '' : (Object.keys(choices)[0] ?? ''),
+        target: '',
         starts_now: !changing,
         starts_at: localValue(changing ? new Date(changing.starts_at) : new Date()),
         ends_at: localValue(changing ? new Date(changing.ends_at) : new Date(Date.now() + 2 * 3_600_000)),
@@ -53,6 +56,7 @@ export function WindowForm({ changing, targets, canMuteEverything, longestDays, 
             client_id: idOf('client'),
             project_id: idOf('project'),
             compute_node_id: idOf('compute_node'),
+            everything: target === 'everything',
             starts_at: starts_now || hasStarted ? null : (starts?.at.toISOString() ?? null),
             ends_at: ends?.at.toISOString() ?? null,
             reason,
@@ -88,14 +92,13 @@ export function WindowForm({ changing, targets, canMuteEverything, longestDays, 
                         <FormField
                             id="target"
                             label="Untuk"
-                            hint="Server ikut mencakup yang berjalan di atasnya."
+                            hint="Server ikut mencakup yang berjalan di atasnya dan situs yang lewat di sana. Yang dibisukan hanya yang boleh Anda ubah."
                             error={targetError(errors)}
                         >
                             <Choice
                                 id="target"
                                 value={data.target}
                                 choices={choices}
-                                blank={canMuteEverything ? 'Semua' : undefined}
                                 aria-invalid={Boolean(errors.target)}
                                 onChange={(target) => setData('target', target)}
                             />

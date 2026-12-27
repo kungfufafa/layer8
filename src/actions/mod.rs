@@ -62,7 +62,7 @@ pub use copy_backup::{
 pub use create_first_user::create_first_user;
 pub use delete_entity::{delete_entities, delete_entity};
 pub use deliver_alerts::{
-    ATTEMPTS, Subject, announce, deliver_due, drop_what_is_over, hand_out_due, heard_down, record_success,
+    ATTEMPTS, Subject, announce, deliver_due, drop_what_is_over, hand_out_due, heard_down, held_until, record_success,
     send_overdue, send_soon, try_again_now,
 };
 pub use describe::{Details, LinkTarget, Links, describe, protect};

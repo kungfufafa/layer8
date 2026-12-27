@@ -33,7 +33,25 @@ export function stateOf({ starts_at, ends_at }: MaintenanceWindow, now: number):
     return Date.parse(starts_at) <= now ? 'open' : 'planned';
 }
 
-export const targetLabel = ({ target }: MaintenanceWindow) => target?.label ?? 'Semua';
+/** What a window is for, or only its kind when the reader doesn't see it. */
+const unseen = { client: 'Klien lain', project: 'Project klien lain', compute_node: 'Server yang dipakai bersama' };
+
+export const targetLabel = ({ target }: MaintenanceWindow) =>
+    target ? (target.label ?? unseen[target.entity_type]) : 'Semua';
+
+/** What a window doesn't mute of what it's for, because whoever answers for it may not change that. */
+export function reachNote({ reach, author }: MaintenanceWindow) {
+    switch (reach) {
+        case 'part':
+            return `Yang tidak boleh diubah ${author}, seperti milik klien lain di server yang sama, tetap dikabari.`;
+        case 'nothing':
+            return author
+                ? `Tidak membisukan apa pun, karena ${author} tidak boleh mengubah yang dicakupnya.`
+                : 'Tidak membisukan apa pun, karena pembuatnya sudah tidak ada.';
+        default:
+            return null;
+    }
+}
 
 const momentFormat = new Intl.DateTimeFormat('id', {
     weekday: 'short',

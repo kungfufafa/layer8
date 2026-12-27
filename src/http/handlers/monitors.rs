@@ -8,6 +8,7 @@ use laravel::prelude::*;
 use laravel::validation::invalid;
 use serde_json::{Value, json};
 
+use crate::actions::held_until;
 use crate::graph::{Graph, Target};
 use crate::http::inventory::toast;
 use crate::models::{
@@ -106,12 +107,14 @@ pub async fn index() -> laravel::Result<Page> {
     ))
 }
 
-/// The channels, each with whether anything waits for it, and when it's tried again after it failed.
+/// The channels, each with whether anything waits for it, and when it's tried again after it failed, which is no
+/// sooner than the window that holds it back ends.
 async fn with_retries(channels: Vec<NotificationChannel>) -> laravel::Result<Vec<Value>> {
     let waiting = AlertSending::query()
         .filter(AlertSending::state.is_in([SendingState::Queued, SendingState::Sending]))
         .get()
         .await?;
+    let held = held_until(&waiting, laravel::now().timestamp()).await?;
 
     Ok(channels
         .into_iter()
@@ -123,7 +126,10 @@ async fn with_retries(channels: Vec<NotificationChannel>) -> laravel::Result<Vec
             let retry_at = theirs
                 .iter()
                 .filter(|sending| sending.state == SendingState::Queued && sending.attempts > 0)
-                .map(|sending| sending.next_try_at)
+                .map(|sending| {
+                    held.get(&sending.id)
+                        .map_or(sending.next_try_at, |until| sending.next_try_at.max(*until))
+                })
                 .min();
             let mut shown = json!(channel);
             shown["is_waiting"] = json!(!theirs.is_empty());

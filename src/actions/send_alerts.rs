@@ -7,10 +7,10 @@ use laravel::{cache, db, lang};
 use serde_json::{Map, Value};
 
 use crate::actions::{Subject, announce, drop_what_is_over, hand_out_due, heard_down, send_overdue};
-use crate::graph::{AdminProblem, Graph, Interruption, Part, ProblemCode, Target, admin_problems};
+use crate::graph::{AdminProblem, Graph, Interruption, Part, ProblemCode, Target, Windows, admin_problems};
 use crate::models::{
-    Alert, AlertItem, AlertKind, Announcement, LONGEST_WINDOW_DAYS, MaintenanceWindow, Monitor, MonitorStatus,
-    NotificationChannel, Outage, Process, Subscription, SyncFailure, format_time,
+    Alert, AlertItem, AlertKind, Announcement, LONGEST_WINDOW_DAYS, Monitor, MonitorStatus, NotificationChannel,
+    Outage, Process, Subscription, SyncFailure, format_time,
 };
 
 /// After this long, nobody needs to hear anymore that something came back.
@@ -47,10 +47,7 @@ async fn decide() -> laravel::Result<()> {
 
     let graph = Graph::load().await?;
     let now = laravel::now().timestamp();
-    let windows = MaintenanceWindow::query()
-        .filter(MaintenanceWindow::ends_at.gt(now - RECENT_HOURS.hours()))
-        .get()
-        .await?;
+    let windows = Windows::ending_after(now - RECENT_HOURS.hours()).await?;
     let mut targets = graph.targets();
     targets.retain(|target| !target.monitor.is_paused);
     let is_muted = |monitor_id: u64| {
@@ -121,7 +118,7 @@ async fn decide() -> laravel::Result<()> {
 fn is_recent(
     graph: &Graph,
     targets: &[Target<'_>],
-    windows: &[MaintenanceWindow],
+    windows: &Windows,
     outage: &Outage,
     now: Timestamp,
 ) -> bool {
@@ -136,7 +133,7 @@ fn is_recent(
     ended_at > now - RECENT_HOURS.hours()
         || windows
             .iter()
-            .any(|window| window.ends_at <= now && window.is_open_at(ended_at) && graph.covers(window, item))
+            .any(|window| window.ends_at <= now && window.is_open_at(ended_at) && graph.covers(windows, window, item))
 }
 
 /// Outages that belong together, because they're on the same server.
@@ -305,7 +302,7 @@ async fn warn_about_certificates(
 async fn warn_about_problems(
     channels: &[NotificationChannel],
     graph: &Graph,
-    windows: &[MaintenanceWindow],
+    windows: &Windows,
 ) -> laravel::Result<()> {
     let now = laravel::now().timestamp();
     // Every channel has its own time zone, but these times only have to show about how old something is...

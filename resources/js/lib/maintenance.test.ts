@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vite-plus/test';
 
-import { localValue, momentOf, stateOf } from '@/lib/maintenance';
+import { localValue, momentOf, reachNote, stateOf, targetLabel } from '@/lib/maintenance';
 import type { MaintenanceWindow } from '@/types/maintenance';
 
 const zone = process.env.TZ;
@@ -42,5 +42,28 @@ describe('stateOf', () => {
         expect(stateOf(window, Date.parse('2026-12-24T14:59:59Z'))).toBe('planned');
         expect(stateOf(window, Date.parse('2026-12-24T15:00:00Z'))).toBe('open');
         expect(stateOf(window, Date.parse('2026-12-24T21:00:00Z'))).toBe('over');
+    });
+});
+
+describe('targetLabel', () => {
+    it('names only the kind of what the reader does not see', () => {
+        const window = { target: { entity_type: 'compute_node', id: null, label: null } } as MaintenanceWindow;
+
+        expect(targetLabel(window)).toBe('Server yang dipakai bersama');
+        expect(targetLabel({ ...window, target: null })).toBe('Semua');
+    });
+});
+
+describe('reachNote', () => {
+    const window = { author: 'Rina', reach: 'whole' } as MaintenanceWindow;
+
+    it('says what a window leaves out because whoever answers for it may not change it', () => {
+        expect(reachNote(window)).toBeNull();
+        expect(reachNote({ ...window, reach: 'part' })).toBe(
+            'Yang tidak boleh diubah Rina, seperti milik klien lain di server yang sama, tetap dikabari.',
+        );
+        expect(reachNote({ ...window, reach: 'nothing', author: null })).toBe(
+            'Tidak membisukan apa pun, karena pembuatnya sudah tidak ada.',
+        );
     });
 });

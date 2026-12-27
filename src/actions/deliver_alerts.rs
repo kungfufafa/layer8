@@ -12,11 +12,11 @@ use laravel::time::Timestamp;
 use laravel::{crypt, db, lang, task};
 
 use crate::actions::{send_email, send_one};
-use crate::graph::Graph;
+use crate::graph::{Graph, Windows};
 use crate::jobs::DeliverAlerts;
 use crate::models::{
-    Alert, AlertSending, Announcement, ChannelKind, Client, Destination, EntityKey, EntityType, Heartbeat,
-    MaintenanceWindow, Monitor, NotificationChannel, Outage, Process, SendingState,
+    Alert, AlertSending, Announcement, ChannelKind, Client, Destination, EntityKey, EntityType, Heartbeat, Monitor,
+    NotificationChannel, Outage, Process, SendingState,
 };
 use crate::support::tokens::random_token;
 
@@ -207,9 +207,9 @@ pub async fn send_overdue() -> laravel::Result<()> {
 /// a window holds back isn't due.
 async fn due_by_channel(now: Timestamp) -> laravel::Result<Vec<(NotificationChannel, Vec<Option<Timestamp>>)>> {
     let due = AlertSending::query().filter(is_due(now)).get().await?;
-    let held = held(&due, now).await?;
+    let held = held_until(&due, now).await?;
     let mut dispatched: BTreeMap<u64, Vec<Option<Timestamp>>> = BTreeMap::new();
-    for sending in due.iter().filter(|sending| !held.contains(&sending.id)) {
+    for sending in due.iter().filter(|sending| !held.contains_key(&sending.id)) {
         dispatched
             .entry(sending.notification_channel_id)
             .or_default()
@@ -474,16 +474,19 @@ fn any_subject(subjects: impl Iterator<Item = Subject>) -> db::Condition {
         .unwrap_or_else(|| AlertSending::id.eq(0))
 }
 
-/// The sendings that wait for a window to end, because everything that they are about is covered by one that
-/// is open now. Rows from before items were remembered are about everything.
-async fn held(sendings: &[AlertSending], now: Timestamp) -> laravel::Result<BTreeSet<u64>> {
-    let windows = MaintenanceWindow::open_at(now).await?;
-    if windows.is_empty() || sendings.is_empty() {
-        return Ok(BTreeSet::new());
+/// Until when a window holds back each of these sendings: as long as everything that it is about is muted. Rows
+/// from before items were remembered are about everything.
+pub async fn held_until(sendings: &[AlertSending], now: Timestamp) -> laravel::Result<BTreeMap<u64, Timestamp>> {
+    if sendings.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let windows = Windows::ending_after(now).await?;
+    if !windows.iter().any(|window| window.is_open_at(now)) {
+        return Ok(BTreeMap::new());
     }
 
     let graph = Graph::load().await?;
-    let is_muted = |sending: &AlertSending| {
+    let until = |sending: &AlertSending| {
         let items: Vec<Option<EntityKey>> = sending
             .subjects
             .iter()
@@ -492,14 +495,21 @@ async fn held(sendings: &[AlertSending], now: Timestamp) -> laravel::Result<BTre
                 _ => None,
             })
             .collect();
+        if items.is_empty() {
+            return graph.muted_until(&windows, None, now);
+        }
 
-        graph.is_muted(&windows, &items, now)
+        items
+            .iter()
+            .map(|item| graph.muted_until(&windows, *item, now))
+            .collect::<Option<Vec<Timestamp>>>()?
+            .into_iter()
+            .min()
     };
 
     Ok(sendings
         .iter()
-        .filter(|sending| is_muted(sending))
-        .map(|sending| sending.id)
+        .filter_map(|sending| Some((sending.id, until(sending)?)))
         .collect())
 }
 
@@ -530,8 +540,8 @@ async fn claim(channel: &NotificationChannel) -> laravel::Result<Claim> {
                 .await?
         }
     };
-    let held = held(&ready, now).await?;
-    let ready: Vec<&AlertSending> = ready.iter().filter(|sending| !held.contains(&sending.id)).collect();
+    let held = held_until(&ready, now).await?;
+    let ready: Vec<&AlertSending> = ready.iter().filter(|sending| !held.contains_key(&sending.id)).collect();
     let is_due = |sending: &&AlertSending| sending.state != SendingState::Queued || sending.next_try_at <= now;
     // A channel that fails is tried when its oldest sending's turn comes, so that what is new for it doesn't
     // make it be tried each minute.

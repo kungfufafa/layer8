@@ -7,7 +7,7 @@ use laravel::time::Timestamp;
 use laravel::validation::invalid;
 use serde_json::{Value, json};
 
-use crate::graph::Graph;
+use crate::graph::{Graph, Windows};
 use crate::http::inventory::toast;
 use crate::models::{
     Change, ChangeAction, Clearance, Client, ComputeNode, EntityKey, EntityType, FieldChange, LONGEST_WINDOW_DAYS,
@@ -26,6 +26,9 @@ pub struct WindowInput {
     project_id: Option<u64>,
     #[validate(exists(ComputeNode::id), label = "server")]
     compute_node_id: Option<u64>,
+    /// Chosen instead of a client, project, or server.
+    #[serde(default)]
+    everything: bool,
     /// Left out to start now.
     starts_at: Option<Timestamp>,
     ends_at: Option<Timestamp>,
@@ -56,22 +59,23 @@ pub struct Ending {
 
 pub async fn index(Authenticated(me): Authenticated<User>) -> laravel::Result<Page> {
     let graph = Graph::visible().await?;
+    let whole = Graph::as_found().await?;
     let access = Clearance::current()?;
     let now = laravel::now().timestamp();
-    let windows = MaintenanceWindow::query()
-        .filter(MaintenanceWindow::ends_at.gt(now - (ENDED_SHOWN_DAYS * 24).hours()))
-        .order_by(MaintenanceWindow::starts_at)
-        .order_by(MaintenanceWindow::id)
-        .get()
-        .await?;
+    let windows = Windows::ending_after(now - (ENDED_SHOWN_DAYS * 24).hours()).await?;
+    let shown: Vec<Value> = windows
+        .iter()
+        .filter_map(|window| shown(&graph, &whole, &windows, &access, &me, window))
+        .collect();
 
     Ok(inertia::render(
         "MaintenanceWindows/Index",
         props! {
-            "windows" => windows.iter().filter_map(|window| shown(&graph, &access, &me, window)).collect::<Vec<_>>(),
+            "windows" => shown,
             "targets" => targets(&graph, &access),
             "can_mute_everything" => access.role == Role::Admin,
             "longest_days" => LONGEST_WINDOW_DAYS,
+            "now" => now,
         },
     ))
 }
@@ -118,8 +122,10 @@ pub async fn store(
     toast(&lang::get!("The maintenance window was saved."))
 }
 
-/// Moves the end of a window, and the start of one that hasn't started yet.
+/// Moves the end of a window, and the start of one that hasn't started yet. Whoever changes it answers for it
+/// from then on.
 pub async fn update(
+    Authenticated(me): Authenticated<User>,
     mut maintenance_window: MaintenanceWindow,
     Valid(input): Valid<ChangedWindowInput>,
 ) -> laravel::Result<Redirect> {
@@ -145,6 +151,7 @@ pub async fn update(
         starts_at,
         ends_at,
         reason,
+        user_id: me.id,
     })
     .await?;
     let name = name_of(target).await?;
@@ -196,12 +203,35 @@ pub async fn destroy(
     toast(&lang::get!("The maintenance window was taken back."))
 }
 
-/// A window as someone reads it, when they see what it's for. Its reason is free text, so only those who see
-/// every client and whoever wrote it read it.
-pub fn shown(graph: &Graph, access: &Clearance, me: &User, window: &MaintenanceWindow) -> Option<Value> {
+/// A window as someone reads it, when they see what it's for or it mutes something that they see. Only who sees
+/// what it's for reads its name, who answers for the window, and how much of it is muted; its reason, which is
+/// free text, only who also sees every client or answers for it.
+pub fn shown(
+    graph: &Graph,
+    whole: &Graph,
+    windows: &Windows,
+    access: &Clearance,
+    me: &User,
+    window: &MaintenanceWindow,
+) -> Option<Value> {
     let target = window.target();
-    if target.is_some_and(|key| graph.row(key).is_none()) {
-        return None;
+    let sees_target = target.is_none_or(|key| graph.row(key).is_some());
+
+    if !sees_target {
+        let mutes_what_they_see = graph.keys().any(|key| whole.covers(windows, window, Some(key)));
+
+        return mutes_what_they_see.then(|| {
+            json!({
+                "id": window.id,
+                "target": target.map(|key| json!({ "entity_type": key.entity_type, "id": null, "label": null })),
+                "starts_at": window.starts_at,
+                "ends_at": window.ends_at,
+                "reason": null,
+                "author": null,
+                "reach": null,
+                "may_change": false,
+            })
+        });
     }
     let reads_reason = graph.sees_everything() || window.user_id == Some(me.id);
 
@@ -211,6 +241,8 @@ pub fn shown(graph: &Graph, access: &Clearance, me: &User, window: &MaintenanceW
         "starts_at": window.starts_at,
         "ends_at": window.ends_at,
         "reason": reads_reason.then_some(&window.reason),
+        "author": windows.author(window),
+        "reach": whole.reach_of(windows, window),
         "may_change": may_mute(graph, access, target),
     }))
 }
@@ -246,10 +278,11 @@ fn target_of(input: &WindowInput) -> laravel::Result<Option<EntityKey>> {
     .filter_map(|(entity_type, id)| Some(entity_type.key(id?)))
     .collect();
 
-    match chosen[..] {
-        [] => Ok(None),
-        [one] => Ok(Some(one)),
-        _ => invalid!(target => lang::get!("Choose one client, project, or server, or none for everything.")),
+    match (&chosen[..], input.everything) {
+        ([], true) => Ok(None),
+        ([one], false) => Ok(Some(*one)),
+        ([], false) => invalid!(target => lang::get!("Choose what the window is for.")),
+        _ => invalid!(target => lang::get!("Choose one client, project, or server, or everything.")),
     }
 }
 
@@ -289,7 +322,10 @@ async fn name_of(target: Option<EntityKey>) -> laravel::Result<String> {
 
 /// A moment as the history tells it, where the person who made the change is.
 fn moment(at: Timestamp, zone: Option<&str>) -> laravel::Result<String> {
-    Ok(at.in_tz(zone.unwrap_or("UTC"))?.strftime("%d/%m/%Y %H.%M %Z").to_string())
+    Ok(at
+        .in_tz(zone.unwrap_or("UTC"))?
+        .strftime("%d/%m/%Y %H.%M %Z")
+        .to_string())
 }
 
 /// The clients, projects, and servers that someone may mute.
