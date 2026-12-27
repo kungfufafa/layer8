@@ -16,6 +16,7 @@ use laravel::testing::prelude::*;
 use laravel::time::Timestamp;
 use laravel::time::civil::Date;
 use serde_json::Value;
+use tokio::net::TcpListener;
 
 const TELEGRAM: &str = "api.telegram.org/*";
 const SHOP: &str = "shop.example.com";
@@ -583,10 +584,14 @@ async fn a_server_that_moves_to_another_client_in_a_window_is_told_from_then_on(
     add_telegram(&app, &admin).await?;
     let (toko, lain) = two_sides().await?;
     app.travel_to(at("2026-12-24T03:00:00Z"));
+    // A port on this computer that answers, since checking one that nobody answers waits ten seconds a minute.
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    tokio::spawn(async move { while listener.accept().await.is_ok() {} });
     create!(ServerConnection {
         compute_node_id: toko.server.id,
-        host: "192.0.2.10",
-        port: 22,
+        host: "127.0.0.1",
+        port,
         username: "root",
         failure: SyncFailure::Unauthorized,
     })
@@ -1194,7 +1199,6 @@ async fn every_window_is_in_the_history_with_its_author_and_times_and_its_reason
     Ok(())
 }
 
-const SEEDS: u64 = 3;
 const STEPS: usize = 120;
 
 /// What a generated history may do before a minute of the scheduler.
@@ -1452,21 +1456,48 @@ async fn take(
     Ok(())
 }
 
-/// For every history of windows, pauses, a channel that comes and goes, and a shop that goes down and up: nothing
-/// about the shop while a window covers it, what is still true once after it, and never what was solved in between
-/// or told before.
 #[laravel::test]
-async fn every_generated_history_of_windows_tells_what_is_true_once_and_nothing_in_a_window(
+async fn a_first_generated_history_tells_what_is_true_once_and_nothing_in_a_window(
     app: Application,
 ) -> laravel::Result<()> {
-    let admin = User::factory().create().await?;
-    add_telegram(&app, &admin).await?;
-    let (toko, lain) = two_sides().await?;
-    app.travel_to(at("2026-12-24T03:00:00Z"));
+    generated_histories(&app, 1..=1).await
+}
+
+#[laravel::test]
+async fn a_second_generated_history_tells_what_is_true_once_and_nothing_in_a_window(
+    app: Application,
+) -> laravel::Result<()> {
+    generated_histories(&app, 2..=2).await
+}
+
+#[laravel::test]
+async fn a_third_generated_history_tells_what_is_true_once_and_nothing_in_a_window(
+    app: Application,
+) -> laravel::Result<()> {
+    generated_histories(&app, 3..=3).await
+}
+
+#[laravel::test]
+#[ignore = "takes minutes; WINDOW_SEEDS says how many histories, 24 when it isn't set"]
+async fn many_more_generated_histories_tell_what_is_true_once_and_nothing_in_a_window(
+    app: Application,
+) -> laravel::Result<()> {
     let seeds = std::env::var("WINDOW_SEEDS")
         .ok()
         .and_then(|seeds| seeds.parse().ok())
-        .unwrap_or(SEEDS);
+        .unwrap_or(24);
+
+    generated_histories(&app, 4..=seeds).await
+}
+
+/// For every history of windows, pauses, a channel that comes and goes, and a shop that goes down and up: nothing
+/// about the shop while a window covers it, what is still true once after it, and never what was solved in between
+/// or told before.
+async fn generated_histories(app: &Application, seeds: std::ops::RangeInclusive<u64>) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    add_telegram(app, &admin).await?;
+    let (toko, lain) = two_sides().await?;
+    app.travel_to(at("2026-12-24T03:00:00Z"));
     let mut model = Model {
         site: 200,
         is_telegram_up: true,
@@ -1476,7 +1507,7 @@ async fn every_generated_history_of_windows_tells_what_is_true_once_and_nothing_
         outages: 0,
     };
 
-    for seed in 1..=seeds {
+    for seed in seeds {
         let mut dice = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
         for number in 0..=STEPS {
             let step = match number {
@@ -1500,10 +1531,10 @@ async fn every_generated_history_of_windows_tells_what_is_true_once_and_nothing_
                     }
                 }
                 if model.is_paused {
-                    take(&app, &admin, &mut model, &mut dice, &toko, &lain, Move::Pause).await?;
+                    take(app, &admin, &mut model, &mut dice, &toko, &lain, Move::Pause).await?;
                 }
             }
-            take(&app, &admin, &mut model, &mut dice, &toko, &lain, step).await?;
+            take(app, &admin, &mut model, &mut dice, &toko, &lain, step).await?;
             let before = told(&http);
             hear(&mut model, &before, is_taken, &toko, &context).await?;
 
