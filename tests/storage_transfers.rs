@@ -694,7 +694,7 @@ async fn rights_are_asked_again_when_the_copy_starts(app: Application) -> larave
 }
 
 #[laravel::test]
-async fn a_copy_whose_worker_stopped_goes_on_three_times_then_fails(_app: Application) -> laravel::Result<()> {
+async fn a_copy_whose_worker_stopped_goes_on_three_times_then_fails(app: Application) -> laravel::Result<()> {
     let (office, depot) = (office().await?, depot().await?);
     let admin = User::factory().create().await?;
     let long_ago = (laravel::now() - 10.minutes()).timestamp();
@@ -741,6 +741,19 @@ async fn a_copy_whose_worker_stopped_goes_on_three_times_then_fails(_app: Applic
     );
     assert_eq!(status(&stopped).await?, (TransferStatus::Cancelled, None));
     assert_eq!(status(&fresh).await?, (TransferStatus::Running, None));
+    app.delete(format!("/storage-transfers/{}", fresh.id))
+        .acting_as(&admin)
+        .await
+        .assert_redirect();
+    let page = shown(&app, &admin, &office).await;
+    let read = |transfer: &StorageTransfer| {
+        let rows = page["transfers"].as_array()?;
+        let row = rows.iter().find(|row| row["id"] == transfer.id)?;
+
+        Some((row["status"].clone(), row["is_stopping"].clone()))
+    };
+    assert_eq!(read(&stopped), Some((json!("cancelled"), json!(false))));
+    assert_eq!(read(&fresh), Some((json!("running"), json!(true))));
     queue.assert_pushed_times::<CopyFiles>(1);
     queue.assert_pushed_where::<CopyFiles>(|job| job.transfer.id == resumed.id);
 

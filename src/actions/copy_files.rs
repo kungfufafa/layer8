@@ -421,7 +421,7 @@ pub async fn transfers_seen(access: &Clearance, user: &User, storage: u64) -> la
                     })
                     .collect(),
                 left_out_count: transfer.left_out_count,
-                is_stopping: transfer.cancel_requested_at.is_some(),
+                is_stopping: transfer.is_busy() && transfer.cancel_requested_at.is_some(),
                 created_at: transfer.created_at,
                 finished_at: transfer.finished_at,
             })
