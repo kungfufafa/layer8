@@ -9,21 +9,30 @@ import { SidePanel } from '@/components/side-panel';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { useRole } from '@/hooks/use-role';
-import { describeCopy, describeRestore, describeSource, restoreCommand, sizeOf, sourceIcons } from '@/lib/backups';
+import {
+    describeCopy,
+    describeRestore,
+    describeSource,
+    restoreCommand,
+    sizeOf,
+    sourceIcons,
+    triedAs,
+} from '@/lib/backups';
 import { formatDateTime, formatSize } from '@/lib/inventory';
+import { formatDuration } from '@/lib/monitors';
 import { hrefOf } from '@/lib/navigation';
-import type { Backup, BackupFile, Destination, Plan, Server } from '@/types/backups';
+import type { Backup, BackupFile, Destination, Plan, Server, Source } from '@/types/backups';
 
-function describeTest({ is_testing, tested_at, test_failure }: Backup) {
+function describeTest({ is_testing, tested_at, test_failure }: Backup, source: Source) {
     if (is_testing) {
-        return 'Sedang dicoba dipulihkan...';
+        return `Sedang dicoba ${triedAs(source)}...`;
     }
 
     if (test_failure) {
-        return `Gagal dipulihkan: ${test_failure}`;
+        return `Gagal ${triedAs(source)}: ${test_failure}`;
     }
 
-    return tested_at && `Berhasil dipulihkan saat dicoba ${formatDateTime(tested_at)}`;
+    return tested_at && `Berhasil ${triedAs(source)} saat dicoba ${formatDateTime(tested_at)}`;
 }
 
 /** What a person knows a file of a backup by. */
@@ -31,13 +40,15 @@ const nameOf = (file: BackupFile) => ('database' in file ? file.database : `Arsi
 
 interface FilesProps {
     backup: Backup;
+    source: Source;
     destinations: Destination[];
     onRestore: () => void;
 }
 
-function Files({ backup, destinations, onRestore }: FilesProps) {
-    const { id, files, failure, started_at, status, test_failure, encryption_key_id, copy, restores } = backup;
-    const test = describeTest(backup);
+function Files({ backup, source, destinations, onRestore }: FilesProps) {
+    const { id, files, failure, started_at, finished_at, status, test_failure, encryption_key_id, copy, restores } =
+        backup;
+    const test = describeTest(backup, source);
     const hasCopy = copy?.status === 'succeeded';
     const { isAdmin } = useRole();
 
@@ -46,6 +57,11 @@ function Files({ backup, destinations, onRestore }: FilesProps) {
             <div className="flex items-center gap-2">
                 <p className="font-medium">{formatDateTime(started_at)}</p>
                 {files.length > 0 && <span className="text-xs text-muted-foreground">{sizeOf(backup)}</span>}
+                {finished_at && (
+                    <span className="text-xs text-muted-foreground">
+                        {formatDuration(Date.parse(finished_at) - Date.parse(started_at))}
+                    </span>
+                )}
                 <span className="ml-auto flex gap-1.5">
                     {status === 'succeeded' && <EncryptionBadge keyId={encryption_key_id} />}
                     {status === 'running' && <Badge variant="sky">Sedang berjalan</Badge>}
@@ -134,7 +150,7 @@ function Files({ backup, destinations, onRestore }: FilesProps) {
                             : 'text-xs wrap-anywhere text-muted-foreground'
                     }
                 >
-                    {describeRestore(restore)}
+                    {describeRestore(restore, source)}
                 </p>
             ))}
         </li>
@@ -175,6 +191,7 @@ export function PlanPanel({ plan, destinations, servers, onClose }: PanelProps) 
                         <Files
                             key={backup.id}
                             backup={backup}
+                            source={plan.source}
                             destinations={destinations}
                             onRestore={() => setRestoring(backup)}
                         />

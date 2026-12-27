@@ -31,6 +31,7 @@ import {
     sourceIcons,
     statusOf,
     storagesOf,
+    triedAs,
 } from '@/lib/backups';
 import { formatDateTime } from '@/lib/inventory';
 import type { Destination, Plan } from '@/types/backups';
@@ -72,7 +73,7 @@ export function PlanRow({ plan, destinations, onOpen }: Props) {
                 </button>
                 {latest && (latest.failure ?? latest.test_failure) && (
                     <p className="text-xs whitespace-pre-line wrap-anywhere text-destructive">
-                        {latest.failure ?? `Gagal dipulihkan: ${latest.test_failure}`}
+                        {latest.failure ?? `Gagal ${triedAs(plan.source)}: ${latest.test_failure}`}
                     </p>
                 )}
                 {copyFailure && (

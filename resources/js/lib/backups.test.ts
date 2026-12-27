@@ -11,7 +11,7 @@ import {
     selfStatusOf,
     statusOf,
 } from '@/lib/backups';
-import type { Backup, BackupCopy, Destination, FileRestore, Plan, SelfBackups } from '@/types/backups';
+import type { Backup, BackupCopy, Destination, FileRestore, Plan, SelfBackups, Source } from '@/types/backups';
 
 const second: Destination = {
     id: 2,
@@ -140,12 +140,18 @@ describe('files', () => {
         );
     });
 
-    it('tells where each restore went and how it went', () => {
-        expect(describeRestore(restore({}))).toBe('Dipulihkan ke /srv/pulihan di vps-1, 42 entri');
-        expect(describeRestore(restore({ status: 'running', from_copy: true, server: null }))).toBe(
+    it('tells where each restore went, how it went, and where its files are', () => {
+        const paths: Source = { kind: 'paths', paths: ['/srv/app', '/etc/nginx'], leave_out: [] };
+        const volume: Source = { kind: 'volume', name: 'app_data' };
+
+        expect(describeRestore(restore({}), paths)).toBe(
+            'Dipulihkan ke /srv/pulihan di vps-1, 42 entri. File-nya di /srv/pulihan/srv/app, /srv/pulihan/etc/nginx',
+        );
+        expect(describeRestore(restore({}), volume)).toBe('Dipulihkan ke /srv/pulihan di vps-1, 42 entri');
+        expect(describeRestore(restore({ status: 'running', from_copy: true, server: null }), paths)).toBe(
             'Sedang dipulihkan ke /srv/pulihan di server yang sudah dihapus dari salinan kedua...',
         );
-        expect(describeRestore(restore({ status: 'failed', failure: 'Folder itu sudah ada.' }))).toBe(
+        expect(describeRestore(restore({ status: 'failed', failure: 'Folder itu sudah ada.' }), paths)).toBe(
             'Gagal dipulihkan ke /srv/pulihan di vps-1: Folder itu sudah ada.',
         );
     });

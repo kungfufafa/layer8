@@ -236,15 +236,20 @@ export function messageOfList(messages: Partial<Record<string, string>>, field: 
 }
 
 /** Where a restore of files went, and how it went. */
-export function describeRestore({ status, folder, server, entries, failure, from_copy }: FileRestore) {
+export function describeRestore({ status, folder, server, entries, failure, from_copy }: FileRestore, source: Source) {
     const place = `${folder} di ${server ?? 'server yang sudah dihapus'}${from_copy ? ' dari salinan kedua' : ''}`;
+    // An archive of paths keeps each whole below the folder, and one of a volume keeps what is in it...
+    const found = source.kind === 'paths' ? source.paths.map((path) => `${folder}/${path.replace(/^\/+/, '')}`) : [];
 
     return {
         running: `Sedang dipulihkan ke ${place}...`,
-        succeeded: `Dipulihkan ke ${place}, ${entries ?? 0} entri`,
+        succeeded: `Dipulihkan ke ${place}, ${entries ?? 0} entri${found.length ? `. File-nya di ${found.join(', ')}` : ''}`,
         failed: `Gagal dipulihkan ke ${place}: ${failure}`,
     }[status];
 }
+
+/** What trying out a backup does: a database is restored, and an archive is read back. */
+export const triedAs = ({ kind }: Source) => (kind === 'database' ? 'dipulihkan' : 'dibaca ulang');
 
 export const formatHour = (hour: number) => `${String(hour).padStart(2, '0')}.00`;
 
