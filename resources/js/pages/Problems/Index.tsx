@@ -89,7 +89,7 @@ export default function Index({ problems, interruptions, admin_problems }: Props
                             <div className="min-w-0">
                                 <p className="wrap-anywhere">{title}</p>
                                 <p className="text-xs text-muted-foreground">{hint}</p>
-                                <MutedNote subject={keyOf(problem.entity)} />
+                                <MutedNote subject={`${keyOf(problem.entity)}/${problem.code}`} />
                             </div>
                             <ProblemAction problem={problem} className="ml-auto" />
                         </div>

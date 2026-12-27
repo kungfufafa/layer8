@@ -913,14 +913,19 @@ async fn masalah_and_beranda_say_until_when_a_problem_is_muted(app: Application)
         json!({ "everything": true, "starts_at": "2026-12-24T04:30:00Z", "ends_at": "2026-12-24T06:00:00Z" }),
     )
     .await?;
-    let key = format!("muted.subscription:{}", subscription.id);
+    let key = format!("muted.subscription:{}/subscription_expiry", subscription.id);
 
     let problems = app.get("/problems").acting_as(&admin).await;
+    problems.assert_see("subscription_auto_renew");
     problems.assert_see("domain_registrar_unknown");
     problems
         .assert_inertia()
         .equals(&key, "2026-12-24T06:00:00Z")
-        .missing(&format!("muted.domain:{}", never_alerted.id));
+        .missing(&format!(
+            "muted.subscription:{}/subscription_auto_renew",
+            subscription.id
+        ))
+        .missing(&format!("muted.domain:{}/domain_registrar_unknown", never_alerted.id));
     app.get("/")
         .acting_as(&admin)
         .await

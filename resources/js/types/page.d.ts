@@ -16,7 +16,7 @@ declare module '@inertiajs/core' {
                 closed: string[];
             } | null;
             directory?: Listing[];
-            /** Until when what the page lists is muted, by what it's about, such as `compute_node:5`. */
+            /** Until when what the page lists is muted, by what it's about, such as `subscription:3/subscription_expiry` or `data_store:5`. */
             muted?: Record<string, string>;
             status?: string | null;
         };

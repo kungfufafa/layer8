@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use laravel::time::Timestamp;
 use serde::Serialize;
+use serde_json::json;
 
 use crate::graph::{AdminProblem, Graph, Interruption, Problem};
 use crate::models::{Clearance, DataStore, EntityKey, EntityType, MaintenanceWindow, Role, Subdomain, User};
@@ -88,9 +89,10 @@ impl Windows {
     }
 }
 
-/// Until when what a page lists is muted, by the key that the page knows it by, for what Layer8 alerts about.
-/// Coverage is read in the whole inventory, so that what someone sees on a server that they don't see is marked
-/// too, without naming the server.
+/// Until when what a page lists is muted, by the key that the page knows it by, for what Layer8 alerts about. A
+/// problem of an item goes by the item and its code, such as `subscription:3/subscription_expiry`, since the item
+/// may have problems that are never alerted beside it. Coverage is read in the whole inventory, so that what
+/// someone sees on a server that they don't see is marked too, without naming the server.
 pub async fn muted_marks(
     problems: &[Problem],
     apart: &[AdminProblem],
@@ -106,7 +108,10 @@ pub async fn muted_marks(
     let keys = problems
         .iter()
         .filter(|problem| problem.code.is_alerted())
-        .map(|problem| problem.entity.to_string())
+        .map(|problem| {
+            let code = json!(problem.code);
+            format!("{}/{}", problem.entity, code.as_str().unwrap_or_default())
+        })
         .chain(apart.iter().map(|problem| problem.subject.clone()))
         .chain(interruptions.iter().map(Interruption::key));
 
