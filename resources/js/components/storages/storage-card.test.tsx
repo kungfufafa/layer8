@@ -81,7 +81,9 @@ describe('StorageCard', () => {
 
         expect(screen.getByText(/3 backup yang salinannya sudah sampai tetap tercatat/)).toBeTruthy();
         expect(screen.getByText(/1 backup tanpa salinan tidak tercatat lagi/)).toBeTruthy();
-        expect(screen.getByText(/Kunci enkripsinya tetap bisa ditampilkan admin dengan nama Drive Kantor/)).toBeTruthy();
+        expect(
+            screen.getByText(/Kunci enkripsinya tetap bisa ditampilkan admin dengan nama Drive Kantor/),
+        ).toBeTruthy();
 
         fireEvent.click(screen.getByRole('button', { name: 'Hapus' }));
 
