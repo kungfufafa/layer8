@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::net::IpAddr;
 
 use laravel::prelude::*;
 use serde_json::{Map, Value, json};
@@ -6,6 +7,7 @@ use serde_json::{Map, Value, json};
 use crate::graph::Graph;
 use crate::http::handlers::api::{self, Params};
 use crate::models::{Client, ComputeNode, EntityType, Environment, Lifecycle, Project};
+use crate::rules::is_host_name;
 
 /// The JSON that `ansible-inventory --list` prints, for Ansible's script inventory: every server in use,
 /// in groups by client, project, environment, and category.
@@ -138,13 +140,20 @@ fn inventory(graph: &Graph) -> Value {
     Value::Object(answer)
 }
 
-/// Where Ansible reaches a server: how Layer8 itself does, or else the first address it is known at.
+/// Where Ansible reaches a server: how Layer8 itself does, or else the first address it is known at. A
+/// machine can report anything as its address, also an option that `ssh` would follow on the computer of
+/// whoever runs the playbook.
 fn address_of<'a>(graph: &'a Graph, server: &'a ComputeNode) -> Option<&'a str> {
     graph
         .connection(server)
         .map(|connection| connection.host.as_str())
         .filter(|host| !host.trim().is_empty())
-        .or_else(|| graph.known_addresses(server).first().copied())
+        .or_else(|| {
+            graph
+                .known_addresses(server)
+                .into_iter()
+                .find(|address| address.parse::<IpAddr>().is_ok() || is_host_name(address))
+        })
 }
 
 /// One name for each id. A name that two would share, that Ansible keeps for itself, or that has nothing

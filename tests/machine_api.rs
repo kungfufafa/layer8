@@ -560,6 +560,12 @@ async fn ansible_gets_every_server_with_an_address_by_its_own_name(app: Applicat
         category: ComputeCategory::Host
     })
     .await?;
+    let option = create!(ComputeNode {
+        name: "bajakan",
+        category: ComputeCategory::Host,
+        attributes: json!({ "recorded_public_ip": "-oProxyCommand=touch layer8-pwned" }),
+    })
+    .await?;
     let tricky_client = create!(Client { name: TEMPLATE }).await?;
     let tricky_project = create!(Project {
         client: &tricky_client,
@@ -611,7 +617,10 @@ async fn ansible_gets_every_server_with_an_address_by_its_own_name(app: Applicat
     assert_eq!(plain(&hosts["gudang"])["layer8_clients"], json!([]));
     assert_eq!(
         plain(&inventory["all"]["vars"]),
-        json!({ "layer8_without_address": [{ "kind": "compute_node", "id": without_address.id, "name": "arsip" }] })
+        json!({ "layer8_without_address": [
+            { "kind": "compute_node", "id": without_address.id, "name": "arsip" },
+            { "kind": "compute_node", "id": option.id, "name": "bajakan" },
+        ] })
     );
     assert_eq!(
         groups["client_acme"],

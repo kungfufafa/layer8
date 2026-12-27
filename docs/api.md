@@ -411,7 +411,7 @@ JSON yang dicetak `ansible-inventory --list`, untuk [inventory script](https://d
 
 Nama host dan kelompok bisa berubah kalau server lain diberi nama yang sama. Pakai `layer8_item.id` untuk menunjuk server yang sama dari waktu ke waktu.
 
-**Alamat.** `ansible_host` adalah alamat yang dipakai Layer8 sendiri untuk login lewat SSH, atau alamat pertama yang diketahui kalau server itu tidak dihubungkan lewat SSH. Server tanpa alamat tidak masuk sebagai host, tetapi disebut di `layer8_without_address`, di `vars` milik kelompok `all`, supaya bisa dilengkapi. `children` milik `all` berisi semua kelompok.
+**Alamat.** `ansible_host` adalah alamat yang dipakai Layer8 sendiri untuk login lewat SSH, atau alamat pertama yang diketahui kalau server itu tidak dihubungkan lewat SSH. Yang dipakai hanya alamat IP atau nama host. Server tanpa alamat seperti itu tidak masuk sebagai host, tetapi disebut di `layer8_without_address`, di `vars` milik kelompok `all`, supaya bisa dilengkapi. `children` milik `all` berisi semua kelompok.
 
 **Login.** `ansible_port` dan `ansible_user` hanya ada untuk server yang dihubungkan lewat SSH di Layer8. `ansible_user` adalah akun yang dipakai Layer8 untuk membaca server itu, jadi playbook yang berjalan dengan akun itu mendapat hak akun itu. Pakai `--user`, atau `ansible_user` di `group_vars`, kalau playbook Anda butuh akun lain. Kunci SSH dan password tidak pernah ikut.
 
