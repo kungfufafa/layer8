@@ -1901,7 +1901,7 @@ fn filled(route: &str, conversation: &str) -> String {
 }
 
 /// What each page answers someone: its status and what it shows. `/api/v1` answers a token of theirs instead of
-/// their login, and Terraform asks for one item.
+/// their login, the inventory on one page, and Terraform asks for one item.
 async fn answers(
     app: &Application,
     user: &User,
@@ -1917,6 +1917,9 @@ async fn answers(
         let mut uri = filled(&route.uri, conversation);
         if uri == "/api/v1/terraform" {
             uri.push_str("?kind=client&id=1");
+        }
+        if uri == "/api/v1/inventory" {
+            uri.push_str("?per_page=1000");
         }
         let response = if uri.starts_with("/api/v1/") {
             let (token, value) = ApiToken::issue(user, "upgrade", None, None).await?;
