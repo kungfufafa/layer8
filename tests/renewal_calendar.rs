@@ -6,6 +6,7 @@ use app::models::{
 };
 use ical::IcalParser;
 use ical::parser::ical::component::IcalEvent;
+use laravel::db;
 use laravel::model::{create, update};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
@@ -20,22 +21,27 @@ fn on(date: &str) -> Date {
     date.parse().expect("the date is valid")
 }
 
-/// The address that a page shows once, without its host.
+/// The address that is answered once, without its host.
 fn path_in(text: &str) -> String {
     let address = regex::Regex::new(r"calendar\.ics(?:\?|\\u003f)token=([A-Za-z0-9_-]{43})").expect("a valid pattern");
-    let token = address.captures(text).expect("the address is shown")[1].to_owned();
+    let token = address.captures(text).expect("the address is answered")[1].to_owned();
 
     format!("/calendar.ics?token={token}")
 }
 
-/// Makes someone's address, and returns it as their page shows it.
+/// Makes someone's address, and returns it as the answer to making it holds it.
 async fn make_address(app: &Application, user: &User) -> String {
     let made = app.post("/calendar-feed").acting_as(user).await;
-    made.assert_redirect();
-    let page = app.get("/renewals").acting_as(user).with_cookies_from(&made).await;
-    page.assert_ok();
+    made.assert_ok().assert_header("cache-control", "no-store");
 
-    path_in(&page.text())
+    path_in(made.json()["url"].as_str().expect("the address"))
+}
+
+/// Keeps sessions where a backup finds them, as Layer8 does outside of tests.
+fn database_sessions() -> Application {
+    app::testing::configure()
+        .with_envs([("SESSION_DRIVER", "database")])
+        .create()
 }
 
 /// What a calendar program reads, with what it may not get: a session or a cookie.
@@ -135,6 +141,23 @@ async fn an_address_is_shown_once_kept_as_a_hash_and_replaced(app: Application) 
     read(&app, &first).await.assert_not_found();
     read(&app, &second).await.assert_ok();
     assert_eq!(CalendarFeed::query().count().await?, 1);
+
+    Ok(())
+}
+
+#[laravel::test(app = database_sessions)]
+async fn an_address_never_rests_in_a_session(app: Application) -> laravel::Result<()> {
+    let viewer = User::factory().viewer().create().await?;
+    let made = app.post("/calendar-feed").acting_as(&viewer).await;
+    let path = path_in(made.json()["url"].as_str().expect("the address"));
+    let token = path.trim_start_matches("/calendar.ics?token=");
+    app.get("/renewals").acting_as(&viewer).with_cookies_from(&made).await.assert_ok();
+
+    let sessions: Vec<String> = db::table("sessions").pluck("payload").await?;
+    assert!(!sessions.is_empty(), "the requests kept no session to look into");
+    for payload in sessions {
+        assert!(!payload.contains(token), "the address rests in a session: {payload}");
+    }
 
     Ok(())
 }

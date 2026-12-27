@@ -1,5 +1,5 @@
-import { router } from '@inertiajs/react';
-import { toast } from 'sonner';
+import { router, useHttp } from '@inertiajs/react';
+import { useState } from 'react';
 
 import { CopyBlock } from '@/components/copy-block';
 import { Button } from '@/components/ui/button';
@@ -27,21 +27,37 @@ export interface CalendarHolder extends CalendarFeed {
 interface Props {
     feed: CalendarFeed | null;
     holders: CalendarHolder[];
-    /** The address that was just made, which is shown only now. */
-    url: string | null;
     onClose: () => void;
 }
-
-const options = {
-    preserveScroll: true,
-    onError: (errors: Record<string, string>) => toast.error(Object.values(errors).join(' ')),
-};
 
 const readAt = (feed: CalendarFeed) =>
     feed.read_at ? `terakhir dibaca ${formatDateTime(feed.read_at)}` : 'belum pernah dibaca';
 
-export function CalendarDialog({ feed, holders, url, onClose }: Props) {
-    const make = () => router.post('/calendar-feed', {}, options);
+export function CalendarDialog({ feed, holders, onClose }: Props) {
+    const { processing, post } = useHttp<Record<string, never>, { url: string }>({});
+    /** The address that was just made, which is shown only now. */
+    const [url, setUrl] = useState<string | null>(null);
+    const [refusal, setRefusal] = useState<string | null>(null);
+    const options = {
+        preserveScroll: true,
+        onStart: () => setRefusal(null),
+        onError: (errors: Record<string, string>) => setRefusal(Object.values(errors).join(' ')),
+    };
+
+    const make = async () => {
+        setRefusal(null);
+        try {
+            await post('/calendar-feed', {
+                onSuccess: (made) => {
+                    setUrl(made.url);
+                    router.reload({ only: ['calendar_feed', 'calendar_feeds'] });
+                },
+                onError: (errors) => setRefusal(Object.values(errors).join(' ')),
+            });
+        } catch {
+            setRefusal('Alamatnya gagal dibuat. Coba lagi.');
+        }
+    };
 
     return (
         <Dialog open onOpenChange={(isOpen) => !isOpen && onClose()}>
@@ -50,7 +66,7 @@ export function CalendarDialog({ feed, holders, url, onClose }: Props) {
                     <DialogTitle>Kalender perpanjangan</DialogTitle>
                     <DialogDescription>
                         Langganan, domain, dan sertifikat yang bisa Anda lihat muncul di kalender Anda sebagai acara
-                        seharian di tanggal habisnya. Biaya dan login tidak ikut.
+                        seharian di tanggal habisnya. Biaya, link perpanjangan, dan login tidak ikut.
                     </DialogDescription>
                 </DialogHeader>
                 {url ? (
@@ -98,6 +114,11 @@ export function CalendarDialog({ feed, holders, url, onClose }: Props) {
                         </ul>
                     </div>
                 )}
+                {refusal && (
+                    <p role="alert" className="text-sm text-destructive">
+                        {refusal}
+                    </p>
+                )}
                 <DialogFooter>
                     {feed && !url && (
                         <Button variant="outline" onClick={() => router.delete('/calendar-feed', options)}>
@@ -107,7 +128,9 @@ export function CalendarDialog({ feed, holders, url, onClose }: Props) {
                     {url ? (
                         <Button onClick={onClose}>Selesai</Button>
                     ) : (
-                        <Button onClick={make}>{feed ? 'Ganti alamat' : 'Buat alamat'}</Button>
+                        <Button disabled={processing} onClick={make}>
+                            {feed ? 'Ganti alamat' : 'Buat alamat'}
+                        </Button>
                     )}
                 </DialogFooter>
             </DialogContent>

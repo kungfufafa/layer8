@@ -61,6 +61,14 @@ async fn send_requests_that_carry_secrets(app: Application) -> laravel::Result<(
         .acting_as(&admin)
         .await;
     app.get(format!("/nowhere?token={token}")).await.assert_not_found();
+    let calendar = app.post("/calendar-feed").acting_as(&sari).await.json()["url"]
+        .as_str()
+        .and_then(|url| url.split_once("token="))
+        .map(|(_, token)| token.to_owned())
+        .unwrap_or_default();
+    app.get(format!("/calendar.ics?token={calendar}")).await.assert_ok();
+    app.get(format!("/calendar.ics?token={calendar}x")).await.assert_not_found();
+    secrets.push(calendar);
     let _ = telegram::known_chats(BOT_TOKEN).await;
 
     let second = make_reset_link(&sari).await?.url;
@@ -121,6 +129,9 @@ fn no_line_that_a_request_logs_holds_its_secrets() {
             "POST /login 302",
             "GET /auth/google/callback 302",
             "GET /nowhere 404",
+            "POST /calendar-feed 200",
+            "GET /calendar.ics 200",
+            "GET /calendar.ics 404",
             "POST https://api.telegram.org 200",
         ] {
             assert!(
