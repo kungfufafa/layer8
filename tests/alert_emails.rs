@@ -218,7 +218,7 @@ async fn problems_are_emailed_once_each_and_several_at_once_in_one_message(app: 
 
     let test = headers(&heard[0]);
     assert!(
-        test.contains(&"Subject: Layer8: 2 langganan hampir habis".to_owned()),
+        test.contains(&"Subject: Layer8: Tes dari Layer8".to_owned()),
         "{test:#?}"
     );
     assert!(heard[0].join("\n").contains("Ini cuma tes."));

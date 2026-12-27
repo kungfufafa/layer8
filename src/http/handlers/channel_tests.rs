@@ -5,7 +5,7 @@ use laravel::validation::invalid;
 use crate::actions::{record_success, send_email, send_telegram, send_webhook};
 use crate::http::handlers::notification_channels::Elsewhere;
 use crate::http::inventory::toast;
-use crate::models::{Alert, AlertKind, ChannelKind, NotificationChannel};
+use crate::models::{Alert, ChannelKind, NotificationChannel};
 use crate::rules::KnownTimezone;
 
 /// A channel to try out: a saved one as it is, or what a form holds before it's saved, with what it leaves out
@@ -38,7 +38,7 @@ pub struct TestInput {
     addresses: Option<Vec<String>>,
 }
 
-/// Sends an example of a problem, which says that it's only a test. A saved channel that takes it works again.
+/// Sends a message that says it's only a test. A saved channel that takes it works again.
 pub async fn store(Valid(input): Valid<TestInput>) -> laravel::Result<Redirect> {
     let channel = match input.notification_channel_id {
         Some(id) => Some(NotificationChannel::find_or_fail(id).await?),
@@ -58,8 +58,7 @@ pub async fn store(Valid(input): Valid<TestInput>) -> laravel::Result<Redirect> 
         remove_secret: input.remove_secret,
         addresses: input.addresses.as_deref(),
     };
-    let mut alert = Alert::example(AlertKind::Problem);
-    alert.reason = lang::get!("This is only a test.");
+    let alert = Alert::test();
 
     let outcome = match (kind, &channel) {
         (ChannelKind::Telegram, Some(channel)) => {

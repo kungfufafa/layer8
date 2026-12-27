@@ -752,8 +752,12 @@ async fn a_webhook_can_be_tried_before_and_after_it_is_saved(app: Application) -
         .assert_valid(&[]);
     let [heard] = receiver.heard().try_into().expect("one request");
     assert_eq!(heard.headers["x-layer8-event"], "test");
+    assert_eq!(heard.headers["x-layer8-delivery"], "test");
     let body: serde_json::Value = serde_json::from_str(&heard.body)?;
-    assert_eq!(body["reason"], "Ini cuma tes.");
+    assert_eq!(
+        (&body["id"], &body["title"], &body["reason"], &body["items"]),
+        (&json!("test"), &json!("Tes dari Layer8"), &json!("Ini cuma tes."), &json!([]))
+    );
     let signed = format!("{}.{}", heard.headers["x-layer8-timestamp"], heard.body);
     assert_eq!(
         heard.headers["x-layer8-signature"],

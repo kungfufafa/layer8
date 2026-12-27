@@ -62,6 +62,20 @@ pub struct Announcement {
 }
 
 impl Alert {
+    /// What "send a test" sends, which says that it's a test and names nothing that a receiver could act on.
+    pub fn test() -> Self {
+        Self {
+            kind: AlertKind::Problem,
+            name: lang::get!("Test from Layer8"),
+            reason: lang::get!("This is only a test."),
+            items: Vec::new(),
+            place: None,
+            since: None,
+            until: None,
+            link: "/monitors".to_owned(),
+        }
+    }
+
     /// What happens when a server with two sites goes down and comes back, or two subscriptions expire, to
     /// try a message out with.
     pub fn example(kind: AlertKind) -> Self {
