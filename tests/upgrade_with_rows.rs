@@ -2,14 +2,14 @@
 //! in every table, upgrades and loses nothing. The migrations of that commit build its schema. Every other
 //! migration is newer, and the test picks it up by itself from `database/migrations`.
 //!
-//! A new migration needs something here in four cases. One that means to change a value of an old column names it
+//! A change needs something here in four cases. A migration that means to change a value of an old column names it
 //! in `CHANGED` with why. A new column or table that a migration fills from old rows gets an assertion of its own
-//! about what it holds, as `assert_makers_found` has for the makers of old links. A page that leaves Layer8, such
-//! as a download or a login elsewhere, goes in `NOT_PAGES`. And a page whose parameter is the id of a new table
-//! needs its row: every page is visited by itself with the id 1 for each parameter, but only the old tables are
-//! filled, so that row is added right after the upgrade, before the pages are visited. Migrations whose names
-//! share their first 13 characters, such as `2026_12_26_15`, form a group that runs in its own order, but in any
-//! order with other groups, because pull requests can be merged in any order.
+//! about what it holds, as `assert_makers_found` has for the makers of old links. A route that isn't a page for
+//! people, such as a download, a login elsewhere, or what Prometheus reads, goes in `NOT_PAGES`. And a page whose
+//! parameter is the id of a new table needs its row: every page is visited by itself with the id 1 for each
+//! parameter, but only the old tables are filled, so that row is added right after the upgrade, before the pages
+//! are visited. Migrations whose names share their first 13 characters, such as `2026_12_26_15`, form a group that
+//! runs in its own order, but in any order with other groups, because pull requests can be merged in any order.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -81,11 +81,12 @@ const CHANGED: [(&str, &str, &str); 2] = [
 
 /// Routes that show no page to somebody signed in: the setup that is gone once there is an account, and the ones
 /// that hand over to another service or send a file.
-const NOT_PAGES: [&str; 8] = [
+const NOT_PAGES: [&str; 9] = [
     "/setup",
     "/{fallback}",
     "/api/{fallback}",
     "/_workflow/resume",
+    "/metrics",
     "/backup-destinations/{backup_destination}/authorization",
     "/auth/google/callback",
     "/auth/microsoft/callback",
