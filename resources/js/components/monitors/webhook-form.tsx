@@ -1,6 +1,7 @@
 import { useForm } from '@inertiajs/react';
 import { type SubmitEvent, useState } from 'react';
 
+import { CopyButton } from '@/components/copy-block';
 import { FormField } from '@/components/form-field';
 import { ChannelTest } from '@/components/monitors/channel-test';
 import { Button } from '@/components/ui/button';
@@ -119,16 +120,19 @@ export function WebhookForm({ channel, channels, onClose }: Props) {
                             </button>
                         }
                     >
-                        <Input
-                            id="secret"
-                            autoComplete="off"
-                            className="font-mono"
-                            placeholder={channel ? 'Tidak berubah' : undefined}
-                            value={data.secret}
-                            disabled={data.remove_secret}
-                            aria-invalid={Boolean(errors.secret)}
-                            onChange={(event) => setData('secret', event.target.value.trim())}
-                        />
+                        <div className="flex items-center gap-1">
+                            <Input
+                                id="secret"
+                                autoComplete="off"
+                                className="font-mono"
+                                placeholder={channel ? 'Tidak berubah' : undefined}
+                                value={data.secret}
+                                disabled={data.remove_secret}
+                                aria-invalid={Boolean(errors.secret)}
+                                onChange={(event) => setData('secret', event.target.value.trim())}
+                            />
+                            <CopyButton label="Salin secret" text={data.secret} />
+                        </div>
                     </FormField>
                     {channel && (
                         <label className="flex items-start gap-2">
