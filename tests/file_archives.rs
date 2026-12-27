@@ -45,10 +45,14 @@ impl Ran {
     }
 }
 
-fn run(script: &str, input: &[u8]) -> Ran {
+/// Runs a script with a real shell whose home is `home`, so that a name that wrongly isn't quoted, such as one
+/// with `$HOME` in it, reads or deletes nothing of whoever runs the tests.
+fn run(script: &str, input: &[u8], home: &str) -> Ran {
     let mut shell = Command::new("sh")
         .arg("-c")
         .arg(script)
+        .env("HOME", home)
+        .env("USERPROFILE", home)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -70,16 +74,17 @@ fn run(script: &str, input: &[u8]) -> Ran {
 }
 
 /// A folder of the test's own with the same files in it, named as the shell knows it. Scripts run in it with
-/// `$root` set to it, and find their programs in its `bin` first.
+/// `$root` set to it and their home in its `home`, and find their programs in its `bin` first.
 struct Folder {
     root: String,
 }
 
 impl Folder {
     fn new() -> Self {
-        let folder = Self {
-            root: run("mktemp -d", b"").text(),
-        };
+        let root = run("mktemp -d", b"", "/nonexistent").text();
+        assert!(root.starts_with('/') && root.len() > 1, "{root:?}");
+        let folder = Self { root };
+        folder.sh("mkdir home");
         folder.sh(TREE);
 
         folder
@@ -101,6 +106,7 @@ impl Folder {
                 quote(&self.root)
             ),
             input,
+            &self.path("home"),
         )
     }
 
@@ -137,7 +143,11 @@ impl Folder {
 impl Drop for Folder {
     fn drop(&mut self) {
         let root = quote(&self.root);
-        run(&format!("chmod -R u+rwx {root}; rm -rf {root}"), b"");
+        run(
+            &format!("chmod -R u+rwx {root}; rm -rf {root}"),
+            b"",
+            &self.path("home"),
+        );
     }
 }
 
