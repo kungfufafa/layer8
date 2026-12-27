@@ -10,8 +10,8 @@ use app::models::{
     BackupCopy, BackupDestination, BackupKey, BackupStatus, Change, ChangeAction, ComputeCategory, ComputeNode,
     CopyStatus, CryptKey, DestinationKind, Frequency, SelfBackup, SelfBackupPlan, SubjectType, User,
 };
-use app::support::rclone::sections;
 use app::support::own_database::{Database, Engine};
+use app::support::rclone::sections;
 use laravel::crypt::{Cipher, Encrypter};
 use laravel::db::{AssertSqlSafe, Json};
 use laravel::model::{create, update};
@@ -219,7 +219,12 @@ fn pipe(places: &[(String, PathBuf)], process: &Invocation) -> FakeResult {
     assert!(script.contains(" rcat ") && env == "env" && cat == "cat");
     fs::write(format!("{notes}/status"), "0\n").expect("the notes can be written");
     let source_config = settings_in(source_config.strip_prefix("RCLONE_CONFIG=").expect("its settings"));
-    let target_config = settings_in(&process.env("RCLONE_CONFIG").expect("there are settings").to_string_lossy());
+    let target_config = settings_in(
+        &process
+            .env("RCLONE_CONFIG")
+            .expect("there are settings")
+            .to_string_lossy(),
+    );
     let contents = read_at(places, &source_config, source).expect("the backup is there");
     write_at(places, &target_config, target, &contents);
 
@@ -253,7 +258,9 @@ fn rclone(places: &[(String, PathBuf)], process: &Invocation) -> FakeResult {
 
             process::result()
         }
-        ["cat", target] => read_at(places, &config, target).map_or_else(missing, |contents| process::result().output(contents)),
+        ["cat", target] => {
+            read_at(places, &config, target).map_or_else(missing, |contents| process::result().output(contents))
+        }
         ["lsjson", "--stat", target] => {
             let size = read_at(places, &config, target).expect("the file is there").len();
 
@@ -471,7 +478,10 @@ async fn layer8_comes_back_from_an_encrypted_storage_and_from_its_copy(app: Appl
     })
     .await?;
     let key = BackupKey::keep(&lokal, &CryptKey::random()?).await?;
-    update!(lokal { encryption_key_id: key.id }).await?;
+    update!(lokal {
+        encryption_key_id: key.id
+    })
+    .await?;
     create!(SelfBackupPlan {
         backup_destination_id: lokal.id,
         copy_destination_id: kedua.id,
