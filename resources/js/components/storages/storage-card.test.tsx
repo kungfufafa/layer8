@@ -1,14 +1,17 @@
-import { router } from '@inertiajs/react';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 
 import { StorageCard } from '@/components/storages/storage-card';
 import type { Storage } from '@/types/storages';
 
+const remove = vi.hoisted(() =>
+    vi.fn((_url: string, _options?: { onError?: (errors: Record<string, string>) => void }) => {}),
+);
+
 vi.mock('@inertiajs/react', async (original) => ({
     ...(await original<typeof import('@inertiajs/react')>()),
     usePage: () => ({ props: { user: { role: 'admin', closed: [] } } }),
-    router: { delete: vi.fn(), post: vi.fn(), get: vi.fn() },
+    router: { delete: remove, post: vi.fn(), get: vi.fn() },
 }));
 
 afterEach(() => {
@@ -72,7 +75,7 @@ describe('StorageCard', () => {
     });
 
     it('tells what removing it does to the backups and keys, and why the server refused', async () => {
-        vi.mocked(router.delete).mockImplementation((_url, options) =>
+        remove.mockImplementation((_url, options) =>
             options?.onError?.({ destination: 'Salinan kedua backup dibuat di sini.' }),
         );
         render(<Card />);
@@ -87,7 +90,7 @@ describe('StorageCard', () => {
 
         fireEvent.click(screen.getByRole('button', { name: 'Hapus' }));
 
-        expect(router.delete).toHaveBeenCalledWith('/backup-destinations/7', expect.anything());
+        expect(remove).toHaveBeenCalledWith('/backup-destinations/7', expect.anything());
         expect(screen.getByRole('alert').textContent).toBe('Salinan kedua backup dibuat di sini.');
         expect(screen.getByRole('alertdialog')).toBeTruthy();
     });
