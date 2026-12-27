@@ -1,4 +1,4 @@
-import { router, useHttp, usePage } from '@inertiajs/react';
+import { Link, router, useHttp, usePage } from '@inertiajs/react';
 import { type SubmitEvent } from 'react';
 
 import { CopyBlock } from '@/components/copy-block';
@@ -91,13 +91,12 @@ export function EncryptionDialog({ destination, change, hasSelfBackup, onClose }
                                 <>
                                     {' '}
                                     Layer8 belum punya jadwal backup sendiri.{' '}
-                                    <a
-                                        href={`#${SELF_BACKUP_SECTION}`}
-                                        onClick={onClose}
+                                    <Link
+                                        href={`/backups#${SELF_BACKUP_SECTION}`}
                                         className="text-primary hover:underline"
                                     >
                                         Atur jadwalnya
-                                    </a>
+                                    </Link>
                                 </>
                             )}
                         </AlertDialogDescription>

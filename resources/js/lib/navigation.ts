@@ -2,6 +2,7 @@ import {
     IconAlertTriangle,
     IconBrandTelegram,
     IconCalendarDue,
+    IconCloud,
     IconCloudUpload,
     IconDatabaseExport,
     IconHeartbeat,
@@ -104,6 +105,7 @@ export const menu: { label?: string; items: MenuItem[] }[] = [
                 pages: [
                     ...entityPages('data_store', 'data_resource'),
                     { label: 'Backup', href: '/backups', icon: IconDatabaseExport },
+                    { label: 'Penyimpanan', href: '/backup-destinations', icon: IconCloud },
                 ],
             },
         ],
@@ -155,7 +157,7 @@ export const connectLinks = {
     account: { label: 'Hubungkan akun', href: '/syncs?connect=account', icon: IconPlugConnected },
     server: { label: 'Hubungkan server lewat SSH', href: '/syncs?connect=server', icon: IconTerminal2 },
     telegram: { label: 'Tambah Telegram', href: '/monitors?connect=telegram', icon: IconBrandTelegram },
-    storage: { label: 'Tambah penyimpanan backup', href: '/backups?connect=storage', icon: IconCloudUpload },
+    storage: { label: 'Tambah penyimpanan', href: '/backup-destinations?connect=storage', icon: IconCloudUpload },
     backup: { label: 'Backup database', href: '/backups?connect=backup', icon: IconDatabaseExport },
     ai: { label: 'Hubungkan AI', href: '/evaluations?connect=ai', icon: IconSparkles },
 } satisfies Record<string, PageLink>;
