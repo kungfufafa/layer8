@@ -20,7 +20,7 @@ Daftar token menunjukkan kapan tiap token terakhir dipakai. Waktunya diperbarui 
 
 ### Mencabut token
 
-Tombol cabut ada di baris token, dan token langsung berhenti bekerja. Pemiliknya dan admin bisa mencabut. Admin melihat token semua orang di bagian **Token orang lain**. Pembuatan dan pencabutan tercatat di Riwayat, dengan nama yang melakukannya.
+Tombol cabut ada di baris token, dan token langsung berhenti bekerja. Pemiliknya dan admin bisa mencabut. Admin melihat token semua orang di bagian **Token orang lain**. Token yang dicabut admin tetap ada di daftar pemiliknya, dengan nama admin yang mencabutnya dan kapan, sampai pemiliknya menghapusnya dari daftar. Pembuatan dan pencabutan juga tercatat di Riwayat, dengan nama yang melakukannya.
 
 Token tidak ikut berakhir saat password diganti. Kalau login Anda pernah dipakai orang lain, ganti password, lalu buka **Token API** dan cabut semua token yang tidak Anda kenali.
 

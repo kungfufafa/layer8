@@ -1020,6 +1020,25 @@ async fn only_its_owner_and_an_admin_take_a_token_back(app: Application) -> lara
         .await
         .assert_status(401);
 
+    let page = app.get("/api-tokens").acting_as(&admin).await.assert_inertia();
+    assert_eq!(page.prop("tokens"), Some(&json!([])));
+    app.delete(format!("/api-tokens/{}", second.id))
+        .acting_as(&admin)
+        .await
+        .assert_not_found();
+    let page = app.get("/api-tokens").acting_as(&owner).await.assert_inertia();
+    let told = page.prop("tokens").map(|tokens| tokens[0].clone()).unwrap_or_default();
+    assert_eq!(
+        (told["name"].clone(), told["revoked_by"].clone()),
+        (json!("dua"), json!(admin.name))
+    );
+    assert!(told["revoked_at"].is_string());
+    app.delete(format!("/api-tokens/{}", second.id))
+        .acting_as(&owner)
+        .await
+        .assert_redirect();
+    assert_eq!(ApiToken::query().count().await?, 0);
+
     let taken_back: Vec<(Option<u64>, String)> = Change::query()
         .filter(Change::action.eq(ChangeAction::Revoke))
         .get()

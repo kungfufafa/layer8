@@ -294,6 +294,7 @@
     "Its SSL certificate isn't valid.": "Sertifikat SSL-nya tidak sah.",
     "New recovery codes were made, and the old ones don't work anymore.": "Kode cadangan baru sudah dibuat. Yang lama tidak berlaku lagi.",
     "The token was taken back. Nothing can read Layer8 with it anymore.": "Token sudah dicabut. Tidak ada lagi yang bisa membaca Layer8 dengan token itu.",
+    "The token left your list.": "Token sudah dihapus dari daftar.",
     "Next": "Berikutnya",
     "No key opens these :count secrets, so they stay as they are:": "Tidak ada kunci yang bisa membuka :count rahasia ini, jadi dibiarkan apa adanya:",
     "No key opens what :count changes in the history hid, so it stays as it is.": "Tidak ada kunci yang bisa membuka nilai tersembunyi dari :count perubahan di riwayat, jadi dibiarkan apa adanya.",

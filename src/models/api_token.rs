@@ -25,6 +25,9 @@ pub struct ApiToken {
     pub expires_at: Option<Timestamp>,
     /// Written at most once a minute, so that a busy script doesn't write on every request.
     pub last_used_at: Option<Timestamp>,
+    /// When someone other than its owner took it back, which its owner is shown until they clear it.
+    pub revoked_at: Option<Timestamp>,
+    pub revoked_by: Option<String>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
     #[belongs_to_many]
@@ -47,6 +50,8 @@ impl ApiToken {
             sees_all_clients: clients.is_none(),
             expires_at,
             last_used_at: None::<Timestamp>,
+            revoked_at: None::<Timestamp>,
+            revoked_by: None::<String>,
         })
         .await?;
         token.clients().sync(clients.unwrap_or_default()).await?;
@@ -54,7 +59,7 @@ impl ApiToken {
         Ok((token, value))
     }
 
-    /// The token that this value opens, unless it ended.
+    /// The token that this value opens, unless it ended or was taken back.
     pub async fn opened_by(value: &str) -> laravel::Result<Option<Self>> {
         if !value.starts_with(PREFIX) {
             return Ok(None);
@@ -64,7 +69,7 @@ impl ApiToken {
             .first()
             .await?;
 
-        Ok(token.filter(|token| !token.has_expired()))
+        Ok(token.filter(|token| !token.has_expired() && token.revoked_at.is_none()))
     }
 
     pub fn has_expired(&self) -> bool {
