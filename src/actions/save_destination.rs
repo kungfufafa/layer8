@@ -224,6 +224,18 @@ pub async fn delete_destination(destination: BackupDestination) -> laravel::Resu
         invalid!(destination => lang::get!("Layer8 itself is backed up here. Choose another storage for it first."));
     }
 
+    let keeps_copies = BackupPlan::query()
+        .filter(BackupPlan::copy_destination_id.eq(destination.id))
+        .exists()
+        .await?
+        || SelfBackupPlan::current()
+            .await?
+            .is_some_and(|plan| plan.copy_destination_id == Some(destination.id));
+
+    if keeps_copies {
+        invalid!(destination => lang::get!("Second copies of backups are made here. Choose another second storage first."));
+    }
+
     destination.delete().await?;
 
     Ok(())

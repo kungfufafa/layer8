@@ -3,13 +3,14 @@ use laravel::model::{create, update};
 use laravel::prelude::*;
 
 use crate::actions::backup_plans::describe_plan;
+use crate::actions::{Aged, copy_after_backup, crypt_key, delete_copy, expired, open_storage};
 use crate::jobs::{BackUp, TestBackup};
 use crate::models::{
-    Backup, BackupDestination, BackupFile, BackupPlan, BackupStatus, Change, ChangeAction, ComputeNode, DataResource,
-    DataStore, ServerConnection, SshKey,
+    Backup, BackupCopy, BackupDestination, BackupFile, BackupKey, BackupPlan, BackupStatus, Change, ChangeAction,
+    ComputeNode, CopyStatus, DataResource, DataStore, ServerConnection, SshKey,
 };
 use crate::sources::{FoundDatabase, dump_script, find_databases, restore_script};
-use crate::support::rclone::Storage;
+use crate::support::rclone::{Storage, stored};
 use crate::support::ssh::{Session, quote};
 
 /// How often a plan's backups are tried out.
@@ -53,7 +54,7 @@ pub async fn start_due_backups() -> laravel::Result<()> {
 }
 
 pub async fn back_up(mut backup: Backup) -> laravel::Result<()> {
-    let route = match open(&backup).await? {
+    let route = match open(&backup, Side::First).await? {
         Ok(route) => route,
         Err(failure) => return finish(&mut backup, Some(failure)).await,
     };
@@ -79,31 +80,41 @@ pub async fn back_up(mut backup: Backup) -> laravel::Result<()> {
     finish(&mut backup, (!is_complete).then(|| failures.join("\n"))).await?;
 
     if is_complete {
-        delete_expired(&route, &backup).await?;
+        copy_after_backup(&backup, &route.plan).await?;
+        delete_expired(&route).await?;
 
         if route.plan.tests_restores && is_test_due(&route.plan).await? {
-            start_test(backup).await?;
+            start_test(backup, Side::First).await?;
         }
     }
 
     route.keep_config().await
 }
 
+/// Where a backup is read from: its own storage, or the storage of its second copy.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum Side {
+    #[default]
+    First,
+    Copy,
+}
+
 /// Tries a backup out, unless that's happening already.
-pub async fn start_test(mut backup: Backup) -> laravel::Result<()> {
+pub async fn start_test(mut backup: Backup, side: Side) -> laravel::Result<()> {
     if backup.is_testing {
         return Ok(());
     }
 
     update!(backup { is_testing: true }).await?;
-    TestBackup { backup }.dispatch().await?;
+    TestBackup { backup, side }.dispatch().await?;
 
     Ok(())
 }
 
 /// Restores every file of a backup, each into a temporary database next to the real one.
-pub async fn test_backup(mut backup: Backup) -> laravel::Result<()> {
-    let failures = match open(&backup).await? {
+pub async fn test_backup(mut backup: Backup, side: Side) -> laravel::Result<()> {
+    let failures = match open(&backup, side).await? {
         Err(failure) => vec![failure],
         Ok(route) => {
             let mut failures = Vec::new();
@@ -177,7 +188,7 @@ async fn finish(backup: &mut Backup, failure: Option<String>) -> laravel::Result
     .await
 }
 
-async fn open(backup: &Backup) -> laravel::Result<Result<Route, String>> {
+async fn open(backup: &Backup, side: Side) -> laravel::Result<Result<Route, String>> {
     let plan = BackupPlan::find_or_fail(backup.backup_plan_id).await?;
     let server = ComputeNode::find_or_fail(plan.compute_node_id).await?;
     let connection = ServerConnection::query()
@@ -212,11 +223,14 @@ async fn open(backup: &Backup) -> laravel::Result<Result<Route, String>> {
         )));
     }
 
-    let destination = BackupDestination::find_or_fail(backup.backup_destination_id).await?;
+    let (destination, storage) = match kept_at(backup, side).await? {
+        Ok(kept) => kept,
+        Err(failure) => return Ok(Err(failure)),
+    };
     let store = DataStore::find_or_fail(plan.data_store_id).await?;
 
     Ok(Ok(Route {
-        storage: Storage::open(&destination.decrypted()?, &destination.folder)?,
+        storage,
         session: Session::open(&login, &private_key)?,
         databases: found.databases,
         folder: format!("{}/{}", file_name(&server.name), file_name(&store.name)),
@@ -311,23 +325,80 @@ async fn record_databases(route: &Route) -> laravel::Result<()> {
     describe_plan(&route.plan).await
 }
 
-/// Deletes backups that were kept long enough, but never the one that was just made.
-async fn delete_expired(route: &Route, latest: &Backup) -> laravel::Result<()> {
+/// The storage that keeps a backup or its second copy, opened the way that it's kept there.
+pub async fn kept_at(backup: &Backup, side: Side) -> laravel::Result<Result<(BackupDestination, Storage), String>> {
+    let (destination_id, key_id) = match side {
+        Side::First => (backup.backup_destination_id, backup.encryption_key_id),
+        Side::Copy => {
+            let copy = BackupCopy::query()
+                .filter(BackupCopy::backup_id.eq(backup.id))
+                .filter(BackupCopy::status.eq(CopyStatus::Succeeded))
+                .first()
+                .await?;
+            let Some(copy) = copy else {
+                return Ok(Err(lang::get!("This backup has no second copy.")));
+            };
+
+            (copy.backup_destination_id, copy.encryption_key_id)
+        }
+    };
+    let destination = BackupDestination::find_or_fail(destination_id).await?;
+    let key = match crypt_key(key_id).await? {
+        Ok(key) => key,
+        Err(failure) => return Ok(Err(failure)),
+    };
+
+    Ok(open_storage(&destination, key.as_ref())
+        .await
+        .map(|storage| (destination, storage)))
+}
+
+/// Deletes the backups of the plan at its storage that were kept long enough, with their copies, as [`expired`]
+/// says. What a plan kept at a storage that it doesn't use anymore stays there.
+async fn delete_expired(route: &Route) -> laravel::Result<()> {
     let expiry = (laravel::now() - route.plan.keep_days.days()).timestamp();
-    let expired = Backup::query()
+    let backups = Backup::query()
         .filter(Backup::backup_plan_id.eq(route.plan.id))
         .filter(Backup::backup_destination_id.eq(route.destination.id))
-        .filter(Backup::started_at.lt(expiry))
-        .filter(Backup::id.ne(latest.id))
+        .filter(Backup::status.ne(BackupStatus::Running))
+        .latest(Backup::started_at)
         .get()
         .await?;
+    let mut copies = BackupCopy::query()
+        .filter(BackupCopy::backup_plan_id.eq(route.plan.id))
+        .get()
+        .await?;
+    let copy_of =
+        |backup: &Backup, copies: &[BackupCopy]| copies.iter().position(|copy| copy.backup_id == Some(backup.id));
+    let aged: Vec<Aged> = backups
+        .iter()
+        .map(|backup| Aged {
+            id: backup.id,
+            is_old: backup.started_at < expiry,
+            has_succeeded: backup.status == BackupStatus::Succeeded,
+            copy: copy_of(backup, &copies).map(|at| copies[at].status),
+        })
+        .collect();
+    let expired = expired(&aged);
 
-    for backup in expired {
+    for backup in backups.into_iter().filter(|backup| expired.contains(&backup.id)) {
+        let files: Vec<String> = backup.files.0.iter().map(|file| file.path.clone()).collect();
+
+        if let Some(at) = copy_of(&backup, &copies)
+            && !delete_copy(copies.remove(at), &files, false).await?
+        {
+            continue;
+        }
+
         let mut is_deleted = true;
 
-        for file in &backup.files.0 {
-            if let Err(failure) = route.storage.delete(&file.path).await {
-                tracing::warn!(path = file.path, failure, "an expired backup couldn't be deleted");
+        for path in &files {
+            if let Err(failure) = route
+                .storage
+                .delete(&stored(path, backup.encryption_key_id.is_some()))
+                .await
+            {
+                tracing::warn!(path, failure, "an expired backup couldn't be deleted");
                 is_deleted = false;
             }
         }
@@ -341,7 +412,7 @@ async fn delete_expired(route: &Route, latest: &Backup) -> laravel::Result<()> {
         tracing::warn!(folder = route.folder, failure, "leftovers couldn't be deleted");
     }
 
-    Ok(())
+    BackupKey::forget_unused(route.destination.id).await
 }
 
 async fn is_test_due(plan: &BackupPlan) -> laravel::Result<bool> {

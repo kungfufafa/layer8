@@ -1,10 +1,11 @@
 use laravel::queue::{Queueable, job};
 
+use crate::actions::Side;
 use crate::actions::{
-    back_up, back_up_self, check_destination, evaluate, fail_backup, fail_evaluation, fail_self_backup, fail_test,
-    finish_rclone_installation, stop_rclone_installation, test_backup,
+    back_up, back_up_self, check_destination, copy_backup, evaluate, fail_backup, fail_copy, fail_evaluation,
+    fail_self_backup, fail_test, finish_rclone_installation, start_copy, stop_rclone_installation, test_backup,
 };
-use crate::models::{BACKUP_TIMEOUT_HOURS, Backup, BackupDestination, Evaluation, SelfBackup};
+use crate::models::{BACKUP_TIMEOUT_HOURS, Backup, BackupCopy, BackupDestination, Evaluation, SelfBackup};
 
 /// Copies every database of a plan.
 #[derive(Queueable)]
@@ -18,10 +19,19 @@ pub struct BackUpLayer8 {
     pub backup: SelfBackup,
 }
 
+/// Copies a backup to a second storage, which is tried again later when it fails.
+#[derive(Queueable)]
+pub struct CopyBackup {
+    pub copy: BackupCopy,
+}
+
 /// Restores a backup into a temporary database, to know that it can be relied on.
 #[derive(Queueable)]
 pub struct TestBackup {
     pub backup: Backup,
+    /// Older jobs in the queue don't say, and read the backup's own storage.
+    #[serde(default)]
+    pub side: Side,
 }
 
 #[job(timeout = BACKUP_TIMEOUT_HOURS.hours())]
@@ -38,7 +48,12 @@ impl BackUp {
 #[job(timeout = BACKUP_TIMEOUT_HOURS.hours())]
 impl BackUpLayer8 {
     async fn handle(self) -> laravel::Result<()> {
-        back_up_self(self.backup).await.map(drop)
+        let (_, copy) = back_up_self(self.backup).await?;
+
+        match copy {
+            Some(copy) => start_copy(copy).await,
+            None => Ok(()),
+        }
     }
 
     async fn failed(self, error: &laravel::Error) -> laravel::Result<()> {
@@ -46,10 +61,26 @@ impl BackUpLayer8 {
     }
 }
 
+// The lock outlasts the job, so that a copy that waits in the queue isn't queued again meanwhile...
+#[job(unique_for = (BACKUP_TIMEOUT_HOURS + 1).hours(), timeout = BACKUP_TIMEOUT_HOURS.hours())]
+impl CopyBackup {
+    fn unique_id(&self) -> u64 {
+        self.copy.id
+    }
+
+    async fn handle(self) -> laravel::Result<()> {
+        copy_backup(self.copy).await.map(drop)
+    }
+
+    async fn failed(self, error: &laravel::Error) -> laravel::Result<()> {
+        fail_copy(self.copy, error).await
+    }
+}
+
 #[job(timeout = 12.hours())]
 impl TestBackup {
     async fn handle(self) -> laravel::Result<()> {
-        test_backup(self.backup).await
+        test_backup(self.backup, self.side).await
     }
 
     async fn failed(self, error: &laravel::Error) -> laravel::Result<()> {

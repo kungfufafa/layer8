@@ -12,8 +12,8 @@ use crate::graph::{Graph, SelfBackupState};
 use crate::http::handlers::backup_destinations::authorization;
 use crate::http::inventory::toast;
 use crate::models::{
-    Backup, BackupDestination, BackupPlan, BackupStatus, Clearance, ComputeNode, DataStore, EntityKey, Role,
-    SelfBackup, SshKey,
+    Backup, BackupCopy, BackupDestination, BackupPlan, BackupStatus, Clearance, ComputeNode, DataStore, EntityKey,
+    Role, SelfBackup, SshKey,
 };
 use crate::sources::{FoundStore, find_databases};
 use crate::support::{credentials, rclone};
@@ -40,6 +40,7 @@ pub async fn index() -> laravel::Result<Page> {
             backup.hide_failures();
         }
     }
+    let copies = copies(&access).await?;
     let plans: Vec<Value> = graph
         .backup_plans
         .iter()
@@ -56,6 +57,7 @@ pub async fn index() -> laravel::Result<Page> {
                 "server": server.map(|server| &server.name),
                 "engine": plan.engine,
                 "backup_destination_id": plan.backup_destination_id,
+                "copy_destination_id": plan.copy_destination_id,
                 "frequency": plan.frequency,
                 "hour": plan.hour,
                 "timezone": plan.timezone,
@@ -66,7 +68,10 @@ pub async fn index() -> laravel::Result<Page> {
                     .clone()
                     .find(|backup| backup.status == BackupStatus::Succeeded)
                     .map(|backup| backup.started_at),
-                "backups": own.take(SHOWN).collect::<Vec<_>>(),
+                "backups": own
+                    .take(SHOWN)
+                    .map(|backup| with_copy(backup, copies.iter().find(|copy| copy.backup_id == Some(backup.id))))
+                    .collect::<Vec<_>>(),
             })
         })
         .collect();
@@ -107,6 +112,25 @@ pub async fn index() -> laravel::Result<Page> {
     ))
 }
 
+/// The copies of backups, with why one failed for whoever may see its storage.
+async fn copies(access: &Clearance) -> laravel::Result<Vec<BackupCopy>> {
+    let mut copies = BackupCopy::query().get().await?;
+    for copy in &mut copies {
+        if !access.may_view_storage(copy.backup_destination_id) {
+            copy.hide_failure();
+        }
+    }
+
+    Ok(copies)
+}
+
+fn with_copy(backup: &impl serde::Serialize, copy: Option<&BackupCopy>) -> Value {
+    let mut backup = json!(backup);
+    backup["copy"] = json!(copy);
+
+    backup
+}
+
 /// The backups of Layer8 itself, which only admins see, like the storages that keep them.
 async fn self_backup(graph: &Graph) -> laravel::Result<Value> {
     let backups = SelfBackup::query()
@@ -114,9 +138,22 @@ async fn self_backup(graph: &Graph) -> laravel::Result<Value> {
         .limit(SELF_SHOWN)
         .get()
         .await?;
+    let copies = BackupCopy::query()
+        .filter(BackupCopy::self_backup_id.is_not_null())
+        .get()
+        .await?;
+    let backups: Vec<Value> = backups
+        .iter()
+        .map(|backup| {
+            with_copy(
+                backup,
+                copies.iter().find(|copy| copy.self_backup_id == Some(backup.id)),
+            )
+        })
+        .collect();
     let state = SelfBackupState::load().await?;
     let is_overdue = state.is_overdue(graph);
-    let is_running = backups.first().is_some_and(SelfBackup::is_running);
+    let is_running = SelfBackup::latest().await?.is_some_and(|backup| backup.is_running());
 
     Ok(json!({
         "plan": state.plan,
