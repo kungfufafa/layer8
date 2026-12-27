@@ -311,6 +311,40 @@ async fn a_site_down_before_a_window_and_still_down_after_it_is_not_told_again(
     Ok(())
 }
 
+/// A site told down comes back, falls again, and comes back in windows that last longer than sendings are kept.
+/// Its channel's last word was that it's down, so it's told up once they're over.
+#[laravel::test]
+async fn up_is_told_after_windows_that_last_longer_than_sendings_are_kept(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    add_telegram(&app, &admin).await?;
+    let (toko, _) = two_sides().await?;
+    app.travel_to(at("2026-12-24T03:00:00Z"));
+    run(&app, 1, MINUTE, 200, true).await?;
+    assert_eq!(run(&app, 4, MINUTE, 502, true).await?, [DOWN]);
+    mute(
+        &app,
+        &admin,
+        json!({ "compute_node_id": toko.server.id, "ends_at": "2027-01-23T03:00:00Z" }),
+    )
+    .await?;
+    mute(
+        &app,
+        &admin,
+        json!({ "client_id": toko.client.id, "starts_at": "2027-01-22T03:00:00Z", "ends_at": "2027-02-10T03:00:00Z" }),
+    )
+    .await?;
+
+    for site in [200, 502, 200] {
+        assert_eq!(run(&app, 60, MINUTE, site, true).await?, Vec::<String>::new());
+    }
+    assert_eq!(Outage::query().count().await?, 2);
+    // Until 2027-02-09T06:05...
+    assert_eq!(run(&app, 94, 12 * HOUR, 200, true).await?, Vec::<String>::new());
+    assert_eq!(run(&app, 3, 12 * HOUR, 200, true).await?, [UP]);
+
+    Ok(())
+}
+
 #[laravel::test]
 async fn overlapping_and_touching_windows_mute_until_the_last_of_them_ends(app: Application) -> laravel::Result<()> {
     let admin = User::factory().create().await?;

@@ -774,14 +774,70 @@ async fn give_up_on_the_dead(now: Timestamp) -> laravel::Result<()> {
     Ok(())
 }
 
+/// Forgets what was sent a while ago, apart from what a channel heard last about a monitor while that is that it's
+/// down, so that the channel hears that it's up again however long that takes.
 async fn forget_old(now: Timestamp) -> laravel::Result<()> {
-    AlertSending::query()
+    let old = AlertSending::query()
         .filter(AlertSending::state.is_in([SendingState::Sent, SendingState::Failed, SendingState::Dropped]))
         .filter(AlertSending::created_at.lt(now - KEPT_HOURS.hours()))
-        .delete()
+        .get()
         .await?;
+    let kept = last_words_that_tell_down(&old).await?;
+    let forgotten: Vec<u64> = old
+        .iter()
+        .map(|sending| sending.id)
+        .filter(|id| !kept.contains(id))
+        .collect();
+
+    if !forgotten.is_empty() {
+        AlertSending::query()
+            .filter(AlertSending::id.is_in(forgotten))
+            .delete()
+            .await?;
+    }
 
     Ok(())
+}
+
+/// Of these sendings, those that tell that a monitor is down and are the last that their channel heard about it.
+async fn last_words_that_tell_down(sendings: &[AlertSending]) -> laravel::Result<BTreeSet<u64>> {
+    let monitors: BTreeSet<u64> = sendings
+        .iter()
+        .filter(|sending| sending.state == SendingState::Sent && tells_down(sending))
+        .flat_map(|sending| sending.subjects.iter().filter_map(|text| Subject::parse(text)))
+        .filter_map(|subject| match subject {
+            Subject::Monitor(id) => Some(id),
+            _ => None,
+        })
+        .collect();
+    if monitors.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+
+    let heard = AlertSending::query()
+        .filter(AlertSending::state.eq(SendingState::Sent))
+        .filter(any_subject(monitors.iter().copied().map(Subject::Monitor)))
+        .get()
+        .await?;
+    let mut last: BTreeMap<(u64, u64), &AlertSending> = BTreeMap::new();
+    for sending in &heard {
+        for monitor in &monitors {
+            if sending.subjects.contains(&Subject::Monitor(*monitor).to_string()) {
+                let known = last
+                    .entry((sending.notification_channel_id, *monitor))
+                    .or_insert(sending);
+                if sending.id > known.id {
+                    *known = sending;
+                }
+            }
+        }
+    }
+
+    Ok(last
+        .into_values()
+        .filter(|sending| tells_down(sending))
+        .map(|sending| sending.id)
+        .collect())
 }
 
 /// Hands a channel's due sendings to the queue, noting when, so that the scheduler takes over if it waits.

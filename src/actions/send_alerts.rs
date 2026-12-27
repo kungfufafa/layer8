@@ -9,12 +9,9 @@ use serde_json::{Map, Value};
 use crate::actions::{Subject, announce, drop_what_is_over, hand_out_due, heard_down, send_overdue};
 use crate::graph::{AdminProblem, Graph, Interruption, Part, ProblemCode, Target, Windows, admin_problems};
 use crate::models::{
-    Alert, AlertItem, AlertKind, Announcement, LONGEST_WINDOW_DAYS, Monitor, MonitorStatus, NotificationChannel,
-    Outage, Process, Subscription, SyncFailure, format_time,
+    Alert, AlertItem, AlertKind, Announcement, Monitor, MonitorStatus, NotificationChannel, Outage, Process,
+    Subscription, SyncFailure, format_time,
 };
-
-/// After this long, nobody needs to hear anymore that something came back.
-const RECENT_HOURS: i64 = 24;
 
 /// Tells every channel what went down, came back, is about to expire, or is otherwise wrong until
 /// someone solves it. Each channel gets each alert once, and one that fails is tried again on its own.
@@ -47,7 +44,7 @@ async fn decide() -> laravel::Result<()> {
 
     let graph = Graph::load().await?;
     let now = laravel::now().timestamp();
-    let windows = Windows::ending_after(now - RECENT_HOURS.hours()).await?;
+    let windows = Windows::open_at(now).await?;
     let mut targets = graph.targets();
     targets.retain(|target| !target.monitor.is_paused);
     let is_muted = |monitor_id: u64| {
@@ -80,12 +77,12 @@ async fn decide() -> laravel::Result<()> {
     }
 
     let mut recovered = Outage::query()
-        .filter(Outage::ended_at.gt(now - (RECENT_HOURS + LONGEST_WINDOW_DAYS * 24).hours()))
+        .filter(Outage::ended_at.is_not_null())
         .filter(Outage::is_end_announced.eq(false))
         .order_by(Outage::id)
         .get()
         .await?;
-    recovered.retain(|outage| !is_muted(outage.monitor_id) && is_recent(&graph, &targets, &windows, outage, now));
+    recovered.retain(|outage| !is_muted(outage.monitor_id));
 
     for group in group(&targets, recovered) {
         let heard = heard_down(&channels, &group.ids()).await?;
@@ -111,29 +108,6 @@ async fn decide() -> laravel::Result<()> {
     warn_about_problems(&channels, &graph, &windows).await?;
 
     hand_out_due().await
-}
-
-/// Whether an outage ended lately enough to be news: in the last day, or in a window that ended in the last day,
-/// which kept it from being told.
-fn is_recent(
-    graph: &Graph,
-    targets: &[Target<'_>],
-    windows: &Windows,
-    outage: &Outage,
-    now: Timestamp,
-) -> bool {
-    let Some(ended_at) = outage.ended_at else {
-        return false;
-    };
-    let item = targets
-        .iter()
-        .find(|target| target.monitor.id == outage.monitor_id)
-        .and_then(|target| graph.watched_by(target.monitor));
-
-    ended_at > now - RECENT_HOURS.hours()
-        || windows
-            .iter()
-            .any(|window| window.ends_at <= now && window.is_open_at(ended_at) && graph.covers(windows, window, item))
 }
 
 /// Outages that belong together, because they're on the same server.
