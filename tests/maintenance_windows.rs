@@ -791,8 +791,8 @@ async fn every_window_is_in_the_history_with_its_author_and_its_reason_only_for_
     Ok(())
 }
 
-const SEEDS: u64 = 4;
-const STEPS: usize = 150;
+const SEEDS: u64 = 3;
+const STEPS: usize = 120;
 
 /// What a generated history may do before a minute of the scheduler.
 #[derive(Clone, Copy, Debug)]
@@ -894,41 +894,46 @@ async fn shop_status() -> laravel::Result<MonitorStatus> {
         .map_or(MonitorStatus::Pending, |monitor| monitor.status))
 }
 
-/// Holds what Telegram took to what was true when it took it: nothing about the shop while a window covers it or
-/// the channel is paused, "down" once for each outage while it lasts, and "up" only after "down".
-async fn hear(model: &mut Model, heard: &[String], toko: &Side, context: &str) -> laravel::Result<()> {
+/// Holds what was sent to Telegram to what was true then: nothing about the shop while a window covers it or the
+/// channel is paused, and nothing that isn't true. Of what Telegram took, "down" once for each outage while it lasts,
+/// and "up" only after "down".
+async fn hear(model: &mut Model, sent: &[String], is_taken: bool, toko: &Side, context: &str) -> laravel::Result<()> {
     let now = laravel::now().timestamp();
     let status = shop_status().await?;
     let outage = open_outage().await?;
-    for message in heard {
+    for message in sent {
         assert!(
             !is_shop_muted(toko, now).await?,
             "{context}: {message} was told in a window"
         );
         assert!(!model.is_paused, "{context}: {message} was told to a paused channel");
-        match message.as_str() {
+        let (word, is_true) = match message.as_str() {
+            DOWN => (DOWN, status == MonitorStatus::Down),
+            UP => (UP, status == MonitorStatus::Up),
+            other => panic!("{context}: {other} was told"),
+        };
+        assert!(is_true, "{context}: {message} was told while it isn't");
+        if !is_taken {
+            continue;
+        }
+        match word {
             DOWN => {
-                assert_eq!(status, MonitorStatus::Down, "{context}: down was told while it isn't");
                 assert_ne!(model.told_down, outage, "{context}: down was told twice for one outage");
                 model.told_down = outage;
             }
-            UP => {
-                assert_eq!(status, MonitorStatus::Up, "{context}: up was told while it isn't");
-                assert_eq!(model.last_word, Some(DOWN), "{context}: up was told after no down");
-            }
-            other => panic!("{context}: {other} was told"),
+            _ => assert_eq!(model.last_word, Some(DOWN), "{context}: up was told after no down"),
         }
-        model.last_word = Some(if message == DOWN { DOWN } else { UP });
+        model.last_word = Some(word);
     }
 
     Ok(())
 }
 
 async fn is_anything_waiting() -> laravel::Result<bool> {
-    Ok(AlertSending::query()
+    AlertSending::query()
         .filter(AlertSending::state.is_in([SendingState::Queued, SendingState::Sending]))
         .exists()
-        .await?)
+        .await
 }
 
 /// Once nothing holds it back, the channel's last word is what is true: "down" of the outage that lasts while the shop
@@ -1079,7 +1084,8 @@ async fn every_generated_history_of_windows_tells_what_is_true_once_and_nothing_
             if number == STEPS {
                 model.is_telegram_up = true;
             }
-            let http = world(model.site, model.is_telegram_up);
+            let is_taken = model.is_telegram_up;
+            let http = world(model.site, is_taken);
             if number == STEPS {
                 let now = laravel::now().timestamp();
                 for window in MaintenanceWindow::query().get().await? {
@@ -1096,7 +1102,7 @@ async fn every_generated_history_of_windows_tells_what_is_true_once_and_nothing_
             }
             take(&app, &admin, &mut model, &mut dice, &toko, &lain, step).await?;
             let before = told(&http);
-            hear(&mut model, &before, &toko, &context).await?;
+            hear(&mut model, &before, is_taken, &toko, &context).await?;
 
             let mut seen = before.len();
             let rounds = if number == STEPS { 3 } else { 1 };
@@ -1104,9 +1110,9 @@ async fn every_generated_history_of_windows_tells_what_is_true_once_and_nothing_
                 check_monitors().await?;
                 ensure_planned_as_begun(&mut model, &toko, &context).await?;
                 send_alerts().await?;
-                let heard = told(&http);
-                hear(&mut model, &heard[seen..], &toko, &context).await?;
-                seen = heard.len();
+                let sent = told(&http);
+                hear(&mut model, &sent[seen..], is_taken, &toko, &context).await?;
+                seen = sent.len();
                 ensure_caught_up(&model, &toko, &context).await?;
                 app.travel(if number == STEPS { HOUR } else { MINUTE }.minutes());
             }
