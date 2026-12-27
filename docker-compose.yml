@@ -14,6 +14,7 @@ x-layer8: &layer8
         RCLONE_PATH: ${RCLONE_PATH:-}
         CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-}
         LOG_LEVEL: ${LOG_LEVEL:-info,rustls_platform_verifier=off}
+        LOG_FORMAT: ${LOG_FORMAT:-}
         MAIL_MAILER: ${MAIL_MAILER:-}
         MAIL_HOST: ${MAIL_HOST:-}
         MAIL_PORT: ${MAIL_PORT:-}
