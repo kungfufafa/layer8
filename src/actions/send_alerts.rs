@@ -342,7 +342,7 @@ struct Condition {
     detail: String,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum ConditionKind {
     Process,
     Expiry,
@@ -676,5 +676,41 @@ impl ConditionKind {
             until: None,
             link: link.to_owned(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use laravel::Application;
+    use serde_json::{Map, json};
+
+    use super::*;
+    use crate::graph::Severity;
+
+    fn problem(values: Map<String, Value>) -> AdminProblem {
+        AdminProblem {
+            code: ProblemCode::DataStale,
+            severity: Severity::Error,
+            subject: "layer8:self_backup".to_owned(),
+            label: "Layer8".to_owned(),
+            values,
+        }
+    }
+
+    #[laravel::test(app = crate::testing::create)]
+    async fn a_code_without_words_of_its_own_is_told_under_its_name(_app: Application) -> laravel::Result<()> {
+        let no_time = |_| -> laravel::Result<String> { Err(laravel::Error::msg("no time is described")) };
+
+        let (kind, stage, detail) = describe_apart(&problem(Map::new()), no_time)?;
+        assert_eq!(
+            (kind, stage.as_str(), detail.as_str()),
+            (ConditionKind::Other, "data_stale", "Cara menanganinya ada di halaman Masalah.")
+        );
+
+        let reason = json!({ "reason": "The copy at the provider is a week old." });
+        let (_, _, detail) = describe_apart(&problem(reason.as_object().cloned().unwrap_or_default()), no_time)?;
+        assert_eq!(detail, "The copy at the provider is a week old.");
+
+        Ok(())
     }
 }
