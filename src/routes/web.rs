@@ -74,8 +74,9 @@ pub fn routes(route: &mut Router) {
         resource!(telegram_messages);
         resource!(ai_connections);
         resource!(ai_models);
-        resource!(users);
-        resource!(users::access).single();
+        // Who gives or takes a storage is written down at it...
+        resource!(users).middleware(remember_author);
+        resource!(users::access).single().middleware(remember_author);
         resource!(users::password_reset).single();
         resource!(users::two_factor).single();
     });

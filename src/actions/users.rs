@@ -6,7 +6,8 @@ use laravel::validation::invalid;
 use laravel::{cache, db, lang};
 
 use crate::models::{
-    BackupDestination, Clearance, Client, Conversation, Project, Role, StorageAbility, StoragePermission, User,
+    BackupDestination, Change, ChangeAction, Clearance, Client, Conversation, Project, Role, StorageAbility,
+    StoragePermission, User,
 };
 
 /// Which clients and storages someone besides the admins may use.
@@ -66,6 +67,7 @@ pub async fn remove_user(user: &User) -> laravel::Result<()> {
         for conversation in conversations {
             conversation.delete_with_messages().await?;
         }
+        record_storages(&user, &storages_of(&user).await?, &BTreeMap::new()).await?;
 
         user.delete().await
     })
@@ -131,8 +133,10 @@ async fn narrowing(user: &User, change: impl AsyncFnOnce(User) -> laravel::Resul
                 .first_or_fail()
         };
         let before = Clearance::of(&locked().await?).await?;
+        let storages = storages_of(user).await?;
         change(locked().await?).await?;
         let mut user = locked().await?;
+        record_storages(&user, &storages, &storages_of(&user).await?).await?;
 
         if Clearance::of(&user).await?.takes_away_from(&before) {
             update!(user {
@@ -144,6 +148,60 @@ async fn narrowing(user: &User, change: impl AsyncFnOnce(User) -> laravel::Resul
         Ok(())
     })
     .await
+}
+
+/// What someone was given of each storage, by its id.
+async fn storages_of(user: &User) -> laravel::Result<BTreeMap<u64, StorageAbility>> {
+    Ok(StoragePermission::query()
+        .filter(StoragePermission::user_id.eq(user.id))
+        .get()
+        .await?
+        .into_iter()
+        .map(|permission| (permission.backup_destination_id, permission.ability))
+        .collect())
+}
+
+/// Writes down at each storage what someone was given of it, or that they lost it, by their name.
+async fn record_storages(
+    user: &User,
+    before: &BTreeMap<u64, StorageAbility>,
+    after: &BTreeMap<u64, StorageAbility>,
+) -> laravel::Result<()> {
+    let changed: Vec<u64> = before
+        .keys()
+        .chain(after.keys())
+        .copied()
+        .filter(|id| before.get(id) != after.get(id))
+        .collect();
+    if changed.is_empty() {
+        return Ok(());
+    }
+
+    let storages = BackupDestination::query()
+        .filter(BackupDestination::id.is_in(changed))
+        .order_by(BackupDestination::id)
+        .get()
+        .await?;
+    for storage in &storages {
+        let (person, name) = (user.name.clone(), storage.name.clone());
+        let (action, summary) = match after.get(&storage.id) {
+            Some(StorageAbility::View) => (
+                ChangeAction::Grant,
+                lang::get!(":person may look through :storage.", person = person, storage = name),
+            ),
+            Some(StorageAbility::Manage) => (
+                ChangeAction::Grant,
+                lang::get!(":person may manage :storage.", person = person, storage = name),
+            ),
+            None => (
+                ChangeAction::Revoke,
+                lang::get!(":person may no longer open :storage.", person = person, storage = name),
+            ),
+        };
+        Change::record_about(storage, action, summary).await?;
+    }
+
+    Ok(())
 }
 
 async fn keeping_an_admin(

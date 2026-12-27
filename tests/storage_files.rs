@@ -625,6 +625,59 @@ async fn what_is_changed_in_a_storage_is_written_down_by_name(app: Application) 
 }
 
 #[laravel::test]
+async fn giving_a_storage_and_taking_it_away_is_written_down_at_it(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let office = storage("Kantor", Access::AllFiles).await?;
+    let editor = User::factory().editor().create().await?;
+    let access = format!("/users/{}/access", editor.id);
+
+    for ability in ["view", "view", "manage"] {
+        app.put(&access)
+            .acting_as(&admin)
+            .json(json!({ "sees_all_clients": true, "storages": [{ "id": office.id, "ability": ability }] }))
+            .await
+            .assert_redirect();
+    }
+    app.put(&access)
+        .acting_as(&admin)
+        .json(json!({ "sees_all_clients": true, "storages": [] }))
+        .await
+        .assert_redirect();
+    app.put(&access)
+        .acting_as(&admin)
+        .json(json!({ "sees_all_clients": true, "storages": [{ "id": office.id, "ability": "view" }] }))
+        .await
+        .assert_redirect();
+    app.delete(format!("/users/{}", editor.id))
+        .acting_as(&admin)
+        .await
+        .assert_redirect();
+
+    let told: Vec<_> = Change::query()
+        .order_by(Change::id)
+        .get()
+        .await?
+        .into_iter()
+        .filter(|change| change.subject_type == Some(SubjectType::Storage))
+        .map(|change| (change.subject_id, change.action, change.summary, change.changed_by))
+        .collect();
+    let name = &editor.name;
+    let at_office = |action, summary: String| (Some(office.id), action, summary, admin.name.clone());
+    assert_eq!(
+        told,
+        [
+            at_office(ChangeAction::Grant, format!("{name} boleh melihat isi Kantor.")),
+            at_office(ChangeAction::Grant, format!("{name} boleh mengelola isi Kantor.")),
+            at_office(ChangeAction::Revoke, format!("{name} tidak bisa membuka Kantor lagi.")),
+            at_office(ChangeAction::Grant, format!("{name} boleh melihat isi Kantor.")),
+            at_office(ChangeAction::Revoke, format!("{name} tidak bisa membuka Kantor lagi.")),
+        ]
+    );
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn an_odd_name_reaches_rclone_as_one_name(app: Application) -> laravel::Result<()> {
     const ODD: &str = "-r \"kutip\" 'satu' a:b *.txt 😀";
     let entry = json!({ "Path": ODD, "Name": ODD, "Size": 3, "IsDir": false });
