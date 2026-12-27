@@ -8,13 +8,14 @@ use laravel::prelude::*;
 
 use crate::models::{Role, User};
 
-/// What anyone may change: their own login and their own chats with the AI, which only does for
-/// them what they may do themselves.
-const OWN: [&str; 6] = [
+/// What anyone may change: their own login, their own tokens, and their own chats with the AI, which
+/// only does for them what they may do themselves.
+const OWN: [&str; 7] = [
     "/logout",
     "/password",
     "/two-factor",
     "/two-factor/recovery-codes",
+    "/api-tokens",
     "/conversations",
     "/conversations/{conversation}/messages",
 ];
@@ -66,6 +67,17 @@ const INVENTORY: [&str; 39] = [
 /// What only admins may open, although it's read: a backup holds a whole database, a login at Google
 /// opens where backups are kept, and the people who can log in are managed there.
 const ADMIN_PAGES: [&str; 4] = ["/backups/{backup}/files", "/backup-destinations", "/auth", "/users"];
+
+/// What a token may read, for scripts, Ansible, and Terraform: the inventory as its owner sees it. A
+/// token opens no page and changes nothing, and a login opens none of these.
+pub(super) const WITH_A_TOKEN: [&str; 6] = [
+    "/api/v1/inventory",
+    "/api/v1/problems",
+    "/api/v1/topology",
+    "/api/v1/renewals",
+    "/api/v1/ansible",
+    "/api/v1/terraform",
+];
 
 #[laravel::input]
 struct PublishInput {

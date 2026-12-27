@@ -1,5 +1,7 @@
 pub mod ai_connections;
 pub mod ai_models;
+pub mod api;
+pub mod api_tokens;
 pub mod applied_differences;
 pub mod apps;
 pub mod backup_destinations;

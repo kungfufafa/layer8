@@ -1,5 +1,6 @@
 import { Link, router, usePage } from '@inertiajs/react';
 import {
+    IconApi,
     IconChevronDown,
     IconKey,
     IconLogout,
@@ -135,6 +136,9 @@ export function AppSidebar() {
                             <DropdownMenuLabel className="truncate">{props.user?.email}</DropdownMenuLabel>
                             <DropdownMenuItem onClick={() => router.visit('/password/edit')}>
                                 <IconKey /> Password dan login dua langkah
+                            </DropdownMenuItem>
+                            <DropdownMenuItem onClick={() => router.visit('/api-tokens')}>
+                                <IconApi /> Token API
                             </DropdownMenuItem>
                             <DropdownMenuItem onClick={() => router.post('/logout')}>
                                 <IconLogout /> Keluar
