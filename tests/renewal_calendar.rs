@@ -466,17 +466,19 @@ async fn events_are_all_day_with_stable_ids_and_without_costs_or_logins(app: App
 }
 
 #[laravel::test]
-async fn a_space_never_ends_a_folded_line() {
-    let mut calendar = app::support::ics::Calendar::default();
-    let words = ["kata"; 60].join(" ");
-    calendar.text("SUMMARY", &words);
-    let text = calendar.finish();
+async fn a_space_or_a_tab_never_ends_a_folded_line() {
+    for gap in [" ", "\t"] {
+        let mut calendar = app::support::ics::Calendar::default();
+        let words = ["kata"; 60].join(gap);
+        calendar.text("SUMMARY", &words);
+        let text = calendar.finish();
 
-    for line in text.split_terminator("\r\n") {
-        assert!(!line.ends_with(' '), "{line:?}");
+        for line in text.split_terminator("\r\n") {
+            assert!(!line.ends_with([' ', '\t']), "{line:?}");
+        }
+        let unfolded = text.strip_suffix("\r\n").expect("a line").replace("\r\n ", "");
+        assert_eq!(unfolded, format!("SUMMARY:{words}"));
     }
-    let unfolded = text.strip_suffix("\r\n").expect("a line").replace("\r\n ", "");
-    assert_eq!(unfolded, format!("SUMMARY:{words}"));
 }
 
 #[laravel::test]
