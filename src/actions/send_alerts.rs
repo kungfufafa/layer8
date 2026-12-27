@@ -84,7 +84,6 @@ async fn decide() -> laravel::Result<()> {
 
     let mut recovered = Outage::query()
         .filter(Outage::ended_at.gt(now - (RECENT_HOURS + LONGEST_WINDOW_DAYS * 24).hours()))
-        .filter(Outage::is_announced.eq(true))
         .filter(Outage::is_end_announced.eq(false))
         .order_by(Outage::id)
         .get()

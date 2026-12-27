@@ -430,8 +430,9 @@ impl Facts {
     }
 
     /// Whether a channel is still to hear that an outage ended: it's the monitor's latest, and the last that the
-    /// channel heard, or will hear first, about the monitor is that it's down. Nothing remembers telling that an
-    /// outage began only when it was told before sendings were remembered, to every channel.
+    /// channel heard, or will hear first, about the monitor is that it's down, also when a window kept this outage
+    /// from being told. Nothing remembers telling that an outage began only when it was told before sendings were
+    /// remembered, to every channel.
     fn is_up_news(&self, channel_id: u64, outage_id: u64) -> bool {
         let Some(outage) = self.outages.get(&outage_id) else {
             return false;
@@ -441,7 +442,7 @@ impl Facts {
         }
 
         let down = Subject::Down(outage_id).to_string();
-        if !self.heard.iter().any(|sending| sending.subjects.contains(&down)) {
+        if outage.is_announced && !self.heard.iter().any(|sending| sending.subjects.contains(&down)) {
             return true;
         }
 

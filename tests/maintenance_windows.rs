@@ -238,6 +238,44 @@ async fn a_site_told_down_before_a_window_is_told_up_after_it_and_not_down_again
     Ok(())
 }
 
+/// The last that the channel heard is that the shop is down, although the outage that ended last was never told.
+#[laravel::test]
+async fn a_site_told_down_before_a_window_that_fell_again_inside_it_is_told_up_after_it(
+    app: Application,
+) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    add_telegram(&app, &admin).await?;
+    let (toko, _) = two_sides().await?;
+    app.travel_to(at("2026-12-24T03:00:00Z"));
+    run(&app, 1, MINUTE, 200, true).await?;
+    assert_eq!(run(&app, 5, MINUTE, 502, true).await?, [DOWN]);
+
+    mute(
+        &app,
+        &admin,
+        json!({ "client_id": toko.client.id, "ends_at": "2026-12-24T05:00:00Z" }),
+    )
+    .await?;
+    let inside = [
+        run(&app, 10, MINUTE, 200, true).await?,
+        run(&app, 10, MINUTE, 502, true).await?,
+        run(&app, 90, MINUTE, 200, true).await?,
+    ]
+    .concat();
+    assert_eq!(inside, Vec::<String>::new());
+    assert_eq!(run(&app, 10, MINUTE, 200, true).await?, [UP]);
+    let planned: Vec<bool> = Outage::query()
+        .order_by(Outage::id)
+        .get()
+        .await?
+        .iter()
+        .map(|outage| outage.is_planned)
+        .collect();
+    assert_eq!(planned, [false, true]);
+
+    Ok(())
+}
+
 #[laravel::test]
 async fn a_site_down_before_a_window_and_still_down_after_it_is_not_told_again(
     app: Application,
