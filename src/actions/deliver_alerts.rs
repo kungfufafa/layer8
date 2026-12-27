@@ -13,7 +13,7 @@ use crate::actions::{send_email, send_one};
 use crate::graph::Graph;
 use crate::jobs::DeliverAlerts;
 use crate::models::{
-    Alert, AlertSending, Destination, EntityType, Heartbeat, NotificationChannel, Process, SendingState,
+    Alert, AlertSending, Client, Destination, EntityType, Heartbeat, NotificationChannel, Process, SendingState,
 };
 use crate::support::tokens::random_token;
 
@@ -352,7 +352,7 @@ fn with_clients(mut alert: Alert, graph: &Graph) -> Alert {
         item.clients = graph
             .clients_of(entity_type.key(id))
             .into_iter()
-            .filter_map(|id| graph.find::<crate::models::Client>(id))
+            .filter_map(|id| graph.find::<Client>(id))
             .map(|client| client.name.clone())
             .collect();
     }
