@@ -7,7 +7,7 @@ use app::actions::{Aged, back_up, expired, fail_copy, send_alerts, start_due_bac
 use app::graph::{Graph, ProblemCode};
 use app::models::{
     Backup, BackupCopy, BackupDestination, BackupKey, BackupPlan, BackupStatus, Change, ChangeAction, ComputeCategory,
-    ComputeNode, CopyStatus, DataStore, KEPT_AT_LEAST, ServerConnection, User,
+    ComputeNode, CopyStatus, DataStore, KEPT_AT_LEAST, SelfBackup, ServerConnection, User,
 };
 use app::support::rclone::sections;
 use laravel::http::client::{self, HttpFake};
@@ -374,6 +374,42 @@ async fn a_plan_copies_only_to_another_storage_that_stays_while_it_does(app: App
         .acting_as(&admin)
         .await
         .assert_redirect_back_without_errors();
+
+    Ok(())
+}
+
+/// The backups of Layer8 kept at a storage go with it, and so do their copies at another one, which nothing
+/// would try again or tell about anymore.
+#[laravel::test]
+async fn a_storage_that_goes_takes_the_copies_of_layer8_kept_there(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let world = World::default();
+    let _processes = world.fake();
+    let second = storage(&app, &admin, "Kedua", "kedua").await?;
+    let mut copies = Vec::new();
+    for name in ["Lama", "Baru"] {
+        let first = storage(&app, &admin, name, &name.to_lowercase()).await?;
+        let backup = create!(SelfBackup {
+            backup_destination_id: first.id,
+            status: BackupStatus::Succeeded,
+            key_fingerprint: "1a2b3c4d5e6f",
+            started_at: laravel::now().timestamp(),
+        })
+        .await?;
+        copies.push((first, BackupCopy::of_self_backup(&backup, second.id).await?));
+    }
+    let [(old, gone), (_, kept)] = &copies[..] else {
+        unreachable!("two storages keep a backup each");
+    };
+
+    app.delete(format!("/backup-destinations/{}", old.id))
+        .from("/backups")
+        .acting_as(&admin)
+        .await
+        .assert_redirect_back_without_errors();
+
+    assert!(BackupCopy::find(gone.id).await?.is_none());
+    assert!(BackupCopy::find(kept.id).await?.is_some());
 
     Ok(())
 }
