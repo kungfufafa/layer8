@@ -677,6 +677,7 @@ async fn a_use_is_written_at_most_once_a_minute(app: Application) -> laravel::Re
 
 #[laravel::test]
 async fn each_token_has_a_limit_per_minute(app: Application) -> laravel::Result<()> {
+    app.freeze_second();
     let owner = User::factory().create().await?;
     let busy = token_of(&owner, None).await?;
     let other = token_of(&owner, None).await?;
