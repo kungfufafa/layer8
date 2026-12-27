@@ -145,7 +145,8 @@ jobs:
                   diff <(jq -S "$plain | .all.vars" "$LAYER8_ANSIBLE_INVENTORY") <(jq -S "$plain | .all.vars" listed.json)
                   test "$(jq '._meta.hostvars | length' listed.json)" -ge 5
                   test "$(jq '.all.vars.layer8_without_address | length' listed.json)" -ge 1
-                  ansible all -i "$script" -c local -m debug -a 'msg={{ layer8_item }} {{ layer8_clients }} {{ layer8_projects }}'
+                  ansible all -i "$script" -c local -m debug -a 'msg="{{ layer8_item }} {{ layer8_clients }} {{ layer8_projects }}"' > said.txt || { cat said.txt; exit 1; }
+                  grep -F "{{ lookup('pipe'" said.txt
                   if [ -e layer8-pwned ]; then exit 1; fi
 
             - name: Back up and restore MariaDB through a mysql:// address
