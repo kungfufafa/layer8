@@ -24,10 +24,12 @@ interface Props {
     destinations: Destination[];
     /** Messages by field, without the name of whatever the schedule is part of. */
     errors: Partial<Record<string, string>>;
+    /** What trying a backup out does, where that isn't restoring a database. */
+    tryOut?: string;
     onChange: (changes: Partial<Schedule>) => void;
 }
 
-export function ScheduleFields({ schedule, destinations, errors, onChange }: Props) {
+export function ScheduleFields({ schedule, destinations, errors, tryOut, onChange }: Props) {
     const choices = Object.fromEntries(
         destinations.map((destination) => {
             const { id, name } = destination;
@@ -62,7 +64,7 @@ export function ScheduleFields({ schedule, destinations, errors, onChange }: Pro
                 <FormField
                     id="copy_destination_id"
                     label="Salinan kedua di"
-                    hint="Tiap backup yang berhasil disalin juga ke sini, tanpa dump baru."
+                    hint="Tiap backup yang berhasil disalin juga ke sini, tanpa backup ulang dari sumbernya."
                     error={errors.copy_destination_id}
                 >
                     <Choice
@@ -122,8 +124,8 @@ export function ScheduleFields({ schedule, destinations, errors, onChange }: Pro
                     <span>
                         Coba restore tiap 30 hari
                         <span className="block text-xs text-foreground-light">
-                            Dipulihkan ke database sementara di server yang sama, lalu dihapus lagi. Database aslinya
-                            tidak disentuh.
+                            {tryOut ??
+                                'Dipulihkan ke database sementara di server yang sama, lalu dihapus lagi. Database aslinya tidak disentuh.'}
                         </span>
                     </span>
                 </label>

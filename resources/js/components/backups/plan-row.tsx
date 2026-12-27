@@ -1,13 +1,5 @@
 import { router } from '@inertiajs/react';
-import {
-    IconClock,
-    IconDatabase,
-    IconDotsVertical,
-    IconHistory,
-    IconPlayerPlay,
-    IconRestore,
-    IconTrash,
-} from '@tabler/icons-react';
+import { IconClock, IconDotsVertical, IconHistory, IconPlayerPlay, IconRestore, IconTrash } from '@tabler/icons-react';
 import { useState } from 'react';
 
 import { PlanForm } from '@/components/backups/plan-form';
@@ -36,6 +28,7 @@ import {
     encryptionOf,
     isBusy,
     planStatuses,
+    sourceIcons,
     statusOf,
     storagesOf,
 } from '@/lib/backups';
@@ -64,10 +57,11 @@ export function PlanRow({ plan, destinations, onOpen }: Props) {
         router.post(`/backups/${newest?.id}/test`, { side }, { preserveScroll: true, only: ['plans'] });
     const close = () => setAction(null);
     const { isAdmin } = useRole();
+    const Icon = sourceIcons[plan.source.kind];
 
     return (
         <li aria-label={name} className="flex flex-wrap items-center gap-x-3 gap-y-2 py-2.5 pr-2 pl-3">
-            <IconDatabase className="size-5 shrink-0 text-foreground-secondary" />
+            <Icon className="size-5 shrink-0 text-foreground-secondary" />
             <div className="min-w-0 flex-1 basis-48">
                 <button
                     type="button"
@@ -150,7 +144,10 @@ export function PlanRow({ plan, destinations, onOpen }: Props) {
                             <AlertDialogDescription>
                                 File yang sudah tersimpan tetap ada di {storages || 'penyimpanannya'}, tapi daftarnya
                                 hilang dari Layer8. Kunci enkripsinya tetap disimpan, jadi file yang terenkripsi masih
-                                bisa dibuka dengan &ldquo;Tampilkan kunci&rdquo;. Databasenya sendiri tidak berubah.
+                                bisa dibuka dengan &ldquo;Tampilkan kunci&rdquo;.{' '}
+                                {plan.source.kind === 'database'
+                                    ? 'Databasenya sendiri tidak berubah.'
+                                    : 'File di servernya sendiri tidak berubah.'}
                             </AlertDialogDescription>
                         </AlertDialogHeader>
                         <AlertDialogFooter>

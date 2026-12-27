@@ -2,6 +2,7 @@ import { Link, usePoll } from '@inertiajs/react';
 import { IconDatabaseExport, IconKey, IconPlus } from '@tabler/icons-react';
 import { useEffect, useState } from 'react';
 
+import { AddFiles } from '@/components/backups/add-files';
 import { AddPlans } from '@/components/backups/add-plans';
 import { DestinationForm } from '@/components/backups/destination-form';
 import { type Callbacks, DestinationRow } from '@/components/backups/destination-row';
@@ -24,6 +25,7 @@ import type {
     Removal,
     SelfBackups,
     SelfSchedule,
+    Server,
     StorageKeys,
 } from '@/types/backups';
 
@@ -32,7 +34,8 @@ interface Props {
     destinations: Destination[];
     /** The servers that showed another key than when they were first connected. */
     new_host_keys: number[];
-    has_servers: boolean;
+    /** The servers that Layer8 reaches over SSH, where everything is backed up from and files are restored to. */
+    servers: Server[];
     google_callback: string;
     microsoft_callback: string;
     /** What the rclone that Layer8 runs says that it is, or nothing when there's none. */
@@ -51,7 +54,7 @@ export default function Index({
     plans,
     destinations,
     new_host_keys,
-    has_servers,
+    servers,
     google_callback,
     microsoft_callback,
     rclone,
@@ -82,15 +85,15 @@ export default function Index({
         <Page
             icon={IconDatabaseExport}
             title="Backup"
-            panel={open && <PlanPanel plan={open} destinations={destinations} onClose={closePanel} />}
+            panel={open && <PlanPanel plan={open} destinations={destinations} servers={servers} onClose={closePanel} />}
             onClosePanel={closePanel}
         >
             <Sections>
                 <Section
-                    title="Database"
+                    title="Database dan file"
                     description="Disalin langsung dari servernya ke penyimpanan Anda, sesuai jadwal."
                 >
-                    <Plans plans={plans} destinations={destinations} hasServers={has_servers} onOpen={setOpenId} />
+                    <Plans plans={plans} destinations={destinations} servers={servers} onOpen={setOpenId} />
                 </Section>
                 {self_backup && (
                     <Section
@@ -121,12 +124,14 @@ export default function Index({
 interface PlansProps {
     plans: Plan[];
     destinations: Destination[];
-    hasServers: boolean;
+    servers: Server[];
     onOpen: (id: number) => void;
 }
 
-function Plans({ plans, destinations, hasServers, onOpen }: PlansProps) {
+function Plans({ plans, destinations, servers, onOpen }: PlansProps) {
+    const hasServers = servers.length > 0;
     const [isAdding, setIsAdding] = useConnecting('backup');
+    const [isAddingFiles, setIsAddingFiles] = useState(false);
     const canAdd = hasServers && destinations.some(({ checked_at }) => checked_at);
     const { isAdmin, canOpen } = useRole();
     const canConnect = canOpen(connectLinks.server.href);
@@ -156,7 +161,7 @@ function Plans({ plans, destinations, hasServers, onOpen }: PlansProps) {
                                 .
                             </>
                         ) : canAdd || !canConnect ? (
-                            'Belum ada database yang di-backup'
+                            'Belum ada yang di-backup'
                         ) : (
                             'Tambahkan dulu penyimpanannya di bawah.'
                         )}
@@ -164,13 +169,19 @@ function Plans({ plans, destinations, hasServers, onOpen }: PlansProps) {
                 )}
             </CardContent>
             {isAdmin && (
-                <CardFooter className="px-2 py-1.5">
+                <CardFooter className="flex-wrap gap-1 px-2 py-1.5">
                     <Button variant="ghost" size="sm" disabled={!canAdd} onClick={() => setIsAdding(true)}>
                         <IconPlus /> Tambah database
+                    </Button>
+                    <Button variant="ghost" size="sm" disabled={!canAdd} onClick={() => setIsAddingFiles(true)}>
+                        <IconPlus /> Tambah folder atau volume
                     </Button>
                 </CardFooter>
             )}
             {isAdding && canAdd && <AddPlans destinations={destinations} onClose={() => setIsAdding(false)} />}
+            {isAddingFiles && canAdd && (
+                <AddFiles destinations={destinations} servers={servers} onClose={() => setIsAddingFiles(false)} />
+            )}
         </Card>
     );
 }

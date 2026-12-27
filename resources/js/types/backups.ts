@@ -5,6 +5,11 @@ export type DestinationKind = 'drive' | 'onedrive' | 's3' | 'sftp' | 'ftp' | 'ot
 export type Access = 'backups_only' | 'all_files';
 export type Frequency = 'hourly' | 'daily' | 'weekly';
 export type Engine = 'postgres' | 'mysql';
+/** What a plan backs up, which is always exactly one of these. */
+export type Source =
+    | { kind: 'database'; engine: Engine; container: string | null }
+    | { kind: 'paths'; paths: string[]; leave_out: string[] }
+    | { kind: 'volume'; name: string };
 
 export interface Destination {
     id: number;
@@ -41,10 +46,29 @@ export interface Destination {
 /** How the installation of rclone that an admin started is going, until it is done. */
 export type RcloneInstallation = { state: 'queued' } | { state: 'running' } | { state: 'failed'; failure: string };
 
-export interface BackupFile {
-    database: string;
-    path: string;
-    size: number;
+/** The dump of one database, or the one archive of the files of a plan. */
+export type BackupFile =
+    | { database: string; path: string; size: number }
+    | {
+          path: string;
+          size: number;
+          entries: number;
+          /** Which files changed while they were read, which it may hold halfway. */
+          remark: string | null;
+      };
+
+/** A backup of files that was unpacked into a new folder on a server, which only admins get. */
+export interface FileRestore {
+    id: number;
+    from_copy: boolean;
+    /** Nothing for a server that was deleted since. */
+    server: string | null;
+    folder: string;
+    status: 'running' | 'succeeded' | 'failed';
+    entries: number | null;
+    failure: string | null;
+    started_at: string;
+    finished_at: string | null;
 }
 
 /** The second copy of a backup, at another storage than the first. */
@@ -73,6 +97,8 @@ export interface Backup {
     /** Nothing for one that is kept as it is. */
     encryption_key_id: number | null;
     copy: BackupCopy | null;
+    /** The latest first, which only admins get. */
+    restores: FileRestore[];
 }
 
 export interface Schedule {
@@ -92,7 +118,7 @@ export interface Plan extends Schedule {
     kind: string;
     store: EntityKey;
     server: string;
-    engine: Engine;
+    source: Source;
     last_succeeded_at: string | null;
     /** Whether there should have been a newer one by now. */
     is_overdue: boolean;
@@ -177,6 +203,12 @@ export interface FoundStore {
     version: string | null;
     databases: { name: string; size: number }[];
     is_planned: boolean;
+}
+
+/** A server that Layer8 reaches over SSH, where files are backed up from and restored to. */
+export interface Server {
+    id: number;
+    name: string;
 }
 
 export interface FoundServer {
