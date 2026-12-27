@@ -104,3 +104,19 @@ Email dikirim lewat server SMTP yang sama dengan link ganti password, jadi `MAIL
 Satu saluran email boleh berisi sampai 10 alamat. Tiap alamat dicek dan disimpan dalam huruf kecil. Beberapa kabar yang muncul bersamaan dikirim dalam satu email berjudul "Layer8: 3 peringatan". Satu kabar saja memakai judul berisi namanya. Judulnya selalu satu baris, jadi nama yang berisi baris baru tidak bisa menambah header.
 
 Server email yang tidak menjawab dalam 20 detik dianggap gagal. Kalau server menolak, halaman Status menyebut perintah dan kodenya, misalnya `RCPT` dan 550, tanpa mengulang jawaban server.
+
+## Kalender perpanjangan
+
+Siapa pun yang bisa masuk ke Layer8 bisa membuat alamat kalender untuk dirinya sendiri, lewat tombol **Kalender** di halaman **Segera habis**. Alamat itu dibaca Google Calendar, Outlook, Apple Calendar, atau Thunderbird tanpa login:
+
+- Google Calendar: **Setelan**, **Tambahkan kalender**, **Dari URL**.
+- Outlook: **Tambah kalender**, **Berlangganan dari web**.
+- Apple Calendar: **File**, **Langganan Kalender Baru**.
+
+Isinya acara seharian di tanggal habisnya langganan, domain, dan sertifikat yang masih dipakai, dengan link ke halaman **Segera habis**. Biaya, link perpanjangan, dan login tidak ikut. Tiap item punya ID acara yang tetap, jadi kalau tanggalnya berubah, acaranya pindah dan tidak dobel.
+
+Isinya selalu sesuai apa yang boleh dilihat orang itu saat kalendernya dibaca. Kalau aksesnya dibatasi ke klien tertentu, kalendernya ikut menyempit di pembacaan berikutnya.
+
+Alamatnya hanya ditampilkan sekali. Layer8 hanya menyimpan hash-nya, jadi alamat yang hilang tidak bisa dilihat lagi, hanya diganti. **Ganti alamat** membuat yang baru dan langsung mematikan yang lama. **Hapus alamat** mematikannya. Admin melihat siapa saja yang punya alamat di dialog yang sama, dan bisa mencabutnya. Alamat orang yang dihapus dari Layer8 ikut mati.
+
+Alamat yang salah, yang sudah diganti atau dicabut, dan milik orang yang sudah dihapus dijawab sama persis: `404`. Alamat kalender tidak memakai session atau cookie, dan tiap alamat IP hanya boleh membaca 30 kali per menit.
