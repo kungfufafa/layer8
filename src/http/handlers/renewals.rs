@@ -1,10 +1,11 @@
 use laravel::inertia::{self, Page, props};
+use laravel::prelude::*;
 use serde_json::{Value, json};
 
 use crate::graph::Graph;
-use crate::models::{Lifecycle, RelationType};
+use crate::models::{CalendarFeed, Lifecycle, RelationType, Role, User};
 
-pub async fn index() -> laravel::Result<Page> {
+pub async fn index(Authenticated(me): Authenticated<User>) -> laravel::Result<Page> {
     let graph = Graph::visible().await?;
 
     let subscriptions: Vec<Value> = graph
@@ -54,6 +55,40 @@ pub async fn index() -> laravel::Result<Page> {
 
     Ok(inertia::render(
         "Renewals/Index",
-        props! { subscriptions, certificates, costs, "directory" => graph.directory() },
+        props! {
+            subscriptions,
+            certificates,
+            costs,
+            "calendar_feed" => CalendarFeed::query().filter(CalendarFeed::user_id.eq(me.id)).first().await?,
+            "calendar_feeds" => calendar_feeds(&me).await?,
+            "directory" => graph.directory(),
+        },
     ))
+}
+
+/// Who has a calendar address, which only an admin sees, to take one back.
+async fn calendar_feeds(me: &User) -> laravel::Result<Vec<Value>> {
+    if me.role != Role::Admin {
+        return Ok(Vec::new());
+    }
+
+    let feeds = CalendarFeed::query().order_by(CalendarFeed::created_at).get().await?;
+    let users = User::query()
+        .filter(User::id.is_in(feeds.iter().map(|feed| feed.user_id)))
+        .get()
+        .await?;
+
+    Ok(feeds
+        .iter()
+        .filter_map(|feed| {
+            let user = users.iter().find(|user| user.id == feed.user_id)?;
+
+            Some(json!({
+                "user_id": user.id,
+                "name": user.name,
+                "created_at": feed.created_at,
+                "read_at": feed.read_at,
+            }))
+        })
+        .collect())
 }

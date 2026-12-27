@@ -2,11 +2,14 @@ use laravel::queue::{Queueable, job};
 
 use crate::actions::Side;
 use crate::actions::{
-    back_up, back_up_self, check_destination, copy_backup, evaluate, fail_backup, fail_copy, fail_evaluation,
-    fail_restore, fail_self_backup, fail_test, finish_rclone_installation, restore_files, start_copy,
+    back_up, back_up_self, check_destination, copy_backup, deliver_due, evaluate, fail_backup, fail_copy,
+    fail_evaluation, fail_restore, fail_self_backup, fail_test, finish_rclone_installation, restore_files, start_copy,
     stop_rclone_installation, test_backup,
 };
-use crate::models::{BACKUP_TIMEOUT_HOURS, Backup, BackupCopy, BackupDestination, Evaluation, FileRestore, SelfBackup};
+use crate::models::{
+    BACKUP_TIMEOUT_HOURS, Backup, BackupCopy, BackupDestination, Evaluation, FileRestore, NotificationChannel,
+    SelfBackup,
+};
 
 /// Copies every database of a plan.
 #[derive(Queueable)]
@@ -122,6 +125,19 @@ impl CheckStorage {
         check_destination(&mut self.destination).await?;
 
         Ok(())
+    }
+}
+
+/// Sends what is due for one channel, so that a slow or failing channel holds up nobody else.
+#[derive(Queueable)]
+pub struct DeliverAlerts {
+    pub channel: NotificationChannel,
+}
+
+#[job(timeout = 5.minutes())]
+impl DeliverAlerts {
+    async fn handle(self) -> laravel::Result<()> {
+        deliver_due(&self.channel).await
     }
 }
 

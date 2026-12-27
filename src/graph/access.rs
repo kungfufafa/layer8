@@ -395,6 +395,7 @@ impl Graph {
                 }
             }
             (Some(SubjectType::User), _) => (lang::get!("someone"), String::new(), false),
+            (Some(SubjectType::Channel), _) => (lang::get!("a channel"), String::new(), false),
             (None, Some(entity_type)) if change.entity_id.is_none() => (
                 lang::get!("several :kind", kind = entity_type.label()),
                 String::new(),
