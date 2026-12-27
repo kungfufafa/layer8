@@ -28,13 +28,14 @@ pub async fn show(
     let Some(file) = backup.files.0.into_iter().nth(file) else {
         return Err(laravel::abort(404));
     };
-    let name = file.path.rsplit('/').next().unwrap_or(&file.path).to_owned();
+    let (path, size) = (file.path().to_owned(), file.size());
+    let name = path.rsplit('/').next().unwrap_or(&path).to_owned();
 
     let contents = try_stream! {
         let mut offset = 0;
 
-        while offset < file.size {
-            let piece = storage.read(&file.path, offset).await.map_err(laravel::Error::msg)?;
+        while offset < size {
+            let piece = storage.read(&path, offset).await.map_err(laravel::Error::msg)?;
 
             // A download that was cut short has to look like one...
             if piece.is_empty() {

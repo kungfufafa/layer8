@@ -8,6 +8,7 @@ mod databases;
 mod discovery;
 mod dns;
 mod edge;
+mod files;
 mod health;
 mod hostinger;
 mod mail;
@@ -46,6 +47,10 @@ pub use dns::{A, DnsError, read_records, resolve};
 pub use edge::{
     Destination, EdgePart, ObservedConnector, ObservedEdge, ObservedIngress, ObservedProgram, ObservedRoute,
     ObservedTunnel, ProgramKind, TUNNEL_SUFFIX, TunnelStatus, UsedData, is_local_host,
+};
+pub use files::{
+    COUNT_SCRIPT, archive_failure, as_root, entries, paths_archive_script, remark, tar_failure, unpack_script,
+    volume_archive_script,
 };
 pub use health::{Answer, Finding, PortCheck, Probe, Prober, explain_status};
 pub use mail::{MailRecords, MailServer, Spf, SpfFault, greet, has_key, read_mail_records, read_mail_server};

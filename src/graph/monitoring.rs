@@ -117,9 +117,10 @@ impl Graph {
             }
             EntityType::DataStore => {
                 let plan = self.plan_of(key.id)?;
+                let place = plan.place()?.clone();
                 let connection = self.connection(self.find::<ComputeNode>(plan.compute_node_id)?)?;
 
-                Some(Probe::Database(Box::new(connection.login()), plan.place()))
+                Some(Probe::Database(Box::new(connection.login()), place))
             }
             _ => None,
         }

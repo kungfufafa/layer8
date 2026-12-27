@@ -106,6 +106,14 @@ pub struct Usage {
     pub total: Option<u64>,
 }
 
+/// What a command handed over to be kept.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Received {
+    pub size: u64,
+    /// What the command said besides what it handed over.
+    pub said: String,
+}
+
 /// What `rclone about` tells. A Drive over its limit has less than nothing free.
 #[derive(Deserialize)]
 struct About {
@@ -213,37 +221,61 @@ impl Storage {
         }
     }
 
-    /// Keeps what a command prints, and returns its size. Nothing is kept under this path unless the
-    /// command succeeds.
-    pub async fn receive(&self, command: Vec<String>, path: &str) -> Result<u64, String> {
+    /// Keeps what a command prints, and returns its size with what the command said besides. Nothing is kept
+    /// under this path unless the command succeeds. `explain` puts in words why the command didn't, from its exit
+    /// code and what it said.
+    pub async fn receive(
+        &self,
+        command: Vec<String>,
+        path: &str,
+        explain: impl FnOnce(Option<i32>, &str) -> String,
+    ) -> Result<Received, String> {
         let notes = TempDir::new().map_err(|error| error.to_string())?;
         let target = self.path(path);
         let partial = format!("{target}.partial");
 
-        let received = match run(self.pipeline(RECEIVE, &partial, &notes, command)).await {
-            Ok(_) => ending(&notes),
+        let said = match run(self.pipeline(RECEIVE, &partial, &notes, command)).await {
+            Ok(_) => match note(&notes, "status").trim().parse() {
+                Ok(0) => Ok(note(&notes, "errors")),
+                status => Err(explain(status.ok(), &note(&notes, "errors"))),
+            },
             Err(failure) => Err(failure),
         };
 
-        if let Err(failure) = received {
-            let _ = run(self.rclone(["deletefile", &partial])).await;
-            return Err(failure);
-        }
+        let said = match said {
+            Ok(said) => said,
+            Err(failure) => {
+                let _ = run(self.rclone(["deletefile", &partial])).await;
+                return Err(failure);
+            }
+        };
 
         run(self.rclone(["moveto", &partial, &target])).await?;
-        self.size(&target).await
+
+        Ok(Received {
+            size: self.size(&target).await?,
+            said,
+        })
     }
 
-    /// Feeds a file to a command, and returns what the command prints.
-    pub async fn send(&self, path: &str, command: Vec<String>) -> Result<String, String> {
+    /// Feeds a file to a command, and returns what the command prints. `explain` puts in words why the command
+    /// failed, from its exit code and what it said.
+    pub async fn send(
+        &self,
+        path: &str,
+        command: Vec<String>,
+        explain: impl FnOnce(Option<i32>, &str) -> String,
+    ) -> Result<String, String> {
         let notes = TempDir::new().map_err(|error| error.to_string())?;
-        let result = run(self.pipeline(SEND, &self.path(path), &notes, command)).await;
+        let result = finish(self.pipeline(SEND, &self.path(path), &notes, command)).await;
+        let refused = |result: &ProcessResult| explain(result.exit_code(), &result.error_output());
 
         match (result, ending(&notes)) {
             // The command stopped listening, and knows best why...
-            (Err(failure), Err(_)) if was_interrupted(&notes) => Err(failure),
-            (_, Err(failure)) => Err(failure),
-            (result, Ok(())) => Ok(result?.output().into_owned()),
+            (Ok(result), Err(_)) if !result.successful() && was_interrupted(&notes) => Err(refused(&result)),
+            (_, Err(failure)) | (Err(failure), _) => Err(failure),
+            (Ok(result), Ok(())) if !result.successful() => Err(refused(&result)),
+            (Ok(result), Ok(())) => Ok(result.output().into_owned()),
         }
     }
 
@@ -651,9 +683,18 @@ pub fn sections(config: &str) -> Sections {
 }
 
 async fn run(process: Process) -> Result<ProcessResult, String> {
+    let result = finish(process).await?;
+
+    match result.successful() {
+        true => Ok(result),
+        false => Err(explain(&result.error_output())),
+    }
+}
+
+/// Runs a process to its end, however that is.
+async fn finish(process: Process) -> Result<ProcessResult, String> {
     match process.run().await {
-        Ok(result) if result.successful() => Ok(result),
-        Ok(result) => Err(explain(&result.error_output())),
+        Ok(result) => Ok(result),
         Err(error) if is_not_installed(&error) => Err(lang::get!(
             "rclone isn't installed on the computer Layer8 runs on. rclone:install installs it."
         )),
@@ -662,20 +703,23 @@ async fn run(process: Process) -> Result<ProcessResult, String> {
     }
 }
 
-/// How the first command of a pipeline ended.
+/// How the first command of a pipeline ended, when that is `rclone`.
 fn ending(notes: &TempDir) -> Result<(), String> {
-    let read = |name: &str| fs::read_to_string(notes.path().join(name)).unwrap_or_default();
-
-    if read("status").trim() == "0" {
+    if note(notes, "status").trim() == "0" {
         Ok(())
     } else {
-        Err(explain(&read("errors")))
+        Err(explain(&note(notes, "errors")))
     }
+}
+
+/// What a pipeline wrote down about its first command.
+fn note(notes: &TempDir, name: &str) -> String {
+    fs::read_to_string(notes.path().join(name)).unwrap_or_default()
 }
 
 /// Whether the first command of a pipeline only ended because the second one did.
 fn was_interrupted(notes: &TempDir) -> bool {
-    let errors = fs::read_to_string(notes.path().join("errors")).unwrap_or_default();
+    let errors = note(notes, "errors");
 
     errors.trim().is_empty() || errors.contains("broken pipe")
 }
@@ -699,7 +743,7 @@ pub fn is_missing(failure: &str) -> bool {
 }
 
 /// Puts what a program complained about in words, followed by its own.
-fn explain(errors: &str) -> String {
+pub fn explain(errors: &str) -> String {
     let line = errors.lines().rfind(|line| !line.trim().is_empty()).unwrap_or_default();
     let line = ["ERROR : ", "CRITICAL: ", "NOTICE: "]
         .iter()

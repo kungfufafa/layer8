@@ -1,10 +1,10 @@
 use app::actions::{check_storages, send_alerts};
 use app::models::{
-    Announcement, Backup, BackupDestination, BackupPlan, BackupStatus, ComputeCategory, ComputeNode, DataStore,
-    DestinationKind, DnsRecord, Engine, Frequency, Heartbeat, Hop, HopCategory, Lifecycle, LinkedAccount,
+    Announcement, Backup, BackupDestination, BackupPlan, BackupSource, BackupStatus, ComputeCategory, ComputeNode,
+    DataStore, DestinationKind, DnsRecord, Engine, Frequency, Heartbeat, Hop, HopCategory, Lifecycle, LinkedAccount,
     NotificationChannel, Process, ServerConnection, ServiceKind, Source, Subdomain, Subscription, SyncFailure, User,
 };
-use app::sources::{Observation, ObservedEdge, ObservedTunnel, TUNNEL_SUFFIX, TunnelStatus};
+use app::sources::{Observation, ObservedEdge, ObservedTunnel, Place, TUNNEL_SUFFIX, TunnelStatus};
 use laravel::db::{self, values};
 use laravel::http::client::{self, HttpFake};
 use laravel::model::{create, update};
@@ -133,11 +133,15 @@ async fn backup_plan() -> laravel::Result<BackupPlan> {
     })
     .await?;
 
+    let source = BackupSource::Database(Place {
+        engine: Engine::Postgres,
+        container: None,
+    });
     create!(BackupPlan {
         data_store_id: store.id,
         compute_node_id: server.id,
         backup_destination_id: destination.id,
-        engine: Engine::Postgres,
+        source: source,
         frequency: Frequency::Daily,
         hour: 2,
         timezone: "Asia/Jakarta",

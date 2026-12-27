@@ -27,6 +27,7 @@ mod relate;
 mod renew_domain;
 mod reset_password;
 mod restore_entity;
+mod restore_files;
 mod revert_edit;
 mod save_destination;
 mod self_backup;
@@ -42,7 +43,7 @@ pub use assign_project::assign_project;
 pub use back_up::{
     Side, back_up, fail_backup, fail_test, kept_at, start_backup, start_due_backups, start_test, test_backup,
 };
-pub use backup_plans::{Schedule, add_backup_plan, describe_plan, remove_backup_plan};
+pub use backup_plans::{Schedule, add_backup_plan, add_paths_plan, add_volume_plan, describe_plan, remove_backup_plan};
 pub use check_mail::{check_mail, check_mail_of};
 pub use check_monitors::{add_monitors, check_monitors, forget_old_checks};
 pub use check_storages::check_storages;
@@ -76,6 +77,7 @@ pub use relate::{Maker, relate, relate_from};
 pub use renew_domain::{Renewal, renew_domain, set_domain_expiry};
 pub use reset_password::{RESET_LINK_MINUTES, ResetLink, find_reset_link, make_reset_link, reset_password};
 pub use restore_entity::restore_entity;
+pub use restore_files::{end_stale_restores, fail_restore, restore_files, start_file_restore};
 pub use revert_edit::revert_edit;
 pub use save_destination::{
     Checked, NewDestination, accept_host_key, after_checks, authorize_destination, check_destination, check_lock,

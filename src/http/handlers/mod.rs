@@ -19,6 +19,7 @@ pub mod domains;
 pub mod environments;
 pub mod evaluations;
 pub mod external_services;
+pub mod file_plans;
 pub mod findings;
 pub mod home;
 pub mod hop_listeners;

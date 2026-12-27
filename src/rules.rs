@@ -70,6 +70,58 @@ impl ValidationRule for KnownTimezone {
     }
 }
 
+/// Accepts a full path on a server, such as `/srv/app`, without `.` or `..` in it, which tar would read
+/// differently than a person.
+pub struct ServerPath;
+
+impl ValidationRule for ServerPath {
+    async fn validate(&self, field: &Field<'_>) -> Result<(), RuleError> {
+        let is_path = |path: &str| {
+            path.starts_with('/') && !path.contains('\0') && path.split('/').all(|part| part != "." && part != "..")
+        };
+
+        match text(field) {
+            Some(path) if !is_path(path) => Err(field.reject("Enter a full path, such as /srv/app, without . or ..")),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// Accepts a pattern of names that tar leaves out, such as `*.log`, without the one character that no command
+/// can carry.
+pub struct LeaveOutPattern;
+
+impl ValidationRule for LeaveOutPattern {
+    async fn validate(&self, field: &Field<'_>) -> Result<(), RuleError> {
+        match text(field) {
+            Some(pattern) if pattern.contains('\0') => {
+                Err(field.reject("Enter a pattern such as *.log or /srv/app/cache."))
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+/// Accepts the name of a Docker volume, which Docker itself would.
+pub struct VolumeName;
+
+impl ValidationRule for VolumeName {
+    async fn validate(&self, field: &Field<'_>) -> Result<(), RuleError> {
+        let is_name = |name: &str| {
+            let mut characters = name.chars();
+
+            name.len() >= 2
+                && characters.next().is_some_and(|first| first.is_ascii_alphanumeric())
+                && characters.all(|character| character.is_ascii_alphanumeric() || "_.-".contains(character))
+        };
+
+        match text(field) {
+            Some(name) if !is_name(name) => Err(field.reject("Enter the name of a Docker volume, such as app_data.")),
+            _ => Ok(()),
+        }
+    }
+}
+
 pub struct CidrRange;
 
 impl ValidationRule for CidrRange {

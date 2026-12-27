@@ -12,7 +12,7 @@ use crate::models::{
     Backup, BackupCopy, BackupDestination, BackupPlan, BackupStatus, COPY_TRIES, CopyStatus, CryptKey, KEPT_AT_LEAST,
     SelfBackup,
 };
-use crate::support::rclone::{Storage, stored};
+use crate::support::rclone::{Storage, explain, stored};
 
 /// How long a failed try waits before the next one, after the first and after the second.
 const RETRY_AFTER_MINUTES: [i64; 2] = [15, 60];
@@ -396,7 +396,10 @@ async fn copy_file(
         target.write_plain(&key_file(path), &encrypted).await?;
     }
 
-    let copied = target.receive(source.reader(path), path).await?;
+    let copied = target
+        .receive(source.reader(path), path, |_, said| explain(said))
+        .await?
+        .size;
 
     if copied != size {
         forget(target, path).await;
@@ -495,7 +498,12 @@ impl Original {
             return Ok(Some(Self {
                 destination: BackupDestination::find_or_fail(backup.backup_destination_id).await?,
                 key_id: backup.encryption_key_id,
-                files: backup.files.0.into_iter().map(|file| (file.path, file.size)).collect(),
+                files: backup
+                    .files
+                    .0
+                    .iter()
+                    .map(|file| (file.path().to_owned(), file.size()))
+                    .collect(),
                 is_layer8: false,
             }));
         }

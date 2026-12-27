@@ -335,8 +335,8 @@ async fn databases_are_backed_up_and_the_backup_is_tried_out(app: Application) -
     ];
     let backup = Backup::query().first_or_fail().await?;
     assert_eq!(backup.status, BackupStatus::Succeeded);
-    assert!(backup.files.0.iter().map(|file| &file.path).eq(paths));
-    assert!(backup.files.0.iter().all(|file| file.size == 4));
+    assert!(backup.files.0.iter().map(|file| file.path()).eq(paths));
+    assert!(backup.files.0.iter().all(|file| file.size() == 4));
     assert!(backup.tested_at.is_some() && backup.test_failure.is_none() && !backup.is_testing);
     let kept: Vec<_> = files.lock().unwrap().keys().cloned().collect();
     assert_eq!(

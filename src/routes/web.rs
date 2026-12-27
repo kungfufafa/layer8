@@ -5,7 +5,7 @@ use laravel::routing::resource;
 use crate::http::handlers::{
     ai_connections, ai_models, applied_differences, apps, backup_destinations, backup_plans, backups, certificates,
     changes, clients, compute_nodes, conversations, data_resources, data_stores, deletions, deployments, dns_records,
-    domains, environments, evaluations, external_services, findings, home, hop_listeners, hop_rules, hops,
+    domains, environments, evaluations, external_services, file_plans, findings, home, hop_listeners, hop_rules, hops,
     ignored_differences, ips, kept_records, kinds, linked_accounts, login, mail_checks, monitors, networks,
     notification_channels, password, password_resets, people, policies, problems, project_assignments, projects,
     providers, published_differences, rclone_installation, removed_storage_keys, renewals, self_backup_plan,
@@ -100,8 +100,10 @@ pub fn routes(route: &mut Router) {
 
             resource!(backups);
             resource!(backups::files);
+            resource!(backups::restores);
             resource!(backups::test).single();
             resource!(backup_plans);
+            resource!(file_plans);
             resource!(self_backup_plan).single();
             resource!(self_backups);
 
