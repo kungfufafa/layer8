@@ -948,22 +948,45 @@ async fn a_webhook_can_be_tried_before_and_after_it_is_saved(app: Application) -
 }
 
 #[laravel::test]
-async fn only_admins_add_and_try_channels(app: Application) -> laravel::Result<()> {
-    let editor = User::factory().editor().create().await?;
+async fn only_admins_reach_channels(app: Application) -> laravel::Result<()> {
     let receiver = Receiver::start().await;
+    let webhook = add_webhook(&app, &admin().await?, &receiver.url(), None).await?;
+    let path = format!("/notification-channels/{}", webhook.id);
 
-    app.post("/notification-channels")
-        .json(json!({ "name": "n8n", "kind": "webhook", "timezone": "Asia/Jakarta", "url": receiver.url() }))
-        .acting_as(&editor)
-        .await
-        .assert_forbidden();
-    app.post("/channel-tests")
-        .json(json!({ "kind": "webhook", "url": receiver.url(), "timezone": "Asia/Jakarta" }))
-        .acting_as(&editor)
-        .await
-        .assert_forbidden();
+    for person in [
+        User::factory().viewer().create().await?,
+        User::factory().editor().limited().create().await?,
+        User::factory().editor().create().await?,
+    ] {
+        app.post("/notification-channels")
+            .json(json!({ "name": "n8n", "kind": "webhook", "timezone": "Asia/Jakarta", "url": receiver.url() }))
+            .acting_as(&person)
+            .await
+            .assert_forbidden();
+        for body in [
+            json!({ "notification_channel_id": webhook.id }),
+            json!({ "kind": "webhook", "url": receiver.url(), "timezone": "Asia/Jakarta" }),
+        ] {
+            app.post("/channel-tests")
+                .json(body)
+                .acting_as(&person)
+                .await
+                .assert_forbidden();
+        }
+        app.put(&path)
+            .json(json!({ "name": "n8n", "timezone": "UTC", "url": "http://127.0.0.1:9/" }))
+            .acting_as(&person)
+            .await
+            .assert_forbidden();
+        app.post(format!("{path}/pause"))
+            .acting_as(&person)
+            .await
+            .assert_forbidden();
+        app.delete(&path).acting_as(&person).await.assert_forbidden();
+    }
 
     assert!(receiver.heard().is_empty());
+    assert!(!channel(webhook.id).await?.is_paused);
 
     Ok(())
 }
