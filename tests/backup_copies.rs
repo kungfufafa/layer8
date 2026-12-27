@@ -240,6 +240,42 @@ fn schedule(first: u64, second: Option<u64>) -> Value {
 
 /// Backs up the database of a server to the first storage, and copies it to the second, for the first time.
 async fn plan(app: &Application, admin: &User) -> laravel::Result<(BackupPlan, BackupDestination, BackupDestination)> {
+    let (server, first, second) = server_and_storages(app, admin).await?;
+
+    app.post("/backup-plans")
+        .json(json!({
+            "stores": [{ "compute_node_id": server.id, "engine": "postgres", "container": null, "kind": "postgresql" }],
+            "schedule": schedule(first.id, Some(second.id)),
+        }))
+        .from("/backups")
+        .acting_as(admin)
+        .await
+        .assert_redirect_back_without_errors();
+
+    Ok((BackupPlan::query().first_or_fail().await?, first, second))
+}
+
+/// Backs up a folder of a server like `plan` backs up its database.
+async fn folder_plan(app: &Application, admin: &User) -> laravel::Result<BackupPlan> {
+    let (server, first, second) = server_and_storages(app, admin).await?;
+
+    app.post("/file-plans")
+        .json(
+            json!({ "compute_node_id": server.id, "paths": ["/srv/app"], "leave_out": [], "volume": null,
+            "schedule": schedule(first.id, Some(second.id)) }),
+        )
+        .from("/backups")
+        .acting_as(admin)
+        .await
+        .assert_redirect_back_without_errors();
+
+    BackupPlan::query().first_or_fail().await
+}
+
+async fn server_and_storages(
+    app: &Application,
+    admin: &User,
+) -> laravel::Result<(ComputeNode, BackupDestination, BackupDestination)> {
     let server = create!(ComputeNode {
         name: "vps-1",
         category: ComputeCategory::Host
@@ -256,17 +292,7 @@ async fn plan(app: &Application, admin: &User) -> laravel::Result<(BackupPlan, B
     let first = storage(app, admin, "Pertama", "backups/first/").await?;
     let second = storage(app, admin, "Kedua", "backups/second/").await?;
 
-    app.post("/backup-plans")
-        .json(json!({
-            "stores": [{ "compute_node_id": server.id, "engine": "postgres", "container": null, "kind": "postgresql" }],
-            "schedule": schedule(first.id, Some(second.id)),
-        }))
-        .from("/backups")
-        .acting_as(admin)
-        .await
-        .assert_redirect_back_without_errors();
-
-    Ok((BackupPlan::query().first_or_fail().await?, first, second))
+    Ok((server, first, second))
 }
 
 async fn problems(plan: &BackupPlan) -> laravel::Result<Vec<ProblemCode>> {
@@ -755,6 +781,91 @@ async fn a_failed_copy_is_told_while_no_copy_arrived(app: Application) -> larave
     assert_eq!(copy_told(&after_hours), 1, "{after_hours:?}");
     let states: Vec<SendingState> = AlertSending::query()
         .order_by(AlertSending::id)
+        .get()
+        .await?
+        .iter()
+        .map(|sending| sending.state)
+        .collect();
+    assert!(states.contains(&SendingState::Dropped), "{states:?}");
+    assert!(!states.contains(&SendingState::Failed), "{states:?}");
+
+    Ok(())
+}
+
+/// A backup of folders that failed, and its second copy that failed, are told under what they are while nothing
+/// newer arrived, and dropped unsent once it does.
+#[laravel::test]
+async fn failed_backups_of_folders_are_told_while_nothing_newer_arrived(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let world = World::default();
+    let _processes = world.fake();
+    app.travel_to(at("2026-12-23T03:00:00Z"));
+    let plan = folder_plan(&app, &admin).await?;
+    add_channel(&app, &admin).await;
+    let about = |told: &[String], what: &str| {
+        told.iter()
+            .filter(|text| text.starts_with("MASALAH Folder server /srv/app (vps-1) | ") && text.contains(what))
+            .count()
+    };
+    let unreachable_for = async |hours: i64| -> laravel::Result<()> {
+        let _http = client::fake().with(
+            TELEGRAM,
+            client::response()
+                .status(502)
+                .json(json!({ "ok": false, "error_code": 502, "description": "Bad Gateway" })),
+        );
+        for _ in 0..hours {
+            send_alerts().await?;
+            app.travel(1.hours());
+        }
+
+        Ok(())
+    };
+    let fail_the_backup = async || -> laravel::Result<()> {
+        world.refuse(FIRST);
+        start_backup_now(&app, &admin, &plan).await;
+        world.accept();
+        assert!(problems(&plan).await?.contains(&ProblemCode::BackupFailed));
+
+        Ok(())
+    };
+    let fail_the_copy = async || -> laravel::Result<()> {
+        world.refuse(SECOND);
+        start_backup_now(&app, &admin, &plan).await;
+        for _ in 0..2 {
+            app.travel(1.hours());
+            start_due_copies().await?;
+        }
+        world.accept();
+
+        Ok(())
+    };
+
+    fail_the_backup().await?;
+    unreachable_for(2).await?;
+    start_backup_now(&app, &admin, &plan).await;
+    assert!(!problems(&plan).await?.contains(&ProblemCode::BackupFailed));
+    let after_a_backup = told(&app).await?;
+    assert_eq!(about(&after_a_backup, "Backup terakhir gagal"), 0, "{after_a_backup:?}");
+
+    fail_the_backup().await?;
+    let failed_backup = told(&app).await?;
+    assert_eq!(about(&failed_backup, "Backup terakhir gagal"), 1, "{failed_backup:?}");
+    start_backup_now(&app, &admin, &plan).await;
+
+    fail_the_copy().await?;
+    assert!(problems(&plan).await?.contains(&ProblemCode::BackupCopyFailed));
+    let failed_copy = told(&app).await?;
+    assert_eq!(about(&failed_copy, "Salinan kedua"), 1, "{failed_copy:?}");
+    start_backup_now(&app, &admin, &plan).await;
+    assert!(!problems(&plan).await?.contains(&ProblemCode::BackupCopyFailed));
+    let after_a_copy = told(&app).await?;
+    assert_eq!(about(&after_a_copy, "Salinan kedua"), 0, "{after_a_copy:?}");
+    fail_the_copy().await?;
+    let again = told(&app).await?;
+    assert_eq!(about(&again, "Salinan kedua"), 1, "{again:?}");
+
+    let states: Vec<SendingState> = AlertSending::query()
         .get()
         .await?
         .iter()
