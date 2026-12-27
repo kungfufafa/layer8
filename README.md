@@ -213,6 +213,14 @@ location / {
 }
 ```
 
+### Pengaturan lain
+
+Semuanya boleh dibiarkan kosong. Dengan Docker, isi di `.env` lalu jalankan `docker compose up -d`. Dengan systemd, isi di `/opt/layer8/.env` lalu nyalakan ulang ketiga unit-nya.
+
+| Variabel | Gunanya | Kalau kosong |
+| --- | --- | --- |
+| `CORS_ALLOWED_ORIGINS` | Situs lain yang boleh membaca API di `/api/v1` dari browser, dipisah koma dan ditulis persis, seperti `https://app.example.com,https://tools.example.com`. `*` ditolak dan Layer8 tidak mau menyala. Halaman Layer8 sendiri tidak pernah bisa dibaca situs lain | Tidak ada situs lain yang boleh |
+
 ### Memperbarui
 
 Cadangkan database dulu, seperti di [bawah](#yang-perlu-disimpan). Tabel disiapkan sendiri sebelum versi baru melayani.
