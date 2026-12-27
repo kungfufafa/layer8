@@ -124,6 +124,23 @@ jobs:
             - name: Test
               run: cargo test
 
+            - name: Ansible reads /api/v1/ansible as Layer8 wrote it
+              if: matrix.database == 'SQLite'
+              env:
+                  LAYER8_ANSIBLE_INVENTORY: ${{ runner.temp }}/layer8.json
+              run: |
+                  pipx install --quiet ansible-core
+                  cargo test --test machine_api ansible_gets_every_server_by_a_name_it_accepts
+                  script="$RUNNER_TEMP/layer8.sh"
+                  printf '#!/bin/sh\nif [ "$1" = "--host" ]; then echo "{}"; else cat "%s"; fi\n' "$LAYER8_ANSIBLE_INVENTORY" > "$script"
+                  chmod +x "$script"
+                  ansible-inventory -i "$script" --list > "$RUNNER_TEMP/listed.json" 2> "$RUNNER_TEMP/warnings.txt"
+                  if grep -i warning "$RUNNER_TEMP/warnings.txt"; then exit 1; fi
+                  groups='del(._meta, .all) | with_entries(select((.value.hosts // []) | length > 0)) | map_values(.hosts | sort)'
+                  diff <(jq -S "$groups" "$LAYER8_ANSIBLE_INVENTORY") <(jq -S "$groups" "$RUNNER_TEMP/listed.json")
+                  diff <(jq -S '._meta.hostvars' "$LAYER8_ANSIBLE_INVENTORY") <(jq -S '._meta.hostvars' "$RUNNER_TEMP/listed.json")
+                  test "$(jq '._meta.hostvars | length' "$RUNNER_TEMP/listed.json")" -ge 2
+
             - name: Back up and restore MariaDB through a mysql:// address
               if: matrix.database == 'MariaDB'
               run: cargo test --test self_backup_round_trip
