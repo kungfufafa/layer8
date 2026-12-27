@@ -26,7 +26,7 @@ import { useScope } from '@/hooks/use-scope';
 import { useSetupHidden } from '@/hooks/use-setup-hidden';
 import { hasStopped } from '@/lib/interruptions';
 import { formatDaysLeft, keyOf } from '@/lib/inventory';
-import { formatMoment, stateOf, targetLabel } from '@/lib/maintenance';
+import { formatMoment, targetLabel } from '@/lib/maintenance';
 import { formatDuration, isStale } from '@/lib/monitors';
 import { describeProblem } from '@/lib/problems';
 import type { Interruption } from '@/types/interruptions';
@@ -55,11 +55,9 @@ interface Props {
     sync: { sources: number; failures: number; checked_at: string | null; differences: number };
     setup: Setup;
     open_windows: MaintenanceWindow[];
-    /** When the server answered. */
-    now: string;
 }
 
-export default function Home({ setup, open_windows, now, ...props }: Props) {
+export default function Home({ setup, open_windows, ...props }: Props) {
     const { listings } = useDirectory();
     const isHidden = useSetupHidden();
     const { canEdit, isAdmin } = useRole();
@@ -84,7 +82,7 @@ export default function Home({ setup, open_windows, now, ...props }: Props) {
                         </Card>
                     </Section>
                 )}
-                <OpenWindows windows={open_windows} answeredAt={now} />
+                <OpenWindows windows={open_windows} />
                 {(hasInventory || props.admin_problems.length > 0) && <Overview {...props} />}
                 {showsSetup && <SetupSteps setup={setup} canHide={hasInventory} />}
                 {!hasInventory && !showsSetup && (
@@ -102,12 +100,11 @@ export default function Home({ setup, open_windows, now, ...props }: Props) {
  * The maintenance windows that mute alerts now, in the scope that is chosen. One for what the reader doesn't see is
  * in every scope.
  */
-function OpenWindows({ windows, answeredAt }: { windows: MaintenanceWindow[]; answeredAt: string }) {
+function OpenWindows({ windows }: { windows: MaintenanceWindow[] }) {
     const { includes } = useScope();
-    const now = useNow(15_000, answeredAt);
     const isInScope = ({ target }: MaintenanceWindow) =>
         target?.id == null || includes({ entity_type: target.entity_type, id: target.id });
-    const shown = windows.filter((window) => stateOf(window, now) === 'open' && isInScope(window));
+    const shown = windows.filter(isInScope);
 
     return (
         shown.length > 0 && (
@@ -142,7 +139,7 @@ function OpenWindows({ windows, answeredAt }: { windows: MaintenanceWindow[]; an
     );
 }
 
-function Overview({ problems, admin_problems, ...glances }: Omit<Props, 'setup' | 'open_windows' | 'now'>) {
+function Overview({ problems, admin_problems, ...glances }: Omit<Props, 'setup' | 'open_windows'>) {
     const { scope, includes } = useScope();
     const inScope = problems.filter(({ entity }) => includes(entity));
     const apart = scope ? [] : admin_problems;
@@ -181,7 +178,7 @@ function Glances({
     backed_up,
     renewals,
     sync,
-}: Omit<Props, 'setup' | 'open_windows' | 'now'>) {
+}: Omit<Props, 'setup' | 'open_windows'>) {
     const now = useNow();
     const { listings } = useDirectory();
     const { scope, includes } = useScope();

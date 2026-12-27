@@ -17,8 +17,7 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
     let interruptions = graph.interruptions();
     let muted = muted_marks(&problems, &admin_problems, &interruptions).await?;
     let access = Clearance::current()?;
-    let now = laravel::now().timestamp();
-    let windows = Windows::open_at(now).await?;
+    let windows = Windows::open_at(laravel::now().timestamp()).await?;
     let open_windows: Vec<Value> = match windows.is_empty() {
         true => Vec::new(),
         false => {
@@ -55,7 +54,6 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
             interruptions,
             muted,
             open_windows,
-            now,
             monitors,
             backed_up,
             "renewals" => renewals(&graph),
