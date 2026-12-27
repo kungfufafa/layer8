@@ -852,7 +852,7 @@ async fn the_files_that_stay_behind_are_named_with_why(app: Application) -> lara
     let row = &page["transfers"][0];
     assert_eq!(row["failure"], "Penyalinan berhenti. Admin bisa melihat sebabnya.");
     assert_eq!(row["detail"], "Failed to copy: invalid name");
-    assert_eq!(row["left_out"][0]["reason"], "Ditolak oleh penyimpanan tujuan.");
+    assert_eq!(row["left_out"][0]["reason"], "Tidak bisa disalin ke tujuan.");
     assert_eq!(page["waits_for_worker"], false);
 
     Ok(())

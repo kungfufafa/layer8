@@ -173,7 +173,7 @@ impl LeftOutReason {
             Self::Name => lang::get!("Its name can't be copied."),
             Self::Duplicate => lang::get!("Another file in its folder has the same name."),
             Self::Gone => lang::get!("It was gone by the time it was copied."),
-            Self::Refused => lang::get!("The target refused it."),
+            Self::Refused => lang::get!("It couldn't be copied there."),
         }
     }
 }

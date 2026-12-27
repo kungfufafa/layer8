@@ -91,7 +91,7 @@
     "The copy was interrupted too often.": "Penyalinan terlalu sering terputus.",
     "The copy was stopped.": "Penyalinan dihentikan.",
     "The secret can't be read with this APP_KEY. Enter it again, or send without a signature.": "Secret-nya tidak bisa dibaca dengan APP_KEY ini. Isi lagi, atau kirim tanpa tanda tangan.",
-    "The target refused it.": "Ditolak oleh penyimpanan tujuan.",
+    "It couldn't be copied there.": "Tidak bisa disalin ke tujuan.",
     "The token can't be read with this APP_KEY. Enter it again.": "Token-nya tidak bisa dibaca dengan APP_KEY ini. Isi lagi token-nya.",
     "Layer8 can't send email yet. Set MAIL_MAILER and the other MAIL_ settings in .env, then start Layer8 again.": "Layer8 belum bisa mengirim email. Isi MAIL_MAILER dan pengaturan MAIL_ lainnya di .env, lalu nyalakan ulang Layer8.",
     "Layer8 renewals": "Layer8: perpanjangan",
