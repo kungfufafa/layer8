@@ -149,8 +149,8 @@ export function PlanRow({ plan, destinations, onOpen }: Props) {
                             <AlertDialogTitle>Berhenti mem-backup {name}?</AlertDialogTitle>
                             <AlertDialogDescription>
                                 File yang sudah tersimpan tetap ada di {storages || 'penyimpanannya'}, tapi daftarnya
-                                hilang dari Layer8. Kunci enkripsinya tetap disimpan, jadi file yang terenkripsi masih bisa
-                                dibuka dengan &ldquo;Tampilkan kunci&rdquo;. Databasenya sendiri tidak berubah.
+                                hilang dari Layer8. Kunci enkripsinya tetap disimpan, jadi file yang terenkripsi masih
+                                bisa dibuka dengan &ldquo;Tampilkan kunci&rdquo;. Databasenya sendiri tidak berubah.
                             </AlertDialogDescription>
                         </AlertDialogHeader>
                         <AlertDialogFooter>
