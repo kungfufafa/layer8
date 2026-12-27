@@ -15,6 +15,7 @@ use flate2::Compression;
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
 use laravel::config::database::ConnectionConfig;
+use laravel::console::Signal;
 use laravel::crypt::{self, Cipher, Encrypter};
 use laravel::db::{self, AssertSqlSafe};
 use laravel::http::client::{self, HttpFake};
@@ -523,6 +524,26 @@ async fn a_backup_that_was_killed_blocks_nothing_once_it_ran_too_long(app: Appli
         .count()
         .await?;
     assert_eq!(succeeded, 3);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_backup_stopped_on_the_command_line_ends_and_blocks_nothing(app: Application) -> laravel::Result<()> {
+    let storage = storage("Lokal").await?;
+    plan(&storage).await?;
+    let _programs = working_programs();
+
+    app.command("db:backup")
+        .sends_signal(Signal::Interrupt)
+        .await
+        .assert_exit_code(130)
+        .assert_error_output_contains("Backup gagal: Terhenti sebelum selesai.");
+
+    let stopped = SelfBackup::query().first_or_fail().await?;
+    assert_eq!(stopped.status, BackupStatus::Failed);
+    assert!(stopped.finished_at.is_some());
+    app.command("db:backup").await.assert_successful();
 
     Ok(())
 }

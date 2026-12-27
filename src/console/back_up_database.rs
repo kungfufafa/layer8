@@ -1,9 +1,9 @@
 use laravel::console::{Console, command};
-use laravel::lang;
 use laravel::prelude::*;
 use laravel::time::Timestamp;
+use laravel::{lang, task};
 
-use crate::actions::{back_up_self, begin_self_backup, self_backup_destination};
+use crate::actions::{back_up_self, begin_self_backup, fail_self_backup, self_backup_destination};
 use crate::models::{BACKUP_TIMEOUT_HOURS, BackupStatus, SelfBackup};
 
 /// Back up Layer8's own database to a storage now. The backup doesn't hold APP_KEY, which the logins and
@@ -37,11 +37,26 @@ async fn back_up_database(
         return Ok(1);
     };
 
-    let backup = console
+    // Ctrl+C or SIGTERM would leave the backup running, and the next one waiting for it for hours...
+    let shutdown = console.trap_shutdown()?;
+    let running = backup.clone();
+    let finished = console
         .spin(lang::get!("Backing up Layer8's database..."), async move || {
-            back_up_self(backup).await
+            task::select! {
+                backup = back_up_self(backup) => backup.map(Some),
+                _ = shutdown.wait() => Ok(None),
+            }
         })
         .await?;
+    let Some(backup) = finished else {
+        fail_self_backup(running, &laravel::Error::msg("db:backup was stopped")).await?;
+        console.error(lang::get!(
+            "The backup failed: :reason",
+            reason = lang::get!("It was interrupted before it was finished.")
+        ));
+
+        return Ok(130);
+    };
 
     if backup.status != BackupStatus::Succeeded {
         let failure = backup.failure.unwrap_or_default();
