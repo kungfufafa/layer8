@@ -64,7 +64,7 @@ pub async fn check_monitors() -> laravel::Result<()> {
     }
 
     let windows = MaintenanceWindow::query()
-        .filter(MaintenanceWindow::ends_at.gt(now - 1.days()))
+        .filter(MaintenanceWindow::ends_at.gt(now - 24.hours()))
         .get()
         .await?;
     let fallen_places: HashSet<&str> = checks

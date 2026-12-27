@@ -48,7 +48,7 @@ pub async fn index(Authenticated(me): Authenticated<User>) -> laravel::Result<Pa
     let access = Clearance::current()?;
     let now = laravel::now().timestamp();
     let windows = MaintenanceWindow::query()
-        .filter(MaintenanceWindow::ends_at.gt(now - ENDED_SHOWN_DAYS.days()))
+        .filter(MaintenanceWindow::ends_at.gt(now - (ENDED_SHOWN_DAYS * 24).hours()))
         .order_by(MaintenanceWindow::starts_at)
         .order_by(MaintenanceWindow::id)
         .get()
@@ -220,7 +220,7 @@ fn check_times(starts_at: Timestamp, ends_at: Option<Timestamp>, now: Timestamp)
     if ends_at <= starts_at {
         invalid!(ends_at => lang::get!("The end has to come after the start."));
     }
-    if ends_at > starts_at + LONGEST_WINDOW_DAYS.days() {
+    if ends_at > starts_at + (LONGEST_WINDOW_DAYS * 24).hours() {
         invalid!(ends_at => lang::get!("A window lasts at most :days days.", days = LONGEST_WINDOW_DAYS));
     }
 
