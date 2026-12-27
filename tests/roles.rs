@@ -60,6 +60,7 @@ const ROUTES: &[(&str, Who)] = &[
     ("GET /syncs", Anyone),
     ("GET /changes", Anyone),
     ("GET /templates", Anyone),
+    ("GET /exports/{export}", Anyone),
     ("GET /settings/edit", Anyone),
     ("GET /topology", Anyone),
     ("GET /api/topology", Anyone),

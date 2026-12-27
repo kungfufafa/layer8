@@ -533,7 +533,9 @@ async fn pages_to_walk(app: &Application, alfa: &Alfa) -> laravel::Result<Vec<St
         "/changes?kind=relation".to_owned(),
         "/changes?kind=storage".to_owned(),
         "/changes?kind=user".to_owned(),
+        "/exports/all".to_owned(),
     ]);
+    pages.extend(EntityType::all().map(|entity_type| format!("/exports/{}", entity_type.name())));
 
     Ok(pages)
 }

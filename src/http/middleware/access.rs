@@ -28,7 +28,14 @@ pub const CLOSED: [&str; 7] = [
 ];
 
 /// Route parameters that aren't items, and are left to the handler or `authorize_storage`.
-const NOT_ITEMS: [&str; 5] = ["conversation", "template", "token", "fallback", "backup_destination"];
+const NOT_ITEMS: [&str; 6] = [
+    "conversation",
+    "template",
+    "token",
+    "fallback",
+    "backup_destination",
+    "export",
+];
 
 /// Input that names something besides an item, which everyone may name.
 const NOT_ITEM_IDS: [&str; 1] = ["ai_connection_id"];

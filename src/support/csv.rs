@@ -3,8 +3,14 @@
 
 use laravel::lang;
 
+/// What tells Excel that a file is UTF-8.
+pub const BOM: &str = "\u{feff}";
+
 /// The most rows that one file may hold.
 pub const MAX_ROWS: usize = 5_000;
+
+/// What cells are written apart with. Excel opens it where a comma is the decimal sign, as in Indonesia.
+pub const SEPARATOR: &str = ";";
 
 /// The characters that make a spreadsheet read a cell as a formula.
 const FORMULA_STARTS: [char; 5] = ['=', '+', '-', '@', '\t'];
@@ -50,11 +56,11 @@ pub fn read(bytes: &[u8]) -> Result<Table, String> {
     })
 }
 
-/// Writes one row, with a line end.
+/// Writes one row, with a line end. A file begins with `BOM`, so that Excel reads it as UTF-8.
 pub fn row<S: AsRef<str>>(cells: impl IntoIterator<Item = S>) -> String {
     let cells: Vec<String> = cells.into_iter().map(|cell| quoted(&guarded(cell.as_ref()))).collect();
 
-    format!("{}\r\n", cells.join(","))
+    format!("{}\r\n", cells.join(SEPARATOR))
 }
 
 /// A value that a spreadsheet would run as a formula gets an apostrophe in front, which spreadsheets hide.
@@ -89,7 +95,7 @@ fn quoted(value: &str) -> String {
     }
 }
 
-/// The separator that the header uses most, outside quotes.
+/// The separator that the header uses most, outside quotes, and the one written here when it uses neither.
 fn separator_of(text: &str) -> char {
     let mut in_quotes = false;
     let (mut commas, mut semicolons) = (0, 0);
@@ -104,7 +110,7 @@ fn separator_of(text: &str) -> char {
         }
     }
 
-    if semicolons > commas { ';' } else { ',' }
+    if commas > semicolons { ',' } else { ';' }
 }
 
 fn records(text: &str, separator: char) -> Result<Vec<Line>, String> {

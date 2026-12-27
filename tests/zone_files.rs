@@ -6,7 +6,12 @@ fn records(lines: &[ZoneLine]) -> Vec<(usize, &str, &str, &str)> {
         .iter()
         .map(|line| {
             let record = &line.record;
-            (line.number, record.name.as_str(), record.record_type.as_str(), record.content.as_str())
+            (
+                line.number,
+                record.name.as_str(),
+                record.record_type.as_str(),
+                record.content.as_str(),
+            )
         })
         .collect()
 }
@@ -43,7 +48,12 @@ api         A 192.0.2.30
     assert_eq!(
         records(&lines),
         [
-            (3, "example.com", "SOA", "ns1.example.com. hostmaster.example.com. 2026122701 7200 3600 1209600 3600"),
+            (
+                3,
+                "example.com",
+                "SOA",
+                "ns1.example.com. hostmaster.example.com. 2026122701 7200 3600 1209600 3600"
+            ),
             (9, "example.com", "NS", "ns1.example.com"),
             (10, "example.com", "NS", "ns2.example.net"),
             (11, "example.com", "MX", "10 mail.example.com"),
@@ -176,7 +186,10 @@ fn reads_windows_line_ends_and_a_byte_order_mark() {
 
     assert_eq!(
         records(&lines),
-        [(2, "example.org", "A", "192.0.2.1"), (3, "example.org", "MX", "5 mx.example.org")]
+        [
+            (2, "example.org", "A", "192.0.2.1"),
+            (3, "example.org", "MX", "5 mx.example.org")
+        ]
     );
 }
 
@@ -184,7 +197,10 @@ fn reads_windows_line_ends_and_a_byte_order_mark() {
 async fn refuses_what_it_cannot_read_by_name(_app: Application) {
     let refusals = [
         ("$INCLUDE other.zone\n", "Baris 1: $INCLUDE tidak didukung"),
-        ("@ A 192.0.2.1\n$GENERATE 1-9 host$ A 192.0.2.$\n", "Baris 2: $GENERATE tidak didukung"),
+        (
+            "@ A 192.0.2.1\n$GENERATE 1-9 host$ A 192.0.2.$\n",
+            "Baris 2: $GENERATE tidak didukung",
+        ),
         ("@ SOA ns1 host (\n 1 2 3\n", "Baris 1: Ada kurung buka"),
         ("@ TXT \"never closed\n", "Baris 1: Ada tanda kutip"),
         ("\tA 192.0.2.1\n", "Baris 1: Record ini tidak punya nama."),

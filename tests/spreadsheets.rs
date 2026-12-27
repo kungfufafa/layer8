@@ -14,7 +14,10 @@ fn reads_what_excel_writes_with_semicolons_a_byte_order_mark_and_windows_line_en
     assert_eq!(table.header, ["Alamat IP", "Catatan", "Tag"]);
     assert_eq!(table.rows.len(), 2);
     assert_eq!(table.rows[0].number, 2);
-    assert_eq!(cells(&table.rows[0]), ["10.0.0.1", "rak 2; baris \"atas\"\ndekat pintu", "a"]);
+    assert_eq!(
+        cells(&table.rows[0]),
+        ["10.0.0.1", "rak 2; baris \"atas\"\ndekat pintu", "a"]
+    );
     assert_eq!(table.rows[1].number, 5);
     assert_eq!(cells(&table.rows[1]), ["10.0.0.2", "", "b"]);
 }
@@ -44,13 +47,16 @@ fn writes_what_it_reads_back_and_runs_no_formula() {
         "",
     ];
 
-    let file = [csv::row(["Kolom"; 1]), csv::row(values.iter().map(|value| *value))].concat();
+    let file = [csv::row(["Kolom"]), csv::row(values)].concat();
     let table = csv::read(file.as_bytes()).unwrap();
     let read: Vec<&str> = table.rows[0].cells.iter().map(|cell| csv::unguarded(cell)).collect();
 
     assert_eq!(read, values);
     for cell in &table.rows[0].cells {
-        assert!(!cell.starts_with(['=', '+', '-', '@', '\t']), "{cell:?} would run as a formula");
+        assert!(
+            !cell.starts_with(['=', '+', '-', '@', '\t']),
+            "{cell:?} would run as a formula"
+        );
     }
 }
 
@@ -58,7 +64,10 @@ fn writes_what_it_reads_back_and_runs_no_formula() {
 async fn says_what_is_wrong_with_a_file(_app: Application) {
     let too_many = format!("Nama\n{}", "x\n".repeat(MAX_ROWS + 1));
     let refusals: [(&[u8], &str); 4] = [
-        (b"Nama\n\"never closed\n", "Tanda kutip yang dibuka di baris 2 tidak pernah ditutup."),
+        (
+            b"Nama\n\"never closed\n",
+            "Tanda kutip yang dibuka di baris 2 tidak pernah ditutup.",
+        ),
         (b"\xffNama\n", "Simpan file sebagai CSV UTF-8, lalu unggah lagi."),
         (b"\r\n\r\n", "File-nya kosong."),
         (too_many.as_bytes(), "File ini berisi 5001 baris."),

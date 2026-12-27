@@ -18,6 +18,7 @@ pub mod dns_records;
 pub mod domains;
 pub mod environments;
 pub mod evaluations;
+pub mod exports;
 pub mod external_services;
 pub mod findings;
 pub mod home;

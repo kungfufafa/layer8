@@ -52,7 +52,10 @@ pub fn read_zone_file(text: &str, origin: Option<&str>) -> Result<Vec<ZoneLine>,
                     )));
                 }
                 directive if directive.starts_with('$') => {
-                    return Err(at(lang::get!(":directive isn't a zone file directive.", directive = first)));
+                    return Err(at(lang::get!(
+                        ":directive isn't a zone file directive.",
+                        directive = first
+                    )));
                 }
                 _ => owner = Some(name_in(first, origin.as_deref()).map_err(at)?),
             }
@@ -133,7 +136,9 @@ fn name_in(name: &str, origin: Option<&str>) -> Result<String, String> {
     }
 
     let Some(origin) = origin else {
-        return Err(lang::get!("Fill in the domain of this zone, because the file writes names without it."));
+        return Err(lang::get!(
+            "Fill in the domain of this zone, because the file writes names without it."
+        ));
     };
 
     Ok(match name {
