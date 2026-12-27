@@ -3,14 +3,16 @@ use laravel::prelude::*;
 use serde_json::{Value, json};
 
 use crate::graph::Graph;
-use crate::models::{CalendarFeed, Lifecycle, RelationType, Role, User};
+use crate::models::{CalendarFeed, RelationType, Role, User};
 
 pub async fn index(Authenticated(me): Authenticated<User>) -> laravel::Result<Page> {
     let graph = Graph::visible().await?;
+    let renewals = graph.renewals();
 
-    let subscriptions: Vec<Value> = graph
-        .running_subscriptions()
-        .map(|subscription| {
+    let subscriptions: Vec<Value> = renewals
+        .subscriptions
+        .iter()
+        .map(|&(subscription, ref billing)| {
             let covers: Vec<_> = graph.related(subscription, RelationType::Covers).collect();
 
             json!({
@@ -23,16 +25,13 @@ pub async fn index(Authenticated(me): Authenticated<User>) -> laravel::Result<Pa
                 "price": subscription.price,
                 "currency": subscription.currency,
                 "covers": covers,
-                "billing": graph.billing(subscription),
+                "billing": billing,
             })
         })
         .collect();
-    let paths = graph.paths();
-    let certificates: Vec<Value> = graph
+    let certificates: Vec<Value> = renewals
         .certificates
         .iter()
-        .filter(|certificate| certificate.lifecycle != Lifecycle::Decommissioned)
-        .map(|certificate| (certificate, graph.certificate_expiry(certificate, &paths)))
         .filter(|(_, expiry)| expiry.watched_by.is_none())
         .map(|(certificate, expiry)| {
             json!({
@@ -44,13 +43,10 @@ pub async fn index(Authenticated(me): Authenticated<User>) -> laravel::Result<Pa
             })
         })
         .collect();
-    let rest = graph.cost_without_project();
-    let has_rest = !rest.monthly.is_empty() || !rest.unpriced.is_empty();
-    let costs: Vec<Value> = graph
-        .projects
+    let costs: Vec<Value> = renewals
+        .costs
         .iter()
-        .map(|project| json!({ "project_id": project.id, "cost": graph.project_cost(project.id) }))
-        .chain(has_rest.then(|| json!({ "project_id": null, "cost": rest })))
+        .map(|(project, cost)| json!({ "project_id": project.map(|project| project.id), "cost": cost }))
         .collect();
 
     Ok(inertia::render(
