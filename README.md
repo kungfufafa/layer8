@@ -6,6 +6,7 @@ Layer8 mencatat semua infrastruktur Anda di satu tempat: domain, DNS, server, ap
 
 - **Beranda:** halaman pertama setelah masuk. Isinya langkah penyiapan yang belum selesai, kondisi singkat, dan yang paling perlu dibereskan. Tiap masalah punya tombol ke tempat memperbaikinya, dan sesudah disimpan Anda kembali ke daftarnya.
 - **Inventaris:** 24 jenis data yang saling terhubung, dengan pencarian, riwayat perubahan, dan pengembalian data yang terhapus.
+- **Impor dan ekspor:** tiap jenis data bisa diunduh sebagai spreadsheet CSV, dan seluruh inventaris sebagai JSON. Spreadsheet dan file zona BIND bisa diimpor, sampai 1.000 baris sekali impor. Tiap baris diperiksa dengan aturan form yang sama, dan baru disimpan setelah Anda pilih. Impor tidak menghapus apa pun dan tidak mengubah DNS di penyedia.
 - **Topologi:** peta jalur request dari internet sampai ke aplikasi dan database, tersusun sendiri dari data inventaris. Bisa diunduh sebagai PNG, SVG, atau Mermaid.
 - **Sinkronisasi:** domain, DNS, server, load balancer, langganan, port forwarding, aturan firewall, dan aplikasi dibaca tiap jam dari [21 penyedia, router, dan panel](#yang-bisa-dihubungkan). DNS-nya bisa diubah langsung dari Layer8. Satu penyedia boleh lebih dari satu akun.
 - **Cloudflare:** selain DNS, yang ikut terbaca adalah tunnel, Workers, Pages, R2, D1, KV, dan Queues. Semuanya masuk ke peta: subdomain mana lewat CDN, tunnel mana menuju server dan aplikasi yang mana, dan Worker mana memakai data apa. Tunnel yang putus muncul di Masalah.
@@ -202,7 +203,7 @@ sudo systemctl enable --now layer8-web layer8-queue layer8-scheduler
 
 ### HTTPS
 
-Layer8 sendiri tidak mengurus HTTPS. Taruh Nginx, Caddy, atau cloudflared di depannya, di server yang sama atau di jaringan privatnya. Caddy dan cloudflared langsung cocok. Di Nginx, teruskan alamat aslinya, supaya sesudah menyimpan Anda kembali ke halaman yang tadi:
+Layer8 sendiri tidak mengurus HTTPS. Taruh Nginx, Caddy, atau cloudflared di depannya, di server yang sama atau di jaringan privatnya. Caddy dan cloudflared langsung cocok. Di Nginx, teruskan alamat aslinya, supaya sesudah menyimpan Anda kembali ke halaman yang tadi. Beri juga waktu sampai 2 menit, karena memeriksa file impor yang panjang bisa selama itu:
 
 ```nginx
 location / {
@@ -210,6 +211,7 @@ location / {
     proxy_set_header Host $host;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto https;
+    proxy_read_timeout 120s;
 }
 ```
 

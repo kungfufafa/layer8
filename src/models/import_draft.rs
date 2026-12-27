@@ -77,8 +77,20 @@ impl ImportDraft {
     }
 
     pub async fn change(&mut self, sheet: &Sheet) -> laravel::Result<()> {
-        let sealed = crypt::encrypt(sheet)?;
-        update!(self { sheet: sealed }).await?;
+        update!(self {
+            sheet: crypt::encrypt(sheet)?
+        })
+        .await?;
+
+        Ok(())
+    }
+
+    /// Takes the draft for a save. A second save at the same time waits for the first, and then finds the
+    /// draft gone, or back when the first one kept nothing.
+    pub async fn take(&self) -> laravel::Result<()> {
+        if Self::query().filter(Self::id.eq(self.id)).delete().await? == 0 {
+            return Err(laravel::abort(404));
+        }
 
         Ok(())
     }

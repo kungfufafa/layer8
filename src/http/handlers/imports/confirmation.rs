@@ -1,10 +1,10 @@
 use std::collections::BTreeMap;
 
 use laravel::auth::Authenticated;
-use laravel::lang;
 use laravel::prelude::*;
 use laravel::session::Session;
 use laravel::validation::invalid;
+use laravel::{db, lang};
 
 use crate::http::import::{self, Mode, Outcome, RowResult};
 use crate::http::inventory::{notify, toast};
@@ -15,7 +15,7 @@ use crate::models::{ImportDraft, User};
 pub struct ConfirmationInput {
     /// The lines to save, each with what the preview found of its item, which has to be the same still.
     #[serde(default)]
-    #[validate(max_items(5000))]
+    #[validate(max_items(1000))]
     seen: BTreeMap<usize, String>,
 }
 
@@ -37,15 +37,25 @@ pub async fn store(
         .map(|row| row.line)
         .filter(|line| !input.seen.contains_key(line))
         .collect();
-    let results = import::run(&session, &sheet, &input.seen, Mode::Save).await?;
+    let mut results = Vec::new();
+    let kept = db::transaction(async |_| {
+        draft.take().await?;
+        results = import::run(&session, &sheet, &input.seen, Mode::Save).await?;
+        if results.iter().any(RowResult::is_refused) {
+            return Err(laravel::abort(409));
+        }
+
+        Ok(())
+    })
+    .await;
 
     if results.iter().any(RowResult::is_refused) {
         return toast(&lang::get!(
             "Nothing was saved, because some rows changed or can't be saved. Check them again."
         ));
     }
+    kept?;
 
-    draft.delete().await?;
     let saved = results
         .iter()
         .filter(|result| matches!(result.outcome, Outcome::New | Outcome::Changes { .. }))

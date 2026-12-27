@@ -96,8 +96,17 @@ pub async fn run(
         .map(|row| (row.line, left_out(row.line)))
         .collect();
     let mut is_taken_back = false;
-    let known: BTreeSet<EntityKey> = Graph::load().await?.keys().collect();
-    let mut claimed = BTreeSet::new();
+    let access = Clearance::current()?;
+    let view = View::load(&access).await?;
+    let mut run = Run {
+        session,
+        sheet,
+        mode,
+        access,
+        known: view.whole.keys().collect(),
+        claimed: BTreeSet::new(),
+        view,
+    };
 
     let ran = db::transaction(async |_| {
         let mut waiting: Vec<&SheetRow> = sheet
@@ -109,16 +118,7 @@ pub async fn run(
         while !waiting.is_empty() {
             let mut still = Vec::new();
             for row in &waiting {
-                let (result, is_waiting) = Box::pin(saved(
-                    session,
-                    sheet,
-                    row,
-                    seen.get(&row.line),
-                    mode,
-                    &known,
-                    &mut claimed,
-                ))
-                .await?;
+                let (result, is_waiting) = Box::pin(run.saved(row, seen.get(&row.line))).await?;
                 if is_waiting {
                     still.push(*row);
                 }
@@ -147,103 +147,141 @@ pub async fn run(
     Ok(results.into_values().collect())
 }
 
-/// What a row became, and whether it waits for an item that another row may add. `known` holds the items
-/// that were there before the file, and `claimed` those that an earlier row is about.
-async fn saved(
-    session: &Session,
-    sheet: &Sheet,
-    row: &SheetRow,
-    seen: Option<&String>,
+/// One run through the rows of a file.
+struct Run<'a> {
+    session: &'a Session,
+    sheet: &'a Sheet,
     mode: Mode,
-    known: &BTreeSet<EntityKey>,
-    claimed: &mut BTreeSet<EntityKey>,
-) -> laravel::Result<(RowResult, bool)> {
-    let access = Clearance::current()?;
-    let whole = Arc::new(Graph::load().await?);
-    let graph = Graph::seen_by(Arc::clone(&whole), &access);
-    let mut read = read_row(&graph, sheet, row);
-    let fingerprint = fingerprint(&graph, read.item);
-    let warnings = warnings(&whole, sheet, row, access.limits.is_none());
-    let adds = read.adds.clone();
-    let result = |outcome| RowResult {
-        line: row.line,
-        outcome,
-        seen: fingerprint.clone(),
-        adds: adds.clone(),
-        warnings: warnings.clone(),
-    };
+    access: Clearance,
+    /// The items that were there before the file.
+    known: BTreeSet<EntityKey>,
+    /// The items that an earlier row is about.
+    claimed: BTreeSet<EntityKey>,
+    /// Loaded again only when a row changed something, which keeps a long file from reading the
+    /// inventory once for every row.
+    view: View,
+}
 
-    if mode == Mode::Save && seen.is_some_and(|seen| *seen != fingerprint) {
-        let message = lang::get!("This item was changed after the file was checked. Check the file again.");
-        return Ok((result(refused(None, message)), false));
-    }
-    if !read.reasons.is_empty() {
-        let is_waiting = read.is_waiting;
-        return Ok((result(Outcome::Refused { reasons: read.reasons }), is_waiting));
-    }
-    if let Some(item) = read.item
-        && (!known.contains(&item) || !claimed.insert(item))
-    {
-        let message = lang::get!("Another row of the file is about this item already.");
-        return Ok((result(refused(None, message)), false));
-    }
-    if read.item.is_some_and(|item| graph.form_of(item) == read.form) {
-        return Ok((result(Outcome::Same), false));
-    }
-
-    let before = read.item.map(|item| graph.form_of(item));
-    let checked = db::transaction(async |_| {
-        let mut whole = Arc::clone(&whole);
-        if !read.adds.is_empty() {
-            for hostname in &read.adds {
-                let mut form = EntityType::Subdomain.blank_form();
-                form.insert("hostname".to_owned(), json!(hostname));
-                Box::pin(save_with_form(session, EntityType::Subdomain, &form, None)).await?;
-            }
-            whole = Arc::new(Graph::load().await?);
-            read = read_row(&Graph::seen_by(Arc::clone(&whole), &access), sheet, row);
-            if let Some(reason) = read.reasons.first() {
-                invalid!("item" => reason.message.clone());
-            }
-        }
-
-        refuse_secrets(&Value::Object(read.form.clone()))?;
-        if let Some(limits) = &access.limits {
-            let scope = whole.scope(limits);
-            if let Some(item) = read.item {
-                ensure_changeable(&scope, Some(item), "item")?;
-            }
-            check_input(
-                &scope,
-                read.item.and_then(|item| whole.row(item)),
-                &Value::Object(read.form.clone()),
-            )?;
-            drop(scope);
-        }
-
-        Box::pin(save_with_form(session, sheet.kind, &read.form, read.item)).await
-    })
-    .await;
-
-    let outcome = match (checked, read.item) {
-        (Err(error), _) if error.status().is_client_error() => Outcome::Refused {
-            reasons: reasons_of(&error, sheet, &read.form),
-        },
-        (Err(error), _) => return Err(error),
-        (Ok(()), None) => Outcome::New,
-        (Ok(()), Some(item)) if mode == Mode::Preview => {
-            let after = Graph::seen_by(Arc::new(Graph::load().await?), &access);
-            let changes = changes(&graph, &after, sheet, before.as_ref(), item);
-            if changes.is_empty() {
-                Outcome::Same
+impl Run<'_> {
+    /// What a row became, and whether it waits for an item that another row may add.
+    async fn saved(&mut self, row: &SheetRow, seen: Option<&String>) -> laravel::Result<(RowResult, bool)> {
+        let Self {
+            session, sheet, mode, ..
+        } = *self;
+        let mut read = read_row(&self.view, sheet, row);
+        let fingerprint = fingerprint(&self.view.graph, read.item);
+        let warnings = warnings(&self.view.whole, sheet, row, self.access.limits.is_none());
+        let adds = read.adds.clone();
+        let result = |outcome: Outcome| RowResult {
+            line: row.line,
+            adds: if matches!(outcome, Outcome::Refused { .. }) {
+                Vec::new()
             } else {
-                Outcome::Changes { changes }
-            }
-        }
-        (Ok(()), Some(_)) => Outcome::Changes { changes: Vec::new() },
-    };
+                adds.clone()
+            },
+            outcome,
+            seen: fingerprint.clone(),
+            warnings: warnings.clone(),
+        };
 
-    Ok((result(outcome), false))
+        if mode == Mode::Save && seen.is_some_and(|seen| *seen != fingerprint) {
+            let message = lang::get!("This item was changed after the file was checked. Check the file again.");
+            return Ok((result(refused(None, message)), false));
+        }
+        if !read.reasons.is_empty() {
+            let is_waiting = read.is_waiting;
+            return Ok((result(Outcome::Refused { reasons: read.reasons }), is_waiting));
+        }
+        if let Some(item) = read.item
+            && (!self.known.contains(&item) || !self.claimed.insert(item))
+        {
+            let message = lang::get!("Another row of the file is about this item already.");
+            return Ok((result(refused(None, message)), false));
+        }
+        if read.item.is_some_and(|item| self.view.graph.form_of(item) == read.form) {
+            return Ok((result(Outcome::Same), false));
+        }
+
+        let before = read.item.map(|item| self.view.graph.form_of(item));
+        let checked = db::transaction(async |_| {
+            if !read.adds.is_empty() {
+                for hostname in &read.adds {
+                    let mut form = EntityType::Subdomain.blank_form();
+                    form.insert("hostname".to_owned(), json!(hostname));
+                    save_with_form(session, EntityType::Subdomain, &form, None).await?;
+                }
+                self.view = View::load(&self.access).await?;
+                read = read_row(&self.view, sheet, row);
+                if let Some(reason) = read.reasons.first() {
+                    invalid!("item" => reason.message.clone());
+                }
+            }
+
+            refuse_secrets(&Value::Object(read.form.clone()))?;
+            if let Some(limits) = &self.access.limits {
+                let whole = &self.view.whole;
+                let scope = whole.scope(limits);
+                if let Some(item) = read.item {
+                    ensure_changeable(&scope, Some(item), "item")?;
+                }
+                check_input(
+                    &scope,
+                    read.item.and_then(|item| whole.row(item)),
+                    &Value::Object(read.form.clone()),
+                )?;
+                drop(scope);
+            }
+
+            save_with_form(session, sheet.kind, &read.form, read.item).await
+        })
+        .await;
+
+        let outcome = match checked {
+            Err(error) if error.status().is_client_error() => {
+                if !adds.is_empty() {
+                    self.view = View::load(&self.access).await?;
+                }
+                Outcome::Refused {
+                    reasons: reasons_of(&error, sheet, &read.form),
+                }
+            }
+            Err(error) => return Err(error),
+            Ok(()) => {
+                let previous = std::mem::replace(&mut self.view, View::load(&self.access).await?);
+                match read.item {
+                    None => Outcome::New,
+                    Some(item) if mode == Mode::Preview => {
+                        let changes = changes(&previous.graph, &self.view.graph, sheet, before.as_ref(), item);
+                        if changes.is_empty() {
+                            Outcome::Same
+                        } else {
+                            Outcome::Changes { changes }
+                        }
+                    }
+                    Some(_) => Outcome::Changes { changes: Vec::new() },
+                }
+            }
+        };
+
+        Ok((result(outcome), false))
+    }
+}
+
+/// The graph as the person of the import sees it, whole and in part, with the names they may point at.
+struct View {
+    whole: Arc<Graph>,
+    graph: Graph,
+    names: Names,
+}
+
+impl View {
+    async fn load(access: &Clearance) -> laravel::Result<Self> {
+        let whole = Arc::new(Graph::load().await?);
+        let graph = Graph::seen_by(Arc::clone(&whole), access);
+        let names = Names::of(&graph);
+
+        Ok(Self { whole, graph, names })
+    }
 }
 
 /// A row read into the form of its kind.
@@ -258,8 +296,8 @@ struct Read {
     adds: Vec<String>,
 }
 
-fn read_row(graph: &Graph, sheet: &Sheet, row: &SheetRow) -> Read {
-    let names = Names::of(graph);
+fn read_row(view: &View, sheet: &Sheet, row: &SheetRow) -> Read {
+    let View { graph, names, .. } = view;
     let columns = sheet.kind.form_columns();
     let mut cells: Vec<(&Column, &str, Value)> = Vec::new();
     let mut reasons = Vec::new();
@@ -272,7 +310,7 @@ fn read_row(graph: &Graph, sheet: &Sheet, row: &SheetRow) -> Read {
             continue;
         };
         let cell = cell.trim();
-        match value_of(graph, &names, column, cell) {
+        match value_of(graph, names, column, cell) {
             Ok(value) => cells.push((column, cell, value)),
             Err(Unread::Missing(_)) if sheet.kind == EntityType::DnsRecord && column.field == "subdomain_id" => {
                 adds.push(cell.to_lowercase());
@@ -594,8 +632,8 @@ fn changes(
         .collect()
 }
 
-/// What a row should know before it's saved: that a sync reads the zone of its record again, from an
-/// account that only someone who sees every client is told of.
+/// What a row should know before it's saved: that a sync reads the zone of its record again. Only someone who
+/// sees every client is told which zone and account, because a zone can be another client's domain.
 fn warnings(whole: &Graph, sheet: &Sheet, row: &SheetRow, sees_accounts: bool) -> Vec<String> {
     if sheet.kind != EntityType::DnsRecord {
         return Vec::new();
@@ -617,10 +655,7 @@ fn warnings(whole: &Graph, sheet: &Sheet, row: &SheetRow, sees_accounts: bool) -
                     account = account.name.clone()
                 )
             } else {
-                lang::get!(
-                    "A sync reads :zone, and changes this record back to what it finds there.",
-                    zone = zone
-                )
+                lang::get!("A sync reads the zone of this record, and changes it back to what it finds there.")
             }
         })
         .into_iter()
@@ -694,29 +729,37 @@ fn column_of(sheet: &Sheet, form: &Map<String, Value>, field: &str) -> Option<St
         .map(|column| column.header.clone())
 }
 
-/// The save of a form by its handler, boxed so that one future doesn't hold those of every kind.
-type Saving = Pin<Box<dyn Future<Output = laravel::Result<Redirect>> + Send>>;
+type Saving<'a> = Pin<Box<dyn Future<Output = laravel::Result<()>> + Send + 'a>>;
 
-/// Validates a form as its route does, and saves it with the handler of its kind.
-async fn save_with_form(
-    session: &Session,
+/// Validates a form as its route does, and saves it with the handler of its kind. Each kind saves in a
+/// function of its own, because a debug build's stack would otherwise hold the futures of every kind at once,
+/// and a save that runs inside an import would no longer fit into a thread's 2 MiB.
+fn save_with_form<'a>(
+    session: &'a Session,
     entity_type: EntityType,
-    form: &Map<String, Value>,
+    form: &'a Map<String, Value>,
     item: Option<EntityKey>,
-) -> laravel::Result<()> {
+) -> Saving<'a> {
     macro_rules! save {
         ($($kind:ident: $module:ident),* $(,)?) => {
             match entity_type {
                 $(EntityType::$kind => {
-                    let input = validated(session, form, item).await?;
-                    let saving: Saving = match item {
-                        Some(item) => {
-                            let model = $kind::find(item.id).await?.ok_or_else(|| laravel::abort(404))?;
-                            Box::pin(handlers::$module::update(model, Valid(input)))
-                        }
-                        None => Box::pin(handlers::$module::store(Valid(input))),
-                    };
-                    drop(saving.await?);
+                    fn saving<'a>(session: &'a Session, form: &'a Map<String, Value>, item: Option<EntityKey>) -> Saving<'a> {
+                        Box::pin(async move {
+                            let input = validated(session, form, item).await?;
+                            let saved = match item {
+                                Some(item) => {
+                                    let model = $kind::find(item.id).await?.ok_or_else(|| laravel::abort(404))?;
+                                    Box::pin(handlers::$module::update(model, Valid(input))).await
+                                }
+                                None => Box::pin(handlers::$module::store(Valid(input))).await,
+                            };
+
+                            saved.map(drop)
+                        })
+                    }
+
+                    saving(session, form, item)
                 })*
             }
         };
@@ -748,8 +791,6 @@ async fn save_with_form(
         Team: teams,
         Person: people,
     }
-
-    Ok(())
 }
 
 /// The input of a form, read and checked as a request to its route would be: in this session, and with

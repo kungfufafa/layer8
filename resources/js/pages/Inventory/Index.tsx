@@ -268,7 +268,7 @@ function Inventory({ type, items, problems }: Props) {
                     <IconFiles />
                     <span className={labelClass}>File</span>
                 </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" className="w-56">
+                <DropdownMenuContent align="end" className="w-64">
                     <DropdownMenuItem render={<a href={`/exports/${type}`} download />}>
                         <IconDownload /> Unduh {label} (CSV)
                     </DropdownMenuItem>

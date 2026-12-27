@@ -70,7 +70,7 @@ async fn says_what_is_wrong_with_a_file(_app: Application) {
         ),
         (b"\xffNama\n", "Simpan file sebagai CSV UTF-8, lalu unggah lagi."),
         (b"\r\n\r\n", "File-nya kosong."),
-        (too_many.as_bytes(), "File ini berisi 5001 baris."),
+        (too_many.as_bytes(), "File ini berisi 1001 baris."),
     ];
 
     for (file, message) in refusals {

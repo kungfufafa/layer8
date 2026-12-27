@@ -42,7 +42,7 @@ pub struct ImportInput {
 pub struct ChoiceInput {
     /// The lines to leave out.
     #[serde(default)]
-    #[validate(max_items(5000))]
+    #[validate(max_items(1000))]
     left_out: Vec<usize>,
     /// The field that each column of the file fills, in the order of the file.
     #[validate(max_items(200))]

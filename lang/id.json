@@ -520,7 +520,7 @@
     "Several of the :kind are called :name. Give them names of their own first.": "Ada beberapa :kind bernama :name. Beri nama yang berbeda dulu.",
     "There's no type called :name.": "Tidak ada jenis bernama :name.",
     "A sync reads :zone from :account, and changes this record back to what it finds there.": "Sinkronisasi membaca :zone dari :account, dan akan mengembalikan record ini seperti di sana.",
-    "A sync reads :zone, and changes this record back to what it finds there.": "Sinkronisasi membaca :zone, dan akan mengembalikan record ini seperti di sana.",
+    "A sync reads the zone of this record, and changes it back to what it finds there.": "Sinkronisasi membaca zona record ini, dan akan mengembalikan record ini seperti di sana.",
     "This row can't be saved.": "Baris ini tidak bisa disimpan.",
     "Choose a field for each column of the file.": "Pilih isian untuk setiap kolom file.",
     "Choose a field of the form for each column.": "Pilih isian dari form untuk setiap kolom.",

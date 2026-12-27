@@ -228,8 +228,16 @@ async fn a_save_keeps_the_chosen_rows_together_or_none_of_them(app: Application)
         Graph::load().await?.domain_care(&new).registrar.as_deref(),
         Some("Contoh Registrar")
     );
-    assert!(Change::query().count().await? > changes);
+    let written: Vec<Change> = Change::query().oldest(Change::id).get().await?;
+    let authors: Vec<&str> = written[changes as usize..]
+        .iter()
+        .map(|change| change.changed_by.as_str())
+        .collect();
+    assert!(!authors.is_empty());
+    assert!(authors.iter().all(|author| *author == user.name), "{authors:?}");
     assert!(ImportDraft::query().first().await?.is_none());
+    confirm(&app, &user, draft, &rows).await.assert_not_found();
+    assert_eq!(Domain::query().count().await?, 3);
 
     Ok(())
 }
@@ -292,6 +300,7 @@ async fn a_zone_file_adds_its_records_and_changes_nothing_at_a_provider(app: App
         ["3 refused", "4 new", "5 new", "6 new", "7 new"],
         "{rows:#?}"
     );
+    assert_eq!(rows[0]["result"]["adds"], json!([]));
     assert_eq!(rows[1]["result"]["adds"], json!(["contoh.example"]));
     assert_eq!(rows[2]["result"]["adds"], json!(["www.contoh.example"]));
     assert_eq!(rows[3]["result"]["adds"], json!([]));
@@ -354,7 +363,7 @@ async fn a_zone_file_without_its_domain_asks_for_it(app: Application) -> laravel
 #[laravel::test]
 async fn a_file_too_large_or_too_long_is_refused(app: Application) -> laravel::Result<()> {
     let user = User::factory().editor().create().await?;
-    let long = format!("Domain\n{}", "contoh.example\n".repeat(5_001));
+    let long = format!("Domain\n{}", "contoh.example\n".repeat(1_001));
 
     app.post("/imports")
         .acting_as(&user)
@@ -497,7 +506,7 @@ async fn a_limited_person_imports_only_into_their_own_clients(app: Application) 
 
     assert_eq!(
         rows[0]["result"]["warnings"],
-        json!(["Sinkronisasi membaca alfa.example, dan akan mengembalikan record ini seperti di sana."])
+        json!(["Sinkronisasi membaca zona record ini, dan akan mengembalikan record ini seperti di sana."])
     );
 
     Ok(())

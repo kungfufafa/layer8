@@ -6,8 +6,9 @@ use laravel::lang;
 /// What tells Excel that a file is UTF-8.
 pub const BOM: &str = "\u{feff}";
 
-/// The most rows that one file may hold.
-pub const MAX_ROWS: usize = 5_000;
+/// The most rows that one file may hold. Every new row goes through its form, which reads the whole
+/// inventory, so a preview of this many takes seconds, and of five times as many takes minutes.
+pub const MAX_ROWS: usize = 1_000;
 
 /// What cells are written apart with. Excel opens it where a comma is the decimal sign, as in Indonesia.
 pub const SEPARATOR: &str = ";";

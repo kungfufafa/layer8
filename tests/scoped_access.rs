@@ -577,29 +577,6 @@ async fn assert_no_page_shows_b(app: &Application, alfa: &Alfa, secrets: &Secret
         }
     }
 
-    for entity_type in EntityType::all() {
-        let file = app
-            .get(format!("/exports/{}", entity_type.name()))
-            .acting_as(&editor)
-            .await
-            .text();
-        app.post("/imports")
-            .acting_as(&editor)
-            .attach("file", Attachment::from_data(file.into_bytes(), "file.csv"))
-            .form([("kind", entity_type.name())])
-            .await
-            .assert_redirect();
-        let draft = ImportDraft::query().latest(ImportDraft::id).first_or_fail().await?;
-        let page = format!("/imports/{}", draft.id);
-        let found = secrets.found_in(&page_text(&app.get(&page).acting_as(&editor).await));
-
-        assert!(
-            found.is_empty(),
-            "{page}, their own file of {}, shows another client: {found:?}",
-            entity_type.name()
-        );
-    }
-
     Ok(())
 }
 
@@ -2612,13 +2589,15 @@ async fn what_is_read_of_their_items_names_the_other_clients(_app: Application) 
 }
 
 /// Everything of the crossed fixture that someone reads: the chains crossed at every pointer, A's hosts
-/// that are aliases of the other client's names, the loops through their server, and A's record that
-/// differs from what the provider read in their zone.
+/// that are aliases of the other client's names, the loops through their server, A's record that differs
+/// from what the provider read in their zone, and the imports of the editor's own files.
 struct Crossed {
     touched: Vec<EntityKey>,
     hosts: Vec<String>,
     link: (u64, Value),
     deletion: u64,
+    /// The previews of the editor's own file of every kind.
+    previews: Vec<String>,
 }
 
 async fn crossed_fixture(app: &Application, alfa: &Alfa, editor: &User) -> laravel::Result<Crossed> {
@@ -2628,13 +2607,38 @@ async fn crossed_fixture(app: &Application, alfa: &Alfa, editor: &User) -> larav
     hosts.extend(crossed_hosts(alfa, 17, 24).await?);
     let (server, links, deletion) = loops_through_theirs(app, alfa, editor).await?;
     touched.extend(read_otherwise(alfa).await?);
+    let previews = their_files_read(app, editor).await?;
 
     Ok(Crossed {
         touched,
         hosts,
         link: (server, links),
         deletion,
+        previews,
     })
+}
+
+/// The editor's own file of every kind, as the export gives it, read for an import. Its preview saves each
+/// row through its form against what the editor may see, and takes it back.
+async fn their_files_read(app: &Application, editor: &User) -> laravel::Result<Vec<String>> {
+    let mut previews = Vec::new();
+    for entity_type in EntityType::all() {
+        let file = app
+            .get(format!("/exports/{}", entity_type.name()))
+            .acting_as(editor)
+            .await
+            .text();
+        app.post("/imports")
+            .acting_as(editor)
+            .attach("file", Attachment::from_data(file.into_bytes(), "file.csv"))
+            .form([("kind", entity_type.name())])
+            .await
+            .assert_redirect();
+        let draft = ImportDraft::query().latest(ImportDraft::id).first_or_fail().await?;
+        previews.push(format!("/imports/{}", draft.id));
+    }
+
+    Ok(previews)
 }
 
 /// A response as someone reads it, without the nonce that every page gets anew.
@@ -2759,6 +2763,7 @@ async fn plan(app: &Application, alfa: &Alfa, crossed: &Crossed) -> laravel::Res
     for key in &crossed.touched {
         pages.extend(pages_of(&item_routes, *key));
     }
+    pages.extend(crossed.previews.iter().cloned());
     pages.sort();
     pages.dedup();
 

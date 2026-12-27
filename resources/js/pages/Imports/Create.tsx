@@ -74,8 +74,8 @@ export default function Create() {
                                     label="File"
                                     hint={
                                         isZone
-                                            ? 'Paling besar 5 MB dan 5.000 record.'
-                                            : 'CSV dengan pemisah koma atau titik koma, paling besar 5 MB dan 5.000 baris. Judul kolomnya sama dengan nama isian di form, seperti di file yang diunduh dari Layer8.'
+                                            ? 'Paling besar 5 MB dan 1.000 record.'
+                                            : 'CSV dengan pemisah koma atau titik koma, paling besar 5 MB dan 1.000 baris. Judul kolomnya sama dengan nama isian di form, seperti di file yang diunduh dari Layer8.'
                                     }
                                     error={errors.file}
                                 >

@@ -1,6 +1,7 @@
 import { router } from '@inertiajs/react';
 import { IconAlertTriangle } from '@tabler/icons-react';
 import { useState } from 'react';
+import { toast } from 'sonner';
 
 import { Choice } from '@/components/form-field';
 import { Page, Toolbar } from '@/components/page';
@@ -67,6 +68,8 @@ const statuses = {
 
 const saves = (result: Result) => result.status === 'new' || result.status === 'changes';
 
+const refuse = (errors: Record<string, string>) => toast.error(Object.values(errors).join(' '));
+
 export default function Show({ draft, columns, fields, rows }: Props) {
     const { icon, label, path } = entities[draft.kind];
     const [isSaving, setIsSaving] = useState(false);
@@ -85,7 +88,7 @@ export default function Show({ draft, columns, fields, rows }: Props) {
                 left_out: change.leftOut ?? leftOut,
                 columns: change.columns ?? columns.map(({ field }) => field),
             },
-            { preserveScroll: true, preserveState: true },
+            { preserveScroll: true, preserveState: true, onError: refuse },
         );
 
     const save = () => {
@@ -94,7 +97,7 @@ export default function Show({ draft, columns, fields, rows }: Props) {
         router.post(
             `/imports/${draft.id}/confirmation`,
             { seen },
-            { onStart: () => setIsSaving(true), onFinish: () => setIsSaving(false) },
+            { onStart: () => setIsSaving(true), onFinish: () => setIsSaving(false), onError: refuse },
         );
     };
 
