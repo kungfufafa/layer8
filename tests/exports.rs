@@ -59,9 +59,9 @@ async fn exports_one_kind_with_the_words_of_its_form(app: Application) -> larave
 }
 
 #[laravel::test]
-async fn exports_every_kind_as_one_file(app: Application) -> laravel::Result<()> {
+async fn exports_every_item_in_the_words_of_the_api(app: Application) -> laravel::Result<()> {
     app.freeze_second();
-    domain_at_a_registrar().await?;
+    let domain = domain_at_a_registrar().await?;
     let user = User::factory().viewer().create().await?;
 
     let response = app.get("/exports/all").acting_as(&user).await;
@@ -70,35 +70,34 @@ async fn exports_every_kind_as_one_file(app: Application) -> laravel::Result<()>
         .assert_ok()
         .assert_header("content-type", "application/json; charset=utf-8")
         .assert_download(&format!("layer8-{}.json", laravel::now().date()));
-    let everything = response.json();
-    let kinds: Vec<&String> = everything
-        .as_object()
-        .map(|kinds| kinds.keys().collect())
-        .unwrap_or_default();
-    assert_eq!(kinds.len(), EntityType::all().count());
+    let items = response.json().as_array().cloned().unwrap_or_default();
+    let item_of = |kind: &str| items.iter().find(|item| item["kind"] == kind).cloned();
+    let registrar = item_of("provider").unwrap_or_default();
+    assert_eq!(items.len(), 2, "{}", response.text());
+    assert_eq!(registrar["name"], "Contoh Registrar");
     assert_eq!(
-        everything["domain"],
-        json!([{
-            "Domain": "contoh.example",
-            "Terdaftar sejak": null,
-            "Habis pada": null,
-            "Perpanjang otomatis": null,
-            "Harga per tahun (IDR)": null,
-            "Link perpanjang": null,
-            "Nameserver": null,
-            "Pemilik akun": "=HYPERLINK(\"http://x.example\")",
-            "Cara perpanjang": null,
-            "Registrar": ["Contoh Registrar"],
-            "DNS diatur di": [],
-            "Hosting": [],
-            "Kotak surat di": [],
-            "Project": [],
-            "Status": "Aktif",
-            "Tag": null,
-            "Catatan": "Dibayar kantor.\nTagihan ke keuangan.",
-        }])
+        item_of("domain"),
+        Some(json!({
+            "kind": "domain",
+            "id": domain.id,
+            "name": "contoh.example",
+            "lifecycle": "active",
+            "clients": [],
+            "projects": [],
+            "tags": [],
+            "notes": "Dibayar kantor.\nTagihan ke keuangan.",
+            "attributes": {},
+            "fields": {
+                "nameservers": [],
+                "owner": "=HYPERLINK(\"http://x.example\")",
+                "renewal_method": null,
+            },
+            "links": [{
+                "relation": "registered_at",
+                "item": { "kind": "provider", "id": registrar["id"], "name": "Contoh Registrar" },
+            }],
+        }))
     );
-    assert_eq!(everything["provider"][0]["Nama"], "Contoh Registrar");
 
     Ok(())
 }
@@ -136,6 +135,10 @@ async fn exports_nothing_of_another_client(app: Application) -> laravel::Result<
     assert!(
         domains.contains("alfa.example;") && domains.contains("Alfa Web"),
         "{domains}"
+    );
+    assert!(
+        everything.contains("\"alfa.example\"") && everything.contains("Alfa Web"),
+        "{everything}"
     );
     for text in [&domains, &everything] {
         assert!(!text.contains("beta.example") && !text.contains("Beta"), "{text}");

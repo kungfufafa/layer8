@@ -1,5 +1,6 @@
-//! The inventory as files that a spreadsheet opens and the import reads again: one kind as CSV, or every
-//! kind as JSON, each with what the person sees and nothing else.
+//! The inventory as files, each with what the person sees and nothing else: one kind as CSV in the words of
+//! its form, which a spreadsheet opens and the import reads again, or every item as JSON in the words of
+//! `docs/api.md`.
 
 use std::sync::Arc;
 
@@ -7,9 +8,10 @@ use laravel::http::Streamed;
 use laravel::http::header::{CONTENT_DISPOSITION, HeaderValue};
 use laravel::lang;
 use laravel::prelude::*;
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 use crate::graph::{Column, Graph, Names, cell_text};
+use crate::http::handlers::api;
 use crate::models::{EntityKey, EntityType};
 use crate::support::csv;
 
@@ -56,27 +58,12 @@ fn csv_of(graph: Arc<Graph>, entity_type: EntityType) -> Streamed {
 
 fn json_of_everything(graph: Arc<Graph>) -> Streamed {
     Streamed::channel(async move |sender| {
-        let names = graph.names();
-        for (index, entity_type) in EntityType::all().enumerate() {
-            let opening = if index == 0 { "{" } else { "," };
-            sender
-                .send(format!("{opening}{}:[", Value::from(entity_type.label())))
-                .await?;
-
-            let columns = entity_type.form_columns();
-            let labels: Vec<String> = columns.iter().map(|column| lang::get!(column.label)).collect();
-
-            for (index, key) in keys_of(&graph, entity_type).enumerate() {
-                let cells = cells_of(&graph, &names, key, &columns);
-                let item: Map<String, Value> = labels.iter().cloned().zip(cells).collect();
-                let separator = if index == 0 { "" } else { "," };
-                sender.send(format!("{separator}{}", Value::Object(item))).await?;
-            }
-
-            sender.send("]").await?;
+        sender.send("[").await?;
+        for (index, key) in graph.keys().enumerate() {
+            let separator = if index == 0 { "" } else { "," };
+            sender.send(format!("{separator}{}", api::item(&graph, key))).await?;
         }
-
-        sender.send("}").await?;
+        sender.send("]").await?;
 
         Ok(())
     })
