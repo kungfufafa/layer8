@@ -8,7 +8,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::actions::{NewDestination, authorize_destination};
-use crate::http::handlers::backups;
+use crate::http::handlers::backup_destinations;
 use crate::http::inventory::notify;
 use crate::models::{Access, BackupDestination, DestinationKind};
 use crate::support::rclone;
@@ -40,11 +40,11 @@ pub async fn create(backup_destination: BackupDestination, session: Session) -> 
 /// Where Google or Microsoft sends them back to.
 pub async fn store(session: Session) -> laravel::Result<Redirect> {
     let Some(id) = session.pull::<u64>(PENDING) else {
-        return Ok(redirect!(backups::index));
+        return Ok(redirect!(backup_destinations::index));
     };
     let pending = session.pull::<String>(PENDING_SETTINGS);
     let Some(mut destination) = BackupDestination::find(id).await? else {
-        return Ok(redirect!(backups::index));
+        return Ok(redirect!(backup_destinations::index));
     };
     let settings = match pending {
         Some(sealed) => serde_json::from_str(&crypt::decrypt_string(&sealed)?)?,
@@ -78,7 +78,7 @@ pub async fn store(session: Session) -> laravel::Result<Redirect> {
         notify(&lang::get!(":name was added.", name = destination.name))?;
     }
 
-    Ok(redirect!(backups::index))
+    Ok(redirect!(backup_destinations::index))
 }
 
 /// Sends someone to log in with the settings that the place should have from then on.

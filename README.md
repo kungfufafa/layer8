@@ -62,7 +62,7 @@ Yang perlu diketahui:
 - [Node.js](https://nodejs.org) 24
 - Salah satu database: PostgreSQL 17 ke atas, MySQL 8.4 ke atas, MariaDB 11.8 ke atas, atau SQLite yang tidak perlu dipasang
 - `ssh`, untuk membaca server dan mem-backup database
-- [rclone](https://rclone.org/install/), untuk backup dan untuk memulihkan backup yang terenkripsi. Kalau belum ada, admin bisa memasangnya dari halaman **Backup**, atau dengan `rclone:install`. Untuk rclone yang tidak ada di `PATH`, isi `RCLONE_PATH`.
+- [rclone](https://rclone.org/install/), untuk backup, untuk memulihkan backup yang terenkripsi, dan untuk halaman **Penyimpanan**. Kalau belum ada, admin bisa memasangnya dari halaman **Penyimpanan**, atau dengan `rclone:install`. Untuk rclone yang tidak ada di `PATH`, isi `RCLONE_PATH`. File yang diunggah ke penyimpanan paling besar 1 GB, kecuali diubah dengan `STORAGE_UPLOAD_LIMIT_MB`.
 
 ## Memasang di komputer sendiri
 
