@@ -676,6 +676,14 @@ impl ConditionKind {
             [condition] => (condition.name.clone(), condition.detail.clone()),
             _ => (name, String::new()),
         };
+        // One storage is fixed on its own page, which Masalah opens too...
+        let link = match conditions {
+            [condition] => condition
+                .item
+                .strip_prefix("backup_destination:")
+                .map_or_else(|| link.to_owned(), |id| format!("/backup-destinations/{id}")),
+            _ => link.to_owned(),
+        };
 
         Alert {
             kind: AlertKind::Problem,
@@ -688,7 +696,7 @@ impl ConditionKind {
             place: None,
             since: None,
             until: None,
-            link: link.to_owned(),
+            link,
         }
     }
 }

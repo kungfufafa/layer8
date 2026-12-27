@@ -835,7 +835,7 @@ async fn a_storage_is_told_about_once_it_stays_unreachable(app: Application) -> 
         },
         &format!(
             "MASALAH NAS kantor | Tidak bisa dihubungi sejak 24/12/2026 09.00: connection refused\n\n{}",
-            link("/backup-destinations")
+            link(&format!("/backup-destinations/{}", storage.id))
         ),
     )
     .await
