@@ -5,7 +5,7 @@ use app::graph::Graph;
 use app::models::{Client, Domain, EntityType, Lifecycle, Project, RelationType, Role, User};
 use laravel::model::{create, update};
 use laravel::testing::prelude::*;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// The names that a table lists at an address, from each of its pages.
 async fn listed(app: &Application, user: &User, address: &str) -> Vec<String> {
@@ -122,19 +122,30 @@ async fn a_table_lists_everything_it_finds_one_page_at_a_time(app: Application) 
         .assert_inertia()
         .equals("newest", domains[59].id);
 
-    let scoped = shops(56..=60);
-    assert_eq!(
-        listed(&app, &admin, &format!("/domains?scope=project:{}", project.id)).await,
-        scoped
-    );
-    assert_eq!(
-        listed(&app, &admin, &format!("/domains?scope=client:{}", project.client_id)).await,
-        scoped
-    );
-    assert_eq!(
-        listed(&app, &admin, "/domains?scope=client:999999").await,
-        shops(1..=60)
-    );
+    for (kind, id) in [("project", project.id), ("client", project.client_id)] {
+        let page = app
+            .get("/domains")
+            .cookie("layer8_scope", &format!("{kind}:{id}"))
+            .acting_as(&admin)
+            .await;
+        let page = page.assert_inertia();
+        page.equals("scope", json!({ "entity_type": kind, "id": id }));
+        let labels: Vec<&str> = page
+            .prop("items.data")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|item| item["label"].as_str())
+            .collect();
+        assert_eq!(labels, shops(56..=60));
+    }
+    app.get("/domains")
+        .cookie("layer8_scope", "client:999999")
+        .acting_as(&admin)
+        .await
+        .assert_inertia()
+        .equals("scope", Value::Null)
+        .equals("items.total", 60);
 
     let graph = Graph::load().await?;
     let troubled: BTreeSet<u64> = graph

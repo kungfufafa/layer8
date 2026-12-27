@@ -21,8 +21,8 @@ pub struct HopListenerInput {
     details: Details,
 }
 
-pub async fn index(Query(table): Query<Table>) -> laravel::Result<Page> {
-    inventory::page(EntityType::HopListener, table).await
+pub async fn index(Query(table): Query<Table>, request: Request) -> laravel::Result<Page> {
+    inventory::page(EntityType::HopListener, table, &request).await
 }
 
 pub async fn store(Valid(input): Valid<HopListenerInput>) -> laravel::Result<Redirect> {

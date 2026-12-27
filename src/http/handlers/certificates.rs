@@ -25,8 +25,8 @@ pub struct CertificateInput {
     details: Details,
 }
 
-pub async fn index(Query(table): Query<Table>) -> laravel::Result<Page> {
-    inventory::page(EntityType::Certificate, table).await
+pub async fn index(Query(table): Query<Table>, request: Request) -> laravel::Result<Page> {
+    inventory::page(EntityType::Certificate, table, &request).await
 }
 
 pub async fn store(Valid(input): Valid<CertificateInput>) -> laravel::Result<Redirect> {

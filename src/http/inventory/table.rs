@@ -4,7 +4,7 @@
 //! the search, filters, sorts, and columns of `resources/js/pages/Inventory/Index.tsx`, and the sort values and
 //! sort functions of its columns, which were those of TanStack Table.
 
-use std::cmp::Ordering;
+use std::cmp::{Ordering, Reverse};
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
@@ -51,9 +51,6 @@ pub struct Table {
     /// Only the items that a problem is about, or that one lies along the path of.
     #[default]
     pub problems: bool,
-    /// The client or project, such as `client:3`, whose items alone are listed.
-    #[validate(max_length(80))]
-    pub scope: Option<String>,
     #[default]
     pub sort: Sort,
     /// A column that orders the items before `sort` does.
@@ -106,11 +103,11 @@ impl Table {
         &self,
         graph: &Graph,
         entity_type: EntityType,
+        scope: Option<&Scope>,
         paths: &[Path],
         problems: &[Problem],
     ) -> Vec<EntityKey> {
         let words = self.q.as_deref().map(trimmed).unwrap_or_default().to_lowercase();
-        let scope = self.scope.as_deref().and_then(|scope| Scope::of(graph, scope));
         let troubled = self.problems.then(|| troubled(entity_type, paths, problems));
 
         let mut keys: Vec<EntityKey> = graph
@@ -126,7 +123,7 @@ impl Table {
                         || [graph.label(*key).as_str(), text(&row["tags"]), text(&row["notes"])]
                             .iter()
                             .any(|value| value.to_lowercase().contains(&words)))
-                    && scope.as_ref().is_none_or(|scope| scope.includes(graph, *key))
+                    && scope.is_none_or(|scope| scope.includes(graph, *key))
             })
             .collect();
 
@@ -160,7 +157,7 @@ impl Table {
                 let labels: HashMap<EntityKey, String> = keys.iter().map(|key| (*key, graph.label(*key))).collect();
                 keys.sort_by(|a, b| NAMES.compare(&labels[a], &labels[b]));
             }
-            Sort::Newest => keys.sort_by(|a, b| b.id.cmp(&a.id)),
+            Sort::Newest => keys.sort_by_key(|key| Reverse(key.id)),
             Sort::Lifecycle => keys.sort_by_key(|key| lifecycle_order(graph, *key)),
             Sort::Expiry => {
                 let ends: HashMap<EntityKey, String> = keys
@@ -187,15 +184,17 @@ fn column_order(cells: &[Cell], desc: bool) -> Vec<usize> {
     order
 }
 
-/// A client or project that the person chose to see alone, as `useScope` saw it in the directory.
-struct Scope {
+/// A client or project that the person chose to see alone, as `useScope` finds it in the directory.
+pub struct Scope {
+    pub key: EntityKey,
     /// The client that is listed of the clients.
     client: Option<u64>,
     projects: HashSet<u64>,
 }
 
 impl Scope {
-    fn of(graph: &Graph, scope: &str) -> Option<Self> {
+    /// The scope that `useScope` keeps as `client:3` or `project:5`, if the person sees or may pick it.
+    pub fn of(graph: &Graph, scope: &str) -> Option<Self> {
         let (entity_type, id) = scope.split_once(':')?;
         let id: u64 = id.parse().ok()?;
         let clients: Vec<(u64, u64)> = graph
@@ -213,6 +212,7 @@ impl Scope {
 
         match entity_type {
             "client" if graph.listed_label(EntityType::Client.key(id)).is_some() => Some(Self {
+                key: EntityType::Client.key(id),
                 client: Some(id),
                 projects: clients
                     .iter()
@@ -221,6 +221,7 @@ impl Scope {
                     .collect(),
             }),
             "project" if graph.listed_label(EntityType::Project.key(id)).is_some() => Some(Self {
+                key: EntityType::Project.key(id),
                 client: clients
                     .iter()
                     .find(|(project, _)| *project == id)

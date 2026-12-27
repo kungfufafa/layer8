@@ -18,8 +18,8 @@ pub struct ExternalServiceInput {
     details: Details,
 }
 
-pub async fn index(Query(table): Query<Table>) -> laravel::Result<Page> {
-    inventory::page(EntityType::ExternalService, table).await
+pub async fn index(Query(table): Query<Table>, request: Request) -> laravel::Result<Page> {
+    inventory::page(EntityType::ExternalService, table, &request).await
 }
 
 pub async fn store(Valid(input): Valid<ExternalServiceInput>) -> laravel::Result<Redirect> {

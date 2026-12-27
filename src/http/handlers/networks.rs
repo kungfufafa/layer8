@@ -22,8 +22,8 @@ pub struct NetworkInput {
     details: Details,
 }
 
-pub async fn index(Query(table): Query<Table>) -> laravel::Result<Page> {
-    inventory::page(EntityType::Network, table).await
+pub async fn index(Query(table): Query<Table>, request: Request) -> laravel::Result<Page> {
+    inventory::page(EntityType::Network, table, &request).await
 }
 
 pub async fn store(Valid(input): Valid<NetworkInput>) -> laravel::Result<Redirect> {

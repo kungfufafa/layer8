@@ -31,8 +31,8 @@ pub struct ProviderInput {
     details: Details,
 }
 
-pub async fn index(Query(table): Query<Table>) -> laravel::Result<Page> {
-    inventory::page(EntityType::Provider, table).await
+pub async fn index(Query(table): Query<Table>, request: Request) -> laravel::Result<Page> {
+    inventory::page(EntityType::Provider, table, &request).await
 }
 
 pub async fn store(Valid(input): Valid<ProviderInput>) -> laravel::Result<Redirect> {

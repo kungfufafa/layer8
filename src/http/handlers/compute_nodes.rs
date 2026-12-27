@@ -35,8 +35,8 @@ pub struct ComputeNodeInput {
     details: Details,
 }
 
-pub async fn index(Query(table): Query<Table>) -> laravel::Result<Page> {
-    inventory::page(EntityType::ComputeNode, table).await
+pub async fn index(Query(table): Query<Table>, request: Request) -> laravel::Result<Page> {
+    inventory::page(EntityType::ComputeNode, table, &request).await
 }
 
 pub async fn store(Valid(input): Valid<ComputeNodeInput>) -> laravel::Result<Redirect> {

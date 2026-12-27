@@ -18,7 +18,11 @@ use crate::models::{
     Change, ChangeAction, Clearance, DnsRecord, EntityKey, EntityType, GraphKind, Ip, RelationType, SshKey, Subdomain,
 };
 
+use table::Scope;
 pub use table::Table;
+
+/// The client or project that someone chose in the side menu, which `useScope` keeps where every page sees it.
+pub const SCOPE_COOKIE: &str = "layer8_scope";
 
 #[laravel::query]
 pub struct DeleteOptions {
@@ -44,11 +48,12 @@ struct Picked {
 }
 
 /// One page of the items of a kind, as the table of the address lists them, with the open item besides.
-pub async fn page(entity_type: EntityType, table: Table) -> laravel::Result<Page> {
+pub async fn page(entity_type: EntityType, table: Table, request: &Request) -> laravel::Result<Page> {
     let graph = Graph::visible_with_ages().await?;
     let paths = graph.paths();
     let problems = graph.problems(&paths);
-    let listed = table.listed(&graph, entity_type, &paths, &problems);
+    let scope = request.cookie(SCOPE_COOKIE).and_then(|scope| Scope::of(&graph, &scope));
+    let listed = table.listed(&graph, entity_type, scope.as_ref(), &paths, &problems);
     let per_page = table.per_page();
     let current_page = table.page_in(listed.len());
     let rows = listed
@@ -95,6 +100,7 @@ pub async fn page(entity_type: EntityType, table: Table) -> laravel::Result<Page
             "type" => entity_type,
             items,
             open_item,
+            "scope" => scope.map(|scope| scope.key),
             problems,
             selectable,
             newest,

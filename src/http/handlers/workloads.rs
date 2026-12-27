@@ -42,8 +42,8 @@ impl WorkloadInput {
     }
 }
 
-pub async fn index(Query(table): Query<Table>) -> laravel::Result<Page> {
-    inventory::page(EntityType::Workload, table).await
+pub async fn index(Query(table): Query<Table>, request: Request) -> laravel::Result<Page> {
+    inventory::page(EntityType::Workload, table, &request).await
 }
 
 pub async fn store(Valid(input): Valid<WorkloadInput>) -> laravel::Result<Redirect> {

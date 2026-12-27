@@ -25,8 +25,8 @@ pub struct DataStoreInput {
     details: Details,
 }
 
-pub async fn index(Query(table): Query<Table>) -> laravel::Result<Page> {
-    inventory::page(EntityType::DataStore, table).await
+pub async fn index(Query(table): Query<Table>, request: Request) -> laravel::Result<Page> {
+    inventory::page(EntityType::DataStore, table, &request).await
 }
 
 pub async fn store(Valid(input): Valid<DataStoreInput>) -> laravel::Result<Redirect> {

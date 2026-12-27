@@ -40,7 +40,7 @@ import { useUnsavedChanges } from '@/hooks/use-unsaved-changes';
 import { entities } from '@/lib/entities';
 import { keyOf, lifecycleKeys, lifecycles, splitTags } from '@/lib/inventory';
 import { connectLinks, queryOf } from '@/lib/navigation';
-import type { EntityType, Item, Kind, Picked, Problem, Severity } from '@/types/inventory';
+import type { EntityKey, EntityType, Item, Kind, Picked, Problem, Severity } from '@/types/inventory';
 
 interface Props {
     type: EntityType;
@@ -48,6 +48,8 @@ interface Props {
     items: { data: Item[]; current_page: number; per_page: number; total: number };
     /** The item that is open, also when it is on another page or filtered out. */
     open_item: Item | null;
+    /** The client or project whose items alone are listed. */
+    scope: EntityKey | null;
     problems: Problem[];
     /** How many of the listed items the person may select. */
     selectable: number;
@@ -77,9 +79,9 @@ const filledFrom: Partial<Record<EntityType, 'account' | 'server'>> = {
 const sorts = { name: 'Nama', newest: 'Terbaru', lifecycle: 'Status', expiry: 'Tanggal habis' };
 
 /** What the address says about the table. The server lists the items by it, and opening an item keeps it. */
-const tableParams = ['q', 'status', 'problems', 'scope', 'sort', 'column', 'desc', 'page', 'per_page'];
+const tableParams = ['q', 'status', 'problems', 'sort', 'column', 'desc', 'page', 'per_page'];
 /** The parts of the table that say which items are listed, as opposed to which page of them is shown. */
-const listParams = ['q', 'status', 'problems', 'scope', 'sort', 'column', 'desc'];
+const listParams = ['q', 'status', 'problems', 'sort', 'column', 'desc'];
 
 function worst(problems: Problem[]): Severity {
     return problems.some(({ severity }) => severity === 'error')
@@ -93,7 +95,7 @@ export default function Index(props: Props) {
     return <Inventory key={props.type} {...props} />;
 }
 
-function Inventory({ type, items, open_item, problems, selectable, newest }: Props) {
+function Inventory({ type, items, open_item, scope: listedScope, problems, selectable, newest }: Props) {
     const { icon: Icon, label, path, description, links } = entities[type];
     const { url } = usePage();
     const { find } = useDirectory();
@@ -107,7 +109,9 @@ function Inventory({ type, items, open_item, problems, selectable, newest }: Pro
     const query = queryOf(url);
     const paramsOf = (names: string[]) => new URLSearchParams([...query].filter(([name]) => names.includes(name)));
     const table = paramsOf(tableParams);
-    const listed = paramsOf(listParams).toString();
+    const scopeKey = scope ? keyOf(scope) : null;
+    const listedScopeKey = listedScope ? keyOf(listedScope) : null;
+    const listed = `${paramsOf(listParams)} ${listedScopeKey}`;
     const [text, setText] = useState(() => query.get('q') ?? '');
     const typing = useRef<ReturnType<typeof setTimeout>>(undefined);
     const visible: string[] = query.has('status')
@@ -118,7 +122,6 @@ function Inventory({ type, items, open_item, problems, selectable, newest }: Pro
     const column = query.get('column');
     const sorting: SortingState = column ? [{ id: column, desc: query.get('desc') === '1' }] : [];
     const pagination: PaginationState = { pageIndex: items.current_page - 1, pageSize: items.per_page };
-    const scopeKey = scope ? keyOf(scope) : null;
 
     const [selection, setSelection] = useState<{ of: string; picked: Picked[] }>({ of: listed, picked: [] });
     /** A selection holds for the list that it was made in, on any page of it. */
@@ -180,13 +183,11 @@ function Inventory({ type, items, open_item, problems, selectable, newest }: Pro
         router.get(`${path}?${next}`, {}, { preserveState: true, preserveScroll: true, replace: true });
     };
 
-    const scopeInAddress = query.get('scope');
-
     useEffect(() => {
-        if (scopeInAddress !== scopeKey) {
-            list({ scope: scopeKey });
+        if (listedScopeKey !== scopeKey) {
+            list({});
         }
-    }, [scopeInAddress, scopeKey]);
+    }, [scopeKey]);
 
     const filter = (words: string) => {
         setText(words);

@@ -42,8 +42,8 @@ impl DeploymentInput {
     }
 }
 
-pub async fn index(Query(table): Query<Table>) -> laravel::Result<Page> {
-    inventory::page(EntityType::Deployment, table).await
+pub async fn index(Query(table): Query<Table>, request: Request) -> laravel::Result<Page> {
+    inventory::page(EntityType::Deployment, table, &request).await
 }
 
 pub async fn store(Valid(input): Valid<DeploymentInput>) -> laravel::Result<Redirect> {

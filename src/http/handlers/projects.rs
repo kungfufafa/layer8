@@ -17,8 +17,8 @@ pub struct ProjectInput {
     details: Details,
 }
 
-pub async fn index(Query(table): Query<Table>) -> laravel::Result<Page> {
-    inventory::page(EntityType::Project, table).await
+pub async fn index(Query(table): Query<Table>, request: Request) -> laravel::Result<Page> {
+    inventory::page(EntityType::Project, table, &request).await
 }
 
 pub async fn store(Valid(input): Valid<ProjectInput>) -> laravel::Result<Redirect> {

@@ -53,8 +53,8 @@ impl SubscriptionInput {
     }
 }
 
-pub async fn index(Query(table): Query<Table>) -> laravel::Result<Page> {
-    inventory::page(EntityType::Subscription, table).await
+pub async fn index(Query(table): Query<Table>, request: Request) -> laravel::Result<Page> {
+    inventory::page(EntityType::Subscription, table, &request).await
 }
 
 pub async fn store(Valid(input): Valid<SubscriptionInput>) -> laravel::Result<Redirect> {

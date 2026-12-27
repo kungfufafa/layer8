@@ -17,8 +17,8 @@ pub struct ClientInput {
     details: Details,
 }
 
-pub async fn index(Query(table): Query<Table>) -> laravel::Result<Page> {
-    inventory::page(EntityType::Client, table).await
+pub async fn index(Query(table): Query<Table>, request: Request) -> laravel::Result<Page> {
+    inventory::page(EntityType::Client, table, &request).await
 }
 
 pub async fn store(Valid(input): Valid<ClientInput>) -> laravel::Result<Redirect> {

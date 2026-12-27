@@ -46,8 +46,8 @@ impl SubdomainInput {
     }
 }
 
-pub async fn index(Query(table): Query<Table>) -> laravel::Result<Page> {
-    inventory::page(EntityType::Subdomain, table).await
+pub async fn index(Query(table): Query<Table>, request: Request) -> laravel::Result<Page> {
+    inventory::page(EntityType::Subdomain, table, &request).await
 }
 
 pub async fn store(Valid(input): Valid<SubdomainInput>) -> laravel::Result<Redirect> {
