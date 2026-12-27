@@ -550,6 +550,118 @@ async fn second_copies_stay_hidden_at_the_storage_that_keeps_them(app: Applicati
 }
 
 #[laravel::test]
+async fn archives_of_files_are_found_by_admins_only_with_their_parts_and_copies(
+    app: Application,
+) -> laravel::Result<()> {
+    let folder = office();
+    let _rclone = server(folder.path());
+    let admin = User::factory().create().await?;
+    let office = storage("Kantor", Access::AllFiles).await?;
+    let manager = given(&office, Role::Editor, StorageAbility::Manage).await?;
+    let second = create!(BackupDestination {
+        name: "Kedua",
+        kind: DestinationKind::Sftp,
+        config: crypt::encrypt_string(CONFIG)?,
+        folder: "arsip/kedua",
+        access: Access::BackupsOnly,
+        checked_at: laravel::now().timestamp(),
+    })
+    .await?;
+    let server = create!(ComputeNode {
+        name: "vps-1",
+        category: ComputeCategory::Host
+    })
+    .await?;
+    let store = create!(DataStore {
+        name: "/srv/app (vps-1)",
+        kind: "files"
+    })
+    .await?;
+    let source = BackupSource::Paths {
+        paths: vec!["/srv/app".to_owned()],
+        leave_out: Vec::new(),
+    };
+    let plan = create!(BackupPlan {
+        data_store_id: store.id,
+        compute_node_id: server.id,
+        backup_destination_id: office.id,
+        copy_destination_id: second.id,
+        source: source,
+        frequency: Frequency::Daily,
+        hour: 2,
+        timezone: "Asia/Jakarta",
+        keep_days: 7,
+    })
+    .await?;
+    let archives = format!("vps-1/srv-app-vps-1-{}", store.id);
+    let kept = format!("{archives}/srv-app-vps-1-2026-12-27-020000.tar.gz");
+    let backup = create!(Backup {
+        backup_plan_id: plan.id,
+        backup_destination_id: office.id,
+        status: BackupStatus::Succeeded,
+        files: BackupFiles(vec![BackupFile::Archive {
+            path: kept.clone(),
+            size: 6,
+            entries: 3,
+            remark: None,
+        }]),
+        started_at: laravel::now().timestamp(),
+    })
+    .await?;
+    BackupCopy::of_backup(&backup, second.id).await?;
+    let archive = format!("arsip/{kept}");
+    let on_its_way = format!("{archive}.partial");
+    let copied = format!("arsip/kedua/{kept}.bin");
+    // Of a plan that went before Layer8 remembered where it kept its backups, which only their names tell...
+    let forgotten = "arsip/lama/srv-app-vps-1-7/srv-app-vps-1-2026-12-20-020000.tar.gz";
+    let forgotten_on_its_way = format!("{forgotten}.partial");
+    let hidden: [&str; 5] = [&archive, &on_its_way, &copied, forgotten, &forgotten_on_its_way];
+    for path in hidden
+        .into_iter()
+        .chain(["arsip/kedua/catatan.txt", "arsip/lama/srv-app-vps-1-7/catatan.tar.gz"])
+    {
+        let path = folder.path().join(path);
+        fs::create_dir_all(path.parent().expect("a file is in a folder"))?;
+        fs::write(path, "arsip!")?;
+    }
+
+    for (path, shown) in [
+        ("arsip/vps-1", &[][..]),
+        (format!("arsip/{archives}").as_str(), &[]),
+        ("arsip/kedua", &["catatan.txt"]),
+        ("arsip/lama/srv-app-vps-1-7", &["catatan.tar.gz"]),
+    ] {
+        assert_eq!(
+            names(&listing(&app, &manager, &folder_at(&office, path)).await),
+            shown,
+            "{path}"
+        );
+    }
+    let search = format!("/backup-destinations/{}?search=tar.gz", office.id);
+    assert_eq!(names(&listing(&app, &manager, &search).await), ["catatan.tar.gz"]);
+    assert_eq!(names(&listing(&app, &admin, &search).await).len(), hidden.len() + 1);
+    for path in hidden {
+        app.get(file_at(&office, path))
+            .acting_as(&manager)
+            .await
+            .assert_not_found();
+        upload_at(&app, &manager, file_at(&office, path))
+            .await
+            .assert_invalid_messages(&[("path", "Ini sudah tidak ada")]);
+        delete_at(&app, &manager, file_at(&office, path))
+            .await
+            .assert_invalid_messages(&[("path", "Ini sudah tidak ada")]);
+        assert_eq!(fs::read_to_string(folder.path().join(path))?, "arsip!");
+    }
+    delete_at(&app, &manager, file_at(&office, "arsip/vps-1"))
+        .await
+        .assert_invalid_messages(&[("path", "Ini sudah tidak ada")]);
+    assert_eq!(Change::query().count().await?, 0);
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn the_backups_of_another_storage_on_the_same_login_are_backups_too(app: Application) -> laravel::Result<()> {
     let folder = office();
     let kept = folder.path().join("cadangan/layer8/layer8-2026.sqlite.gz");

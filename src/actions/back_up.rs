@@ -37,6 +37,10 @@ static DUMP_NAME: LazyLock<Regex> = LazyLock::new(|| {
     .expect("the pattern is valid")
 });
 
+/// The name that an archive of files or of a volume gets in its folder: its data store and when it began.
+static ARCHIVE_NAME: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)^(.+)-\d{4}-\d{2}-\d{2}-\d{6}\.tar\.gz$").expect("the pattern is valid"));
+
 /// What it takes to copy between a server and a destination.
 struct Route {
     plan: BackupPlan,
@@ -635,6 +639,16 @@ pub(crate) fn is_dump(folder: &str, name: &str) -> bool {
     DUMP_NAME
         .captures(name)
         .is_some_and(|found| found[1].eq_ignore_ascii_case(folder))
+}
+
+/// Whether a file has the name that an archive of files or of a volume gets, in the folder of its data store,
+/// which ends in the store's number.
+pub(crate) fn is_archive(folder: &str, name: &str) -> bool {
+    ARCHIVE_NAME.captures(name).is_some_and(|found| {
+        folder
+            .rsplit_once('-')
+            .is_some_and(|(store, id)| store.eq_ignore_ascii_case(&found[1]) && id.parse::<u64>().is_ok())
+    })
 }
 
 /// Makes a name safe to use as a file's, at every kind of destination.
