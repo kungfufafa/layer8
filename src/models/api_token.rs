@@ -1,14 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use base64::Engine;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use laravel::db::{self, col};
 use laravel::model::{BelongsToMany, create, model};
 use laravel::prelude::*;
 use laravel::time::Timestamp;
-use sha2::{Digest, Sha256};
 
 use crate::models::{Clearance, Client, Limits, Role, User};
+use crate::support::tokens::{hash_token, random_token};
 
 /// What every value starts with, so that a scanner for leaked secrets can tell one.
 const PREFIX: &str = "l8_";
@@ -41,11 +39,11 @@ impl ApiToken {
         expires_at: Option<Timestamp>,
         clients: Option<&[u64]>,
     ) -> laravel::Result<(Self, String)> {
-        let value = new_value()?;
+        let value = format!("{PREFIX}{}", random_token()?);
         let token = create!(Self {
             user_id: owner.id,
             name,
-            token_hash: hash(&value),
+            token_hash: hash_token(&value),
             sees_all_clients: clients.is_none(),
             expires_at,
             last_used_at: None::<Timestamp>,
@@ -61,7 +59,10 @@ impl ApiToken {
         if !value.starts_with(PREFIX) {
             return Ok(None);
         }
-        let token = Self::query().filter(Self::token_hash.eq(hash(value))).first().await?;
+        let token = Self::query()
+            .filter(Self::token_hash.eq(hash_token(value)))
+            .first()
+            .await?;
 
         Ok(token.filter(|token| !token.has_expired()))
     }
@@ -130,19 +131,4 @@ impl Clearance {
             storages: BTreeMap::new(),
         })
     }
-}
-
-fn new_value() -> laravel::Result<String> {
-    let mut bytes = [0_u8; 32];
-    getrandom::fill(&mut bytes).map_err(|error| laravel::Error::msg(error.to_string()))?;
-
-    Ok(format!("{PREFIX}{}", URL_SAFE_NO_PAD.encode(bytes)))
-}
-
-/// A value has 256 random bits, so a fast hash keeps it as safe as a slow one would.
-fn hash(value: &str) -> String {
-    Sha256::digest(value.as_bytes())
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
 }
