@@ -1,9 +1,10 @@
-use laravel::console::{Console, command};
-use laravel::lang;
+use laravel::console::{Console, Signal, command};
 use laravel::prelude::*;
 use laravel::time::Timestamp;
+use laravel::{lang, task};
+use tokio::sync::watch;
 
-use crate::actions::{back_up_self, begin_self_backup, self_backup_destination};
+use crate::actions::{back_up_self, begin_self_backup, fail_self_backup, self_backup_destination};
 use crate::models::{BACKUP_TIMEOUT_HOURS, BackupStatus, SelfBackup};
 
 /// Back up Layer8's own database to a storage now. The backup doesn't hold APP_KEY, which the logins and
@@ -15,6 +16,9 @@ async fn back_up_database(
     storage: Option<String>,
     console: &mut Console,
 ) -> laravel::Result<u8> {
+    // Before anything begins, because Ctrl+C, SIGTERM, or the SIGHUP of a closed SSH session would otherwise end
+    // the process at once, leaving the lock or the running backup for the next one to wait for...
+    let stopping = trap_stop(console)?;
     let destination = match self_backup_destination(storage.as_deref()).await? {
         Ok(destination) => destination,
         Err(failure) => {
@@ -25,23 +29,39 @@ async fn back_up_database(
     };
 
     let Some(backup) = begin_self_backup(destination.id).await? else {
-        console.error(match SelfBackup::latest().await? {
+        console.error(match SelfBackup::latest().await?.filter(SelfBackup::is_running) {
             Some(running) => lang::get!(
                 "A backup of Layer8 has been running since :since. If it was stopped, the next one can start after :until.",
                 since = utc(running.started_at),
                 until = utc(running.started_at + BACKUP_TIMEOUT_HOURS.hours())
             ),
-            None => lang::get!("A backup of Layer8 is running already."),
+            None => lang::get!("Another backup of Layer8 is just starting. Try again in a minute."),
         });
 
         return Ok(1);
     };
 
-    let backup = console
+    let running = backup.clone();
+    let finished = console
         .spin(lang::get!("Backing up Layer8's database..."), async move || {
-            back_up_self(backup).await
+            let mut stopping = stopping;
+            // A stop that came before the backup began starts nothing of it.
+            task::select! {
+                biased;
+                _ = stopping.wait_for(|stopped| *stopped) => Ok(None),
+                backup = back_up_self(backup) => backup.map(Some),
+            }
         })
         .await?;
+    let Some(backup) = finished else {
+        fail_self_backup(running, &laravel::Error::msg("db:backup was stopped")).await?;
+        console.error(lang::get!(
+            "The backup failed: :reason",
+            reason = lang::get!("It was interrupted before it was finished.")
+        ));
+
+        return Ok(130);
+    };
 
     if backup.status != BackupStatus::Succeeded {
         let failure = backup.failure.unwrap_or_default();
@@ -65,4 +85,18 @@ async fn back_up_database(
 
 fn utc(time: Timestamp) -> String {
     time.format("%Y-%m-%d %H:%M UTC").to_string()
+}
+
+#[cfg(unix)]
+const STOPS: [Signal; 3] = [Signal::Interrupt, Signal::Terminate, Signal::Hangup];
+#[cfg(not(unix))]
+const STOPS: [Signal; 1] = [Signal::Interrupt];
+
+fn trap_stop(console: &Console) -> std::io::Result<watch::Receiver<bool>> {
+    let (stop, stopping) = watch::channel(false);
+    console.trap(STOPS, move |_| {
+        stop.send_replace(true);
+    })?;
+
+    Ok(stopping)
 }

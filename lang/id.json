@@ -147,6 +147,7 @@
     "A backup couldn't be restored: :reason": "Backup-nya gagal dipulihkan: :reason",
     "A backup of Layer8 has been running since :since. If it was stopped, the next one can start after :until.": "Backup Layer8 sedang berjalan sejak :since. Kalau backup itu sudah terhenti, backup berikutnya bisa dijalankan setelah :until.",
     "A backup of Layer8 is running already.": "Backup Layer8 sedang berjalan.",
+    "Another backup of Layer8 is just starting. Try again in a minute.": "Backup Layer8 lain sedang dimulai. Coba lagi semenit lagi.",
     "A database in memory can't be restored.": "Database di memori tidak bisa dipulihkan.",
     "A policy can't be attached to this item.": "Policy tidak bisa dipasang di item ini.",
     ":router #:position: :action :what from :source to :destination": ":router #:position: :action :what dari :source ke :destination",

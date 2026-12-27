@@ -34,6 +34,7 @@ pub mod kinds;
 pub mod linked_accounts;
 pub mod login;
 pub mod mail_checks;
+pub mod metrics;
 pub mod monitors;
 pub mod networks;
 pub mod notification_channels;

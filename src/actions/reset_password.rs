@@ -32,7 +32,7 @@ pub async fn make_reset_link(user: &User) -> laravel::Result<ResetLink> {
     )
     .await?;
 
-    let url = route!(password_resets::edit, &token)?;
+    let url = route!(password_resets::edit, token = &token)?;
     let is_emailed = laravel::config().mail.default != "log" && email_link(user, &url).await;
 
     Ok(ResetLink { url, is_emailed })

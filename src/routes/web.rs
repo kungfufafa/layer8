@@ -24,8 +24,8 @@ pub fn routes(route: &mut Router) {
         route.post("/login", login::store);
         route.get("/two-factor-challenge", two_factor_challenge::create);
         route.post("/two-factor-challenge", two_factor_challenge::store);
-        route.get("/reset-password/{token}", password_resets::edit);
-        route.put("/reset-password/{token}", password_resets::update);
+        route.get("/reset-password", password_resets::edit);
+        route.put("/reset-password", password_resets::update);
     });
 
     route.middleware(Authenticate).group(|route| {

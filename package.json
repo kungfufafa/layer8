@@ -12,7 +12,8 @@
         "ssr": "node bootstrap/ssr/app.js",
         "types:check": "tsc --noEmit",
         "check": "vp check",
-        "check:fix": "vp check --fix"
+        "check:fix": "vp check --fix",
+        "test": "vp test run"
     },
     "dependencies": {
         "@base-ui/react": "^1.10.0",
@@ -48,8 +49,11 @@
         "@iconify-json/simple-icons": "^1.2.107",
         "@svgr/core": "^8.1.0",
         "@svgr/plugin-jsx": "^8.1.0",
+        "@testing-library/dom": "^10.4.2",
+        "@testing-library/react": "^16.3.3",
         "@types/node": "^22.13.5",
         "concurrently": "^10.0.6",
+        "jsdom": "^31.3.0",
         "laravel-vite-plugin": "^3.2.0",
         "nodemon": "3.1.11",
         "unplugin-icons": "^24.0.1",
