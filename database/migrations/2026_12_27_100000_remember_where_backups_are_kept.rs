@@ -17,14 +17,17 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
         })
         .await?;
 
-    let backups: Vec<(u64, Value)> = db::table("backups")
-        .select(["backup_destination_id", "files"])
-        .get()
-        .await?;
-    let own: Vec<(u64, Option<String>)> = db::table("self_backups")
-        .select(["backup_destination_id", "path"])
-        .get()
-        .await?;
+    // A table that a group of migrations merged later makes is still empty when it comes...
+    let backups: Vec<(u64, Value)> = if tx.schema().has_table("backups").await? {
+        db::table("backups").select(["backup_destination_id", "files"]).get().await?
+    } else {
+        Vec::new()
+    };
+    let own: Vec<(u64, Option<String>)> = if tx.schema().has_table("self_backups").await? {
+        db::table("self_backups").select(["backup_destination_id", "path"]).get().await?
+    } else {
+        Vec::new()
+    };
     let files = backups.into_iter().flat_map(|(storage, files)| {
         let paths: Vec<String> = files
             .as_array()
