@@ -92,7 +92,7 @@ Menyalakan, mengganti, dan mematikan enkripsi menunggu pemeriksaan penyimpanan i
 
 ## Salinan kedua
 
-Tiap jadwal backup, termasuk jadwal Layer8, boleh punya penyimpanan kedua di **Salinan kedua di**, yang harus berbeda dari penyimpanan pertama. Setelah backup berhasil, file-nya disalin dari penyimpanan pertama ke penyimpanan kedua sebagai job tersendiri, tanpa dump baru. Salinannya dienkripsi kalau penyimpanan kedua mengenkripsi backup baru. Ukurannya dicocokkan, begitu juga checksum-nya kalau kedua sisi tidak terenkripsi dan punya jenis checksum yang sama. Salinan yang tidak cocok dihapus dan dianggap gagal.
+Tiap jadwal backup, termasuk jadwal Layer8, boleh punya penyimpanan kedua di **Salinan kedua di**, yang harus berbeda dari penyimpanan pertama. Setelah backup berhasil, file-nya disalin dari penyimpanan pertama ke penyimpanan kedua sebagai job tersendiri, tanpa backup ulang dari sumbernya. Salinannya dienkripsi kalau penyimpanan kedua mengenkripsi backup baru. Ukurannya dicocokkan, begitu juga checksum-nya kalau kedua sisi tidak terenkripsi dan punya jenis checksum yang sama. Salinan yang tidak cocok dihapus dan dianggap gagal.
 
 - Tiap backup menunjukkan salinannya: menunggu, sedang disalin, selesai, atau gagal dengan alasannya.
 - Salinan yang gagal dicoba lagi 15 menit kemudian, lalu satu jam kemudian. Kalau percobaan ketiga juga gagal, masalah **salinan kedua backup terakhir gagal** muncul di halaman Masalah dan dikabarkan seperti backup yang gagal. Salinan yang worker-nya mati di tengah jalan dihitung sebagai satu percobaan yang gagal, dan yang tercatat berjalan lebih dari 12 jam dianggap terputus.
@@ -101,6 +101,20 @@ Tiap jadwal backup, termasuk jadwal Layer8, boleh punya penyimpanan kedua di **S
 - Penyimpanan yang dipakai jadwal, sebagai penyimpanan pertama atau kedua, termasuk jadwal Layer8, tidak bisa dihapus sebelum jadwal itu memilih penyimpanan lain. Dialog **Hapus** menyebut jadwal mana yang masih memakainya, dan alasan lain kalau penghapusan ditolak.
 - Menghapus penyimpanan pertama yang sudah mati tidak membuat Layer8 lupa salinannya. Backup yang salinannya sudah sampai pindah tercatat di penyimpanan kedua bersama kuncinya: tetap tampil, bisa dipulihkan dan dicoba, dan ikut penghapusan otomatis di sana. Hanya backup tanpa salinan yang dilupakan, file-nya tetap ada di penyimpanan itu. Dialog **Hapus** menyebut kedua jumlahnya sebelum dikonfirmasi. Ini berlaku juga untuk backup Layer8.
 - Jadwal yang berhenti menyalin menyisakan backup terakhirnya yang sudah tersalin di kedua penyimpanan.
+
+## Folder, file, dan volume Docker
+
+Selain database, **Tambah folder atau volume** di halaman Backup mem-backup isi server yang terhubung lewat SSH: satu atau beberapa path dengan pola yang dikecualikan, atau satu volume Docker. Jadwal, penghapusan otomatis, salinan kedua, enkripsi, masalah, dan notifikasinya sama seperti backup database. Servernya butuh `tar` dan `gzip`, yang biasanya sudah ada.
+
+- Tiap backup menjadi satu arsip yang dialirkan dari server lewat SSH langsung ke penyimpanan, tanpa disimpan dulu di server atau di Layer8. Arsip baru mendapat namanya setelah utuh: `<server>/<data store>/<data store>-<waktu>.tar.gz`, di folder teratas yang sama dengan dump database server itu. Yang terenkripsi berakhiran `.bin`.
+- Kalau boleh, Layer8 membaca file sebagai root, langsung atau lewat `sudo` tanpa password, karena file di server dimiliki banyak user. Kalau tidak, ia memakai user login-nya.
+- Volume dibaca dari folder yang disebut `docker volume inspect`, tanpa menjalankan container atau mengunduh image.
+- File yang berubah saat dibaca tetap ikut, dan backup-nya berhasil dengan catatan yang menyebut file itu. File program yang sedang berjalan bisa tersalin setengah jadi, jadi database lebih baik di-backup sebagai database.
+- Path yang tidak ada, izin yang kurang, ruang yang habis, dan koneksi yang terputus menggagalkan backup dengan pesan yang menyebut apa yang perlu dilakukan. Arsip yang belum utuh dihapus.
+- **Coba restore** membaca ulang seluruh arsip di Layer8 dan mencocokkan jumlah isinya dengan yang tercatat saat backup. Servernya tidak disentuh.
+- **Pulihkan ke folder baru** membuka arsip di folder yang belum ada, di server yang dipilih admin. Folder yang sudah ada tidak ditimpa. Nama dengan `..` dan link yang menunjuk ke luar folder tidak ikut dibuka, path absolut dibuka di dalam folder itu, dan folder yang gagal dibuka sampai habis dihapus lagi. Arsip path menyimpan path lengkapnya, jadi `/srv/app` yang dipulihkan ke `/srv/pulihan` ada di `/srv/pulihan/srv/app`.
+- Jadwal backup file ikut server-nya: orang yang tidak boleh melihat server itu juga tidak melihat jadwalnya, path-nya, backup-nya, atau masalahnya, juga setelah server pindah ke klien lain.
+- Menghentikan backup atau menghapus server tidak menghapus arsip yang sudah tersimpan.
 
 ## Cek berkala
 
@@ -137,4 +151,5 @@ Notifikasi untuk satu masalah hanya dikirim sekali, dan baru dikirim lagi kalau 
 - Penyimpanan SFTP yang sebelum pembaruan sudah gagal karena kuncinya berbeda juga mendapat **Terima kunci baru**.
 - Migrasi menambahkan tabel `backup_keys` dan `backup_copies`, serta kolom kunci enkripsi dan penyimpanan kedua yang kosong. Penyimpanan, jadwal, dan backup yang sudah ada tidak berubah: tidak terenkripsi dan tanpa salinan kedua sampai admin memilihnya.
 - Penghapusan otomatis backup database server kini menyisakan tiga backup terbaru yang berhasil, sama seperti backup Layer8, bukan hanya yang terakhir.
+- Migrasi mengganti kolom `engine` dan `container` di `backup_plans` dengan `source`, yang menyebut apa yang di-backup, dan menambahkan tabel `file_restores`. Jadwal yang sudah ada tetap mem-backup database yang sama, ke tempat yang sama.
 - Variabel lingkungan baru: `RCLONE_PATH`, opsional. `MICROSOFT_TENANT` dari Laravel for Rust ikut dipakai untuk OneDrive, dan defaultnya `common`. Docker Compose meneruskan keduanya dari `.env`.
