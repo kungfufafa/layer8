@@ -103,20 +103,42 @@ jobs:
                       grep -q "^layer8_process_last_beat_age_seconds{process=\"$process\"} " metrics.txt
                   done
 
-            - name: Finish a download while stopping
+            - name: Finish a request while stopping
               run: |
-                  asset=$(docker compose exec -T web sh -c 'ls -S public/build/assets/*.js | head -n 1')
-                  size=$(docker compose exec -T web stat -c %s "$asset")
-                  # About six seconds, so that the download is still running when the stop begins...
-                  curl -fsS --limit-rate $((size / 6)) -o slow "http://localhost:8000${asset#public}" &
-                  download=$!
-                  sleep 2
-                  docker compose stop web queue scheduler
-                  wait $download
-                  test "$(stat -c %s slow)" = "$size"
+                  # A download fits into the buffers of the sockets and leaves the server at once. A form sent
+                  # slowly keeps the server reading it for about six seconds. Its email is wrong, so that it
+                  # makes no account.
+                  { printf 'name='; head -c 900000 /dev/zero | tr '\0' x; printf '&email=not-an-email&password=a&password_confirmation=b'; } > slow-body
+                  finishes_while() {
+                      curl -sS -o /dev/null -w '%{http_code} %{size_upload}\n' --limit-rate 150k -H 'Sec-Fetch-Site: same-origin' \
+                          --data-binary @slow-body http://localhost:8000/setup > answer &
+                      request=$!
+                      sleep 2
+                      began=$(date +%s%3N)
+                      "$@"
+                      took=$(($(date +%s%3N) - began))
+                      wait $request || true
+                      read -r status sent < answer
+                      logged=$(docker logs "$(docker compose ps -aq web)" 2> /dev/null | jq -r --argjson began "$began" '
+                          select(.message | startswith("POST /setup "))
+                          | ((.time[0:19] + "Z" | fromdateiso8601) * 1000 + (.time[20:23] | tonumber)) as $answered
+                          | select($answered >= $began and $answered - .fields.duration_ms < $began)
+                          | .message')
+                      echo "The stop took $took ms. The request answered $status after sending $sent of $(stat -c %s slow-body) bytes."
+                      echo "Logged as running when the stop began: ${logged:-nothing}"
+                      [ "$status" = 302 ] && [ "$sent" = "$(stat -c %s slow-body)" ] && [ "$took" -ge 2000 ] && [ -n "$logged" ]
+                  }
+
+                  finishes_while docker compose stop web
+                  docker compose stop queue scheduler
                   for service in web queue scheduler; do
                       test "$(docker inspect -f '{{.State.ExitCode}}' "$(docker compose ps -aq "$service")")" = 0
                   done
+                  docker compose up -d
+                  timeout 120 sh -c 'until curl -fsS http://localhost:8000/up; do sleep 2; done'
+
+                  echo "Cut off instead, the same request fails the checks:"
+                  ! finishes_while docker compose kill web
                   docker compose up -d
                   timeout 120 sh -c 'until curl -fsS http://localhost:8000/up; do sleep 2; done'
 
