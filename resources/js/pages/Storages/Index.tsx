@@ -37,8 +37,8 @@ export default function Index({
     rclone_installation,
 }: Props) {
     const [isAsked] = useConnecting('storage');
-    const [adding, setAdding] = useState<StorageChoice | null>(isAsked ? 'drive' : null);
     const { isAdmin } = useRole();
+    const [adding, setAdding] = useState<StorageChoice | null>(isAsked && isAdmin ? 'drive' : null);
     const callbacks = { google: google_callback, microsoft: microsoft_callback };
 
     return (
