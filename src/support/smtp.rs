@@ -40,6 +40,16 @@ impl Encryption {
     }
 }
 
+/// A reply that the server gave instead of the one that was expected, whose code tells what kind of refusal it
+/// is without repeating what the server said.
+#[derive(Debug, thiserror::Error)]
+#[error("the SMTP server refused {command}: {reply}")]
+pub struct Refusal {
+    pub command: String,
+    pub code: Option<u16>,
+    reply: String,
+}
+
 pub struct SmtpTransport {
     pub smtp: Smtp,
 }
@@ -186,7 +196,14 @@ impl Session {
             if is_last {
                 return match code {
                     Some(code) if expected.contains(&code) => Ok(lines),
-                    _ => Err(failure(&format!("the SMTP server refused {name}: {line}"))),
+                    _ => Err(laravel::Error::new(
+                        500,
+                        Refusal {
+                            command: name.to_owned(),
+                            code,
+                            reply: line,
+                        },
+                    )),
                 };
             }
         }

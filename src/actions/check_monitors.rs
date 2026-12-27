@@ -2,9 +2,10 @@ use std::collections::HashSet;
 
 use laravel::model::{create, update};
 use laravel::prelude::*;
-use laravel::task;
 use laravel::time::Timestamp;
+use laravel::{db, task};
 
+use crate::actions::drop_what_is_over;
 use crate::graph::{Graph, Target};
 use crate::models::{EntityType, Monitor, MonitorHour, MonitorStatus, Outage, SshKey};
 use crate::sources::{Finding, Probe, Prober, explain_status};
@@ -165,7 +166,11 @@ async fn record(check: &Check<'_>, now: Timestamp, is_down: bool) -> laravel::Re
                     .filter(Outage::monitor_id.eq(monitor.id))
                     .filter(Outage::ended_at.is_null());
 
-                update!(ongoing { ended_at: now }).await?;
+                db::transaction(async move |_| {
+                    update!(ongoing { ended_at: now }).await?;
+                    drop_what_is_over().await
+                })
+                .await?;
             }
 
             update!(monitor {
@@ -188,10 +193,15 @@ async fn record(check: &Check<'_>, now: Timestamp, is_down: bool) -> laravel::Re
             }
 
             if is_change {
-                create!(Outage {
-                    monitor_id: monitor.id,
-                    reason,
-                    started_at: *since,
+                let monitor_id = monitor.id;
+                db::transaction(async move |_| {
+                    create!(Outage {
+                        monitor_id,
+                        reason,
+                        started_at: *since,
+                    })
+                    .await?;
+                    drop_what_is_over().await
                 })
                 .await?;
             }

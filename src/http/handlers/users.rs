@@ -1,4 +1,5 @@
 pub mod access;
+pub mod calendar_feed;
 pub mod password_reset;
 pub mod two_factor;
 
