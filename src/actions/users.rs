@@ -67,7 +67,7 @@ pub async fn remove_user(user: &User) -> laravel::Result<()> {
         for conversation in conversations {
             conversation.delete_with_messages().await?;
         }
-        record_storages(&user, &storages_of(&user).await?, &BTreeMap::new()).await?;
+        record_storages(&user, &given(&user).await?, &BTreeMap::new()).await?;
 
         user.delete().await
     })
@@ -132,11 +132,15 @@ async fn narrowing(user: &User, change: impl AsyncFnOnce(User) -> laravel::Resul
                 .lock_for_update()
                 .first_or_fail()
         };
-        let before = Clearance::of(&locked().await?).await?;
-        let storages = storages_of(user).await?;
+        let was = locked().await?;
+        let before = Clearance::of(&was).await?;
+        let storages = given(&was).await?;
         change(locked().await?).await?;
         let mut user = locked().await?;
-        record_storages(&user, &storages, &storages_of(&user).await?).await?;
+        // An admin opens every storage without being given one...
+        if user.role != Role::Admin {
+            record_storages(&user, &storages, &given(&user).await?).await?;
+        }
 
         if Clearance::of(&user).await?.takes_away_from(&before) {
             update!(user {
@@ -150,14 +154,19 @@ async fn narrowing(user: &User, change: impl AsyncFnOnce(User) -> laravel::Resul
     .await
 }
 
-/// What someone was given of each storage, by its id.
-async fn storages_of(user: &User) -> laravel::Result<BTreeMap<u64, StorageAbility>> {
+/// What someone may do with each storage they were given, by its id. A viewer only ever looks.
+async fn given(user: &User) -> laravel::Result<BTreeMap<u64, StorageAbility>> {
+    let may = |ability| match user.role {
+        Role::Viewer => StorageAbility::View,
+        _ => ability,
+    };
+
     Ok(StoragePermission::query()
         .filter(StoragePermission::user_id.eq(user.id))
         .get()
         .await?
         .into_iter()
-        .map(|permission| (permission.backup_destination_id, permission.ability))
+        .map(|permission| (permission.backup_destination_id, may(permission.ability)))
         .collect())
 }
 

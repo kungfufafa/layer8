@@ -672,29 +672,32 @@ async fn giving_a_storage_and_taking_it_away_is_written_down_at_it(app: Applicat
     let admin = User::factory().create().await?;
     let office = storage("Kantor", Access::AllFiles).await?;
     let editor = User::factory().editor().create().await?;
-    let access = format!("/users/{}/access", editor.id);
+    let person = format!("/users/{}", editor.id);
+    let access = format!("{person}/access");
+    let giving = |abilities: &[&str]| {
+        let storages: Vec<_> = abilities
+            .iter()
+            .map(|ability| json!({ "id": office.id, "ability": ability }))
+            .collect();
+        json!({ "sees_all_clients": true, "storages": storages })
+    };
+    let role = |role: &str| json!({ "role": role });
 
-    for ability in ["view", "view", "manage"] {
-        app.put(&access)
-            .acting_as(&admin)
-            .json(json!({ "sees_all_clients": true, "storages": [{ "id": office.id, "ability": ability }] }))
-            .await
-            .assert_redirect();
+    for (path, body) in [
+        (&access, giving(&["view"])),
+        (&access, giving(&["view"])),
+        (&access, giving(&["manage"])),
+        (&person, role("viewer")),
+        (&person, role("editor")),
+        (&person, role("admin")),
+        (&person, role("editor")),
+        (&access, giving(&["view"])),
+        (&access, giving(&[])),
+        (&access, giving(&["view"])),
+    ] {
+        app.put(path).acting_as(&admin).json(body).await.assert_redirect();
     }
-    app.put(&access)
-        .acting_as(&admin)
-        .json(json!({ "sees_all_clients": true, "storages": [] }))
-        .await
-        .assert_redirect();
-    app.put(&access)
-        .acting_as(&admin)
-        .json(json!({ "sees_all_clients": true, "storages": [{ "id": office.id, "ability": "view" }] }))
-        .await
-        .assert_redirect();
-    app.delete(format!("/users/{}", editor.id))
-        .acting_as(&admin)
-        .await
-        .assert_redirect();
+    app.delete(&person).acting_as(&admin).await.assert_redirect();
 
     let told: Vec<_> = Change::query()
         .order_by(Change::id)
@@ -711,6 +714,10 @@ async fn giving_a_storage_and_taking_it_away_is_written_down_at_it(app: Applicat
         [
             at_office(ChangeAction::Grant, format!("{name} boleh melihat isi Kantor.")),
             at_office(ChangeAction::Grant, format!("{name} boleh mengelola isi Kantor.")),
+            at_office(ChangeAction::Grant, format!("{name} boleh melihat isi Kantor.")),
+            at_office(ChangeAction::Grant, format!("{name} boleh mengelola isi Kantor.")),
+            at_office(ChangeAction::Revoke, format!("{name} tidak bisa membuka Kantor lagi.")),
+            at_office(ChangeAction::Grant, format!("{name} boleh melihat isi Kantor.")),
             at_office(ChangeAction::Revoke, format!("{name} tidak bisa membuka Kantor lagi.")),
             at_office(ChangeAction::Grant, format!("{name} boleh melihat isi Kantor.")),
             at_office(ChangeAction::Revoke, format!("{name} tidak bisa membuka Kantor lagi.")),
