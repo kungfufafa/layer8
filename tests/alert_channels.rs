@@ -10,6 +10,7 @@ use app::models::{
     Subscription, User,
 };
 use app::support::webhook::Webhook;
+use laravel::db;
 use laravel::http::client;
 use laravel::model::{create, update};
 use laravel::queue;
@@ -721,6 +722,57 @@ async fn a_paused_channel_drops_what_waits_for_it(app: Application) -> laravel::
     Ok(())
 }
 
+/// Keeps sessions where a backup finds them, as Layer8 does outside of tests.
+fn database_sessions() -> Application {
+    app::testing::configure()
+        .with_envs([("SESSION_DRIVER", "database")])
+        .create()
+}
+
+#[laravel::test(app = database_sessions)]
+async fn a_refused_webhook_leaves_its_secret_and_address_in_no_session(app: Application) -> laravel::Result<()> {
+    let admin = admin().await?;
+    let receiver = Receiver::start().await;
+    let url = receiver.url();
+    let name = "n".repeat(101);
+
+    // A form that isn't sent as JSON is what keeps its fields for the next page...
+    app.post("/notification-channels")
+        .form([
+            ("name", name.as_str()),
+            ("kind", "webhook"),
+            ("timezone", "Asia/Jakarta"),
+            ("url", url.as_str()),
+            ("secret", SECRET),
+        ])
+        .acting_as(&admin)
+        .await
+        .assert_invalid(&["name"]);
+    app.post("/channel-tests")
+        .form([
+            ("kind", "webhook"),
+            ("timezone", "Nowhere/Else"),
+            ("url", url.as_str()),
+            ("secret", SECRET),
+        ])
+        .acting_as(&admin)
+        .await
+        .assert_invalid(&["timezone"]);
+
+    let sessions: Vec<String> = db::table("sessions").pluck("payload").await?;
+    assert!(
+        sessions.iter().any(|payload| payload.contains("_old_input")),
+        "no input was kept: {sessions:?}"
+    );
+    for payload in sessions {
+        for hidden in [SECRET, "path-key-456"] {
+            assert!(!payload.contains(hidden), "{hidden} rests in a session: {payload}");
+        }
+    }
+
+    Ok(())
+}
+
 #[laravel::test]
 async fn a_removed_channel_takes_what_waits_for_it_along(app: Application) -> laravel::Result<()> {
     let admin = admin().await?;
@@ -756,7 +808,12 @@ async fn a_webhook_can_be_tried_before_and_after_it_is_saved(app: Application) -
     let body: serde_json::Value = serde_json::from_str(&heard.body)?;
     assert_eq!(
         (&body["id"], &body["title"], &body["reason"], &body["items"]),
-        (&json!("test"), &json!("Tes dari Layer8"), &json!("Ini cuma tes."), &json!([]))
+        (
+            &json!("test"),
+            &json!("Tes dari Layer8"),
+            &json!("Ini cuma tes."),
+            &json!([])
+        )
     );
     let signed = format!("{}.{}", heard.headers["x-layer8-timestamp"], heard.body);
     assert_eq!(

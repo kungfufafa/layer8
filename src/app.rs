@@ -75,6 +75,8 @@ pub fn configure() -> ApplicationBuilder {
                 "api_key",
                 "secret_access_key",
                 "client_secret",
+                "secret",
+                "url",
                 "config",
                 "code",
                 "recovery_code",
