@@ -1,10 +1,13 @@
-use laravel::console::{Console, command};
-use laravel::lang;
+use laravel::console::{Console, Signal, command};
 use laravel::prelude::*;
 use laravel::time::Timestamp;
+use laravel::{lang, task};
+use tokio::sync::watch;
 
-use crate::actions::{back_up_self, begin_self_backup, copy_backup, copy_told, self_backup_destination};
-use crate::models::{BACKUP_TIMEOUT_HOURS, BackupDestination, BackupStatus, SelfBackup};
+use crate::actions::{
+    back_up_self, begin_self_backup, copy_backup, copy_told, fail_copy, fail_self_backup, self_backup_destination,
+};
+use crate::models::{BACKUP_TIMEOUT_HOURS, BackupCopy, BackupDestination, BackupStatus, SelfBackup};
 
 /// Back up Layer8's own database to a storage now. The backup doesn't hold APP_KEY, which the logins and
 /// keys in it need, so keep APP_KEY somewhere else too.
@@ -15,6 +18,9 @@ async fn back_up_database(
     storage: Option<String>,
     console: &mut Console,
 ) -> laravel::Result<u8> {
+    // Before anything begins, because Ctrl+C, SIGTERM, or the SIGHUP of a closed SSH session would otherwise end
+    // the process at once, leaving the lock or the running backup for the next one to wait for...
+    let stopping = trap_stop(console)?;
     let destination = match self_backup_destination(storage.as_deref()).await? {
         Ok(destination) => destination,
         Err(failure) => {
@@ -25,23 +31,40 @@ async fn back_up_database(
     };
 
     let Some(backup) = begin_self_backup(destination.id).await? else {
-        console.error(match SelfBackup::latest().await? {
+        console.error(match SelfBackup::latest().await?.filter(SelfBackup::is_running) {
             Some(running) => lang::get!(
                 "A backup of Layer8 has been running since :since. If it was stopped, the next one can start after :until.",
                 since = utc(running.started_at),
                 until = utc(running.started_at + BACKUP_TIMEOUT_HOURS.hours())
             ),
-            None => lang::get!("A backup of Layer8 is running already."),
+            None => lang::get!("Another backup of Layer8 is just starting. Try again in a minute."),
         });
 
         return Ok(1);
     };
 
-    let (backup, copy) = console
+    let running = backup.clone();
+    let stopping_copy = stopping.clone();
+    let finished = console
         .spin(lang::get!("Backing up Layer8's database..."), async move || {
-            back_up_self(backup).await
+            let mut stopping = stopping;
+            // A stop that came before the backup began starts nothing of it.
+            task::select! {
+                biased;
+                _ = stopping.wait_for(|stopped| *stopped) => Ok(None),
+                backup = back_up_self(backup) => backup.map(Some),
+            }
         })
         .await?;
+    let Some((backup, copy)) = finished else {
+        fail_self_backup(running, &laravel::Error::msg("db:backup was stopped")).await?;
+        console.error(lang::get!(
+            "The backup failed: :reason",
+            reason = lang::get!("It was interrupted before it was finished.")
+        ));
+
+        return Ok(130);
+    };
 
     if backup.status != BackupStatus::Succeeded {
         let failure = backup.failure.unwrap_or_default();
@@ -64,21 +87,52 @@ async fn back_up_database(
         return Ok(0);
     };
     let second = BackupDestination::find_or_fail(copy.backup_destination_id).await?;
-    let copy = console
+    let interrupted = copy.clone();
+    let copied = console
         .spin(
             lang::get!("Copying the backup to :storage...", storage = second.name.clone()),
-            async move || copy_backup(copy).await,
+            async move || {
+                let mut stopping = stopping_copy;
+                // The backup is done by now and stays so. Only the copy ends, as one whose worker stopped.
+                task::select! {
+                    biased;
+                    _ = stopping.wait_for(|stopped| *stopped) => Ok(None),
+                    copy = copy_backup(copy) => copy.map(Some),
+                }
+            },
         )
         .await?;
+    let (copy, code) = match copied {
+        Some(copy) => (copy, 0),
+        None => {
+            fail_copy(interrupted.clone(), &laravel::Error::msg("db:backup was stopped")).await?;
+
+            (BackupCopy::find_or_fail(interrupted.id).await?, 130)
+        }
+    };
 
     match copy_told(&copy, &second.name) {
         Ok(told) => console.info(told),
         Err(trouble) => console.warn(trouble),
     }
 
-    Ok(0)
+    Ok(code)
 }
 
 fn utc(time: Timestamp) -> String {
     time.format("%Y-%m-%d %H:%M UTC").to_string()
+}
+
+#[cfg(unix)]
+const STOPS: [Signal; 3] = [Signal::Interrupt, Signal::Terminate, Signal::Hangup];
+#[cfg(not(unix))]
+const STOPS: [Signal; 1] = [Signal::Interrupt];
+
+fn trap_stop(console: &Console) -> std::io::Result<watch::Receiver<bool>> {
+    let (stop, stopping) = watch::channel(false);
+    console.trap(STOPS, move |_| {
+        stop.send_replace(true);
+    })?;
+
+    Ok(stopping)
 }

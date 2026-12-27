@@ -119,5 +119,5 @@ export function groupParts(parts: ChatPart[]) {
 export function readKey(text: string): EntityKey | null {
     const [type, id] = text.split(':');
 
-    return type in entities && Number(id) > 0 ? { entity_type: type as EntityType, id: Number(id) } : null;
+    return Object.hasOwn(entities, type) && Number(id) > 0 ? { entity_type: type as EntityType, id: Number(id) } : null;
 }

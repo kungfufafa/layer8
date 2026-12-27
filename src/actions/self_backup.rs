@@ -128,7 +128,7 @@ pub async fn back_up_self(mut backup: SelfBackup) -> laravel::Result<(SelfBackup
             return Ok((backup, None));
         }
     };
-    let uploaded = upload_dump(&backup, &storage, key.as_ref()).await;
+    let uploaded = upload_dump(&mut backup, &storage, key.as_ref()).await;
     let is_uploaded = uploaded.is_ok();
     finish(&mut backup, uploaded).await?;
 
@@ -450,14 +450,25 @@ pub fn storage_of(destination: &BackupDestination) -> Result<Storage, String> {
 
 /// Dumps the database and keeps it at the storage. The key of an encrypted backup lies there first, so that
 /// the backup is never there without it.
-async fn upload_dump(backup: &SelfBackup, storage: &Storage, key: Option<&CryptKey>) -> Result<(String, u64), String> {
+async fn upload_dump(
+    backup: &mut SelfBackup,
+    storage: &Storage,
+    key: Option<&CryptKey>,
+) -> Result<(String, u64), String> {
     let database = Database::current().await?;
     let folder = private_folder().map_err(|error| error.to_string())?;
     let name = file_name(backup, database.engine);
     let file = folder.path().join(&name);
     database.dump(&file).await?;
 
+    // Saved before the file gets its name, so that a backup stopped right then still has its file deleted when it
+    // expires. An encrypted one keeps the same path, from which its `.bin` and its `.key` are found.
     let path = format!("{SELF_BACKUP_FOLDER}/{name}");
+    update!(backup {
+        path: Some(path.clone())
+    })
+    .await
+    .map_err(|error| error.to_string())?;
 
     if let Some(key) = key {
         let encrypted = key.encrypted().map_err(|error| error.to_string())?;
@@ -600,19 +611,28 @@ fn key_beside(file: &Path) -> PathBuf {
 }
 
 async fn finish(backup: &mut SelfBackup, copied: Result<(String, u64), String>) -> laravel::Result<()> {
-    let (status, path, size, failure) = match copied {
-        Ok((path, size)) => (BackupStatus::Succeeded, Some(path), Some(size), None),
-        Err(failure) => (BackupStatus::Failed, None, None, Some(failure)),
-    };
+    let finished_at = laravel::now().timestamp();
 
-    update!(backup {
-        status,
-        path,
-        size,
-        failure,
-        finished_at: laravel::now().timestamp(),
-    })
-    .await
+    match copied {
+        Ok((path, size)) => {
+            update!(backup {
+                status: BackupStatus::Succeeded,
+                path: Some(path),
+                size: Some(size),
+                failure: None,
+                finished_at,
+            })
+            .await
+        }
+        Err(failure) => {
+            update!(backup {
+                status: BackupStatus::Failed,
+                failure: Some(failure),
+                finished_at,
+            })
+            .await
+        }
+    }
 }
 
 /// Deletes the backups at the storages of the schedule that this Layer8 made and kept long enough, with their

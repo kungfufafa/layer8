@@ -6,7 +6,7 @@ use laravel::{inertia, model};
 use crate::actions::keep_watch;
 use crate::ai::wait_for_thinking;
 use crate::config::services::Smtp;
-use crate::http::middleware::{HandleInertiaRequests, authorize_access, authorize_role, require_setup};
+use crate::http::middleware::{HandleInertiaRequests, authorize_access, authorize_role, count_requests, require_setup};
 use crate::models::{Process, User};
 use crate::routes;
 use crate::support::smtp::SmtpTransport;
@@ -43,10 +43,12 @@ pub fn configure() -> ApplicationBuilder {
                 .web(routes::web::routes)
                 .api(routes::api::routes)
                 .channels(routes::channels::routes)
+                .routes(routes::metrics::routes)
                 .health("/up");
         })
         .with_middleware(|middleware, _| {
             middleware.trust_proxies(PROXIES);
+            middleware.prepend(count_requests);
             middleware.web(|web| {
                 web.append(inertia::middleware(HandleInertiaRequests));
                 web.append(require_setup);
