@@ -8,14 +8,15 @@ use laravel::prelude::*;
 
 use crate::models::{Role, User};
 
-/// What anyone may change: their own login, their own tokens, and their own chats with the AI, which
-/// only does for them what they may do themselves.
-const OWN: [&str; 7] = [
+/// What anyone may change: their own login, tokens, and calendar address, and their own chats with the AI,
+/// which only does for them what they may do themselves.
+const OWN: [&str; 8] = [
     "/logout",
     "/password",
     "/two-factor",
     "/two-factor/recovery-codes",
     "/api-tokens",
+    "/calendar-feed",
     "/conversations",
     "/conversations/{conversation}/messages",
 ];

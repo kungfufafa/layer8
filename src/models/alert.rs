@@ -14,19 +14,32 @@ static VARIABLES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\{([a-z]+)\}")
 static GAPS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\n[ \t]*\n(?:[ \t]*\n)+").expect("the pattern is valid"));
 
 /// Something that people are told about, in the words of each channel.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Alert {
     pub kind: AlertKind,
     /// What it's about, such as a subdomain, or a server with everything on it.
     pub name: String,
     pub reason: String,
-    /// What is affected, unless that's only what `name` says.
-    pub items: Vec<String>,
+    /// Everything that it's about, of which a message lists only several.
+    pub items: Vec<AlertItem>,
     pub place: Option<String>,
     pub since: Option<Timestamp>,
     pub until: Option<Timestamp>,
     /// The page where it's solved.
-    pub link: &'static str,
+    pub link: String,
+}
+
+/// One of the things that an alert is about.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AlertItem {
+    /// Such as `subdomain:3` or `backup_destination:2`, as the alerts remember it by.
+    pub subject: String,
+    pub name: String,
+    #[serde(default)]
+    pub detail: String,
+    /// The clients that it's for, by name.
+    #[serde(default)]
+    pub clients: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
@@ -49,6 +62,20 @@ pub struct Announcement {
 }
 
 impl Alert {
+    /// What "send a test" sends, which says that it's a test and names nothing that a receiver could act on.
+    pub fn test() -> Self {
+        Self {
+            kind: AlertKind::Problem,
+            name: lang::get!("Test from Layer8"),
+            reason: lang::get!("This is only a test."),
+            items: Vec::new(),
+            place: None,
+            since: None,
+            until: None,
+            link: "/monitors".to_owned(),
+        }
+    }
+
     /// What happens when a server with two sites goes down and comes back, or two subscriptions expire, to
     /// try a message out with.
     pub fn example(kind: AlertKind) -> Self {
@@ -58,23 +85,25 @@ impl Alert {
                 name: lang::get!(":count subscriptions expire soon", count = 2),
                 reason: String::new(),
                 items: vec![
-                    format!(
-                        "example.com: {}",
+                    AlertItem::new(
+                        "subscription:1",
+                        "example.com",
                         lang::get!(
                             "Its subscription expires on :time, :days days from now.",
                             time = "31/12/2026",
                             days = 7
-                        )
+                        ),
                     ),
-                    format!(
-                        "server-1: {}",
-                        lang::get!("Its subscription expired on :time.", time = "20/12/2026")
+                    AlertItem::new(
+                        "subscription:2",
+                        "server-1",
+                        lang::get!("Its subscription expired on :time.", time = "20/12/2026"),
                     ),
                 ],
                 place: None,
                 since: None,
                 until: None,
-                link: "/renewals",
+                link: "/renewals".to_owned(),
             };
         }
 
@@ -98,14 +127,17 @@ impl Alert {
                 lang::get!("It took too long to answer.")
             },
             items: if is_certificate {
-                Vec::new()
+                vec![AlertItem::new("subdomain:1", "app.example.com", "")]
             } else {
-                vec!["app.example.com".to_owned(), "www.example.com".to_owned()]
+                vec![
+                    AlertItem::new("subdomain:1", "app.example.com", ""),
+                    AlertItem::new("subdomain:2", "www.example.com", ""),
+                ]
             },
             place: Some("server-1".to_owned()),
             since: (!is_certificate).then(|| now - 12.minutes()),
             until: (kind == AlertKind::Up).then_some(now),
-            link: "/monitors",
+            link: "/monitors".to_owned(),
         }
     }
 
@@ -115,7 +147,7 @@ impl Alert {
             Some(since) => format_time(&since.in_tz(timezone)?),
             None => String::new(),
         };
-        let link = laravel::url::to(self.link);
+        let link = laravel::url::to(&self.link);
         let text = VARIABLES.replace_all(template, |found: &Captures| {
             let value = match &found[1] {
                 "nama" => self.name.clone(),
@@ -134,8 +166,18 @@ impl Alert {
         Ok(GAPS.replace_all(text.trim(), "\n\n").into_owned())
     }
 
-    fn list(&self) -> String {
-        let mut lines: Vec<String> = self.items.iter().take(LISTED).map(|item| format!("• {item}")).collect();
+    /// The items one per line when there are several, because one of them is what the name and the reason say.
+    pub fn list(&self) -> String {
+        if self.items.len() < 2 {
+            return String::new();
+        }
+
+        let mut lines: Vec<String> = self
+            .items
+            .iter()
+            .take(LISTED)
+            .map(|item| format!("• {}", item.line()))
+            .collect();
 
         if self.items.len() > LISTED {
             lines.push(lang::get!("and :count more", count = self.items.len() - LISTED));
@@ -144,10 +186,29 @@ impl Alert {
         lines.join("\n")
     }
 
-    fn duration(&self) -> String {
+    pub fn duration(&self) -> String {
         match (self.since, self.until) {
             (Some(since), Some(until)) => describe_duration(until.duration_since(since).as_secs() / 60),
             _ => String::new(),
+        }
+    }
+}
+
+impl AlertItem {
+    pub fn new(subject: impl Into<String>, name: impl Into<String>, detail: impl Into<String>) -> Self {
+        Self {
+            subject: subject.into(),
+            name: name.into(),
+            detail: detail.into(),
+            clients: Vec::new(),
+        }
+    }
+
+    /// Its name, with what is wrong with it when that differs from item to item.
+    pub fn line(&self) -> String {
+        match self.detail.is_empty() {
+            true => self.name.clone(),
+            false => format!("{}: {}", self.name, self.detail),
         }
     }
 }
