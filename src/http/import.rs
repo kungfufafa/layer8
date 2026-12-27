@@ -511,6 +511,11 @@ fn target(names: &Names, entity_types: &[EntityType], text: &str) -> Result<Valu
 
 /// The item of one of these kinds that someone may point at by this name.
 fn named(names: &Names, entity_types: &[EntityType], name: &str) -> Result<EntityKey, Unread> {
+    if name.eq_ignore_ascii_case(&lang::get!("Another client's item")) {
+        return Err(Unread::Wrong(lang::get!(
+            "This row points at another client's item, so only someone who sees that client can import it."
+        )));
+    }
     let found = names.find(entity_types, name);
     let kind = entity_types
         .first()

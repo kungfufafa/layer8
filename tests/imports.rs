@@ -499,7 +499,7 @@ async fn a_limited_person_imports_only_into_their_own_clients(app: Application) 
         &user,
         "record.csv",
         ("kind", "dns_record"),
-        "Subdomain;Jenis;Target\nwww.alfa.example;A;192.0.2.1\n",
+        "Subdomain;Jenis;Target\nwww.alfa.example;A;192.0.2.1\nItem klien lain;A;192.0.2.2\n",
     )
     .await?;
     let rows = preview(&app, &user, draft).await;
@@ -508,6 +508,14 @@ async fn a_limited_person_imports_only_into_their_own_clients(app: Application) 
         rows[0]["result"]["warnings"],
         json!(["Sinkronisasi membaca zona record ini, dan akan mengembalikan record ini seperti di sana."])
     );
+    assert_eq!(
+        rows[1]["result"]["reasons"],
+        json!([{
+            "column": "Subdomain",
+            "message": "Baris ini menunjuk item klien lain, jadi hanya orang yang bisa melihat klien itu yang bisa mengimpornya.",
+        }])
+    );
+    assert_eq!(rows[1]["result"]["adds"], json!([]));
 
     Ok(())
 }

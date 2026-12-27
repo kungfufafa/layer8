@@ -515,6 +515,7 @@
     "Zone derived from a hostname.": "Zona diturunkan dari hostname.",
     "This item was changed after the file was checked. Check the file again.": "Item ini diubah setelah file diperiksa. Periksa file lagi.",
     "Another row of the file is about this item already.": "Baris lain di file ini sudah membahas item ini.",
+    "This row points at another client's item, so only someone who sees that client can import it.": "Baris ini menunjuk item klien lain, jadi hanya orang yang bisa melihat klien itu yang bisa mengimpornya.",
     "Several items fit this row. Fill in this column to tell them apart.": "Ada beberapa item yang cocok dengan baris ini. Isi kolom ini untuk membedakannya.",
     ":text isn't a share such as 50%, \"needed\", or a link.": ":text bukan bagian seperti 50%, \"wajib\", atau link.",
     "No :kind is called :name.": "Tidak ada :kind bernama :name.",
