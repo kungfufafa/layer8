@@ -658,9 +658,9 @@ impl Graph {
     }
 
     pub fn subdomain_named(&self, hostname: &str) -> Option<&Subdomain> {
-        self.subdomains
-            .iter()
-            .find(|subdomain| subdomain.hostname.eq_ignore_ascii_case(hostname))
+        self.hostnames
+            .get(&hostname.to_ascii_lowercase())
+            .and_then(|&id| self.find::<Subdomain>(id))
     }
 
     fn follow_address(&self, record: &DnsRecord, address: &str, path: &mut Path) {

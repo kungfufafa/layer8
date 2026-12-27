@@ -32,10 +32,7 @@ impl Graph {
             }
             EntityType::Ip => {
                 let ip = self.find::<Ip>(id)?;
-                let looks_alike = self
-                    .ips
-                    .iter()
-                    .any(|other| other.id != ip.id && other.address == ip.address);
+                let looks_alike = self.ips_at(&ip.address).any(|other| other.id != ip.id);
                 let network = || {
                     ip.network_id
                         .and_then(|id| self.find::<Network>(id))

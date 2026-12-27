@@ -137,6 +137,9 @@ macro_rules! graph {
             edges: Vec<Edge>,
             outgoing: HashMap<EntityKey, Vec<usize>>,
             incoming: HashMap<EntityKey, Vec<usize>>,
+            /// The ids of the addresses that have each value, and of the subdomain that each name leads to.
+            addresses: HashMap<String, Vec<u64>>,
+            hostnames: HashMap<String, u64>,
             /// What a graph that only holds what one person sees knows besides.
             limited: Option<Arc<access::Limited>>,
         }
@@ -222,6 +225,8 @@ macro_rules! graph {
                     edges: Vec::new(),
                     outgoing: HashMap::new(),
                     incoming: HashMap::new(),
+                    addresses: HashMap::new(),
+                    hostnames: HashMap::new(),
                     limited: None,
                 };
                 graph.connect();
@@ -358,6 +363,17 @@ impl Graph {
     }
 
     fn connect(&mut self) {
+        self.addresses.clear();
+        for ip in &self.ips {
+            self.addresses.entry(ip.address.clone()).or_default().push(ip.id);
+        }
+        self.hostnames.clear();
+        for subdomain in &self.subdomains {
+            self.hostnames
+                .entry(subdomain.hostname.to_ascii_lowercase())
+                .or_insert(subdomain.id);
+        }
+
         for parent in EntityType::all() {
             for child in parent.children() {
                 for row in self.rows.get(&child.entity_type).into_iter().flatten() {
