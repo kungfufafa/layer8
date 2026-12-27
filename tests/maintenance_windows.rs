@@ -1,0 +1,1067 @@
+//! Maintenance windows: while one is open nothing that it covers is alerted, and once it ends what is still true
+//! is told once. Each history runs the scheduler as the schedule does, with the clock moved.
+
+use app::actions::{check_monitors, relate, send_alerts};
+use app::models::{
+    Change, Client, ComputeCategory, ComputeNode, DnsRecord, Domain, Ip, LinkedAccount, MaintenanceWindow, Monitor,
+    MonitorStatus, NotificationChannel, Outage, Project, Relation, RelationType, Role, ServerConnection, ServiceKind,
+    Source, Subdomain, SubjectType, Subscription, SyncFailure, User,
+};
+use laravel::http::client::{self, HttpFake};
+use laravel::model::{create, update};
+use laravel::testing::prelude::*;
+use laravel::time::Timestamp;
+use laravel::time::civil::Date;
+use serde_json::Value;
+
+const TELEGRAM: &str = "api.telegram.org/*";
+const SHOP: &str = "shop.example.com";
+const DOWN: &str = "MATI shop.example.com";
+const UP: &str = "NYALA shop.example.com";
+const MINUTE: i64 = 1;
+const HOUR: i64 = 60;
+
+fn at(time: &str) -> Timestamp {
+    time.parse().expect("the time is valid")
+}
+
+async fn add_telegram(app: &Application, admin: &User) -> laravel::Result<NotificationChannel> {
+    let _http = client::fake().with(
+        TELEGRAM,
+        json!({ "ok": true, "result": { "id": -100200, "title": "Infra", "type": "supergroup" } }),
+    );
+    app.post("/notification-channels")
+        .json(
+            json!({ "name": "Grup infra", "token": "123456:very-secret", "chat_id": "-100200", "is_silent": false,
+            "timezone": "Asia/Jakarta", "down_message": "MATI {nama}", "up_message": "NYALA {nama}",
+            "certificate_message": "SSL {nama}", "problem_message": "MASALAH {nama}" }),
+        )
+        .acting_as(admin)
+        .await
+        .assert_valid(&[]);
+
+    NotificationChannel::query().first_or_fail().await
+}
+
+/// A client with a project, a server, and a shop on that server whose domain is in the project.
+struct Side {
+    client: Client,
+    project: Project,
+    server: ComputeNode,
+}
+
+async fn side(name: &str, address: &str) -> laravel::Result<Side> {
+    let client = create!(Client { name }).await?;
+    let project = create!(Project {
+        client: &client,
+        name: format!("{name} Web")
+    })
+    .await?;
+    let server = create!(ComputeNode {
+        name: format!("vps-{}", name.to_lowercase().replace(' ', "-")),
+        category: ComputeCategory::Host,
+        attributes: json!({ "recorded_public_ip": address }),
+    })
+    .await?;
+    create!(Ip { address }).await?;
+    relate(&server, RelationType::BelongsToProject, &project).await?;
+
+    Ok(Side {
+        client,
+        project,
+        server,
+    })
+}
+
+/// Toko Maju, whose shop runs on its server, and Toko Lain, which has nothing to do with it.
+async fn two_sides() -> laravel::Result<(Side, Side)> {
+    let shop_side = side("Toko Maju", "192.0.2.10").await?;
+    let domain = create!(Domain { name: "example.com" }).await?;
+    let subdomain = create!(Subdomain {
+        hostname: SHOP,
+        domain: &domain
+    })
+    .await?;
+    create!(DnsRecord {
+        subdomain: &subdomain,
+        record_type: "A",
+        target: "192.0.2.10",
+    })
+    .await?;
+    relate(&domain, RelationType::BelongsToProject, &shop_side.project).await?;
+
+    Ok((shop_side, side("Toko Lain", "198.51.100.20").await?))
+}
+
+/// The shop answering with `site`, and Telegram taking everything, or nothing.
+fn world(site: u16, is_telegram_up: bool) -> HttpFake {
+    let http = client::fake().with(SHOP, site);
+    match is_telegram_up {
+        true => http.with(TELEGRAM, json!({ "ok": true, "result": {} })),
+        false => http.with(
+            TELEGRAM,
+            client::response()
+                .status(502)
+                .json(json!({ "ok": false, "error_code": 502, "description": "Bad Gateway" })),
+        ),
+    }
+}
+
+fn told(http: &HttpFake) -> Vec<String> {
+    http.sent()
+        .iter()
+        .filter(|request| request.url().ends_with("/sendMessage"))
+        .map(|request| request.data()["text"].as_str().unwrap_or_default().to_owned())
+        .collect()
+}
+
+/// Checks and tells once a step, as the schedule does, and returns what Telegram took.
+async fn run(
+    app: &Application,
+    steps: usize,
+    step: i64,
+    site: u16,
+    is_telegram_up: bool,
+) -> laravel::Result<Vec<String>> {
+    let http = world(site, is_telegram_up);
+    for _ in 0..steps {
+        check_monitors().await?;
+        send_alerts().await?;
+        app.travel(step.minutes());
+    }
+
+    Ok(told(&http))
+}
+
+/// Opens or plans a window as `by`, from now when `fields` name no start.
+async fn mute(app: &Application, by: &User, fields: Value) -> laravel::Result<MaintenanceWindow> {
+    let mut body = json!({ "reason": "Ganti disk" });
+    body.as_object_mut()
+        .expect("the body is an object")
+        .extend(fields.as_object().cloned().unwrap_or_default());
+    app.post("/maintenance-windows")
+        .json(body)
+        .acting_as(by)
+        .await
+        .assert_valid(&[]);
+
+    MaintenanceWindow::query()
+        .latest(MaintenanceWindow::id)
+        .first_or_fail()
+        .await
+}
+
+async fn limited_to(client: &Client, role: Role) -> laravel::Result<User> {
+    let mut user = User::factory().create().await?;
+    update!(user {
+        role,
+        sees_all_clients: false
+    })
+    .await?;
+    user.clients().attach(client.id).await?;
+
+    Ok(user)
+}
+
+#[laravel::test]
+async fn a_window_over_a_server_mutes_what_runs_on_it_and_tells_what_is_still_down_once_after(
+    app: Application,
+) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    add_telegram(&app, &admin).await?;
+    let (toko, _) = two_sides().await?;
+    app.travel_to(at("2026-12-24T03:00:00Z"));
+    run(&app, 1, MINUTE, 200, true).await?;
+    mute(
+        &app,
+        &admin,
+        json!({ "compute_node_id": toko.server.id, "ends_at": "2026-12-24T04:00:00Z" }),
+    )
+    .await?;
+
+    assert_eq!(run(&app, 59, MINUTE, 502, true).await?, Vec::<String>::new());
+    assert!(Outage::query().first_or_fail().await?.is_planned);
+    assert_eq!(run(&app, 3, MINUTE, 502, true).await?, [DOWN]);
+    assert_eq!(run(&app, 2, HOUR, 502, true).await?, Vec::<String>::new());
+    assert_eq!(run(&app, 2, MINUTE, 200, true).await?, [UP]);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn what_went_down_and_came_back_inside_a_window_is_never_told(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    add_telegram(&app, &admin).await?;
+    let (toko, _) = two_sides().await?;
+    app.travel_to(at("2026-12-24T03:00:00Z"));
+    run(&app, 1, MINUTE, 200, true).await?;
+    mute(
+        &app,
+        &admin,
+        json!({ "project_id": toko.project.id, "ends_at": "2026-12-24T04:00:00Z" }),
+    )
+    .await?;
+
+    let mut heard = run(&app, 10, MINUTE, 502, true).await?;
+    heard.extend(run(&app, 20, MINUTE, 200, true).await?);
+    heard.extend(run(&app, 3, HOUR, 200, true).await?);
+
+    assert_eq!(heard, Vec::<String>::new());
+    assert!(Outage::query().first_or_fail().await?.is_planned);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_site_told_down_before_a_window_is_told_up_after_it_and_not_down_again(
+    app: Application,
+) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    add_telegram(&app, &admin).await?;
+    let (toko, _) = two_sides().await?;
+    app.travel_to(at("2026-12-24T03:00:00Z"));
+    run(&app, 1, MINUTE, 200, true).await?;
+    assert_eq!(run(&app, 5, MINUTE, 502, true).await?, [DOWN]);
+
+    mute(
+        &app,
+        &admin,
+        json!({ "client_id": toko.client.id, "ends_at": "2026-12-24T05:00:00Z" }),
+    )
+    .await?;
+    assert_eq!(run(&app, 30, MINUTE, 502, true).await?, Vec::<String>::new());
+    assert_eq!(run(&app, 30, MINUTE, 200, true).await?, Vec::<String>::new());
+    assert_eq!(run(&app, 50, MINUTE, 200, true).await?, Vec::<String>::new());
+    assert_eq!(run(&app, 10, MINUTE, 200, true).await?, [UP]);
+    assert!(!Outage::query().first_or_fail().await?.is_planned);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_site_down_before_a_window_and_still_down_after_it_is_not_told_again(
+    app: Application,
+) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    add_telegram(&app, &admin).await?;
+    let (toko, _) = two_sides().await?;
+    app.travel_to(at("2026-12-24T03:00:00Z"));
+    run(&app, 1, MINUTE, 200, true).await?;
+    assert_eq!(run(&app, 5, MINUTE, 502, true).await?, [DOWN]);
+    mute(
+        &app,
+        &admin,
+        json!({ "compute_node_id": toko.server.id, "ends_at": "2026-12-24T04:00:00Z" }),
+    )
+    .await?;
+
+    assert_eq!(run(&app, 3, HOUR, 502, true).await?, Vec::<String>::new());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn overlapping_and_touching_windows_mute_until_the_last_of_them_ends(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    add_telegram(&app, &admin).await?;
+    let (toko, _) = two_sides().await?;
+    app.travel_to(at("2026-12-24T03:00:00Z"));
+    run(&app, 1, MINUTE, 200, true).await?;
+    let server = json!(toko.server.id);
+    mute(&app, &admin, json!({ "compute_node_id": server, "ends_at": "2026-12-24T04:00:00Z" })).await?;
+    mute(
+        &app,
+        &admin,
+        json!({ "compute_node_id": server, "starts_at": "2026-12-24T04:00:00Z", "ends_at": "2026-12-24T05:00:00Z" }),
+    )
+    .await?;
+    mute(
+        &app,
+        &admin,
+        json!({ "client_id": toko.client.id, "starts_at": "2026-12-24T04:30:00Z", "ends_at": "2026-12-24T06:00:00Z" }),
+    )
+    .await?;
+
+    // 03:01 to 05:59...
+    assert_eq!(run(&app, 179, MINUTE, 502, true).await?, Vec::<String>::new());
+    assert_eq!(run(&app, 2, MINUTE, 502, true).await?, [DOWN]);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_window_ended_early_tells_at_once_what_is_still_down(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    add_telegram(&app, &admin).await?;
+    let (toko, _) = two_sides().await?;
+    app.travel_to(at("2026-12-24T03:00:00Z"));
+    run(&app, 1, MINUTE, 200, true).await?;
+    let window = mute(
+        &app,
+        &admin,
+        json!({ "compute_node_id": toko.server.id, "ends_at": "2026-12-24T06:00:00Z" }),
+    )
+    .await?;
+    assert_eq!(run(&app, 29, MINUTE, 502, true).await?, Vec::<String>::new());
+
+    app.delete(&format!("/maintenance-windows/{}", window.id))
+        .acting_as(&admin)
+        .await
+        .assert_redirect();
+
+    assert_eq!(
+        MaintenanceWindow::find_or_fail(window.id).await?.ends_at,
+        at("2026-12-24T03:30:00Z")
+    );
+    assert_eq!(run(&app, 1, MINUTE, 502, true).await?, [DOWN]);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_longer_window_mutes_longer_and_one_taken_back_never_mutes(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    add_telegram(&app, &admin).await?;
+    let (toko, _) = two_sides().await?;
+    app.travel_to(at("2026-12-24T03:00:00Z"));
+    run(&app, 1, MINUTE, 200, true).await?;
+    let window = mute(
+        &app,
+        &admin,
+        json!({ "compute_node_id": toko.server.id, "ends_at": "2026-12-24T04:00:00Z" }),
+    )
+    .await?;
+    let planned = mute(
+        &app,
+        &admin,
+        json!({ "client_id": toko.client.id, "starts_at": "2026-12-24T05:00:00Z", "ends_at": "2026-12-24T07:00:00Z" }),
+    )
+    .await?;
+    run(&app, 49, MINUTE, 200, true).await?;
+
+    app.put(&format!("/maintenance-windows/{}", window.id))
+        .json(json!({ "ends_at": "2026-12-24T05:00:00Z", "reason": "Ganti disk, lebih lama" }))
+        .acting_as(&admin)
+        .await
+        .assert_valid(&[]);
+    app.delete(&format!("/maintenance-windows/{}", planned.id))
+        .acting_as(&admin)
+        .await
+        .assert_redirect();
+
+    assert!(MaintenanceWindow::find(planned.id).await?.is_none());
+    assert_eq!(run(&app, 70, MINUTE, 502, true).await?, Vec::<String>::new());
+    assert_eq!(run(&app, 1, MINUTE, 502, true).await?, [DOWN]);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_alert_that_waits_for_hourly_tries_waits_out_a_window_that_begins_meanwhile(
+    app: Application,
+) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    add_telegram(&app, &admin).await?;
+    let (toko, _) = two_sides().await?;
+    app.travel_to(at("2026-12-24T03:00:00Z"));
+    run(&app, 1, MINUTE, 200, true).await?;
+    run(&app, 30, MINUTE, 502, false).await?;
+    run(&app, 2, HOUR, 502, false).await?;
+    mute(
+        &app,
+        &admin,
+        json!({ "compute_node_id": toko.server.id, "ends_at": "2026-12-24T08:00:00Z" }),
+    )
+    .await?;
+
+    assert_eq!(run(&app, 2, HOUR, 502, true).await?, Vec::<String>::new());
+    assert_eq!(run(&app, 2, HOUR, 502, true).await?, [DOWN]);
+    assert_eq!(run(&app, 2, HOUR, 502, true).await?, Vec::<String>::new());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_alert_that_waited_and_was_solved_in_a_window_is_never_told(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    add_telegram(&app, &admin).await?;
+    let (toko, _) = two_sides().await?;
+    app.travel_to(at("2026-12-24T03:00:00Z"));
+    run(&app, 1, MINUTE, 200, true).await?;
+    run(&app, 30, MINUTE, 502, false).await?;
+    mute(
+        &app,
+        &admin,
+        json!({ "client_id": toko.client.id, "ends_at": "2026-12-24T06:00:00Z" }),
+    )
+    .await?;
+
+    let mut heard = run(&app, 30, MINUTE, 502, true).await?;
+    heard.extend(run(&app, 6, HOUR, 200, true).await?);
+
+    assert_eq!(heard, Vec::<String>::new());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn what_is_still_down_when_the_scheduler_comes_back_after_a_window_is_told_once(
+    app: Application,
+) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    add_telegram(&app, &admin).await?;
+    let (toko, _) = two_sides().await?;
+    app.travel_to(at("2026-12-24T03:00:00Z"));
+    run(&app, 1, MINUTE, 200, true).await?;
+    mute(
+        &app,
+        &admin,
+        json!({ "compute_node_id": toko.server.id, "ends_at": "2026-12-24T04:00:00Z" }),
+    )
+    .await?;
+    run(&app, 29, MINUTE, 502, true).await?;
+
+    app.travel_to(at("2026-12-24T09:00:00Z"));
+
+    assert_eq!(run(&app, 3, HOUR, 502, true).await?, [DOWN]);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_window_of_another_client_mutes_nothing_of_this_one(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    add_telegram(&app, &admin).await?;
+    let (_, lain) = two_sides().await?;
+    app.travel_to(at("2026-12-24T03:00:00Z"));
+    run(&app, 1, MINUTE, 200, true).await?;
+    for fields in [
+        json!({ "client_id": lain.client.id }),
+        json!({ "project_id": lain.project.id }),
+        json!({ "compute_node_id": lain.server.id }),
+    ] {
+        let mut fields = fields;
+        fields["ends_at"] = json!("2026-12-24T06:00:00Z");
+        mute(&app, &admin, fields).await?;
+    }
+
+    assert_eq!(run(&app, 5, MINUTE, 502, true).await?, [DOWN]);
+    assert!(!Outage::query().first_or_fail().await?.is_planned);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_server_that_moves_to_another_client_in_a_window_is_told_from_then_on(
+    app: Application,
+) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    add_telegram(&app, &admin).await?;
+    let (toko, lain) = two_sides().await?;
+    app.travel_to(at("2026-12-24T03:00:00Z"));
+    create!(ServerConnection {
+        compute_node_id: toko.server.id,
+        host: "192.0.2.10",
+        port: 22,
+        username: "root",
+        failure: SyncFailure::Unauthorized,
+    })
+    .await?;
+    mute(
+        &app,
+        &admin,
+        json!({ "client_id": toko.client.id, "ends_at": "2026-12-24T06:00:00Z" }),
+    )
+    .await?;
+    assert_eq!(run(&app, 30, MINUTE, 200, true).await?, Vec::<String>::new());
+
+    let mut relation = Relation::query()
+        .filter(Relation::from_id.eq(toko.server.id) & Relation::rel_type.eq(RelationType::BelongsToProject))
+        .first_or_fail()
+        .await?;
+    update!(relation { to_id: lain.project.id }).await?;
+
+    assert_eq!(run(&app, 1, MINUTE, 200, true).await?, ["MASALAH vps-toko-maju"]);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn what_is_apart_from_the_inventory_is_muted_only_by_a_window_for_everything(
+    app: Application,
+) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    add_telegram(&app, &admin).await?;
+    let (toko, _) = two_sides().await?;
+    app.travel_to(at("2026-12-24T03:00:00Z"));
+    let refused = async |name: &str| {
+        create!(LinkedAccount::factory() {
+            source: Source::Cloudflare,
+            name,
+            failure: SyncFailure::Unauthorized,
+        })
+        .await
+    };
+    refused("Cloudflare satu").await?;
+    assert_eq!(run(&app, 1, MINUTE, 200, true).await?, ["MASALAH Cloudflare satu"]);
+
+    mute(
+        &app,
+        &admin,
+        json!({ "client_id": toko.client.id, "ends_at": "2026-12-24T05:00:00Z" }),
+    )
+    .await?;
+    refused("Cloudflare dua").await?;
+    assert_eq!(run(&app, 1, MINUTE, 200, true).await?, ["MASALAH Cloudflare dua"]);
+
+    mute(&app, &admin, json!({ "ends_at": "2026-12-24T05:00:00Z" })).await?;
+    refused("Cloudflare tiga").await?;
+    // 03:02 to 04:59...
+    assert_eq!(run(&app, 118, MINUTE, 200, true).await?, Vec::<String>::new());
+    assert_eq!(run(&app, 3, HOUR, 200, true).await?, ["MASALAH Cloudflare tiga"]);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn masalah_and_beranda_say_until_when_a_problem_is_muted(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    app.travel_to(at("2026-12-24T03:00:00Z"));
+    let subscription = create!(Subscription {
+        service_kind: ServiceKind::Domain,
+        plan_name: "toko.example",
+        expires_on: "2027-01-01".parse::<Date>().expect("the date is valid"),
+    })
+    .await?;
+    mute(&app, &admin, json!({ "ends_at": "2026-12-24T05:00:00Z" })).await?;
+    mute(
+        &app,
+        &admin,
+        json!({ "starts_at": "2026-12-24T04:30:00Z", "ends_at": "2026-12-24T06:00:00Z" }),
+    )
+    .await?;
+    let key = format!("muted.subscription:{}", subscription.id);
+
+    app.get("/problems")
+        .acting_as(&admin)
+        .await
+        .assert_inertia()
+        .equals(&key, "2026-12-24T06:00:00Z");
+    app.get("/")
+        .acting_as(&admin)
+        .await
+        .assert_inertia()
+        .equals(&key, "2026-12-24T06:00:00Z")
+        .has_count("open_windows", 1)
+        .equals("open_windows.0.ends_at", "2026-12-24T05:00:00Z");
+
+    app.travel_to(at("2026-12-24T06:00:00Z"));
+    app.get("/problems")
+        .acting_as(&admin)
+        .await
+        .assert_inertia()
+        .missing(&key);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_window_ends_after_it_starts_in_the_future_and_within_thirty_days(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let (toko, _) = two_sides().await?;
+    app.travel_to(at("2026-12-24T03:00:00Z"));
+    let refused = async |fields: Value, field: &str| {
+        let mut body = json!({ "reason": "Ganti disk" });
+        body.as_object_mut()
+            .expect("the body is an object")
+            .extend(fields.as_object().cloned().unwrap_or_default());
+        app.post("/maintenance-windows")
+            .json(body)
+            .acting_as(&admin)
+            .await
+            .assert_invalid(&[field]);
+    };
+
+    refused(json!({}), "ends_at").await;
+    refused(json!({ "ends_at": "2026-12-24T02:00:00Z" }), "ends_at").await;
+    refused(json!({ "ends_at": "2027-01-23T03:00:01Z" }), "ends_at").await;
+    refused(
+        json!({ "starts_at": "2026-12-25T03:00:00Z", "ends_at": "2026-12-25T02:00:00Z" }),
+        "ends_at",
+    )
+    .await;
+    refused(
+        json!({ "client_id": toko.client.id, "project_id": toko.project.id, "ends_at": "2026-12-24T04:00:00Z" }),
+        "target",
+    )
+    .await;
+    refused(json!({ "ends_at": "2026-12-24T04:00:00Z", "reason": "" }), "reason").await;
+    assert_eq!(MaintenanceWindow::query().count().await?, 0);
+
+    let window = mute(&app, &admin, json!({ "ends_at": "2027-01-23T03:00:00Z" })).await?;
+    app.travel_to(at("2027-01-23T03:00:00Z"));
+    app.put(&format!("/maintenance-windows/{}", window.id))
+        .json(json!({ "ends_at": "2027-01-24T03:00:00Z", "reason": "Ganti disk" }))
+        .acting_as(&admin)
+        .await
+        .assert_invalid(&["ends_at"]);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_editor_with_one_client_mutes_ends_and_extends_only_what_they_may_change(
+    app: Application,
+) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let (toko, lain) = two_sides().await?;
+    let shared = create!(ComputeNode {
+        name: "vps-bersama",
+        category: ComputeCategory::Host
+    })
+    .await?;
+    relate(&shared, RelationType::BelongsToProject, &toko.project).await?;
+    relate(&shared, RelationType::BelongsToProject, &lain.project).await?;
+    app.travel_to(at("2026-12-24T03:00:00Z"));
+    let ends_at = json!("2026-12-24T06:00:00Z");
+    let secret = |name: &str| json!({ "ends_at": ends_at, "reason": format!("rahasia {name}") });
+    let mut fields = secret("lain");
+    fields["client_id"] = json!(lain.client.id);
+    let theirs = mute(&app, &admin, fields).await?;
+    let mut fields = secret("bersama");
+    fields["compute_node_id"] = json!(shared.id);
+    let on_shared = mute(&app, &admin, fields).await?;
+    let everything = mute(&app, &admin, secret("semua")).await?;
+    let editor = limited_to(&toko.client, Role::Editor).await?;
+    let viewer = limited_to(&toko.client, Role::Viewer).await?;
+
+    let page = app.get("/maintenance-windows").acting_as(&editor).await;
+    page.assert_dont_see("rahasia");
+    page.assert_dont_see("Toko Lain");
+    page.assert_inertia()
+        .has_count("windows", 2)
+        .equals("windows.0.id", on_shared.id)
+        .equals("windows.0.target.label", "vps-bersama")
+        .equals("windows.0.may_change", false)
+        .equals("windows.1.target", Value::Null)
+        .equals("windows.1.may_change", false)
+        .equals("can_mute_everything", false)
+        .has_count("targets.client", 1)
+        .has_count("targets.compute_node", 1);
+
+    let own = mute(
+        &app,
+        &editor,
+        json!({ "client_id": toko.client.id, "ends_at": ends_at, "reason": "Pindah server" }),
+    )
+    .await?;
+    app.get("/maintenance-windows")
+        .acting_as(&editor)
+        .await
+        .assert_inertia()
+        .equals("windows.2.reason", "Pindah server")
+        .equals("windows.2.may_change", true);
+    app.put(&format!("/maintenance-windows/{}", own.id))
+        .json(json!({ "ends_at": "2026-12-24T08:00:00Z", "reason": "Pindah server" }))
+        .acting_as(&editor)
+        .await
+        .assert_valid(&[]);
+    app.delete(&format!("/maintenance-windows/{}", own.id))
+        .acting_as(&editor)
+        .await
+        .assert_valid(&[]);
+    assert_eq!(MaintenanceWindow::find_or_fail(own.id).await?.ends_at, at("2026-12-24T03:00:00Z"));
+
+    let post = async |fields: Value| {
+        let mut body = json!({ "ends_at": ends_at, "reason": "Coba" });
+        body.as_object_mut()
+            .expect("the body is an object")
+            .extend(fields.as_object().cloned().unwrap_or_default());
+        app.post("/maintenance-windows").json(body).acting_as(&editor).await
+    };
+    post(json!({})).await.assert_invalid(&["target"]);
+    post(json!({ "compute_node_id": shared.id })).await.assert_invalid(&["target"]);
+    post(json!({ "project_id": lain.project.id })).await.assert_client_error();
+    for window in [&theirs, &everything] {
+        let path = format!("/maintenance-windows/{}", window.id);
+        app.delete(&path).acting_as(&editor).await.assert_not_found();
+        app.put(&path)
+            .json(json!({ "ends_at": "2026-12-24T09:00:00Z", "reason": "Coba" }))
+            .acting_as(&editor)
+            .await
+            .assert_not_found();
+    }
+    let path = format!("/maintenance-windows/{}", on_shared.id);
+    app.delete(&path).acting_as(&editor).await.assert_invalid(&["item"]);
+    assert_eq!(MaintenanceWindow::query().count().await?, 4);
+    assert_eq!(MaintenanceWindow::find_or_fail(on_shared.id).await?.ends_at, at("2026-12-24T06:00:00Z"));
+
+    app.post("/maintenance-windows")
+        .json(json!({ "client_id": toko.client.id, "ends_at": ends_at, "reason": "Coba" }))
+        .acting_as(&viewer)
+        .await
+        .assert_forbidden();
+    app.get("/maintenance-windows")
+        .acting_as(&viewer)
+        .await
+        .assert_inertia()
+        .has_count("windows", 3)
+        .equals("windows.2.reason", Value::Null)
+        .has_count("targets.client", 0);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn every_window_is_in_the_history_with_its_author_and_its_reason_only_for_those_who_see_everything(
+    app: Application,
+) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let (toko, _) = two_sides().await?;
+    app.travel_to(at("2026-12-24T03:00:00Z"));
+    let editor = limited_to(&toko.client, Role::Editor).await?;
+    let window = mute(
+        &app,
+        &editor,
+        json!({ "compute_node_id": toko.server.id, "ends_at": "2026-12-24T05:00:00Z", "reason": "rahasia disk" }),
+    )
+    .await?;
+    app.put(&format!("/maintenance-windows/{}", window.id))
+        .json(json!({ "ends_at": "2026-12-24T06:00:00Z", "reason": "rahasia disk" }))
+        .acting_as(&admin)
+        .await
+        .assert_valid(&[]);
+    app.delete(&format!("/maintenance-windows/{}", window.id))
+        .acting_as(&editor)
+        .await
+        .assert_valid(&[]);
+    let planned = mute(
+        &app,
+        &admin,
+        json!({ "starts_at": "2026-12-25T03:00:00Z", "ends_at": "2026-12-25T05:00:00Z", "reason": "rahasia semua" }),
+    )
+    .await?;
+    app.delete(&format!("/maintenance-windows/{}", planned.id))
+        .acting_as(&admin)
+        .await
+        .assert_valid(&[]);
+
+    let rows = Change::query()
+        .filter(Change::subject_type.eq(SubjectType::Window))
+        .order_by(Change::id)
+        .get()
+        .await?;
+    let told: Vec<(&str, &str)> = rows
+        .iter()
+        .map(|row| (row.summary.as_str(), row.changed_by.as_str()))
+        .collect();
+    let (by_editor, by_admin) = (editor.name.as_str(), admin.name.as_str());
+    assert_eq!(
+        told,
+        [
+            ("Pemeliharaan untuk vps-toko-maju dijadwalkan: rahasia disk", by_editor),
+            ("Pemeliharaan untuk vps-toko-maju diubah.", by_admin),
+            ("Pemeliharaan untuk vps-toko-maju diakhiri lebih awal.", by_editor),
+            ("Pemeliharaan untuk semua dijadwalkan: rahasia semua", by_admin),
+            ("Pemeliharaan untuk semua dibatalkan.", by_admin),
+        ]
+    );
+
+    let history = app.get("/changes").acting_as(&editor).await;
+    history.assert_ok();
+    history.assert_dont_see("rahasia");
+    history.assert_see("pemeliharaan untuk vps-toko-maju");
+    app.get("/changes").acting_as(&admin).await.assert_see("rahasia disk");
+
+    Ok(())
+}
+
+const SEEDS: u64 = 4;
+const STEPS: usize = 150;
+
+/// What a generated history may do before a minute of the scheduler.
+#[derive(Clone, Copy, Debug)]
+enum Move {
+    Open,
+    Plan,
+    EndEarly,
+    Extend,
+    TakeBack,
+    Telegram,
+    Pause,
+    Site,
+    Jump,
+    Wait,
+}
+
+const MOVES: [Move; 16] = [
+    Move::Open,
+    Move::Open,
+    Move::Plan,
+    Move::EndEarly,
+    Move::Extend,
+    Move::TakeBack,
+    Move::Telegram,
+    Move::Telegram,
+    Move::Pause,
+    Move::Site,
+    Move::Site,
+    Move::Site,
+    Move::Jump,
+    Move::Wait,
+    Move::Wait,
+    Move::Wait,
+];
+
+/// A small generator of numbers, the same for the same seed.
+struct Dice(u64);
+
+impl Dice {
+    fn below(&mut self, count: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+
+        usize::try_from(self.0 % count.max(1) as u64).unwrap_or_default()
+    }
+
+    fn minutes(&mut self, from: i64, to: i64) -> i64 {
+        from + i64::try_from(self.below(usize::try_from(to - from + 1).unwrap_or(1))).unwrap_or_default()
+    }
+
+    fn pick<T: Clone>(&mut self, items: &[T]) -> Option<T> {
+        (!items.is_empty()).then(|| items[self.below(items.len())].clone())
+    }
+}
+
+/// What the generated histories hold Layer8 to, apart from how it does it.
+struct Model {
+    site: u16,
+    is_telegram_up: bool,
+    is_paused: bool,
+    last_word: Option<&'static str>,
+    outages: usize,
+}
+
+/// Whether a window covers the shop, by what the shop is in: its client, its project, its server, or everything.
+fn covers(window: &MaintenanceWindow, toko: &Side) -> bool {
+    match (window.client_id, window.project_id, window.compute_node_id) {
+        (None, None, None) => true,
+        (client, project, server) => {
+            client == Some(toko.client.id) || project == Some(toko.project.id) || server == Some(toko.server.id)
+        }
+    }
+}
+
+async fn is_shop_muted(toko: &Side, at: Timestamp) -> laravel::Result<bool> {
+    Ok(MaintenanceWindow::query()
+        .get()
+        .await?
+        .iter()
+        .any(|window| window.is_open_at(at) && covers(window, toko)))
+}
+
+async fn shop_status() -> laravel::Result<MonitorStatus> {
+    Ok(Monitor::query()
+        .first()
+        .await?
+        .map_or(MonitorStatus::Pending, |monitor| monitor.status))
+}
+
+/// Holds what Telegram took to what was true when it took it: nothing about the shop while a window covers it or
+/// the channel is paused, "down" only while it's down and the last word wasn't "down", and "up" only after "down".
+async fn hear(model: &mut Model, heard: &[String], toko: &Side, context: &str) -> laravel::Result<()> {
+    let now = laravel::now().timestamp();
+    let status = shop_status().await?;
+    for message in heard {
+        assert!(!is_shop_muted(toko, now).await?, "{context}: {message} was told in a window");
+        assert!(!model.is_paused, "{context}: {message} was told to a paused channel");
+        match message.as_str() {
+            DOWN => {
+                assert_eq!(status, MonitorStatus::Down, "{context}: down was told while it isn't");
+                assert_ne!(model.last_word, Some(DOWN), "{context}: down was told twice");
+            }
+            UP => {
+                assert_eq!(status, MonitorStatus::Up, "{context}: up was told while it isn't");
+                assert_eq!(model.last_word, Some(DOWN), "{context}: up was told after no down");
+            }
+            other => panic!("{context}: {other} was told"),
+        }
+        model.last_word = Some(if message == DOWN { DOWN } else { UP });
+    }
+
+    Ok(())
+}
+
+/// Once nothing holds it back, the channel's last word is what is true: "down" while the shop is down, and "up"
+/// once it came back after "down".
+async fn ensure_caught_up(model: &Model, channel: &NotificationChannel, toko: &Side, context: &str) -> laravel::Result<()> {
+    let now = laravel::now().timestamp();
+    let channel = NotificationChannel::find_or_fail(channel.id).await?;
+    if model.is_paused || channel.failing_since.is_some() || is_shop_muted(toko, now).await? {
+        return Ok(());
+    }
+
+    match shop_status().await? {
+        MonitorStatus::Down => assert_eq!(model.last_word, Some(DOWN), "{context}: down wasn't told"),
+        MonitorStatus::Up => assert_ne!(model.last_word, Some(DOWN), "{context}: up wasn't told"),
+        MonitorStatus::Pending => {}
+    }
+
+    Ok(())
+}
+
+/// An outage is planned when it began in a window over the shop.
+async fn ensure_planned_as_begun(model: &mut Model, toko: &Side, context: &str) -> laravel::Result<()> {
+    let outages = Outage::query().order_by(Outage::id).get().await?;
+    for outage in &outages[model.outages..] {
+        assert_eq!(
+            outage.is_planned,
+            is_shop_muted(toko, outage.started_at).await?,
+            "{context}: outage {} began at {}",
+            outage.id,
+            outage.started_at
+        );
+    }
+    model.outages = outages.len();
+
+    Ok(())
+}
+
+async fn take(app: &Application, admin: &User, model: &mut Model, dice: &mut Dice, toko: &Side, lain: &Side, step: Move) -> laravel::Result<()> {
+    let now = laravel::now().timestamp();
+    let windows = MaintenanceWindow::query().get().await?;
+    let window_path = |window: &MaintenanceWindow| format!("/maintenance-windows/{}", window.id);
+    let channel = NotificationChannel::query().first_or_fail().await?;
+
+    match step {
+        Move::Open | Move::Plan => {
+            let starts_at = match step {
+                Move::Plan => now + dice.minutes(1, 60).minutes(),
+                _ => now,
+            };
+            let ends_at = starts_at + dice.minutes(5, 90).minutes();
+            let targets = [
+                json!({ "compute_node_id": toko.server.id }),
+                json!({ "project_id": toko.project.id }),
+                json!({ "client_id": toko.client.id }),
+                json!({}),
+                json!({ "project_id": lain.project.id }),
+            ];
+            let mut fields = dice.pick(&targets).unwrap_or_default();
+            fields["starts_at"] = json!(starts_at);
+            fields["ends_at"] = json!(ends_at);
+            mute(app, admin, fields).await?;
+        }
+        Move::EndEarly | Move::Extend => {
+            let open: Vec<&MaintenanceWindow> = windows.iter().filter(|window| window.is_open_at(now)).collect();
+            if let Some(window) = dice.pick(&open) {
+                match step {
+                    Move::EndEarly => app.delete(&window_path(window)).acting_as(admin).await.assert_valid(&[]),
+                    _ => app
+                        .put(&window_path(window))
+                        .json(json!({ "ends_at": window.ends_at + 30.minutes(), "reason": "Lebih lama" }))
+                        .acting_as(admin)
+                        .await
+                        .assert_valid(&[]),
+                };
+            }
+        }
+        Move::TakeBack => {
+            let planned: Vec<&MaintenanceWindow> = windows.iter().filter(|window| window.starts_at > now).collect();
+            if let Some(window) = dice.pick(&planned) {
+                app.delete(&window_path(window)).acting_as(admin).await.assert_valid(&[]);
+            }
+        }
+        Move::Telegram => model.is_telegram_up = !model.is_telegram_up,
+        Move::Pause => {
+            let path = format!("/notification-channels/{}/pause", channel.id);
+            match model.is_paused {
+                false => app.post(&path).acting_as(admin).await.assert_redirect(),
+                true => app.delete(&path).acting_as(admin).await.assert_redirect(),
+            };
+            model.is_paused = !model.is_paused;
+        }
+        Move::Site => model.site = if model.site == 200 { 502 } else { 200 },
+        Move::Jump => {
+            app.travel(dice.minutes(30, 120).minutes());
+        }
+        Move::Wait => {}
+    }
+
+    Ok(())
+}
+
+/// For every history of windows, pauses, a channel that comes and goes, and a shop that goes down and up: nothing
+/// about the shop while a window covers it, what is still true once after it, and never what was solved in between
+/// or told before.
+#[laravel::test]
+async fn every_generated_history_of_windows_tells_what_is_true_once_and_nothing_in_a_window(
+    app: Application,
+) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let channel = add_telegram(&app, &admin).await?;
+    let (toko, lain) = two_sides().await?;
+    app.travel_to(at("2026-12-24T03:00:00Z"));
+    let seeds = std::env::var("WINDOW_SEEDS")
+        .ok()
+        .and_then(|seeds| seeds.parse().ok())
+        .unwrap_or(SEEDS);
+    let mut model = Model {
+        site: 200,
+        is_telegram_up: true,
+        is_paused: false,
+        last_word: None,
+        outages: 0,
+    };
+
+    for seed in 1..=seeds {
+        let mut dice = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        for number in 0..=STEPS {
+            let step = match number {
+                STEPS => Move::Wait,
+                _ => dice.pick(&MOVES).expect("there are moves"),
+            };
+            let context = format!("seed {seed}, step {number}, {step:?}");
+            if number == STEPS {
+                model.is_telegram_up = true;
+            }
+            let http = world(model.site, model.is_telegram_up);
+            if number == STEPS {
+                let now = laravel::now().timestamp();
+                for window in MaintenanceWindow::query().get().await? {
+                    if window.ends_at > now {
+                        app.delete(&format!("/maintenance-windows/{}", window.id))
+                            .acting_as(&admin)
+                            .await
+                            .assert_valid(&[]);
+                    }
+                }
+                if model.is_paused {
+                    take(&app, &admin, &mut model, &mut dice, &toko, &lain, Move::Pause).await?;
+                }
+            }
+            take(&app, &admin, &mut model, &mut dice, &toko, &lain, step).await?;
+            let before = told(&http);
+            hear(&mut model, &before, &toko, &context).await?;
+
+            let mut seen = before.len();
+            let rounds = if number == STEPS { 3 } else { 1 };
+            for _ in 0..rounds {
+                check_monitors().await?;
+                ensure_planned_as_begun(&mut model, &toko, &context).await?;
+                send_alerts().await?;
+                let heard = told(&http);
+                hear(&mut model, &heard[seen..], &toko, &context).await?;
+                seen = heard.len();
+                ensure_caught_up(&model, &channel, &toko, &context).await?;
+                app.travel(if number == STEPS { HOUR } else { MINUTE }.minutes());
+            }
+        }
+
+        let channel = NotificationChannel::find_or_fail(channel.id).await?;
+        assert_eq!(channel.failing_since, None, "seed {seed}: the channel is still failing at the end");
+    }
+
+    Ok(())
+}
