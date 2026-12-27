@@ -136,7 +136,10 @@ async fn a_token_reads_the_inventory_as_its_owner_sees_it(app: Application) -> l
         .assert_json_path("data.0.id", two.acme_server.id)
         .assert_json_path("data.0.name", "web 1")
         .assert_json_path("data.0.lifecycle", "active")
-        .assert_json_path("data.0.clients", json!([{ "kind": "client", "id": two.acme.id, "name": "Acme" }]))
+        .assert_json_path(
+            "data.0.clients",
+            json!([{ "kind": "client", "id": two.acme.id, "name": "Acme" }]),
+        )
         .assert_json_path("data.0.fields.category", "host")
         .assert_json_path("data.0.fields.environment.kind", "environment")
         .assert_json_path("data.0.fields.environment.name", "Production")
@@ -222,6 +225,40 @@ async fn every_refused_token_gets_the_same_answer(app: Application) -> laravel::
 
     assert_eq!(answers.len(), 1, "{answers:?}");
     app.get("/api/v1/inventory").token(&value).await.assert_ok();
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_token_and_a_calendar_address_each_open_only_their_own_route(app: Application) -> laravel::Result<()> {
+    let owner = User::factory().create().await?;
+    let token = token_of(&owner, None).await?;
+    let made = app.post("/calendar-feed").acting_as(&owner).await;
+    made.assert_ok();
+    let address = made.json()["url"].as_str().expect("the address").to_owned();
+    let calendar = address
+        .rsplit("token=")
+        .next()
+        .expect("a token in the address")
+        .to_owned();
+
+    app.get(format!("/calendar.ics?token={calendar}")).await.assert_ok();
+    app.get("/api/v1/inventory").token(&token).await.assert_ok();
+
+    for refused in [
+        app.get(format!("/calendar.ics?token={token}")),
+        app.get(format!("/calendar.ics?token={}", &token[3..])),
+        app.get("/calendar.ics").token(&token),
+    ] {
+        refused.await.assert_status(404);
+    }
+    for refused in [
+        app.get("/api/v1/inventory").token(&calendar),
+        app.get("/api/v1/inventory").token(format!("l8_{calendar}")),
+        app.get(format!("/api/v1/inventory?token={calendar}")),
+    ] {
+        refused.await.assert_status(401);
+    }
 
     Ok(())
 }
@@ -326,7 +363,14 @@ async fn a_filter_that_is_empty_or_wrong_is_refused(app: Application) -> laravel
             .await
             .assert_invalid(&["client"]);
     }
-    for query in ["per_page=0", "per_page=1001", "per_page=ten", "page=0", "page=-1", "page="] {
+    for query in [
+        "per_page=0",
+        "per_page=1001",
+        "per_page=ten",
+        "page=0",
+        "page=-1",
+        "page=",
+    ] {
         let field = query.split('=').next().unwrap_or_default();
         app.get(format!("/api/v1/inventory?{query}"))
             .token(&token)
@@ -358,10 +402,25 @@ async fn the_inventory_comes_in_pages_that_keep_the_filters(app: Application) ->
         .assert_json_path("last_page", 2)
         .assert_json_path("data.0.id", two.acme_server.id)
         .assert_json_count_at("data", 1);
-    let keys: BTreeSet<String> = first.json().as_object().into_iter().flatten().map(|(key, _)| key.clone()).collect();
+    let keys: BTreeSet<String> = first
+        .json()
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(key, _)| key.clone())
+        .collect();
     assert_eq!(
         keys,
-        ["current_page", "data", "last_page", "next_page_url", "per_page", "total"].map(str::to_owned).into()
+        [
+            "current_page",
+            "data",
+            "last_page",
+            "next_page_url",
+            "per_page",
+            "total"
+        ]
+        .map(str::to_owned)
+        .into()
     );
     let next = first.json()["next_page_url"].as_str().unwrap_or_default().to_owned();
     assert!(
@@ -396,7 +455,12 @@ fn plain(value: &Value) -> Value {
         Value::Object(object) if object.len() == 1 && object.contains_key("__ansible_unsafe") => {
             object["__ansible_unsafe"].clone()
         }
-        Value::Object(object) => Value::Object(object.iter().map(|(name, value)| (name.clone(), plain(value))).collect()),
+        Value::Object(object) => Value::Object(
+            object
+                .iter()
+                .map(|(name, value)| (name.clone(), plain(value)))
+                .collect(),
+        ),
         Value::Array(values) => Value::Array(values.iter().map(plain).collect()),
         value => value.clone(),
     }
@@ -421,7 +485,10 @@ fn groups_and_hosts(inventory: &Value) -> (BTreeMap<String, BTreeSet<String>>, M
         .filter(|(name, _)| *name != "_meta" && *name != "all")
         .map(|(name, group)| {
             let hosts = group["hosts"].as_array().into_iter().flatten();
-            (name.clone(), hosts.filter_map(Value::as_str).map(str::to_owned).collect())
+            (
+                name.clone(),
+                hosts.filter_map(Value::as_str).map(str::to_owned).collect(),
+            )
         })
         .collect();
     let hosts = inventory["_meta"]["hostvars"].as_object().cloned().unwrap_or_default();
@@ -434,17 +501,23 @@ fn assert_names_apart(inventory: &Value) {
     let (groups, hosts) = groups_and_hosts(inventory);
     for group in groups.keys() {
         assert!(
-            group.chars().all(|char| char.is_ascii_lowercase() || char.is_ascii_digit() || char == '_'),
+            group
+                .chars()
+                .all(|char| char.is_ascii_lowercase() || char.is_ascii_digit() || char == '_'),
             "{group}"
         );
     }
     for host in hosts.keys() {
         assert!(
-            host.chars().all(|char| char.is_ascii_alphanumeric() || char == '.' || char == '-'),
+            host.chars()
+                .all(|char| char.is_ascii_alphanumeric() || char == '.' || char == '-'),
             "{host}"
         );
         assert!(!host.starts_with(['-', '.']) && !groups.contains_key(host), "{host}");
-        assert!(!["all", "ungrouped", "localhost", "_meta"].contains(&host.as_str()), "{host}");
+        assert!(
+            !["all", "ungrouped", "localhost", "_meta"].contains(&host.as_str()),
+            "{host}"
+        );
     }
     assert_eq!(
         inventory["all"]["children"],
@@ -540,7 +613,10 @@ async fn ansible_gets_every_server_with_an_address_by_its_own_name(app: Applicat
         plain(&inventory["all"]["vars"]),
         json!({ "layer8_without_address": [{ "kind": "compute_node", "id": without_address.id, "name": "arsip" }] })
     );
-    assert_eq!(groups["client_acme"], BTreeSet::from([acme_host.clone(), foreign_host.clone()]));
+    assert_eq!(
+        groups["client_acme"],
+        BTreeSet::from([acme_host.clone(), foreign_host.clone()])
+    );
     assert_eq!(groups["project_shop"], BTreeSet::from([beta_host.clone()]));
     assert_eq!(groups["environment_production"], BTreeSet::from([acme_host.clone()]));
     assert_eq!(groups["category_cluster"], BTreeSet::from([foreign_host.clone()]));
@@ -571,8 +647,24 @@ async fn ansible_gets_every_server_with_an_address_by_its_own_name(app: Applicat
 
 /// Names of people that try to be one another, as servers, clients, projects, and environments.
 const LOOKALIKES: [&str; 18] = [
-    "web 1", "web-1", "web_1", "web--1", "Web 1", "web.1", "-web-1", "web-1-", "web-1--2", "web_1__2", "all",
-    "ungrouped", "localhost", "_meta", "client_acme", "サーバー", "----", "a b 2",
+    "web 1",
+    "web-1",
+    "web_1",
+    "web--1",
+    "Web 1",
+    "web.1",
+    "-web-1",
+    "web-1-",
+    "web-1--2",
+    "web_1__2",
+    "all",
+    "ungrouped",
+    "localhost",
+    "_meta",
+    "client_acme",
+    "サーバー",
+    "----",
+    "a b 2",
 ];
 
 #[laravel::test]
@@ -614,7 +706,11 @@ async fn no_name_leads_ansible_to_another_server(app: Application) -> laravel::R
         let id = vars["layer8_item"]["id"].as_u64().unwrap_or_default();
         let (address, client, project, environment) = &servers[&id];
         assert_eq!(vars["ansible_host"], json!(address), "{host}");
-        for item in [("client", *client), ("project", *project), ("environment", *environment)] {
+        for item in [
+            ("client", *client),
+            ("project", *project),
+            ("environment", *environment),
+        ] {
             members.entry(item).or_default().insert(host.clone());
         }
     }
@@ -637,7 +733,10 @@ async fn no_name_leads_ansible_to_another_server(app: Application) -> laravel::R
             .collect();
         assert_eq!(of_prefix.len(), expected.len(), "{prefix}");
         for hosts in expected {
-            assert!(of_prefix.contains(&hosts), "{prefix}: {hosts:?} has no group of its own");
+            assert!(
+                of_prefix.contains(&hosts),
+                "{prefix}: {hosts:?} has no group of its own"
+            );
         }
     }
 
@@ -734,10 +833,16 @@ async fn problems_and_the_map_are_those_of_their_pages(app: Application) -> lara
         assert_eq!(told["severity"], shown["severity"]);
         assert_eq!(told["item"]["kind"], shown["entity"]["entity_type"]);
         assert_eq!(told["item"]["id"], shown["entity"]["id"]);
-        assert_eq!((told["title"].as_str(), told["text"].as_str()), (Some(words.title.as_str()), Some(words.text.as_str())));
+        assert_eq!(
+            (told["title"].as_str(), told["text"].as_str()),
+            (Some(words.title.as_str()), Some(words.text.as_str()))
+        );
         assert_eq!(
             told["runbook"],
-            format!("https://github.com/kungfufafa/layer8/blob/main/docs/masalah.md#{}", shown["code"].as_str().unwrap_or_default())
+            format!(
+                "https://github.com/kungfufafa/layer8/blob/main/docs/masalah.md#{}",
+                shown["code"].as_str().unwrap_or_default()
+            )
         );
     }
 
