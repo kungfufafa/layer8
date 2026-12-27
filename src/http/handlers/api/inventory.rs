@@ -26,9 +26,10 @@ pub async fn index(request: Request) -> laravel::Result<Json<Value>> {
         .filter(|key| kind.is_none_or(|kind| key.entity_type == kind))
         .collect();
 
+    let skipped = usize::try_from((page - 1).saturating_mul(per_page)).unwrap_or(usize::MAX);
     let items: Vec<Value> = keys
         .iter()
-        .skip(((page - 1) * per_page) as usize)
+        .skip(skipped)
         .take(per_page as usize)
         .map(|key| api::item(&graph, *key))
         .collect();

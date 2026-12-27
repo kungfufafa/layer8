@@ -59,6 +59,8 @@ pub async fn graph(client: Option<&str>) -> laravel::Result<Graph> {
     let Ok(client) = client.parse::<u64>() else {
         invalid!(client => lang::get!("Give the id of a client."));
     };
+    // No database keeps an id this large, and binding one fails on SQLite.
+    laravel::abort_if(i64::try_from(client).is_err(), 404)?;
     let access = Clearance::current()?.narrowed_to(&BTreeSet::from([client])).await?;
     access.remember();
 

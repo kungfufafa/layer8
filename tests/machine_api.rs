@@ -332,6 +332,11 @@ async fn a_client_that_the_token_doesnt_see_answers_like_none(app: Application) 
         hidden.assert_not_found();
         missing.assert_not_found();
         assert_eq!(hidden.text(), missing.text(), "{path}");
+        for beyond in [u64::MAX, i64::MAX as u64 + 1] {
+            let beyond = app.get(format!("/api/v1/{path}?client={beyond}")).token(&token).await;
+            beyond.assert_not_found();
+            assert_eq!(beyond.text(), missing.text(), "{path}");
+        }
         app.get(format!("/api/v1/{path}?client={}", two.acme.id))
             .token(&token)
             .await
@@ -381,6 +386,15 @@ async fn a_filter_that_is_empty_or_wrong_is_refused(app: Application) -> laravel
         .token(&token)
         .await
         .assert_invalid(&["id"]);
+
+    let far = app
+        .get(format!("/api/v1/inventory?per_page=1000&page={}", u64::MAX))
+        .token(&token)
+        .await
+        .assert_ok()
+        .json();
+    assert_eq!(far["data"], serde_json::json!([]));
+    assert!(far["next_page_url"].is_null());
 
     Ok(())
 }
