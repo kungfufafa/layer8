@@ -31,3 +31,10 @@ pub struct Smtp {
     #[env("MAIL_ENCRYPTION", default = "starttls")]
     pub encryption: String,
 }
+
+/// What Prometheus sends to read `/metrics`, which stays closed without it.
+#[derive(Clone, Section)]
+pub struct Metrics {
+    #[env("METRICS_TOKEN")]
+    pub token: Option<String>,
+}

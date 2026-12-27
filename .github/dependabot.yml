@@ -1,5 +1,31 @@
 version: 2
 updates:
+    # Minor and patch updates come together in one PR per ecosystem, and each major one in a PR of its own.
+    # Laravel for Rust always comes alone, because each upgrade of it follows the upgrade guide in its own docs.
+    - package-ecosystem: cargo
+      directory: /
+      schedule:
+          interval: weekly
+      cooldown:
+          default-days: 5
+      groups:
+          cargo:
+              update-types: [minor, patch]
+              exclude-patterns:
+                  - laravel-rust*
+                  - inertia-laravel-rust*
+                  - laravel-vite-rust*
+
+    - package-ecosystem: npm
+      directory: /
+      schedule:
+          interval: weekly
+      cooldown:
+          default-days: 5
+      groups:
+          npm:
+              update-types: [minor, patch]
+
     - package-ecosystem: github-actions
       directory: /
       schedule:

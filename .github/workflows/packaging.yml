@@ -52,6 +52,10 @@ jobs:
                       echo "APP_URL=http://localhost:8000"
                       echo "DB_PASSWORD=$(openssl rand -hex 24)"
                       echo "MAIL_HOST=smtp.example.com"
+                      echo "METRICS_TOKEN=$(openssl rand -hex 32)"
+                      echo "LOG_LEVEL=debug"
+                      echo "LOG_FORMAT=json"
+                      echo "LOG_CHANNEL=stdout"
                   } > .env
 
             - name: Start
@@ -79,6 +83,67 @@ jobs:
                       sleep 5
                   done
                   beats && exit 1
+
+            - name: Write nothing but JSON lines to stdout
+              run: |
+                  for service in web queue scheduler; do
+                      docker logs "$(docker compose ps -q "$service")" 2> /dev/null > "$service.log"
+                      test -s "$service.log"
+                      jq -c 'if (.level | type) == "string" and (.message | type) == "string" then empty else error("not a log line") end' "$service.log"
+                  done
+
+            - name: Read the metrics as Prometheus does
+              run: |
+                  token=$(sed -n "s/^METRICS_TOKEN=//p" .env)
+                  test "$(curl -s -o /dev/null -w "%{http_code}" http://localhost:8000/metrics)" = 401
+                  curl -fsS -H "Authorization: Bearer $token" http://localhost:8000/metrics > metrics.txt
+                  cat metrics.txt
+                  docker run --rm -i --entrypoint promtool prom/prometheus:v3.5.0 check metrics < metrics.txt
+                  for process in scheduler web worker; do
+                      grep -q "^layer8_process_last_beat_age_seconds{process=\"$process\"} " metrics.txt
+                  done
+
+            - name: Finish a request while stopping
+              run: |
+                  # A download fits into the buffers of the sockets and leaves the server at once. A form sent
+                  # slowly keeps the server reading it for about six seconds. Its email is wrong, so that it
+                  # makes no account.
+                  { printf 'name='; head -c 900000 /dev/zero | tr '\0' x; printf '&email=not-an-email&password=a&password_confirmation=b'; } > slow-body
+                  finishes_while() {
+                      curl -sS -o /dev/null -w '%{http_code} %{size_upload}\n' --limit-rate 150k -H 'Sec-Fetch-Site: same-origin' \
+                          --data-binary @slow-body http://localhost:8000/setup > answer &
+                      request=$!
+                      sleep 2
+                      began=$(date +%s%3N)
+                      "$@"
+                      took=$(($(date +%s%3N) - began))
+                      wait $request || true
+                      read -r status sent < answer
+                      logged=$(docker logs "$(docker compose ps -aq web)" 2> /dev/null | jq -r --argjson began "$began" '
+                          select(.message | startswith("POST /setup "))
+                          | ((.time[0:19] + "Z" | fromdateiso8601) * 1000 + (.time[20:23] | tonumber)) as $answered
+                          | select($answered >= $began and $answered - .fields.duration_ms < $began)
+                          | .message')
+                      echo "The stop took $took ms. The request answered $status after sending $sent of $(stat -c %s slow-body) bytes."
+                      echo "Logged as running when the stop began: ${logged:-nothing}"
+                      [ "$status" = 302 ] && [ "$sent" = "$(stat -c %s slow-body)" ] && [ "$took" -ge 2000 ] && [ -n "$logged" ]
+                  }
+
+                  finishes_while docker compose stop web
+                  docker compose stop queue scheduler
+                  for service in web queue scheduler; do
+                      test "$(docker inspect -f '{{.State.ExitCode}}' "$(docker compose ps -aq "$service")")" = 0
+                  done
+                  docker compose up -d
+                  timeout 120 sh -c 'until curl -fsS http://localhost:8000/up; do sleep 2; done'
+
+                  # Cut off instead, the same request has to fail the checks. A line that begins with ! never ends the step.
+                  if finishes_while docker compose kill web; then
+                      echo "The checks pass for a server that was killed."
+                      exit 1
+                  fi
+                  docker compose up -d
+                  timeout 120 sh -c 'until curl -fsS http://localhost:8000/up; do sleep 2; done'
 
             - name: Run the programs that backups need, without root
               run: |
