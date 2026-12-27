@@ -221,7 +221,20 @@ Semuanya boleh dibiarkan kosong. Dengan Docker, isi di `.env` lalu jalankan `doc
 | --- | --- | --- |
 | `CORS_ALLOWED_ORIGINS` | Situs lain yang boleh membaca API di `/api/v1` dari browser, dipisah koma dan ditulis persis, seperti `https://app.example.com,https://tools.example.com`. `*` ditolak dan Layer8 tidak mau menyala. Halaman Layer8 sendiri tidak pernah bisa dibaca situs lain | Tidak ada situs lain yang boleh |
 | `LOG_FORMAT` | `json` menulis log web, queue, scheduler, dan setiap perintah sebagai satu objek JSON per baris, untuk pengumpul log seperti Loki atau Elasticsearch. Token, password, dan isi permintaan tidak ikut ditulis, di bentuk apa pun | `text`, satu baris yang mudah dibaca |
+| `METRICS_TOKEN` | Membuka `/metrics` untuk Prometheus, yang mengirimnya sebagai `Authorization: Bearer`. Buat dengan `openssl rand -hex 32`. Isinya angka tentang Layer8 sendiri, tanpa nama klien atau item: masalah per tingkat, cadangan yang berjalan dan hasil cadangan terakhir tiap rencana, umur cadangan berhasil yang paling lama, penyimpanan per keadaan, job yang menunggu dan yang gagal, tanda hidup terakhir tiap proses, dan jawaban web per kelas status | `/metrics` menjawab 404 |
 | `SERVER_SHUTDOWN_TIMEOUT` | Detik yang diberikan ke permintaan dan unduhan yang masih berjalan saat web dihentikan. Yang belum selesai lalu diputus. Biarkan di bawah 30, karena Compose dan unit systemd hanya menunggu 30 detik | 20 |
+
+Prometheus membaca `/metrics` seperti ini, dengan token yang sama di berkas `credentials_file`. Jumlah masalah dihitung ulang paling sering sekali semenit.
+
+```yaml
+scrape_configs:
+    - job_name: layer8
+      scheme: https
+      static_configs:
+          - targets: [layer8.example.com]
+      authorization:
+          credentials_file: /etc/prometheus/layer8-token
+```
 
 ### Memperbarui
 

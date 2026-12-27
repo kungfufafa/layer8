@@ -33,6 +33,7 @@ const ROUTES: &[(&str, Who)] = &[
     ("GET /reset-password", Outside),
     ("PUT /reset-password", Outside),
     ("GET /api/version", Outside),
+    ("GET /metrics", Outside),
     ("POST /broadcasting/auth", Outside),
     ("GET|POST /_workflow/resume", Outside),
     ("GET /api/{fallback}", Outside),

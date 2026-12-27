@@ -52,6 +52,7 @@ jobs:
                       echo "APP_URL=http://localhost:8000"
                       echo "DB_PASSWORD=$(openssl rand -hex 24)"
                       echo "MAIL_HOST=smtp.example.com"
+                      echo "METRICS_TOKEN=$(openssl rand -hex 32)"
                   } > .env
 
             - name: Start
@@ -79,6 +80,17 @@ jobs:
                       sleep 5
                   done
                   beats && exit 1
+
+            - name: Read the metrics as Prometheus does
+              run: |
+                  token=$(sed -n "s/^METRICS_TOKEN=//p" .env)
+                  test "$(curl -s -o /dev/null -w "%{http_code}" http://localhost:8000/metrics)" = 401
+                  curl -fsS -H "Authorization: Bearer $token" http://localhost:8000/metrics > metrics.txt
+                  cat metrics.txt
+                  docker run --rm -i --entrypoint promtool prom/prometheus:v3.5.0 check metrics < metrics.txt
+                  for process in scheduler web worker; do
+                      grep -q "^layer8_process_last_beat_age_seconds{process=\"$process\"} " metrics.txt
+                  done
 
             - name: Finish a download while stopping
               run: |
