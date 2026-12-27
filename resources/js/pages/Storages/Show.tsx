@@ -10,27 +10,16 @@ import {
 } from '@tabler/icons-react';
 import { useEffect, useRef, useState } from 'react';
 
-import { Choice } from '@/components/form-field';
 import { Empty, Page, Sections } from '@/components/page';
 import { FileRow } from '@/components/storages/file-row';
+import { People, type Person } from '@/components/storages/people';
 import { StorageCard } from '@/components/storages/storage-card';
 import { Button } from '@/components/ui/button';
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useUploads } from '@/hooks/use-uploads';
-import { abilities, abilitiesMeaning, type Ability, folderUrl, namesOf, type Place } from '@/lib/storages';
-import type { Role } from '@/types/page';
+import { folderUrl, namesOf, type Place } from '@/lib/storages';
 import type { Listing, Storage } from '@/types/storages';
-
-/** Someone besides the admins, with what they may do at this storage. */
-interface Person {
-    id: number;
-    name: string;
-    email: string;
-    role: Role;
-    ability: Ability | null;
-}
 
 interface Props {
     storage: Storage;
@@ -157,66 +146,6 @@ function Trouble({
             callbacks={{ google: google_callback, microsoft: microsoft_callback }}
             isOwnPage
         />
-    );
-}
-
-/** Who besides the admins may look through a storage or write to it, which an admin changes here. */
-function People({ storage, people, onClose }: { storage: Storage; people: Person[]; onClose: () => void }) {
-    const [refusal, setRefusal] = useState<{ person: number; message: string } | null>(null);
-
-    const choose = (person: Person, ability: string) =>
-        router.put(
-            `/backup-destinations/${storage.id}/access`,
-            { user_id: person.id, ability: ability || null },
-            {
-                preserveScroll: true,
-                preserveState: true,
-                only: ['people'],
-                onSuccess: () => setRefusal(null),
-                onError: (errors) => setRefusal({ person: person.id, message: Object.values(errors).join(' ') }),
-            },
-        );
-
-    return (
-        <Dialog open onOpenChange={(isOpen) => !isOpen && onClose()}>
-            <DialogContent className="sm:max-w-[520px]">
-                <DialogHeader>
-                    <DialogTitle>Akses ke {storage.name}</DialogTitle>
-                    <DialogDescription>
-                        Admin selalu bisa membuka semua penyimpanan. {abilitiesMeaning}
-                    </DialogDescription>
-                </DialogHeader>
-                {people.length > 0 ? (
-                    <ul className="flex flex-col gap-2">
-                        {people.map((person) => (
-                            <li key={person.id} className="flex flex-col gap-1">
-                                <div className="flex items-center justify-between gap-3">
-                                    <div className="min-w-0">
-                                        <p className="truncate">{person.name}</p>
-                                        <p className="truncate text-xs text-muted-foreground">{person.email}</p>
-                                    </div>
-                                    <Choice
-                                        aria-label={`Akses ${person.name}`}
-                                        className="w-40"
-                                        value={person.ability ?? ''}
-                                        blank="Tidak boleh"
-                                        choices={person.role === 'viewer' ? { view: abilities.view } : abilities}
-                                        onChange={(ability) => choose(person, ability)}
-                                    />
-                                </div>
-                                {refusal?.person === person.id && (
-                                    <p role="alert" className="text-xs wrap-anywhere text-destructive">
-                                        {refusal.message}
-                                    </p>
-                                )}
-                            </li>
-                        ))}
-                    </ul>
-                ) : (
-                    <p className="text-sm text-muted-foreground">Belum ada pengguna selain admin.</p>
-                )}
-            </DialogContent>
-        </Dialog>
     );
 }
 
