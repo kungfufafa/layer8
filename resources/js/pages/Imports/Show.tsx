@@ -258,8 +258,13 @@ export default function Show({ draft, columns, fields, left_out: leftOut, rows }
                     )}
                     {unknown.length > 0 && (
                         <p className="text-tag-orange-foreground">
-                            Kolom yang tidak dikenal: {unknown.join(', ')}. Pilih isiannya di judul kolom, atau biarkan
-                            tidak dipakai.
+                            Kolom yang tidak dikenal: {unknown.join(', ')}.{' '}
+                            <span className="max-md:hidden">
+                                Pilih isiannya di judul kolom, atau biarkan tidak dipakai.
+                            </span>
+                            <span className="md:hidden">
+                                Kolom ini tidak dipakai. Isiannya bisa dipilih di layar yang lebih lebar.
+                            </span>
                         </p>
                     )}
                     {unchecked > 0 && (
