@@ -11,7 +11,6 @@ import {
     IconWebhook,
 } from '@tabler/icons-react';
 import { useState } from 'react';
-import { toast } from 'sonner';
 
 import { ChannelForm } from '@/components/monitors/channel-form';
 import { testChannel } from '@/components/monitors/channel-test';
@@ -54,6 +53,7 @@ interface Props {
 
 export function ChannelRow({ channel, channels, canEmail }: Props) {
     const [action, setAction] = useState<'edit' | 'remove' | null>(null);
+    const [testRefusal, setTestRefusal] = useState<string | null>(null);
     const { isAdmin } = useRole();
     const { id, name, kind, chat_name, is_paused, is_silent, failure, sent_at } = channel;
     const { icon: Icon, edit, removed } = kinds[kind];
@@ -81,6 +81,11 @@ export function ChannelRow({ channel, channels, canEmail }: Props) {
             <div className="min-w-0 flex-1 basis-48">
                 <p className="truncate font-medium">{name}</p>
                 {failure && <p className="text-xs wrap-anywhere text-destructive">{describeFailure(channel)}</p>}
+                {testRefusal && (
+                    <p role="alert" className="text-xs wrap-anywhere text-destructive">
+                        Tes gagal: {testRefusal}
+                    </p>
+                )}
                 <p className="truncate text-xs text-muted-foreground">
                     {[
                         `Ke ${chat_name}`,
@@ -109,9 +114,10 @@ export function ChannelRow({ channel, channels, canEmail }: Props) {
                                 <IconPencil /> {edit}
                             </DropdownMenuItem>
                             <DropdownMenuItem
-                                onClick={() =>
-                                    testChannel(id, (errors) => toast.error(Object.values(errors).join(' ')))
-                                }
+                                onClick={() => {
+                                    setTestRefusal(null);
+                                    testChannel(id, (errors) => setTestRefusal(Object.values(errors).join(' ')));
+                                }}
                             >
                                 <IconSend /> Kirim tes
                             </DropdownMenuItem>
