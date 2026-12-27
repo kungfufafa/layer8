@@ -19,6 +19,12 @@ use crate::models::{
     Backup, BackupDestination, BackupPlan, BackupStatus, Heartbeat, Process, SelfBackup, SelfBackupPlan,
 };
 
+const PROCESSES: [(Process, &str); 3] = [
+    (Process::Scheduler, "scheduler"),
+    (Process::Worker, "worker"),
+    (Process::Web, "web"),
+];
+
 const SEVERITIES: [(Severity, &str); 3] = [
     (Severity::Error, "error"),
     (Severity::Warning, "warning"),
@@ -60,20 +66,25 @@ fn is_same(given: &str, token: &str) -> bool {
     Sha256::digest(given).ct_eq(&Sha256::digest(token)).into()
 }
 
-/// Kept for a minute, because it reads the whole inventory.
+/// Kept for a minute, because it reads the whole inventory. Scrapes that come together wait for the first one
+/// instead of reading it too.
 async fn problems_by_severity() -> laravel::Result<[u64; 3]> {
-    cache::remember("metrics:problems", 1.minutes(), async || {
-        let graph = Graph::load_with_ages().await?;
-        let severities: Vec<Severity> = graph
-            .problems(&graph.paths())
-            .iter()
-            .map(|problem| problem.severity)
-            .chain(admin_problems(&graph).await?.iter().map(|problem| problem.severity))
-            .collect();
+    cache::lock("metrics:counting-problems", 1.minutes())?
+        .block(30.seconds())
+        .get(async || cache::remember("metrics:problems", 1.minutes(), count_problems).await)
+        .await
+}
 
-        Ok(SEVERITIES.map(|(severity, _)| severities.iter().filter(|each| **each == severity).count() as u64))
-    })
-    .await
+async fn count_problems() -> laravel::Result<[u64; 3]> {
+    let graph = Graph::load_with_ages().await?;
+    let severities: Vec<Severity> = graph
+        .problems(&graph.paths())
+        .iter()
+        .map(|problem| problem.severity)
+        .chain(admin_problems(&graph).await?.iter().map(|problem| problem.severity))
+        .collect();
+
+    Ok(SEVERITIES.map(|(severity, _)| severities.iter().filter(|each| **each == severity).count() as u64))
 }
 
 struct Backups {
@@ -240,22 +251,35 @@ async fn jobs(text: &mut Text) -> laravel::Result<()> {
 }
 
 async fn beats(text: &mut Text) -> laravel::Result<()> {
+    let heartbeats = Heartbeat::query().get().await?;
+    let stopped = Process::stopped(&heartbeats);
+
+    text.family(
+        "layer8_process_stopped",
+        "gauge",
+        "1 for each process that has stopped or never ran, as the Masalah page tells it.",
+    );
+    for (process, label) in PROCESSES {
+        text.sample(
+            "layer8_process_stopped",
+            &[("process", label)],
+            u8::from(stopped.contains(&process)),
+        );
+    }
+
     text.family(
         "layer8_process_last_beat_age_seconds",
         "gauge",
         "Seconds since each process last gave a sign of life, which it does every minute.",
     );
-    for beat in Heartbeat::query().get().await? {
-        let process = match beat.process {
-            Process::Web => "web",
-            Process::Worker => "worker",
-            Process::Scheduler => "scheduler",
-        };
-        text.sample(
-            "layer8_process_last_beat_age_seconds",
-            &[("process", process)],
-            age(beat.beat_at),
-        );
+    for (process, label) in PROCESSES {
+        if let Some(beat) = heartbeats.iter().find(|beat| beat.process == process) {
+            text.sample(
+                "layer8_process_last_beat_age_seconds",
+                &[("process", label)],
+                age(beat.beat_at),
+            );
+        }
     }
 
     Ok(())

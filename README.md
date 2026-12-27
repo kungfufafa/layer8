@@ -222,7 +222,7 @@ Semuanya boleh dibiarkan kosong. Dengan Docker, isi di `.env` lalu jalankan `doc
 | `CORS_ALLOWED_ORIGINS` | Situs lain yang boleh membaca API di `/api/v1` dari browser, dipisah koma dan ditulis persis, seperti `https://app.example.com,https://tools.example.com`. `*` ditolak dan Layer8 tidak mau menyala. Halaman Layer8 sendiri tidak pernah bisa dibaca situs lain | Tidak ada situs lain yang boleh |
 | `LOG_CHANNEL` | `stdout` menulis log ke stdout, terpisah dari pesan proses untuk orang, seperti tugas yang dijalankan scheduler, yang tetap di stderr. Bersama `LOG_FORMAT=json`, stdout hanya berisi baris JSON | `stderr`, bercampur dengan pesan proses |
 | `LOG_FORMAT` | `json` menulis log web, queue, scheduler, dan setiap perintah sebagai satu objek JSON per baris, untuk pengumpul log seperti Loki atau Elasticsearch. Pakai bersama `LOG_CHANNEL=stdout`. Token, password, dan isi permintaan tidak ikut ditulis, di bentuk apa pun | `text`, satu baris yang mudah dibaca |
-| `METRICS_TOKEN` | Membuka `/metrics` untuk Prometheus, yang mengirimnya sebagai `Authorization: Bearer`. Buat dengan `openssl rand -hex 32`. Isinya angka tentang Layer8 sendiri, tanpa nama klien atau item: masalah per tingkat, cadangan yang berjalan dan hasil cadangan terakhir tiap rencana, umur cadangan berhasil yang paling lama, penyimpanan per keadaan, job yang menunggu dan yang gagal, tanda hidup terakhir tiap proses, dan jawaban web per kelas status selain `/up` | `/metrics` menjawab 404 |
+| `METRICS_TOKEN` | Membuka `/metrics` untuk Prometheus, yang mengirimnya sebagai `Authorization: Bearer`. Buat dengan `openssl rand -hex 32`. Isinya angka tentang Layer8 sendiri, tanpa nama klien atau item: masalah per tingkat, cadangan yang berjalan dan hasil cadangan terakhir tiap rencana, umur cadangan berhasil yang paling lama, penyimpanan per keadaan, job yang menunggu dan yang gagal, proses yang berhenti dan tanda hidup terakhirnya, dan jawaban web per kelas status selain `/up` | `/metrics` menjawab 404 |
 | `SERVER_SHUTDOWN_TIMEOUT` | Detik yang diberikan ke permintaan dan unduhan yang masih berjalan saat web dihentikan. Yang belum selesai lalu diputus. Biarkan di bawah 30, karena Compose dan unit systemd hanya menunggu 30 detik | 20 |
 
 Prometheus membaca `/metrics` seperti ini, dengan token yang sama di berkas `credentials_file`. Jumlah masalah dihitung ulang paling sering sekali semenit.
@@ -236,6 +236,8 @@ scrape_configs:
       authorization:
           credentials_file: /etc/prometheus/layer8-token
 ```
+
+Untuk peringatan proses yang mati, pakai `layer8_process_stopped == 1`. Scheduler, worker, dan web selalu punya deret ini, juga yang belum pernah menyala, dan isinya 1 saat halaman Masalah menyebut proses itu berhenti. `layer8_process_last_beat_age_seconds` tidak punya deret untuk proses yang belum pernah memberi tanda hidup, jadi peringatan atas umurnya tidak akan berbunyi untuk proses itu.
 
 ### Memperbarui
 

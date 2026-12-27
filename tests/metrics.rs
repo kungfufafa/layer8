@@ -1,4 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use app::models::{
     Backup, BackupDestination, BackupPlan, BackupStatus, ComputeCategory, ComputeNode, DataStore, DestinationKind,
@@ -252,7 +254,7 @@ async fn metrics_tell_how_layer8_is_doing_and_name_nothing_of_it(app: Applicatio
     for (series, value) in expected {
         assert_eq!(metrics.get(series), Some(&value), "{series}");
     }
-    assert!(!metrics.keys().any(|series| series.contains(r#"process="worker""#)));
+    assert!(!metrics.contains_key(r#"layer8_process_last_beat_age_seconds{process="worker"}"#));
 
     let admin = User::factory().create().await?;
     let page = app.get("/problems").acting_as(&admin).await.assert_inertia();
@@ -287,6 +289,53 @@ async fn problems_are_counted_anew_after_a_minute(app: Application) -> laravel::
 
     app.travel(2.seconds());
     assert_eq!(scrape(&app).await.get(errors), Some(&1.0));
+
+    Ok(())
+}
+
+#[laravel::test(app = scraped)]
+async fn scrapes_that_come_together_read_the_inventory_once(app: Application) {
+    let reads = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&reads);
+    db::listen(move |query| {
+        if query.sql.contains("graph_kinds") {
+            counted.fetch_add(1, Ordering::Relaxed);
+        }
+    });
+
+    tokio::join!(
+        scrape(&app),
+        scrape(&app),
+        scrape(&app),
+        scrape(&app),
+        scrape(&app),
+        scrape(&app)
+    );
+
+    assert_eq!(reads.load(Ordering::Relaxed), 1);
+}
+
+#[laravel::test(app = scraped)]
+async fn a_process_that_never_ran_is_stopped_as_on_the_problems_page(app: Application) -> laravel::Result<()> {
+    app.travel_to(at(NOW));
+    create!(Heartbeat {
+        process: Process::Web,
+        running_since: at("2026-12-27T07:50:00Z"),
+        beat_at: at("2026-12-27T07:59:30Z"),
+    })
+    .await?;
+    create!(Heartbeat {
+        process: Process::Scheduler,
+        running_since: at("2026-12-26T07:00:00Z"),
+        beat_at: at("2026-12-27T07:00:00Z"),
+    })
+    .await?;
+
+    let metrics = scrape(&app).await;
+    for (process, stopped) in [("scheduler", 1.0), ("worker", 1.0), ("web", 0.0)] {
+        let series = format!(r#"layer8_process_stopped{{process="{process}"}}"#);
+        assert_eq!(metrics.get(&series), Some(&stopped), "{series}");
+    }
 
     Ok(())
 }
