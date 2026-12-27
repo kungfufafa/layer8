@@ -137,8 +137,11 @@ jobs:
                   docker compose up -d
                   timeout 120 sh -c 'until curl -fsS http://localhost:8000/up; do sleep 2; done'
 
-                  echo "Cut off instead, the same request fails the checks:"
-                  ! finishes_while docker compose kill web
+                  # Cut off instead, the same request has to fail the checks. A line that begins with ! never ends the step.
+                  if finishes_while docker compose kill web; then
+                      echo "The checks pass for a server that was killed."
+                      exit 1
+                  fi
                   docker compose up -d
                   timeout 120 sh -c 'until curl -fsS http://localhost:8000/up; do sleep 2; done'
 
