@@ -46,7 +46,9 @@ esac
 ///
 /// A named path that is a link is followed, to a folder or a file, and lies in the archive under the name that
 /// was given, with what is left out under it. Links inside stay links. tar drops a slash at the end of a name, so
-/// it reads what the link leads to from the folder that holds that, and renames it.
+/// it reads what the link leads to from the folder that holds that, and renames it. tar refuses a folder to read
+/// from after the last name, so the folder of the other names only comes before one, which it doesn't when every
+/// path is a link.
 const ARCHIVE: &str = r#"
 cd -- "$base" || exit 3
 seen=$nl
@@ -67,11 +69,12 @@ for name in @names; do
   done
   set -- "$@" -C "${real%/*}/" "./$file"
 done
-set -- "$@" -C "$base" --
+named=
 for name in @names; do
-  if [ ! -L "$name" ]; then set -- "$@" "$name"
-  elif [ ! -e "$name" ]; then set -- "$@" "$name/."
-  fi
+  if [ -L "$name" ] && [ -e "$name" ]; then continue; fi
+  if [ -z "$named" ]; then set -- "$@" -C "$base" --; named=1; fi
+  if [ -L "$name" ]; then name=$name/.; fi
+  set -- "$@" "$name"
 done
 exec 3>&1
 { tar -c -z -v -R -f - @leave_out "$@" 2>&1 >&3 3>&-; echo "layer8-status $?"; } | awk '

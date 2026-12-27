@@ -46,11 +46,14 @@ impl Ran {
 }
 
 /// Runs a script with a real shell whose home is `home`, so that a name that wrongly isn't quoted, such as one
-/// with `$HOME` in it, reads or deletes nothing of whoever runs the tests.
+/// with `$HOME` in it, reads or deletes nothing of whoever runs the tests. The script is read from a file because
+/// the shell of Git for Windows reads `\\` in an argument as `\`.
 fn run(script: &str, input: &[u8], home: &str) -> Ran {
+    let held = tempfile::tempdir().expect("a folder for the script");
+    let file = held.path().join("script.sh");
+    std::fs::write(&file, script).expect("the script is written");
     let mut shell = Command::new("sh")
-        .arg("-c")
-        .arg(script)
+        .arg(&file)
         .env("HOME", home)
         .env("USERPROFILE", home)
         .stdin(Stdio::piped())
@@ -112,13 +115,26 @@ impl Folder {
 
     fn printed(&self, script: &str) -> Vec<u8> {
         let ran = self.run(script, b"");
-        assert_eq!(ran.status, 0, "{script}\n{}", ran.said);
+        assert_eq!(ran.status, 0, "{script}\n{}{}", ran.text(), ran.said);
 
         ran.printed
     }
 
     fn sh(&self, script: &str) -> String {
         String::from_utf8_lossy(&self.printed(script)).trim().to_owned()
+    }
+
+    /// Makes `name` a link to a folder of the test: a junction on Windows, which needs no rights there and which the
+    /// shell takes for a link.
+    fn link(&self, target: &str, name: &str) {
+        self.sh(&format!(
+            r#"if command -v cygpath >/dev/null; then
+  MSYS_NO_PATHCONV=1 cmd /c mklink /J "$(cygpath -w {name})" "$(cygpath -w "$root"/{target})" >/dev/null
+else ln -s "$root"/{target} {name}; fi
+test -L {name}"#,
+            name = quote(name),
+            target = quote(target)
+        ));
     }
 
     /// Puts a program in front of the real one, which it may run as `$real`.
@@ -190,7 +206,7 @@ async fn odd_names_go_into_one_archive_and_come_back_whole_in_a_new_folder(_app:
         unpacked.said
     );
     folder.sh(r#"copy="$root/restored 'x'/\$y/${root#/}"
-diff -r -x '*.log' -x cache -x "* draft's \$x" -x "restored 'x'" -x volume "$root" "$copy"
+diff -r -x '*.log' -x cache -x "* draft's \$x" -x "restored 'x'" -x volume -x home "$root" "$copy" &&
 test ! -e "$copy/src/today.log" && test ! -e "$copy/src/cache" && test ! -e "$copy/src/odd name/a draft's \$x""#);
 
     let again = folder.run(&unpack_script(&restored), &made.printed);
@@ -279,6 +295,17 @@ exit "$status""#,
         ))
     );
     assert_eq!(folder.run(COUNT_SCRIPT, &made.printed).text(), IN_SRC.to_string());
+
+    // tar's end with 1 is a failure when it names no file that changed.
+    let other = Folder::new();
+    other.stand_in(
+        "tar",
+        r#""$real" "$@"; status=$?
+if [ "$status" = 0 ]; then exit 1; fi
+exit "$status""#,
+    );
+    let failed = other.run(&paths_archive_script(&[other.path("src")], &[]), b"");
+    assert_eq!(failed.status, 1, "{}", failed.said);
 }
 
 #[laravel::test]
@@ -549,9 +576,9 @@ ln -s "$root/real/folder/file" one && ln -s "$root/other/file" two && ln -s / "t
         unpacked.said
     );
     folder.sh(r#"copy="$root/restored/${root#/}"
-test -d "$copy/dir link" && test ! -L "$copy/dir link" && test "$(cat "$copy/dir link/file")" = deep
-test -L "$copy/dir link/inner" && test "$(readlink "$copy/dir link/inner")" = file && test ! -e "$copy/dir link/cache"
-test -f "$copy/file link" && test ! -L "$copy/file link" && test "$(cat "$copy/file link")" = alone
+test -d "$copy/dir link" && test ! -L "$copy/dir link" && test "$(cat "$copy/dir link/file")" = deep &&
+test -L "$copy/dir link/inner" && test "$(readlink "$copy/dir link/inner")" = file && test ! -e "$copy/dir link/cache" &&
+test -f "$copy/file link" && test ! -L "$copy/file link" && test "$(cat "$copy/file link")" = alone &&
 test ! -e "$copy/real""#);
 
     for (names, status, said) in [
@@ -579,6 +606,52 @@ test ! -e "$copy/real""#);
 
         assert_eq!(made.status, status, "{names:?}: {}", made.said);
         assert_eq!(archive_failure(Some(made.status), &made.said, SERVER), said);
+    }
+}
+
+/// A plan of links only, of plain paths only, and of both is archived whole, and each lies under the name given.
+#[laravel::test]
+async fn paths_that_are_links_plain_or_both_are_archived_whole(_app: Application) {
+    let folder = Folder::new();
+    folder.sh(
+        "mkdir -p real/folder/cache && printf 'deep\\n' >real/folder/file && printf 'page\\n' >real/folder/cache/page",
+    );
+    folder.link("real/folder", "dir link");
+    let link = folder.path("dir link");
+    let plain = folder.path("src/odd name");
+    let leave_out = [folder.path("dir link/cache")];
+
+    for (at, paths, counted) in [
+        ("links", vec![link.clone()], 2),
+        ("plain", vec![plain.clone()], 3),
+        ("both", vec![link, plain], 5),
+    ] {
+        let made = folder.run(&paths_archive_script(&paths, &leave_out), b"");
+        assert_eq!(made.status, 0, "{at}: {}", made.said);
+        assert_eq!(entries(&made.said), Some(counted), "{at}: {}", made.said);
+
+        let unpacked = folder.run(&unpack_script(&folder.path(at)), &made.printed);
+        assert_eq!(
+            (unpacked.status, unpacked.text()),
+            (0, counted.to_string()),
+            "{at}: {}",
+            unpacked.said
+        );
+        let mut checks = vec![r#"test ! -e "$copy/real""#];
+        if at != "plain" {
+            checks.extend([
+                r#"test ! -L "$copy/dir link""#,
+                r#"test "$(cat "$copy/dir link/file")" = deep"#,
+                r#"test ! -e "$copy/dir link/cache""#,
+            ]);
+        }
+        if at != "links" {
+            checks.push(r#"test "$(cat "$copy/src/odd name/a b.txt")" = one"#);
+        }
+        folder.sh(&format!(
+            "copy=\"$root/{at}/${{root#/}}\"\n{} || {{ find \"$root/{at}\"; exit 1; }}",
+            checks.join(" && ")
+        ));
     }
 }
 
