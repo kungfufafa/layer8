@@ -27,13 +27,13 @@ Saat menyala, web lebih dulu menambahkan tabel Layer8 yang lebih baru kalau ada.
 Backup database tidak berisi `APP_KEY`. Tanpa kunci itu, akun dan inventaris tetap kembali, tetapi token, kunci SSH, pengaturan rclone, dan login dua langkah di dalamnya tidak bisa dibuka lagi. Simpan ini di luar server Layer8, misalnya di password manager:
 
 - **`APP_KEY`** dari `.env`.
-- **Login ke penyimpanannya**, misalnya akun Google Drive atau kunci R2. Pengaturan penyimpanan di Layer8 ikut terkunci di dalam backup, jadi di server baru Anda mengambil backup-nya sendiri.
+- **Login ke penyimpanannya**, misalnya akun Google Drive atau kunci R2. Pengaturan penyimpanan di Layer8 ikut terkunci di dalam backup, jadi di server baru Anda mengambil backup-nya sendiri. Kalau backup Layer8 juga disalin ke penyimpanan kedua, simpan login keduanya. Kalau penyimpanannya mengenkripsi backup, tidak ada kunci lain yang perlu disimpan: kunci tiap backup Layer8 ada di sebelahnya, terenkripsi dengan `APP_KEY`.
 - **Client ID dan client secret Google**, kalau penyimpanannya Google Drive dengan mode **Hanya backup**. Di mode itu Google hanya memperlihatkan file yang dibuat lewat client ID yang sama, jadi Layer8 atau rclone di server baru hanya melihat backup lama kalau memakai client ID server yang hilang. Lewat drive.google.com, backup-nya tetap bisa diunduh.
 - **Sidik jari `APP_KEY`**, 12 huruf dan angka yang tampil di bagian Layer8 halaman Backup. Setiap nama backup memuat sidik jari kunci yang membukanya, jadi kalau kuncinya pernah diganti, Anda tahu kunci mana untuk backup mana. Sidik jari itu tidak bisa dipakai untuk menebak kuncinya.
 
 ## Mem-backup
 
-Di halaman Backup, bagian Layer8, pilih **Atur jadwal**: penyimpanan, seberapa sering, jam berapa, dan berapa hari backup disimpan. Jamnya menurut zona waktu browser saat jadwal pertama kali disimpan, dan zona itu tertulis di sebelah jamnya. Backup pertama langsung jalan, dan **Backup sekarang** di menu bagian itu mem-backup kapan saja. Riwayatnya menunjukkan status, ukuran, lama, dan alasannya kalau gagal. Backup yang gagal atau terlambat muncul di halaman Masalah dan dikabarkan lewat Telegram, sama seperti backup database di server. Hanya admin yang bisa melihat dan mengubahnya.
+Di halaman Backup, bagian Layer8, pilih **Atur jadwal**: penyimpanan, seberapa sering, jam berapa, berapa hari backup disimpan, dan kalau mau, penyimpanan kedua di **Salinan kedua di**. Jamnya menurut zona waktu browser saat jadwal pertama kali disimpan, dan zona itu tertulis di sebelah jamnya. Backup pertama langsung jalan, dan **Backup sekarang** di menu bagian itu mem-backup kapan saja. Riwayatnya menunjukkan status, ukuran, lama, dan alasannya kalau gagal. Backup yang gagal atau terlambat muncul di halaman Masalah dan dikabarkan lewat Telegram, sama seperti backup database di server. Hanya admin yang bisa melihat dan mengubahnya.
 
 Dari baris perintah:
 
@@ -47,7 +47,11 @@ Hanya satu backup Layer8 yang berjalan pada satu waktu. Kalau `db:backup` dihent
 
 Backup disimpan di folder `layer8` di penyimpanan itu, misalnya `layer8/layer8-20261226T190000Z-1a2b3c4d5e6f-k3x9q2.sql.gz`: waktunya dalam UTC, sidik jari kuncinya, lalu enam huruf acak supaya dua server yang berbagi folder tidak pernah menulis file yang sama. Isinya hasil `pg_dump`, `mysqldump`, atau `mariadb-dump` yang dipadatkan dengan gzip, atau salinan berkas SQLite untuk `.sqlite.gz`, jadi bisa juga dipulihkan tanpa Layer8. Sebelum dipadatkan, hasilnya ditulis utuh di folder sementara sistem yang hanya bisa dibuka oleh pengguna yang menjalankan Layer8. Sediakan ruang kosong di sana sebesar database-nya, atau pindahkan foldernya lewat variabel `TMPDIR`.
 
-Setelah backup baru berhasil, backup buatan Layer8 ini yang lebih tua dari jumlah hari di jadwal dihapus, tetapi tiga terbaru yang berhasil tidak pernah. File lain di folder itu tidak disentuh, baik buatan server lain maupun buatan Layer8 ini sebelum database-nya dipulihkan. File seperti itu tetap ada sampai Anda menghapusnya sendiri. Di riwayat, yang dibuat sebelum pemulihan bertanda **Sebelum pemulihan**.
+Kalau penyimpanannya mengenkripsi backup baru, berkasnya dienkripsi dengan rclone crypt dan namanya diberi akhiran `.bin`, misalnya `layer8-20261226T190000Z-1a2b3c4d5e6f-k3x9q2.sql.gz.bin`. Namanya tetap terbaca. Di sebelahnya ada berkas kecil dengan nama yang sama tanpa `.bin` dan dengan `.key` di akhir, misalnya `layer8-20261226T190000Z-1a2b3c4d5e6f-k3x9q2.sql.gz.key`. Isinya kunci backup itu, terenkripsi dengan `APP_KEY`, jadi `APP_KEY` dan login penyimpanannya sudah cukup untuk memulihkan. `credentials:reencrypt` menulis ulang berkas `.key` itu setelah `APP_KEY` diganti. Cara mengenkripsi ada di [penyimpanan.md](penyimpanan.md#enkripsi).
+
+Kalau jadwalnya punya salinan kedua, tiap backup yang berhasil disalin ke folder `layer8` di penyimpanan kedua, dengan nama yang sama, tanpa membuat dump baru. Salinan di penyimpanan kedua dienkripsi kalau penyimpanan kedua mengenkripsi backup baru, terlepas dari penyimpanan pertama. Salinan yang gagal dicoba lagi 15 menit dan satu jam kemudian. Kalau tetap gagal, muncul di halaman Masalah dan dikabarkan lewat Telegram. `db:backup` langsung menyalinnya dan menyebut hasilnya.
+
+Setelah backup baru berhasil, backup buatan Layer8 ini yang lebih tua dari jumlah hari di jadwal dihapus dari kedua penyimpanan, tetapi tiga terbaru yang berhasil di tiap penyimpanan tidak pernah, begitu juga yang salinannya belum selesai. File lain di folder itu tidak disentuh, baik buatan server lain maupun buatan Layer8 ini sebelum database-nya dipulihkan. File seperti itu tetap ada sampai Anda menghapusnya sendiri. Di riwayat, yang dibuat sebelum pemulihan bertanda **Sebelum pemulihan**.
 
 Untuk melihat yang tersimpan, yang terbaru di atas:
 
@@ -63,16 +67,21 @@ Layer8 memakai program database-nya sendiri: `pg_dump` dan `psql` untuk PostgreS
 
    Database-nya harus sudah ada sebelum `db:restore`, walau masih kosong. Dengan Docker, container `db` membuatnya sendiri. Dengan systemd, buat seperti di [README](../README.md#memasang-di-komputer-sendiri), misalnya `createdb layer8` atau `CREATE DATABASE layer8`, karena biasanya `layer8-web` yang membuatnya saat pertama menyala. SQLite membuat berkasnya sendiri.
 
-2. Ambil backup terbaru dari folder `layer8` di penyimpanannya, misalnya dengan mengunduhnya dari Google Drive atau dengan `rclone copy`. Pilih yang sidik jari kuncinya cocok dengan `APP_KEY` Anda.
+2. Ambil backup terbaru dari folder `layer8` di penyimpanannya, misalnya dengan mengunduhnya dari Google Drive atau dengan `rclone copy`. Pilih yang sidik jari kuncinya cocok dengan `APP_KEY` Anda. Kalau namanya berakhiran `.bin`, ambil juga berkas `.key` dengan nama yang sama. Dengan rclone, keduanya terambil sekaligus, misalnya `rclone copy r2:nama-bucket/layer8 . --include "layer8-20261226T190000Z-1a2b3c4d5e6f-k3x9q2.sql.gz*"`. Kalau penyimpanan pertama tidak bisa dibuka, ambil dari folder `layer8` di penyimpanan kedua, tempat salinannya disimpan dengan nama yang sama.
 
-3. Pulihkan. Dengan Docker, nyalakan database-nya saja, pulihkan, lalu nyalakan sisanya. Berkasnya harus bisa dibaca semua pengguna, karena Layer8 di dalam container tidak berjalan sebagai Anda:
+3. Pulihkan. Dengan Docker, nyalakan database-nya saja, pulihkan, lalu nyalakan sisanya. Backup-nya dikirim lewat input, jadi berkasnya tidak perlu dibuka untuk pengguna lain:
 
    ```shell
-   chmod a+r layer8-20261226T190000Z-1a2b3c4d5e6f-k3x9q2.sql.gz
    docker compose create
    docker compose up -d --wait db
-   docker compose run --rm --no-deps -v "$PWD:/restore:ro" web layer8 db:restore /restore/layer8-20261226T190000Z-1a2b3c4d5e6f-k3x9q2.sql.gz
+   docker compose run --rm --no-deps -T web layer8 db:restore - < layer8-20261226T190000Z-1a2b3c4d5e6f-k3x9q2.sql.gz
    docker compose up -d
+   ```
+
+   Untuk backup terenkripsi, berikan juga isi berkas `.key`-nya:
+
+   ```shell
+   docker compose run --rm --no-deps -T web layer8 db:restore - --key="$(cat layer8-20261226T190000Z-1a2b3c4d5e6f-k3x9q2.sql.gz.key)" < layer8-20261226T190000Z-1a2b3c4d5e6f-k3x9q2.sql.gz.bin
    ```
 
    Dengan systemd, pasang ketiga unit dengan `sudo systemctl enable`, tanpa `--now`, lalu:
@@ -83,6 +92,17 @@ Layer8 memakai program database-nya sendiri: `pg_dump` dan `psql` untuk PostgreS
    sudo -u layer8 ./layer8 db:restore storage/app/layer8-20261226T190000Z-1a2b3c4d5e6f-k3x9q2.sql.gz
    sudo systemctl start layer8-web layer8-queue layer8-scheduler
    ```
+
+   Untuk backup terenkripsi, salin berkas `.bin` dan `.key`-nya bersama, lalu pulihkan berkas `.bin`-nya. Kuncinya diambil dari sebelahnya:
+
+   ```shell
+   sudo install -o layer8 -g layer8 -m 600 layer8-20261226T190000Z-1a2b3c4d5e6f-k3x9q2.sql.gz.bin layer8-20261226T190000Z-1a2b3c4d5e6f-k3x9q2.sql.gz.key /opt/layer8/storage/app/
+   cd /opt/layer8
+   sudo -u layer8 ./layer8 db:restore storage/app/layer8-20261226T190000Z-1a2b3c4d5e6f-k3x9q2.sql.gz.bin
+   sudo systemctl start layer8-web layer8-queue layer8-scheduler
+   ```
+
+   Dari kode sumber, jalankan `cargo run -- db:restore` dengan nama berkasnya, misalnya `cargo run -- db:restore layer8-20261226T190000Z-1a2b3c4d5e6f-k3x9q2.sql.gz.bin` dengan berkas `.key`-nya di folder yang sama, lalu `npm run dev`.
 
 4. Layer8 menyebut berapa akun yang kembali. Saat web menyala, tabelnya disesuaikan kalau Layer8 lebih baru dari backup-nya, dan data master tidak diisi lagi.
 
@@ -118,6 +138,8 @@ sudo systemctl start layer8-web layer8-queue layer8-scheduler
 ```
 
 `sleep 300` menunggu lima menit sampai tanda hidup ketiganya kedaluwarsa, karena sebelum itu `db:restore` menolak. `--force` di sini hanya mengizinkan database yang sudah berisi akun diganti.
+
+Backup terenkripsi dipulihkan dengan perintah yang sama, dengan nama yang berakhiran `.bin` seperti di `db:backups`. Kuncinya diambil dari sebelahnya. Kalau penyimpanan pertama tidak bisa dihubungi, sebut penyimpanan kedua di `--storage`, karena salinannya bernama sama.
 
 ### Kalau ada kunci yang tidak terbuka
 

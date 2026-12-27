@@ -49,7 +49,6 @@ export function PlanRow({ plan, destinations, onOpen }: Props) {
     const destination = destinations.find(({ id }) => id === plan.backup_destination_id);
     const second = destinations.find(({ id }) => id === plan.copy_destination_id);
     const copyFailure = latest?.copy?.status === 'failed' && describeCopy(latest.copy, destinations);
-    // The second copy is offered once the first storage can't be reached...
     const canTestCopy = newest?.copy?.status === 'succeeded' && destination?.failure != null;
     const test = (side: 'first' | 'copy') =>
         router.post(`/backups/${newest?.id}/test`, { side }, { preserveScroll: true, only: ['plans'] });
