@@ -14,6 +14,7 @@ mod history;
 mod interruptions;
 mod labels;
 mod mail;
+mod maintenance;
 mod monitoring;
 mod paths;
 mod problems;
@@ -53,6 +54,7 @@ pub use fields::{RENEWAL_FIELDS, diff, key_of, parent_of, unnamed};
 pub use history::History;
 pub use interruptions::{Interruption, Part};
 pub use mail::MailRoute;
+pub use maintenance::muted_marks;
 pub use monitoring::Target;
 pub use paths::{Path, PathStatus, Step, StepKind, StepNote, StepStatus};
 pub use problems::{
