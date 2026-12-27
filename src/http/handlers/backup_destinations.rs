@@ -615,6 +615,9 @@ impl DestinationInput {
                 if rclone::is_unsafe(&config) {
                     invalid!(config => lang::get!("Settings that run programs on this computer aren't allowed."));
                 }
+                if rclone::leads_to_an_unnamed_place(&config) {
+                    invalid!(config => lang::get!("Give the place that remote or upstreams leads to a section of its own, with a name of two letters or more, such as remote = nas:folder. Where a place written into the value lies can't be told, and so neither can the backups behind it."));
+                }
 
                 Ok(config)
             }

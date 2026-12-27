@@ -252,9 +252,12 @@ function Files({ onGo, ...props }: Props & { onGo: (place: Place) => void }) {
                     </div>
                 )}
                 <p className="font-medium text-foreground">Isinya tidak bisa dibuka sekarang</p>
-                <p role="alert" className="max-w-xl wrap-anywhere">
-                    {listing.failure}
-                </p>
+                {/* The card above says the same when the check failed for the same reason... */}
+                {listing.failure !== storage.failure && (
+                    <p role="alert" className="max-w-xl wrap-anywhere">
+                        {listing.failure}
+                    </p>
+                )}
             </Empty>
         );
     }

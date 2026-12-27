@@ -68,7 +68,7 @@ export default function Index({ plans, destinations, has_servers, self_backup }:
             <Sections>
                 <Section
                     title="Database"
-                    description="Disalin langsung dari servernya ke penyimpanan Anda, sesuai jadwal."
+                    description="Disalin langsung dari servernya ke penyimpanan Anda, sesuai jadwal. Enkripsi dan kuncinya diatur di halaman tiap penyimpanan."
                 >
                     <Plans plans={plans} destinations={destinations} hasServers={has_servers} onOpen={setOpenId} />
                 </Section>

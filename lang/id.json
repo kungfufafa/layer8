@@ -318,6 +318,7 @@
     "Reset your password": "Atur ulang password Anda",
     "Set when Layer8 is backed up first.": "Atur dulu jadwal backup Layer8.",
     "Settings that run programs on this computer aren't allowed.": "Pengaturan yang menjalankan program di komputer ini tidak diizinkan.",
+    "Give the place that remote or upstreams leads to a section of its own, with a name of two letters or more, such as remote = nas:folder. Where a place written into the value lies can't be told, and so neither can the backups behind it.": "Tulis tempat yang dituju remote atau upstreams sebagai bagian tersendiri dengan nama minimal dua huruf, misalnya remote = nas:folder. Letak tempat yang ditulis langsung di nilainya tidak bisa diketahui, begitu juga backup di baliknya.",
     "Size": "Ukuran",
     "Something answered at this address, but not like :source. Check the address, and whether its API is turned on.": "Ada yang menjawab di alamat ini, tapi bukan seperti :source. Periksa alamatnya, dan apakah API-nya sudah dinyalakan.",
     "Something else already uses this name, so it can't be restored.": "Namanya sudah dipakai item lain, jadi tidak bisa dipulihkan.",

@@ -617,6 +617,28 @@ pub fn reaches_this_computer(config: &str) -> bool {
     })
 }
 
+/// Whether settings lead to a place that they don't name with a section of their own: one described in the value
+/// itself, such as `:sftp,host=nas:folder`, or a name of one letter, which `rclone` reads as a drive on Windows.
+/// Where such a place is can't be told, so neither can the backups behind it.
+pub fn leads_to_an_unnamed_place(config: &str) -> bool {
+    let is_unnamed = |reference: &str| {
+        let place = match reference.starts_with(':') {
+            true => reference,
+            false => reference.split_once('=').map_or(reference, |(_, place)| place),
+        };
+
+        place.starts_with(':') || place.split_once(':').is_some_and(|(name, _)| name.chars().count() == 1)
+    };
+
+    sections(config).values().any(|settings| {
+        ["remote", "upstreams"]
+            .iter()
+            .filter_map(|key| settings.get(*key))
+            .flat_map(|value| value.split_whitespace())
+            .any(is_unnamed)
+    })
+}
+
 /// Replaces settings of the only place in them, or adds them.
 pub fn with_settings(config: &str, settings: &[(&str, &str)]) -> String {
     let keys: Vec<&str> = settings.iter().map(|(key, _)| *key).collect();
