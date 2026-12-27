@@ -1,6 +1,7 @@
 //! The whole inventory in memory, which paths, inherited projects, costs, and problems are derived
 //! from.
 
+mod access;
 mod addresses;
 mod billing;
 mod certificates;
@@ -9,6 +10,7 @@ mod edge;
 mod exposure;
 mod facts;
 mod fields;
+mod history;
 mod interruptions;
 mod labels;
 mod mail;
@@ -17,12 +19,14 @@ mod paths;
 mod problems;
 mod projects;
 mod resilience;
+mod said;
 mod suggestions;
 mod trace;
 mod zones;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::pin::Pin;
+use std::sync::Arc;
 
 use laravel::db;
 use laravel::time::Timestamp;
@@ -38,6 +42,7 @@ use crate::models::{
     RelationType, ServerConnection, Subdomain, Subscription, Team, Workload, ZoneCheck, for_each_entity,
 };
 
+pub use access::{Scope, ensure_within_access, out_of_reach, unseen, way_told, with_graph_as_found};
 pub use billing::{Coverage, DomainCare, ExpiryBucket, ProjectCost, SubscriptionBilling};
 pub use certificates::CertificateExpiry;
 pub use differences::{
@@ -45,14 +50,16 @@ pub use differences::{
 };
 pub use facts::{Connection, Listing};
 pub use fields::{RENEWAL_FIELDS, diff, key_of, parent_of, unnamed};
+pub use history::History;
 pub use interruptions::{Interruption, Part};
 pub use mail::MailRoute;
 pub use monitoring::Target;
 pub use paths::{Path, PathStatus, Step, StepKind, StepNote, StepStatus};
 pub use problems::{
-    AdminProblem, Problem, ProblemCode, SelfBackupState, Severity, admin_problems, storage_problems, way_up,
+    AdminProblem, Problem, ProblemCode, SelfBackupState, Severity, Values, admin_problems, storage_problems, way_up,
 };
 pub use projects::EffectiveProjects;
+pub use said::{Said, Source, Words};
 pub use suggestions::{CheckedDraft, CheckedSuggestion, Draft, DraftValue, FieldKind, Link, amount, link_of};
 pub use trace::Trace;
 pub use zones::{IssueKind, ZoneIssue, ZoneReview};
@@ -78,10 +85,18 @@ impl Edge {
     pub fn is_from(&self, child: &Child) -> bool {
         self.from.entity_type == child.entity_type && self.via == child.foreign_key
     }
+
+    /// Whether this only follows from a matching address, which nothing stores.
+    pub fn is_derived(&self) -> bool {
+        self.via == MATCHING_ADDRESS
+    }
 }
+
+const MATCHING_ADDRESS: &str = "target";
 
 macro_rules! graph {
     ($($model:ident: $list:ident),* $(,)?) => {
+        #[derive(Clone)]
         pub struct Graph {
             $(pub $list: Vec<$model>,)*
             pub relations: Vec<Relation>,
@@ -118,6 +133,8 @@ macro_rules! graph {
             edges: Vec<Edge>,
             outgoing: HashMap<EntityKey, Vec<usize>>,
             incoming: HashMap<EntityKey, Vec<usize>>,
+            /// What a graph that only holds what one person sees knows besides.
+            limited: Option<Arc<access::Limited>>,
         }
 
         impl Graph {
@@ -200,10 +217,22 @@ macro_rules! graph {
                     edges: Vec::new(),
                     outgoing: HashMap::new(),
                     incoming: HashMap::new(),
+                    limited: None,
                 };
                 graph.connect();
 
                 Ok(graph)
+            }
+
+            /// Keeps only these entities, and forgets how everything was connected.
+            fn retain_entities(&mut self, keep: &HashSet<EntityKey>) {
+                $(self.$list.retain(|model| keep.contains(&EntityKey::from(model)));)*
+                for (entity_type, rows) in &mut self.rows {
+                    rows.retain(|row| row["id"].as_u64().is_some_and(|id| keep.contains(&entity_type.key(id))));
+                }
+                self.edges.clear();
+                self.outgoing.clear();
+                self.incoming.clear();
             }
         }
 
@@ -362,7 +391,7 @@ impl Graph {
                 Some(Edge {
                     from: record.into(),
                     to: ip.into(),
-                    via: "target",
+                    via: MATCHING_ADDRESS,
                 })
             })
             .collect();

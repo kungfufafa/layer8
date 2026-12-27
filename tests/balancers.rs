@@ -118,7 +118,7 @@ async fn path_of(hostname: &str) -> laravel::Result<Path> {
 }
 
 fn labels(path: &Path) -> Vec<&str> {
-    path.steps.iter().map(|step| step.label.as_str()).collect()
+    path.steps.iter().map(|step| step.label.text.as_str()).collect()
 }
 
 async fn server(name: &str) -> laravel::Result<EntityKey> {

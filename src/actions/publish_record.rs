@@ -79,7 +79,7 @@ pub async fn publish_difference(key: &str) -> laravel::Result<Change> {
         && let Some(entity) = difference.entity
         && let Some(record) = DnsRecord::find(entity.id).await?
     {
-        match (difference.kind, difference.field, &difference.observed) {
+        match (difference.kind, difference.field, &difference.observed.value) {
             (DifferenceKind::Gone, ..) => return publish_record(&record, RecordEdit::Added).await,
             (DifferenceKind::Changed, Some("target"), Value::String(from)) => {
                 return publish_record(&record, RecordEdit::Changed { from }).await;

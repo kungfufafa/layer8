@@ -3,10 +3,10 @@ use laravel::lang;
 use laravel::model::create;
 
 use crate::actions::relate;
-use crate::graph::{Graph, diff};
+use crate::graph::{Graph, diff, ensure_within_access};
 use crate::models::{
-    App, Change, ChangeAction, ComputeNode, Deployment, Environment, HopListener, HopRule, Project, RelationType,
-    StackTemplate, Workload,
+    App, Change, ChangeAction, ComputeNode, Deployment, EntityKey, Environment, HopListener, HopRule, Project,
+    RelationType, StackTemplate, Workload,
 };
 use crate::rules::HostName;
 
@@ -50,6 +50,7 @@ pub async fn apply_template(template: &StackTemplate, input: &TemplateInput) -> 
             location: input.location.clone(),
         })
         .await?;
+        let mut made = vec![EntityKey::from(&app), EntityKey::from(&deployment)];
 
         if let Some(id) = input.project_id {
             let project = Project::find_or_fail(id).await?;
@@ -67,6 +68,7 @@ pub async fn apply_template(template: &StackTemplate, input: &TemplateInput) -> 
                 listen_port: input.listen_port.filter(|_| role == "web"),
             })
             .await?;
+            made.push(EntityKey::from(&workload));
 
             if let Some(id) = input.compute_node_id {
                 let server = ComputeNode::find_or_fail(id).await?;
@@ -74,23 +76,25 @@ pub async fn apply_template(template: &StackTemplate, input: &TemplateInput) -> 
             }
 
             if role == "web" && input.listener_id.is_some() {
-                create!(HopRule {
+                let rule = create!(HopRule {
                     listener_id: input.listener_id.unwrap_or_default(),
                     match_host: &input.service_name,
                     target_workload: &workload,
                     target_port: input.listen_port,
                 })
                 .await?;
+                made.push(EntityKey::from(&rule));
             }
         }
+
+        let after = Graph::load().await?;
+        ensure_within_access(&after, &made)?;
 
         let summary = lang::get!(
             ":name was created from the template :template.",
             name = app.service_name,
             template = template.name
         );
-
-        let after = Graph::load().await?;
         let entity = (&app).into();
 
         Change::record_diff(

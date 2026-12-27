@@ -2,7 +2,7 @@ use laravel::lang;
 use laravel::prelude::*;
 
 use crate::actions::{NewConnection, connect_server};
-use crate::http::inventory::toast;
+use crate::http::inventory::{toast, toast_of};
 use crate::models::{ComputeNode, Provider, ServerConnection};
 
 #[laravel::input]
@@ -30,7 +30,7 @@ pub async fn store(Valid(input): Valid<ServerConnectionInput>) -> laravel::Resul
     })
     .await?;
 
-    toast(&change.summary)
+    toast_of(change).await
 }
 
 pub async fn destroy(server_connection: ServerConnection) -> laravel::Result<Redirect> {

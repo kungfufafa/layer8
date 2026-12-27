@@ -435,17 +435,17 @@ impl Graph {
         };
         let agrees = match RelationType::named(field) {
             Some(relation) if !relation.is_exclusive() => {
-                suggestion.action == SuggestedAction::Set || proposed != report.value
+                suggestion.action == SuggestedAction::Set || proposed != report.value.value
             }
             _ if field == "nameservers" => {
                 let list = |value: &Value| split_list(value.as_str().unwrap_or_default());
                 let proposed = list(&proposed);
 
-                list(&report.value)
+                list(&report.value.value)
                     .iter()
                     .all(|nameserver| proposed.contains(nameserver))
             }
-            _ => proposed == report.value,
+            _ => proposed == report.value.value,
         };
 
         (!agrees).then_some(report)

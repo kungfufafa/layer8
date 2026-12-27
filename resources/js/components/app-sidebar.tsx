@@ -46,7 +46,7 @@ export function AppSidebar() {
     const { setOpenMobile } = useSidebar();
     const { setIsSearching } = useSearch();
     const { setIsChatting } = useChatPanel();
-    const { isAdmin } = useRole();
+    const { isAdmin, seesEveryClient } = useRole();
     const path = pathOf(url);
 
     return (
@@ -105,6 +105,7 @@ export function AppSidebar() {
                         <SidebarMenu>
                             {group.items
                                 .filter((item) => isAdmin || !item.isForAdmins)
+                                .filter((item) => seesEveryClient || !item.isForEveryClient)
                                 .map((item) => (
                                     <SidebarMenuItem key={item.label}>
                                         <SidebarMenuButton

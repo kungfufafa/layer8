@@ -9,7 +9,18 @@ interface Text {
     hint: string;
 }
 
-type Describe = (label: string, values: Problem['values'], type: EntityType) => Text;
+/** What the person reading a problem may do, so that a hint never asks them for what they can't. */
+export interface Abilities {
+    canEdit: boolean;
+    canSync: boolean;
+}
+
+interface Can {
+    sync: boolean;
+    check: boolean;
+}
+
+type Describe = (label: string, values: Problem['values'], type: EntityType, can: Can) => Text;
 
 const dnsReasons: Record<string, string> = {
     ip_unknown: 'IP itu belum ada di inventaris. Tambahkan IP-nya, atau perbaiki target DNS.',
@@ -48,7 +59,7 @@ const late = (days: Problem['values'][string]) =>
     Number(days) < 0 ? `sudah lewat ${-Number(days)} hari` : `habis dalam ${days} hari`;
 
 const describers: Record<string, Describe> = {
-    differs_from_provider: (label, { source, field, recorded, observed }, type) =>
+    differs_from_provider: (label, { source, field, recorded, observed }, type, { sync }) =>
         field
             ? {
                   title: `${label}: ${labelOfField(type, String(field))} berbeda dengan ${source}`,
@@ -56,7 +67,7 @@ const describers: Record<string, Describe> = {
               }
             : {
                   title: `${label}: tidak ada di ${source}`,
-                  hint: 'Hapus atau hentikan juga di sini kalau memang sudah tidak dipakai. Pilihan lain ada di Sinkronisasi.',
+                  hint: `Hapus atau hentikan juga di sini kalau memang sudah tidak dipakai.${sync ? ' Pilihan lain ada di Sinkronisasi.' : ''}`,
               },
     database_exposed: (label, { database, server, port }) => ({
         title: server ? `${label}: terbuka ke internet` : `${label}: ${database} terbuka ke internet`,
@@ -143,7 +154,7 @@ const describers: Record<string, Describe> = {
         hint: `${other ?? 'Alamat lain'} sudah ada di tempat yang sama, jadi catatan DNS dan router memakai yang itu. Pilih network atau klien lain untuk salah satunya.`,
     }),
     network_overlap: (label, { other, cidr }) => ({
-        title: `${label}: rentangnya bertabrakan dengan ${other}`,
+        title: `${label}: rentangnya bertabrakan dengan ${other ?? 'network lain'}`,
         hint: `Alamat di ${cidr} jadi tidak jelas milik network yang mana. Perbaiki CIDR-nya, atau gabungkan keduanya.`,
     }),
     shared_data: (label) => ({
@@ -342,7 +353,7 @@ const describers: Record<string, Describe> = {
         title: `${label}: lokasinya belum diketahui`,
         hint: 'Isi lokasi sendiri, provider, atau region-nya.',
     }),
-    data_stale: (label, { days, is_changed, is_checked, is_monitored, source }) => ({
+    data_stale: (label, { days, is_changed, is_checked, is_monitored, source }, _, can) => ({
         title: source
             ? `${label}: terakhir dibaca dari ${source} ${days} hari lalu`
             : is_monitored
@@ -352,24 +363,42 @@ const describers: Record<string, Describe> = {
                 : is_changed
                   ? `${label}: terakhir diubah ${days} hari lalu`
                   : `${label}: belum dicek selama ${days} hari`,
-        hint: source
-            ? `Cek koneksi ${source} di Sinkronisasi, atau pastikan datanya masih benar lalu tekan Sudah dicek.`
-            : 'Pastikan datanya masih benar, lalu tekan Sudah dicek.',
+        hint: staleHint(source ? String(source) : undefined, can),
     }),
-    links_stale: (label, { count, max_days }) => ({
+    links_stale: (label, { count, max_days }, _, { check }) => ({
         title: `${label}: ${count} hubungan belum dicek lebih dari ${max_days} hari`,
-        hint: 'Di tab Terkait, pastikan hubungannya masih benar, lalu tekan Semua hubungan sudah dicek.',
+        hint: check
+            ? 'Di tab Terkait, pastikan hubungannya masih benar, lalu tekan Semua hubungan sudah dicek.'
+            : 'Minta admin memastikan hubungannya masih benar.',
     }),
     project_missing: (label) => ({ title: `${label}: belum masuk project`, hint: 'Pilih project-nya.' }),
 };
 
-export function describeProblem({ code, entity, label, host, values }: Problem): Text {
-    const name = host && code !== 'dns_dangling' ? host : label;
+function staleHint(source: string | undefined, { sync, check }: Can): string {
+    if (source && sync) {
+        return check
+            ? `Cek koneksi ${source} di Sinkronisasi, atau pastikan datanya masih benar lalu tekan Sudah dicek.`
+            : `Cek koneksi ${source} di Sinkronisasi.`;
+    }
 
-    return describers[code]?.(name, values, entity.entity_type) ?? { title: label, hint: code };
+    return check
+        ? 'Pastikan datanya masih benar, lalu tekan Sudah dicek.'
+        : 'Minta admin memastikan datanya masih benar.';
 }
 
-/** Words for a problem apart from the inventory, in those of the problems of its items where there are some. */
+export function describeProblem(problem: Problem, { canEdit, canSync }: Abilities): Text {
+    const { code, entity, label, host, values, has_hidden_cause, is_unchangeable } = problem;
+    const name = host && code !== 'dns_dangling' ? host : label;
+    const can = { sync: canSync, check: canEdit && !is_unchangeable };
+
+    if (has_hidden_cause) {
+        return { title: `${name}: ada masalah karena item klien lain`, hint: 'Minta admin memeriksanya.' };
+    }
+
+    return describers[code]?.(name, values, entity.entity_type, can) ?? { title: label, hint: code };
+}
+
+/** Words for a problem apart from the inventory, which only admins read, in those of the problems of its items where there are some. */
 export function describeAdminProblem({ code, label, values }: AdminProblem): Text {
     switch (code) {
         case 'storage_unreachable':
@@ -383,7 +412,7 @@ export function describeAdminProblem({ code, label, values }: AdminProblem): Tex
                 hint: `${values.used_percent}% terpakai, tinggal ${formatSize(Number(values.free))} dari ${formatSize(Number(values.total))}${values.read_at ? ` (per ${formatDateTime(String(values.read_at))})` : ''}.`,
             };
         default:
-            return describers[code](label, values, 'data_store');
+            return describers[code](label, values, 'data_store', { sync: true, check: true });
     }
 }
 

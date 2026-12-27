@@ -33,7 +33,7 @@ struct Check<'a> {
 /// Checks everything that is monitored once, and records what changed.
 pub async fn check_monitors() -> laravel::Result<()> {
     let now = laravel::now().timestamp();
-    add_monitors(&Graph::load().await?).await?;
+    add_monitors().await?;
 
     let graph = Graph::load().await?;
     let mut targets = graph.targets();
@@ -97,8 +97,9 @@ pub async fn forget_old_checks() -> laravel::Result<()> {
     Ok(())
 }
 
-async fn add_monitors(graph: &Graph) -> laravel::Result<()> {
-    for entity in graph.unmonitored() {
+/// Gives every subdomain, server, and database that can be checked a monitor of its own.
+pub async fn add_monitors() -> laravel::Result<()> {
+    for entity in Graph::load().await?.unmonitored() {
         let id_of = |entity_type| (entity.entity_type == entity_type).then_some(entity.id);
 
         create!(Monitor {

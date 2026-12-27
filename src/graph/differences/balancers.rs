@@ -6,6 +6,7 @@ use serde_json::json;
 
 use super::edge::is_in_use;
 use super::{Comparing, Fix};
+use crate::graph::Said;
 use crate::models::{EntityType, Hop, HopListener, HopRule, Ip, Lifecycle};
 use crate::sources::{BalancedPort, Destination, ObservedBalancer, ObservedIngress};
 
@@ -21,7 +22,7 @@ impl<'a> Comparing<'a> {
                 None => self.missing(
                     EntityType::Hop,
                     &balancer.name,
-                    json!(self.graph.name_of_kind("hop", "load_balancer")),
+                    Said::fixed(self.graph.name_of_kind("hop", "load_balancer")),
                     Fix::AddBalancer {
                         id: balancer.id.clone(),
                         name: balancer.name.clone(),
@@ -36,7 +37,7 @@ impl<'a> Comparing<'a> {
                 && is_in_use(hop.lifecycle)
                 && !balancers.iter().any(|balancer| balancer.id == id)
             {
-                self.gone(hop, json!(id), Fix::Decommission);
+                self.gone(hop, Said::of(hop, id), Fix::Decommission);
             }
         }
     }
@@ -102,7 +103,7 @@ impl<'a> Comparing<'a> {
                         Some(hop.into()),
                         EntityType::HopListener,
                         &format!("{}:{}", address.unwrap_or("*"), port.port),
-                        json!(port.protocol),
+                        Said::read(port.protocol.as_str()),
                         Fix::AddHopListener {
                             hop_id: hop.id,
                             ip_id: ip.map(|ip| ip.id),
@@ -121,7 +122,7 @@ impl<'a> Comparing<'a> {
                 && listener.attributes["discovered"] == true
                 && !matched.contains(&listener.id)
             {
-                self.gone(listener, json!(listener.port), Fix::Decommission);
+                self.gone(listener, Said::of(listener, json!(listener.port)), Fix::Decommission);
             }
         }
     }

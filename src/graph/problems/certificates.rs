@@ -24,7 +24,7 @@ impl Findings<'_> {
                 Severity::Warning
             };
             self.add(severity, ProblemCode::CertificateRenewalDue, certificate)
-                .with("days", days);
+                .own("days", days);
         }
     }
 }

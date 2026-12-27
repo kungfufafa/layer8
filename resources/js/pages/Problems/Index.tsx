@@ -9,6 +9,7 @@ import { Empty, Page, Toolbar } from '@/components/page';
 import { DataTable, type DataTableColumnDef, DataTableFilter, DataTableViewOptions } from '@/components/ui/data-table';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useDirectory } from '@/hooks/use-directory';
+import { useAbilities } from '@/hooks/use-role';
 import { useScope } from '@/hooks/use-scope';
 import { entities } from '@/lib/entities';
 import { severities } from '@/lib/inventory';
@@ -35,6 +36,7 @@ interface Props {
 export default function Index({ problems, interruptions, admin_problems }: Props) {
     const { find } = useDirectory();
     const { scope, includes } = useScope();
+    const abilities = useAbilities();
     const [shown, setShown] = useState<Severity | 'all'>('all');
     const [text, setText] = useState('');
 
@@ -44,7 +46,7 @@ export default function Index({ problems, interruptions, admin_problems }: Props
         const needle = text.trim().toLowerCase();
         const isShown = (severity: Severity) => shown === 'all' || severity === shown;
         const rows = inScope.filter((problem) => {
-            const { title, hint } = describeProblem(problem);
+            const { title, hint } = describeProblem(problem, abilities);
             const entityLabel = find(problem.entity)?.label ?? problem.label;
             const typeLabel = entities[problem.entity.entity_type].label;
 
@@ -58,7 +60,7 @@ export default function Index({ problems, interruptions, admin_problems }: Props
         });
 
         return [rows, apartShown];
-    }, [inScope, apart, shown, text, find]);
+    }, [inScope, apart, shown, text, find, abilities]);
     const count = (severity: Severity) =>
         [...inScope, ...apart].filter((problem) => problem.severity === severity).length;
 
@@ -67,7 +69,8 @@ export default function Index({ problems, interruptions, admin_problems }: Props
             {
                 id: 'problem',
                 enableHiding: false,
-                accessorFn: (problem) => `${severityOrder[problem.severity]}:${describeProblem(problem).title}`,
+                accessorFn: (problem) =>
+                    `${severityOrder[problem.severity]}:${describeProblem(problem, abilities).title}`,
                 meta: {
                     label: 'Masalah',
                     icon: IconAlertTriangle,
@@ -75,7 +78,7 @@ export default function Index({ problems, interruptions, admin_problems }: Props
                 },
                 cell: ({ row }) => {
                     const problem = row.original;
-                    const { title, hint } = describeProblem(problem);
+                    const { title, hint } = describeProblem(problem, abilities);
 
                     return (
                         <div className="flex gap-2 py-1.5">
@@ -104,7 +107,7 @@ export default function Index({ problems, interruptions, admin_problems }: Props
                 cell: ({ row }) => entities[row.original.entity.entity_type].label,
             },
         ],
-        [find],
+        [find, abilities],
     );
 
     return (

@@ -4,14 +4,16 @@ use laravel::time::Timestamp;
 use laravel::time::civil::Date;
 
 use super::{Findings, ProblemCode, Severity};
-use crate::graph::{DifferenceOrigin, Graph};
+use crate::graph::{DifferenceOrigin, Graph, Said};
 use crate::models::{ComputeNode, Deployment, EntityKey, EntityType, MonitorStatus, Relation};
 
 /// The latest time that something other than a person vouched for an entity.
 struct Vouch {
     at: Timestamp,
     /// The account or server that read it, or `None` for a monitor that found it up.
-    source: Option<String>,
+    source: Option<Said>,
+    /// What was read: the entity itself, or the app or server that an environment was read along with.
+    read: EntityKey,
 }
 
 impl Findings<'_> {
@@ -19,7 +21,7 @@ impl Findings<'_> {
     /// that they start at. What an account or a server read counts from its last read. What people
     /// keep counts from when they last checked, changed, or made it, and their links from their check
     /// or when they were made, else from the last change of where they start. Nothing counts from
-    /// before checks existed.
+    /// before checks existed. A part counts only what it holds, from what the whole inventory read.
     pub(super) fn check_staleness(&mut self) {
         let graph = self.graph;
         let Some(last_changes) = &graph.last_changes else {
@@ -28,7 +30,7 @@ impl Findings<'_> {
         if !graph.can_be_stale() {
             return;
         }
-        let confirmations = graph.confirmations();
+        let confirmations = graph.whole().confirmations();
 
         for entity in graph.keys() {
             let checked = graph.checks.get(&entity).map(|check| check.at);
@@ -48,16 +50,23 @@ impl Findings<'_> {
             let is_checked = confirmation.is_none() && checked.is_some() && checked >= made_or_changed;
             let finding = self
                 .add(Severity::Info, ProblemCode::DataStale, entity)
-                .with("since", since.to_string())
-                .with("days", age)
-                .with("is_checked", is_checked)
-                .with(
+                .own("since", since.to_string())
+                .own("days", age)
+                .own("is_checked", is_checked)
+                .own(
                     "is_changed",
                     confirmation.is_none() && !is_checked && changed.and_then(date) == Some(since),
                 );
-            match confirmation.map(|confirmation| &confirmation.source) {
-                Some(Some(source)) => finding.with("source", source.as_str()),
-                Some(None) => finding.with("is_monitored", true),
+            // Someone with limits hears of a source only when it read something that they see, and only when
+            // they may read its name: the confirmations are those of the whole inventory...
+            match confirmation.filter(|confirmation| graph.row(confirmation.read).is_some()) {
+                Some(Vouch {
+                    source: Some(source), ..
+                }) => match graph.told_said(source) {
+                    Some(source) => finding.with("source", source),
+                    None => finding,
+                },
+                Some(Vouch { source: None, .. }) => finding.own("is_monitored", true),
                 None => finding,
             };
         }
@@ -66,7 +75,7 @@ impl Findings<'_> {
 
         for relation in &graph.relations {
             let start = relation.from_key();
-            let read = graph.link_read(relation, &confirmations).and_then(date);
+            let read = graph.whole().link_read(relation, &confirmations).and_then(date);
             let made = relation.created_at.and_then(date);
             let since = graph.counted_from(
                 relation
@@ -83,8 +92,8 @@ impl Findings<'_> {
 
         for (entity, count) in stale_links {
             self.add(Severity::Info, ProblemCode::LinksStale, entity)
-                .with("count", count)
-                .with("max_days", graph.verification_max_days);
+                .own("count", count)
+                .with("max_days", Said::fixed(graph.verification_max_days));
         }
     }
 }
@@ -190,9 +199,16 @@ impl Graph {
         let comparison = self.compare();
         let read_at = self.read_at();
         let mut confirmations: HashMap<EntityKey, Vouch> = HashMap::new();
-        let mut confirm = |entity: EntityKey, at: Timestamp, source: Option<String>| {
+        let mut confirm = |entity: EntityKey, at: Timestamp, source: Option<Said>| {
             if confirmations.get(&entity).is_none_or(|latest| at > latest.at) {
-                confirmations.insert(entity, Vouch { at, source });
+                confirmations.insert(
+                    entity,
+                    Vouch {
+                        at,
+                        source,
+                        read: entity,
+                    },
+                );
             }
         };
 
@@ -228,7 +244,7 @@ impl Graph {
         }
 
         // The environment that a source puts an app or a server in is read along with it...
-        let environments: Vec<(EntityKey, Timestamp, Option<String>)> = confirmations
+        let environments: Vec<(EntityKey, Vouch)> = confirmations
             .iter()
             .filter_map(|(entity, vouch)| {
                 let environment_id = match entity.entity_type {
@@ -240,14 +256,20 @@ impl Graph {
                 }?;
                 Some((
                     EntityType::Environment.key(environment_id),
-                    vouch.at,
-                    vouch.source.clone(),
+                    Vouch {
+                        at: vouch.at,
+                        source: vouch.source.clone(),
+                        read: *entity,
+                    },
                 ))
             })
             .collect();
-        for (environment, at, source) in environments {
-            if confirmations.get(&environment).is_none_or(|latest| at > latest.at) {
-                confirmations.insert(environment, Vouch { at, source });
+        for (environment, vouch) in environments {
+            if confirmations
+                .get(&environment)
+                .is_none_or(|latest| vouch.at > latest.at)
+            {
+                confirmations.insert(environment, vouch);
             }
         }
 

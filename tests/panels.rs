@@ -56,7 +56,7 @@ async fn path_of(hostname: &str) -> laravel::Result<Path> {
 }
 
 fn labels(path: &Path) -> Vec<&str> {
-    path.steps.iter().map(|step| step.label.as_str()).collect()
+    path.steps.iter().map(|step| step.label.text.as_str()).collect()
 }
 
 /// The apps on a server, in order of their names.

@@ -1,3 +1,4 @@
+mod access;
 mod handle_inertia_requests;
 mod roles;
 mod setup;
@@ -13,6 +14,7 @@ use serde_json::Value;
 use crate::models::User;
 use crate::support::secrets;
 
+pub use access::{authorize_access, authorize_storage};
 pub use handle_inertia_requests::HandleInertiaRequests;
 pub use roles::authorize_role;
 pub use setup::require_setup;

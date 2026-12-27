@@ -33,6 +33,8 @@ export interface WatchedMonitor extends Monitor {
     name: string;
     entity: EntityKey | null;
     place: string | null;
+    /** Whether the person may change it, which they may not for an item that another client uses too. */
+    changeable: boolean;
     /** From the oldest to the latest, with nothing for when it wasn't checked. */
     hours: (Period | null)[];
     days: (Period | null)[];

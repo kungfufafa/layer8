@@ -126,7 +126,7 @@ impl<'a> Builder<'a> {
             graph,
             shown: Shown::new(graph, &paths, scope),
             troubled: serious().map(|problem| problem.entity).collect(),
-            troubled_hosts: serious().filter_map(|problem| problem.host.as_deref()).collect(),
+            troubled_hosts: serious().filter_map(|problem| problem.host()).collect(),
             dead_ends: paths
                 .iter()
                 .filter(|path| stuck.contains(&EntityType::Subdomain.key(path.subdomain_id)))

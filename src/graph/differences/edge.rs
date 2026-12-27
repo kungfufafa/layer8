@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use serde_json::{Value, json};
 
 use super::{Comparing, Fix, RuleTarget, same_optional_host, store_name};
+use crate::graph::Said;
 use crate::graph::edge::NO_SERVER;
 use crate::models::{
     App, ComputeNode, DataResource, DataStore, Deployment, EntityKey, EntityType, Environment, Hop, HopCategory,
@@ -75,7 +76,7 @@ impl<'a> Comparing<'a> {
             self.missing(
                 EntityType::ComputeNode,
                 &name,
-                Value::Null,
+                Said::read(Value::Null),
                 Fix::AddPlatform(name.clone()),
             );
         }
@@ -103,7 +104,7 @@ impl<'a> Comparing<'a> {
                     Some(platform.into()),
                     EntityType::DataStore,
                     &name,
-                    json!(self.graph.name_of_kind("data_store", &observed.kind)),
+                    Said::fixed(self.graph.name_of_kind("data_store", &observed.kind)),
                     Fix::AddDataStore {
                         server_id: platform.id,
                         name: name.clone(),
@@ -124,7 +125,7 @@ impl<'a> Comparing<'a> {
                         Some(store.into()),
                         EntityType::DataResource,
                         &format!("{} / {}", store.name, resource.name),
-                        json!(self.graph.name_of_kind("data_resource", &resource.kind)),
+                        Said::fixed(self.graph.name_of_kind("data_resource", &resource.kind)),
                         Fix::AddDataResource {
                             store_id: store.id,
                             name: resource.name.clone(),
@@ -158,7 +159,7 @@ impl<'a> Comparing<'a> {
                     && resource.attributes["discovered"] == true
                     && !names.contains(&resource.name.to_lowercase())
                 {
-                    self.gone(resource, json!(resource.name), Fix::Decommission);
+                    self.gone(resource, Said::of(resource, json!(resource.name)), Fix::Decommission);
                 }
             }
         }
@@ -187,7 +188,7 @@ impl<'a> Comparing<'a> {
                     Some(platform.into()),
                     EntityType::Workload,
                     &program.name,
-                    json!(self.graph.name_of_kind("runtime", program.kind.runtime())),
+                    Said::fixed(self.graph.name_of_kind("runtime", program.kind.runtime())),
                     Fix::AddProgram {
                         platform_id: platform.id,
                         app: app.to_owned(),
@@ -252,7 +253,7 @@ impl<'a> Comparing<'a> {
                 && edge.has_read(part)
                 && !found.values().any(|id| *id == workload.id)
             {
-                self.gone(workload, json!(name), Fix::Decommission);
+                self.gone(workload, Said::of(workload, name), Fix::Decommission);
             }
         }
 
@@ -338,8 +339,8 @@ impl<'a> Comparing<'a> {
 
     fn compare_relation(&mut self, entity: &Deployment, rel_type: RelationType, to: EntityKey, fix: Fix) {
         if !self.graph.related(entity, rel_type).any(|related| related == to) {
-            let label = self.graph.label(to);
-            self.field(entity, rel_type.name(), Value::Null, json!(label), fix);
+            let observed = Said::label(self.graph, to);
+            self.field(entity, rel_type.name(), Said::nothing(), observed, fix);
         }
     }
 
@@ -350,7 +351,7 @@ impl<'a> Comparing<'a> {
             return self.missing(
                 EntityType::Hop,
                 &name,
-                json!(self.graph.name_of_kind("hop", "cdn")),
+                Said::fixed(self.graph.name_of_kind("hop", "cdn")),
                 Fix::AddEdge(name.clone()),
             );
         };
@@ -386,19 +387,17 @@ impl<'a> Comparing<'a> {
                 workload_id,
                 ..RuleTarget::default()
             };
-            let answers = workload_id.map(|id| self.graph.label(EntityType::Workload.key(id)));
+            let answers = Said::name(self.graph, workload_id.map(|id| EntityType::Workload.key(id)));
 
             match self.rule_for(listener, Some(&route.host), route.path.as_deref()) {
                 Some(rule) => {
                     matched.insert(rule.id);
-                    let recorded = rule
-                        .target_workload_id
-                        .map(|id| self.graph.label(EntityType::Workload.key(id)));
+                    let recorded = rule.target_workload_id.map(|id| EntityType::Workload.key(id));
                     self.field(
                         rule,
                         "target_workload_id",
-                        json!(recorded),
-                        json!(answers),
+                        Said::name(self.graph, recorded),
+                        answers,
                         Fix::SetRuleTarget(target),
                     );
                 }
@@ -408,7 +407,7 @@ impl<'a> Comparing<'a> {
                         Some(parent),
                         EntityType::HopRule,
                         &format!("{}{}", route.host, route.path.as_deref().unwrap_or_default()),
-                        json!(answers),
+                        answers,
                         Fix::AddHopRule {
                             listener_id: listener.id,
                             match_host: Some(route.host.clone()),
@@ -441,7 +440,7 @@ impl<'a> Comparing<'a> {
                 Some(hop.into()),
                 EntityType::HopListener,
                 &hop.name,
-                json!(port),
+                Said::fixed(json!(port)),
                 Fix::AddHopListener {
                     hop_id: hop.id,
                     ip_id: None,
@@ -476,7 +475,7 @@ impl<'a> Comparing<'a> {
                 && rule.attributes["discovered"] == true
                 && !matched.contains(&rule.id)
             {
-                self.gone(rule, json!(rule.service()), Fix::Decommission);
+                self.gone(rule, Said::of(rule, json!(rule.service())), Fix::Decommission);
             }
         }
     }
@@ -489,7 +488,7 @@ impl<'a> Comparing<'a> {
                 self.missing(
                     EntityType::Hop,
                     &tunnel.name,
-                    json!(self.graph.name_of_kind("hop", "tunnel")),
+                    Said::fixed(self.graph.name_of_kind("hop", "tunnel")),
                     Fix::AddTunnel {
                         id: tunnel.id.clone(),
                         name: tunnel.name.clone(),
@@ -508,7 +507,7 @@ impl<'a> Comparing<'a> {
                 && is_in_use(hop.lifecycle)
                 && !edge.tunnels.iter().any(|tunnel| tunnel.id == id)
             {
-                self.gone(hop, json!(id), Fix::Decommission);
+                self.gone(hop, Said::of(hop, id), Fix::Decommission);
             }
         }
     }
@@ -531,7 +530,8 @@ impl<'a> Comparing<'a> {
 
     fn compare_tunnel(&mut self, tunnel: &ObservedTunnel, hop: &'a Hop) {
         let id = Fix::SetTunnel(tunnel.id.clone());
-        self.field(hop, "tunnel_id", json!(hop.tunnel_id()), json!(tunnel.id), id);
+        let recorded = Said::of(hop, json!(hop.tunnel_id()));
+        self.field(hop, "tunnel_id", recorded, Said::read(tunnel.id.as_str()), id);
         self.compare_tunnel_servers(tunnel, hop);
 
         let servers = self.graph.hosts_of(hop);
@@ -599,8 +599,18 @@ impl<'a> Comparing<'a> {
                 } else {
                     Fix::AddHost(server.into())
                 };
-                let before = recorded.first().filter(|_| is_moved).map(|server| &server.name);
-                self.field(hop, RelationType::RunsOn.name(), json!(before), json!(server.name), fix);
+                let before = recorded
+                    .first()
+                    .filter(|_| is_moved)
+                    .map(|server| EntityKey::from(*server));
+                let observed = Said::label(graph, server);
+                self.field(
+                    hop,
+                    RelationType::RunsOn.name(),
+                    Said::name(graph, before),
+                    observed,
+                    fix,
+                );
             }
 
             return;
@@ -630,8 +640,8 @@ impl<'a> Comparing<'a> {
                 self.field(
                     hop,
                     RelationType::RunsOn.name(),
-                    Value::Null,
-                    json!(server.name),
+                    Said::nothing(),
+                    Said::label(graph, server),
                     Fix::AddHost(server.into()),
                 );
             }
@@ -663,7 +673,7 @@ impl<'a> Comparing<'a> {
                 Some(hop.into()),
                 EntityType::Workload,
                 &app.service_name,
-                json!(observed.service),
+                Said::read(observed.service.as_str()),
                 Fix::AddWorkload {
                     server_id: *server_id,
                     workload: Box::new(app.clone()),
@@ -686,11 +696,11 @@ impl<'a> Comparing<'a> {
         match behind {
             Behind::Hop(proxy) => {
                 target.hop_id = Some(proxy.id);
-                name = Some(("target_hop_id", proxy.name.clone()));
+                name = Some(("target_hop_id", Said::label(self.graph, proxy)));
             }
             Behind::Workload(workload) => {
                 target.workload_id = Some(workload.id);
-                name = Some(("target_workload_id", self.graph.label(workload.into())));
+                name = Some(("target_workload_id", Said::label(self.graph, workload)));
             }
             Behind::NewApp(..) | Behind::Unknown => {}
         }
@@ -700,7 +710,7 @@ impl<'a> Comparing<'a> {
                 Some(listener.into()),
                 EntityType::HopRule,
                 &label,
-                json!(observed.service),
+                Said::read(observed.service.as_str()),
                 Fix::AddHopRule {
                     listener_id: listener.id,
                     match_host: observed.hostname.clone(),
@@ -720,15 +730,15 @@ impl<'a> Comparing<'a> {
             self.field(
                 rule,
                 "service",
-                json!(rule.service()),
-                json!(observed.service),
+                Said::of(rule, json!(rule.service())),
+                Said::read(observed.service.as_str()),
                 Fix::SetRuleTarget(target),
             );
         } else if let Some((field, name)) = name
             // A proxy that was found later is what really comes before the app...
             && (!has_target || target.hop_id.is_some() && target.hop_id != rule.target_hop_id)
         {
-            self.field(rule, field, Value::Null, json!(name), Fix::SetRuleTarget(target));
+            self.field(rule, field, Said::nothing(), name, Fix::SetRuleTarget(target));
         } else {
             self.recognized.insert(rule.into());
         }

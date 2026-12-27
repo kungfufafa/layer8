@@ -5,7 +5,7 @@ use laravel::time::Timestamp;
 
 use crate::ai::{lookups, tools};
 use crate::graph::{Draft, Graph};
-use crate::models::{EntityKey, Role};
+use crate::models::{Clearance, EntityKey, Role};
 
 const INSTRUCTIONS: &str = "\
 You are the assistant inside Layer8, where someone keeps the inventory of their infrastructure: \
@@ -125,14 +125,14 @@ pub struct Assistant {
     pub page: String,
     pub item: Option<EntityKey>,
     pub timezone: String,
-    /// What the person may do, which the AI doesn't go beyond.
-    pub role: Role,
+    /// What the person may do and see, which the AI doesn't go beyond.
+    pub access: Clearance,
 }
 
 #[ai::agent(max_steps = 24)]
 impl Agent for Assistant {
     fn instructions(&self) -> String {
-        match self.role {
+        match self.access.role {
             Role::Viewer => format!("{INSTRUCTIONS}\n\n{ONLY_LOOKS}"),
             Role::Admin | Role::Editor => INSTRUCTIONS.to_owned(),
         }
@@ -157,9 +157,10 @@ impl Agent for Assistant {
             tools::list_fields,
         ];
 
-        // Reading the accounts and servers again also saves what they correct...
-        match self.role {
+        // Reading the accounts and servers again also saves what they correct, for every client...
+        match self.access.role {
             Role::Viewer => looks,
+            _ if !self.access.sees_every_client() => looks.with(tools::propose_changes::tool()),
             Role::Admin | Role::Editor => looks
                 .with(lookups::read_accounts_and_servers::tool())
                 .with(tools::propose_changes::tool()),
@@ -168,14 +169,19 @@ impl Agent for Assistant {
 }
 
 impl Assistant {
-    pub async fn new(page: String, item: Option<EntityKey>, timezone: String, role: Role) -> laravel::Result<Self> {
+    pub async fn new(
+        page: String,
+        item: Option<EntityKey>,
+        timezone: String,
+        access: Clearance,
+    ) -> laravel::Result<Self> {
         Ok(Self {
-            graph: Mutex::new(Arc::new(Graph::load_with_ages().await?)),
+            graph: Mutex::new(Arc::new(Graph::load_for(&access).await?)),
             drafts: Mutex::default(),
             page,
             item,
             timezone,
-            role,
+            access,
         })
     }
 
@@ -184,7 +190,7 @@ impl Assistant {
     }
 
     pub async fn refresh(&self) -> laravel::Result<()> {
-        let graph = Arc::new(Graph::load_with_ages().await?);
+        let graph = Arc::new(Graph::load_for(&self.access).await?);
         *self.graph.lock().unwrap_or_else(PoisonError::into_inner) = graph;
 
         Ok(())

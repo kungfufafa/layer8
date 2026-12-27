@@ -5,7 +5,7 @@ use laravel::lang;
 use laravel::model::create;
 use laravel::validation::invalid;
 
-use crate::graph::{DifferenceOrigin, way_up};
+use crate::graph::{DifferenceOrigin, unseen, way_told, way_up};
 use crate::models::{ComputeNode, EntityKey, EntityType, Ip, Lifecycle, Relation, RelationType};
 
 /// The sync that makes a link: the account or server connection, and the name that it goes by now.
@@ -97,7 +97,7 @@ async fn link(
 
     db::transaction(async |_| {
         if rel_type == RelationType::RunsOn {
-            refuse_loop(from, to).await?;
+            refuse_loop(from, to, &[]).await?;
         }
 
         if rel_type.is_exclusive() {
@@ -124,8 +124,9 @@ async fn link(
     .await
 }
 
-/// Refuses a server running on something that already runs on it, at any depth.
-pub async fn refuse_loop(from: EntityKey, to: EntityKey) -> laravel::Result<()> {
+/// Refuses a server running on something that already runs on it, at any depth. What an undo brings
+/// `back` is theirs like the server being saved, also where the request didn't find it.
+pub async fn refuse_loop(from: EntityKey, to: EntityKey, back: &[EntityKey]) -> laravel::Result<()> {
     if from.entity_type != EntityType::ComputeNode || to.entity_type != EntityType::ComputeNode {
         return Ok(());
     }
@@ -142,13 +143,22 @@ pub async fn refuse_loop(from: EntityKey, to: EntityKey) -> laravel::Result<()> 
         .into_iter()
         .map(|server| (server.id, server.name))
         .collect();
-    let name = |id: &u64| names.get(id).cloned().unwrap_or_default();
-    let way: Vec<_> = [from.id].iter().chain(&way).map(name).collect();
+    let hidden = unseen(
+        way.iter()
+            .map(|&id| EntityType::ComputeNode.key(id))
+            .filter(|key| *key != from && !back.contains(key)),
+    )
+    .await?;
+    let name = |id: &u64| {
+        let is_hidden = hidden.contains(&EntityType::ComputeNode.key(*id));
+        (!is_hidden).then(|| names.get(id).cloned().unwrap_or_default())
+    };
+    let way = way_told([from.id].iter().chain(&way).map(name));
 
     invalid!(relation => lang::get!(
         ":name would run on itself: :loop.",
-        name = name(&from.id),
-        loop = way.join(" → ")
+        name = name(&from.id).unwrap_or_default(),
+        loop = way
     ));
 }
 

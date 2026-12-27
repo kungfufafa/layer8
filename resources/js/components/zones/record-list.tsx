@@ -20,7 +20,8 @@ interface Props {
 
 /** Everything in the DNS of a domain, with what it's for. */
 export function RecordList({ records, domain, onRemove }: Props) {
-    const { canEdit } = useRole();
+    const { canEdit: mayEdit, canOpen } = useRole();
+    const canEdit = mayEdit && canOpen('/kept-records');
     const [text, setText] = useState('');
     const needle = text.trim().toLowerCase();
     const found = records.filter(({ name, type, content, purpose }) =>

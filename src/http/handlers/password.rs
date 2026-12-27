@@ -20,7 +20,7 @@ pub struct PasswordInput {
 }
 
 pub async fn edit(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
-    let graph = Graph::load().await?;
+    let graph = Graph::visible().await?;
 
     Ok(inertia::render(
         "Password/Edit",

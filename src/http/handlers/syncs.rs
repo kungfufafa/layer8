@@ -10,7 +10,7 @@ use crate::models::{EntityKey, GraphSetting, SshKey};
 use crate::sources::ObservedHost;
 
 pub async fn index() -> laravel::Result<Page> {
-    let graph = Graph::load().await?;
+    let graph = Graph::visible().await?;
     let accounts: Vec<Value> = graph
         .accounts
         .iter()

@@ -27,6 +27,8 @@ export interface PageLink {
     label: string;
     href: string;
     icon: TablerIcon;
+    /** Hidden from someone who sees only some clients, because it is about the whole installation. */
+    isForEveryClient?: boolean;
 }
 
 const entityPages = (...types: EntityType[]): PageLink[] =>
@@ -39,6 +41,7 @@ export interface MenuItem {
     pages: PageLink[];
     /** Shown only to admins, because nobody else may use it. */
     isForAdmins?: boolean;
+    isForEveryClient?: boolean;
 }
 
 const single = (label: string, href: string, icon: TablerIcon): MenuItem => ({
@@ -56,7 +59,7 @@ export const menu: { label?: string; items: MenuItem[] }[] = [
                 icon: IconAlertTriangle,
                 pages: [
                     { label: 'Masalah', href: '/problems', icon: IconAlertTriangle },
-                    { label: 'Evaluasi AI', href: '/evaluations', icon: IconSparkles },
+                    { label: 'Evaluasi AI', href: '/evaluations', icon: IconSparkles, isForEveryClient: true },
                 ],
             },
             single('Status', '/monitors', IconHeartbeat),
@@ -124,9 +127,9 @@ export const menu: { label?: string; items: MenuItem[] }[] = [
     {
         label: 'Sistem',
         items: [
-            single('Sinkronisasi', '/syncs', IconRefresh),
+            { ...single('Sinkronisasi', '/syncs', IconRefresh), isForEveryClient: true },
             single('Riwayat', '/changes', IconHistory),
-            single('Pengaturan', '/settings/edit', IconSettings),
+            { ...single('Pengaturan', '/settings/edit', IconSettings), isForEveryClient: true },
             { ...single('Pengguna', '/users', IconUsers), isForAdmins: true },
         ],
     },

@@ -1,7 +1,6 @@
 pub mod files;
 pub mod test;
 
-use laravel::auth::Authenticated;
 use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
 use laravel::validation::invalid;
@@ -13,8 +12,8 @@ use crate::graph::{Graph, SelfBackupState};
 use crate::http::handlers::backup_destinations::authorization;
 use crate::http::inventory::toast;
 use crate::models::{
-    Backup, BackupDestination, BackupPlan, BackupStatus, ComputeNode, DataStore, EntityKey, Role, SelfBackup,
-    ServerConnection, SshKey, User,
+    Backup, BackupDestination, BackupPlan, BackupStatus, Clearance, ComputeNode, DataStore, EntityKey, Role,
+    SelfBackup, SshKey,
 };
 use crate::sources::{FoundStore, find_databases};
 use crate::support::{credentials, rclone};
@@ -32,9 +31,15 @@ pub struct BackupInput {
     backup_plan_id: u64,
 }
 
-pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
-    let graph = Graph::load().await?;
-    let backups = Backup::query().latest(Backup::started_at).get().await?;
+pub async fn index() -> laravel::Result<Page> {
+    let graph = Graph::visible().await?;
+    let access = Clearance::current()?;
+    let mut backups = Backup::query().latest(Backup::started_at).get().await?;
+    for backup in &mut backups {
+        if !access.may_view_storage(backup.backup_destination_id) {
+            backup.hide_failures();
+        }
+    }
     let plans: Vec<Value> = graph
         .backup_plans
         .iter()
@@ -65,19 +70,22 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
             })
         })
         .collect();
-    let destinations = BackupDestination::query()
+    let mut destinations = BackupDestination::query()
         .order_by(BackupDestination::name)
         .get()
         .await?;
+    destinations.retain(|destination| access.may_view_storage(destination.id));
+    // Only admins accept a server's new key and install rclone, and why that failed can name folders of
+    // the server...
+    let is_admin = access.role == Role::Admin;
     let new_host_keys: Vec<u64> = destinations
         .iter()
-        .filter(|destination| destination.has_new_host_key())
+        .filter(|destination| is_admin && destination.has_new_host_key())
         .map(|destination| destination.id)
         .collect();
-    // Only admins install rclone, and why that failed can name folders of the server...
-    let installation = match user.role {
-        Role::Admin => rclone_installation().await?,
-        Role::Editor | Role::Viewer => None,
+    let installation = match is_admin {
+        true => rclone_installation().await?,
+        false => None,
     };
 
     Ok(inertia::render(
@@ -94,7 +102,7 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
             ssh_key => inertia::optional(SshKey::current),
             found => inertia::optional(found),
             "directory" => graph.directory(),
-            "self_backup" => if user.role == Role::Admin { Some(self_backup(&graph).await?) } else { None },
+            "self_backup" => if is_admin { Some(self_backup(&graph).await?) } else { None },
         },
     ))
 }
@@ -132,9 +140,9 @@ pub async fn store(Valid(input): Valid<BackupInput>) -> laravel::Result<Redirect
 
 /// The databases on every connected server, with whether they're backed up already.
 async fn found() -> laravel::Result<Vec<Value>> {
-    let graph = Graph::load().await?;
+    let graph = Graph::visible().await?;
     let private_key = SshKey::current().await?.decrypted()?;
-    let connections: Vec<ServerConnection> = ServerConnection::query().get().await?;
+    let connections = graph.connections.clone();
     let found = task::map(connections, 4, async |connection| -> laravel::Result<_> {
         let found = find_databases(&connection.login(), &private_key).await;
 

@@ -42,20 +42,25 @@ pub struct KnownSpecs<'a> {
 impl Graph {
     pub fn directory(&self) -> Vec<Listing> {
         self.keys()
-            .map(|key| Listing {
-                entity_type: key.entity_type,
-                id: key.id,
-                label: self.label(key),
-                lifecycle: self
-                    .row(key)
-                    .and_then(|row| serde_json::from_value(row["lifecycle"].clone()).ok()),
-                projects: self.effective_projects(key).ids,
-                client_id: match key.entity_type {
-                    EntityType::Project => self.find::<Project>(key.id).map(|project| project.client_id),
-                    _ => None,
-                },
-            })
+            .map(|key| self.listing(key))
+            .chain(self.offered().iter().cloned())
             .collect()
+    }
+
+    pub fn listing(&self, key: EntityKey) -> Listing {
+        Listing {
+            entity_type: key.entity_type,
+            id: key.id,
+            label: self.label(key),
+            lifecycle: self
+                .row(key)
+                .and_then(|row| serde_json::from_value(row["lifecycle"].clone()).ok()),
+            projects: self.effective_projects(key).ids,
+            client_id: match key.entity_type {
+                EntityType::Project => self.find::<Project>(key.id).map(|project| project.client_id),
+                _ => None,
+            },
+        }
     }
 
     pub fn connections(&self, key: EntityKey) -> Vec<Connection> {
@@ -70,7 +75,11 @@ impl Graph {
             entity: edge.from,
         });
 
-        outgoing.chain(incoming).collect()
+        // An item of the person's may point at a parent that is another client's...
+        outgoing
+            .chain(incoming)
+            .filter(|connection| self.limited.is_none() || self.row(connection.entity).is_some())
+            .collect()
     }
 
     pub fn not_applicable(&self, key: EntityKey) -> BTreeSet<&str> {

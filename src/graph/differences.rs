@@ -13,8 +13,8 @@ use laravel::time::civil::Date;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::graph::Graph;
 use crate::graph::billing::split_list;
+use crate::graph::{Graph, Said};
 use crate::models::{
     BillingCycle, ComputeNode, DataStore, Deployment, DnsRecord, Domain, EntityKey, EntityType, Environment,
     EnvironmentClass, Hop, HopCategory, HopListener, HostType, Ip, Lifecycle, LinkedAccount, Provider, RelationType,
@@ -41,15 +41,15 @@ pub type Reports = HashMap<(EntityKey, &'static str), Report>;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Report {
-    /// The name of the account or server.
-    pub source: String,
-    pub value: Value,
+    /// The account or server.
+    pub source: Said,
+    pub value: Said,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Confirmation {
-    /// The name of the account that reported it.
-    pub source: String,
+    /// The account or server that reported it.
+    pub source: Said,
     pub at: Timestamp,
 }
 
@@ -67,15 +67,15 @@ pub struct Difference {
     pub origin: DifferenceOrigin,
     #[serde(skip)]
     pub parent: Option<EntityKey>,
-    /// The name of the account or server that reported it.
-    pub source: String,
+    /// The account or server that reported it.
+    pub source: Said,
     pub kind: DifferenceKind,
     pub entity_type: EntityType,
     pub entity: Option<EntityKey>,
     pub label: String,
     pub field: Option<&'static str>,
-    pub recorded: Value,
-    pub observed: Value,
+    pub recorded: Said,
+    pub observed: Said,
     pub ignored_id: Option<u64>,
     #[serde(skip)]
     pub fix: Fix,
@@ -220,6 +220,10 @@ pub struct RuleTarget {
 
 impl Graph {
     pub fn compare(&self) -> Comparison {
+        if let Some(comparison) = self.whole_comparison() {
+            return comparison;
+        }
+
         let mut comparison = Comparison::default();
         let mut seen = HashSet::new();
 
@@ -247,7 +251,7 @@ impl Graph {
                 .confirmed
                 .extend(comparing.recognized.into_iter().map(|entity| {
                     let confirmation = Confirmation {
-                        source: account.name.clone(),
+                        source: Said::account(&account.name),
                         at,
                     };
                     (entity, confirmation)
@@ -273,7 +277,7 @@ impl Graph {
             comparison.reports.extend(comparing.reports);
             for entity in comparing.recognized {
                 comparison.confirmed.entry(entity).or_insert_with(|| Confirmation {
-                    source: server.name.clone(),
+                    source: Said::label(self, server),
                     at,
                 });
             }
@@ -460,7 +464,7 @@ impl<'a> Comparing<'a> {
             return self.missing(
                 EntityType::Domain,
                 &observed.name,
-                Value::Null,
+                Said::read(Value::Null),
                 Fix::AddDomain(observed.name.clone()),
             );
         };
@@ -486,8 +490,8 @@ impl<'a> Comparing<'a> {
             self.field(
                 domain,
                 "expires_on",
-                json!(renewal.and_then(|subscription| subscription.expires_on)),
-                json!(expires_on),
+                renewal.map_or_else(Said::nothing, |renewal| Said::of(renewal, json!(renewal.expires_on))),
+                Said::read(json!(expires_on)),
                 Fix::SetExpiry(expires_on),
             );
         }
@@ -497,8 +501,8 @@ impl<'a> Comparing<'a> {
             self.field(
                 renewal,
                 "auto_renew",
-                json!(renewal.auto_renew),
-                json!(auto_renew),
+                Said::of(renewal, json!(renewal.auto_renew)),
+                Said::read(json!(auto_renew)),
                 Fix::SetAutoRenew(auto_renew),
             );
         }
@@ -522,8 +526,8 @@ impl<'a> Comparing<'a> {
             self.field(
                 domain,
                 "nameservers",
-                json!(recorded),
-                json!(nameservers),
+                Said::of(domain, json!(recorded)),
+                Said::read(json!(nameservers)),
                 Fix::SetNameservers(nameservers),
             );
         }
@@ -533,12 +537,12 @@ impl<'a> Comparing<'a> {
         let recorded = self
             .graph
             .related(domain, role)
-            .find_map(|key| self.graph.find::<Provider>(key.id));
+            .find(|key| self.graph.find::<Provider>(key.id).is_some());
 
         self.field(
             domain,
             role.name(),
-            json!(recorded.map(|provider| &provider.name)),
+            Said::name(self.graph, recorded),
             self.provider_name(),
             Fix::SetDomainProvider(role),
         );
@@ -603,14 +607,15 @@ impl<'a> Comparing<'a> {
                 match recorded.next() {
                     Some(record) => {
                         let target = Fix::SetTarget(observed.target.clone());
-                        self.field(record, "target", json!(record.target), json!(observed.target), target);
+                        let recorded = Said::of(record, json!(record.target));
+                        self.field(record, "target", recorded, Said::read(json!(observed.target)), target);
                         self.compare_proxied(record, observed);
                     }
                     None if proves_ownership(&observed.target) => {}
                     None => self.missing(
                         EntityType::DnsRecord,
                         &format!("{} {}", observed.hostname, observed.record_type),
-                        json!(observed.target),
+                        Said::read(json!(observed.target)),
                         Fix::AddRecord(observed.clone()),
                     ),
                 }
@@ -618,7 +623,7 @@ impl<'a> Comparing<'a> {
 
             for record in recorded {
                 if self.is_in_use(record) && !is_made_by_host(hostname, record_type) {
-                    self.gone(record, json!(record.target), Fix::Delete);
+                    self.gone(record, Said::of(record, json!(record.target)), Fix::Delete);
                 }
             }
         }
@@ -632,8 +637,8 @@ impl<'a> Comparing<'a> {
             self.field(
                 record,
                 "proxied",
-                json!(record.proxied),
-                json!(proxied),
+                Said::of(record, json!(record.proxied)),
+                Said::read(json!(proxied)),
                 Fix::SetProxied(proxied),
             );
         } else {
@@ -654,7 +659,12 @@ impl<'a> Comparing<'a> {
             Some(ip) => {
                 self.recognized.insert(ip.into());
             }
-            None => self.missing(EntityType::Ip, address, Value::Null, Fix::AddIp(address.to_owned())),
+            None => self.missing(
+                EntityType::Ip,
+                address,
+                Said::read(Value::Null),
+                Fix::AddIp(address.to_owned()),
+            ),
         }
     }
 
@@ -667,7 +677,7 @@ impl<'a> Comparing<'a> {
             self.missing(
                 EntityType::ComputeNode,
                 &observed.name,
-                json!(observed.address.as_ref().or(observed.reference.as_ref())),
+                Said::read(json!(observed.address.as_ref().or(observed.reference.as_ref()))),
                 Fix::AddServer(observed.clone()),
             );
             return None;
@@ -677,8 +687,8 @@ impl<'a> Comparing<'a> {
             self.field(
                 server,
                 "recorded_public_ip",
-                json!(server.recorded_public_ip()),
-                json!(address),
+                Said::of(server, json!(server.recorded_public_ip())),
+                Said::read(json!(address)),
                 Fix::SetAddress(address.clone()),
             );
         }
@@ -688,8 +698,8 @@ impl<'a> Comparing<'a> {
             self.field(
                 server,
                 "provider_ref",
-                json!(server.provider_ref),
-                json!(reference),
+                Said::of(server, json!(server.provider_ref)),
+                Said::read(json!(reference)),
                 Fix::SetReference(reference.clone()),
             );
         }
@@ -707,8 +717,8 @@ impl<'a> Comparing<'a> {
         self.field(
             server,
             RelationType::RunsOn.name(),
-            json!(recorded.map(|&recorded| self.graph.label(recorded))),
-            json!(self.graph.label(host)),
+            Said::name(self.graph, recorded.copied()),
+            Said::label(self.graph, host),
             Fix::SetHost(host),
         );
     }
@@ -720,7 +730,7 @@ impl<'a> Comparing<'a> {
                 self.missing(
                     EntityType::Subscription,
                     &observed.plan_name,
-                    json!(observed.reference),
+                    Said::read(json!(observed.reference)),
                     Fix::AddSubscription(observed.clone()),
                 );
             }
@@ -731,27 +741,30 @@ impl<'a> Comparing<'a> {
         self.field(
             subscription,
             "provider_ref",
-            json!(subscription.provider_ref),
-            json!(observed.reference),
+            Said::of(subscription, json!(subscription.provider_ref)),
+            Said::read(json!(observed.reference)),
             Fix::SetReference(observed.reference.clone()),
         );
         self.field(
             subscription,
             "auto_renew",
-            json!(subscription.auto_renew),
-            json!(observed.auto_renew),
+            Said::of(subscription, json!(subscription.auto_renew)),
+            Said::read(json!(observed.auto_renew)),
             Fix::SetAutoRenew(observed.auto_renew),
         );
         self.field(
             subscription,
             "price",
-            json!(
-                subscription
-                    .price
-                    .as_ref()
-                    .map(|price| money(price, &subscription.currency))
+            Said::of(
+                subscription,
+                json!(
+                    subscription
+                        .price
+                        .as_ref()
+                        .map(|price| money(price, &subscription.currency))
+                ),
             ),
-            json!(money(&observed.price, &observed.currency)),
+            Said::read(json!(money(&observed.price, &observed.currency))),
             Fix::SetPrice(observed.price.clone(), observed.currency.clone()),
         );
 
@@ -763,8 +776,8 @@ impl<'a> Comparing<'a> {
             self.field(
                 subscription,
                 "expires_on",
-                json!(subscription.expires_on),
-                json!(expires_on),
+                Said::of(subscription, json!(subscription.expires_on)),
+                Said::read(json!(expires_on)),
                 Fix::SetExpiry(expires_on),
             );
         }
@@ -778,8 +791,11 @@ impl<'a> Comparing<'a> {
             self.field(
                 subscription,
                 "billing_cycle",
-                months(subscription.billing_cycle, subscription.cycle_months),
-                months(Some(cycle), observed.cycle_months),
+                Said::of(
+                    subscription,
+                    months(subscription.billing_cycle, subscription.cycle_months),
+                ),
+                Said::read(months(Some(cycle), observed.cycle_months)),
                 Fix::SetCycle(cycle, observed.cycle_months),
             );
         }
@@ -789,13 +805,11 @@ impl<'a> Comparing<'a> {
                 .graph
                 .related(subscription, RelationType::Covers)
                 .any(|covered| covered == entity);
-            let name = json!(self.graph.label(entity));
-
             self.field(
                 subscription,
                 "covers",
-                if is_covered { name.clone() } else { Value::Null },
-                name,
+                Said::name(self.graph, is_covered.then_some(entity)),
+                Said::label(self.graph, entity),
                 Fix::Cover(entity),
             );
         }
@@ -870,7 +884,7 @@ impl<'a> Comparing<'a> {
                 && !self.recognized.contains(&server.into())
             {
                 let recorded = server.recorded_public_ip().or(server.provider_ref.as_deref());
-                self.gone(server, json!(recorded), Fix::Decommission);
+                self.gone(server, Said::of(server, json!(recorded)), Fix::Decommission);
             }
         }
 
@@ -895,7 +909,8 @@ impl<'a> Comparing<'a> {
                 && !is_listed
                 && !is_unknown
             {
-                self.gone(subscription, json!(subscription.provider_ref), Fix::Decommission);
+                let recorded = Said::of(subscription, json!(subscription.provider_ref));
+                self.gone(subscription, recorded, Fix::Decommission);
             }
         }
     }
@@ -906,46 +921,49 @@ impl<'a> Comparing<'a> {
         self.field(
             entity,
             "provider_id",
-            json!(recorded.map(|provider| &provider.name)),
+            Said::name(self.graph, recorded.map(EntityKey::from)),
             self.provider_name(),
             Fix::SetProvider,
         );
     }
 
-    fn provider_name(&self) -> Value {
-        json!(
-            self.provider
-                .map_or(self.account.name.as_str(), |provider| provider.name.as_str())
-        )
+    fn provider_name(&self) -> Said {
+        self.provider
+            .map_or_else(|| self.source(), |provider| Said::label(self.graph, provider))
     }
 
-    fn field(&mut self, entity: impl Into<EntityKey>, field: &'static str, recorded: Value, observed: Value, fix: Fix) {
+    fn source(&self) -> Said {
+        Said::account(&self.account.name)
+    }
+
+    fn field(&mut self, entity: impl Into<EntityKey>, field: &'static str, recorded: Said, observed: Said, fix: Fix) {
         let entity = entity.into();
         self.recognized.insert(entity);
         self.report(entity, field, observed.clone());
 
-        if recorded != observed {
+        if recorded.value != observed.value {
+            let difference = self.difference(
+                DifferenceKind::Changed,
+                entity.entity_type,
+                self.graph.label(entity),
+                fix,
+            );
             self.add(Difference {
                 entity: Some(entity),
                 field: Some(field),
                 recorded,
                 observed,
-                ..self.difference(
-                    DifferenceKind::Changed,
-                    entity.entity_type,
-                    self.graph.label(entity),
-                    fix,
-                )
+                ..difference
             });
         }
     }
 
-    fn report(&mut self, entity: EntityKey, field: &'static str, value: Value) {
-        let source = self.account.name.clone();
+    fn report(&mut self, entity: EntityKey, field: &'static str, value: Said) {
+        let source = self.source();
         self.reports.insert((entity, field), Report { source, value });
     }
 
-    fn missing(&mut self, entity_type: EntityType, label: &str, observed: Value, fix: Fix) {
+    fn missing(&mut self, entity_type: EntityType, label: &str, observed: Said, fix: Fix) {
         self.missing_in(None, entity_type, label, observed, fix);
     }
 
@@ -954,7 +972,7 @@ impl<'a> Comparing<'a> {
         parent: Option<EntityKey>,
         entity_type: EntityType,
         label: &str,
-        observed: Value,
+        observed: Said,
         fix: Fix,
     ) {
         self.add(Difference {
@@ -964,7 +982,7 @@ impl<'a> Comparing<'a> {
         });
     }
 
-    fn gone(&mut self, entity: impl Into<EntityKey>, recorded: Value, fix: Fix) {
+    fn gone(&mut self, entity: impl Into<EntityKey>, recorded: Said, fix: Fix) {
         let entity = entity.into();
 
         self.add(Difference {
@@ -979,14 +997,14 @@ impl<'a> Comparing<'a> {
             key: String::new(),
             origin: DifferenceOrigin::Account(self.account.id),
             parent: None,
-            source: self.account.name.clone(),
+            source: self.source(),
             kind,
             entity_type,
             entity: None,
             label,
             field: None,
-            recorded: Value::Null,
-            observed: Value::Null,
+            recorded: Said::nothing(),
+            observed: Said::nothing(),
             ignored_id: None,
             fix,
         }
@@ -1088,7 +1106,10 @@ impl<'a> ComparingServer<'a> {
                     Some(ip) => {
                         self.recognized.insert(ip.into());
                     }
-                    None => self.missing(EntityType::Ip, None, address, Value::Null, Fix::AddIp(address.clone())),
+                    None => {
+                        let observed = Said::read(Value::Null);
+                        self.missing(EntityType::Ip, None, address, observed, Fix::AddIp(address.clone()));
+                    }
                 }
             }
         }
@@ -1106,9 +1127,12 @@ impl<'a> ComparingServer<'a> {
         }
     }
 
-    /// What the source of this is called.
-    fn source(&self) -> &'a str {
-        self.panel.map_or(&self.server.name, |panel| &panel.name)
+    /// The panel, or the server that reads itself.
+    fn source(&self) -> Said {
+        self.panel.map_or_else(
+            || Said::label(self.graph, self.server),
+            |panel| Said::account(&panel.name),
+        )
     }
 
     fn compare_stores(&mut self, stores: &[ObservedStore]) -> Vec<u64> {
@@ -1124,7 +1148,7 @@ impl<'a> ComparingServer<'a> {
                     EntityType::DataStore,
                     None,
                     &expected_name,
-                    json!(observed.kind),
+                    Said::read(json!(observed.kind)),
                     Fix::AddDataStore {
                         server_id: self.server.id,
                         name: expected_name.clone(),
@@ -1153,7 +1177,7 @@ impl<'a> ComparingServer<'a> {
                         EntityType::DataResource,
                         Some(store.into()),
                         &format!("{} / {}", store.name, res.name),
-                        json!(res.kind),
+                        Said::read(json!(res.kind)),
                         Fix::AddDataResource {
                             store_id: store.id,
                             name: res.name.clone(),
@@ -1174,7 +1198,7 @@ impl<'a> ComparingServer<'a> {
                         .iter()
                         .any(|res| res.name.eq_ignore_ascii_case(&resource.name));
                     if !still_exists {
-                        self.gone(resource, json!(resource.name), Fix::Decommission);
+                        self.gone(resource, Said::of(resource, json!(resource.name)), Fix::Decommission);
                     }
                 }
             }
@@ -1242,7 +1266,7 @@ impl<'a> ComparingServer<'a> {
                     EntityType::Workload,
                     None,
                     &observed.service_name,
-                    json!(describe_listen(observed)),
+                    Said::read(json!(describe_listen(observed))),
                     Fix::AddWorkload {
                         server_id: self.server.id,
                         workload: Box::new(observed.clone()),
@@ -1260,8 +1284,8 @@ impl<'a> ComparingServer<'a> {
                 self.field(
                     app,
                     "framework_kind",
-                    json!(app.framework_kind),
-                    json!(framework),
+                    Said::of(app, json!(app.framework_kind)),
+                    Said::read(json!(framework)),
                     Fix::SetAppFramework(framework.clone()),
                 );
             }
@@ -1273,8 +1297,8 @@ impl<'a> ComparingServer<'a> {
                 self.field(
                     workload,
                     "runtime_kind",
-                    json!(workload.runtime_kind),
-                    json!(observed.runtime_kind),
+                    Said::of(workload, json!(workload.runtime_kind)),
+                    Said::read(json!(observed.runtime_kind)),
                     Fix::SetWorkloadRuntime(observed.runtime_kind.clone()),
                 );
             }
@@ -1293,7 +1317,7 @@ impl<'a> ComparingServer<'a> {
                 }
 
                 for (field, _, value) in &listens {
-                    self.report(workload.into(), field, value.clone());
+                    self.report(workload.into(), field, Said::read(value.clone()));
                 }
 
                 // All of it is corrected at once...
@@ -1303,8 +1327,8 @@ impl<'a> ComparingServer<'a> {
                     self.field(
                         workload,
                         field,
-                        recorded,
-                        value,
+                        Said::of(workload, recorded),
+                        Said::read(value),
                         Fix::SetWorkloadListen {
                             address: observed.listen_address.clone(),
                             port: observed.listen_port,
@@ -1316,12 +1340,11 @@ impl<'a> ComparingServer<'a> {
 
             let hosts: Vec<_> = self.graph.related(workload, RelationType::RunsOn).collect();
             if !hosts.contains(&EntityKey::from(self.server)) {
-                let recorded = hosts.first().map(|&host| self.graph.label(host));
                 self.field(
                     workload,
                     RelationType::RunsOn.name(),
-                    json!(recorded),
-                    json!(self.server.name),
+                    Said::name(self.graph, hosts.first().copied()),
+                    Said::label(self.graph, self.server),
                     Fix::SetHost(self.server.into()),
                 );
             }
@@ -1340,8 +1363,8 @@ impl<'a> ComparingServer<'a> {
                     self.field(
                         deployment,
                         RelationType::BindsTo.name(),
-                        Value::Null,
-                        json!(self.graph.label(key)),
+                        Said::nothing(),
+                        Said::label(self.graph, key),
                         Fix::BindData(key),
                     );
                 }
@@ -1371,7 +1394,7 @@ impl<'a> ComparingServer<'a> {
                 .iter()
                 .any(|observed| observed.service_name.eq_ignore_ascii_case(&app.service_name));
             if !still_present {
-                self.gone(workload, json!(app.service_name), Fix::Decommission);
+                self.gone(workload, Said::of(app, json!(app.service_name)), Fix::Decommission);
             }
         }
     }
@@ -1383,7 +1406,7 @@ impl<'a> ComparingServer<'a> {
                 EntityType::Hop,
                 None,
                 &expected_name,
-                json!(proxy.program),
+                Said::read(json!(proxy.program)),
                 Fix::AddProxy {
                     server_id: self.server.id,
                     name: expected_name.clone(),
@@ -1400,8 +1423,8 @@ impl<'a> ComparingServer<'a> {
             self.field(
                 hop,
                 "tls_mode",
-                Value::Null,
-                json!(TlsMode::Terminate),
+                Said::of(hop, json!(hop.tls_mode)),
+                Said::read(json!(TlsMode::Terminate)),
                 Fix::SetHopTlsMode(TlsMode::Terminate),
             );
         }
@@ -1412,8 +1435,8 @@ impl<'a> ComparingServer<'a> {
             self.field(
                 hop,
                 "config_location",
-                Value::Null,
-                json!(location),
+                Said::of(hop, json!(hop.config_location)),
+                Said::read(json!(location)),
                 Fix::SetHopConfig(location.clone()),
             );
         }
@@ -1447,8 +1470,8 @@ impl<'a> ComparingServer<'a> {
                     self.field(
                         listener,
                         "ip_id",
-                        Value::Null,
-                        json!(ip.address),
+                        Said::of(listener, json!(listener.ip_id)),
+                        Said::of(*ip, ip.address.as_str()),
                         Fix::SetListenerIp(ip.id),
                     );
                 } else {
@@ -1456,7 +1479,7 @@ impl<'a> ComparingServer<'a> {
                         EntityType::HopListener,
                         Some(hop.into()),
                         &format!("{}:{port}", ip.address),
-                        json!(hop.name),
+                        Said::of(hop, json!(hop.name)),
                         Fix::AddHopListener {
                             hop_id: hop.id,
                             ip_id: Some(ip.id),
@@ -1508,7 +1531,7 @@ impl<'a> ComparingServer<'a> {
                     EntityType::HopRule,
                     Some(listener.into()),
                     &rule_label(observed),
-                    json!(observed.target_port),
+                    Said::read(json!(observed.target_port)),
                     Fix::AddHopRule {
                         listener_id: listener.id,
                         match_host: observed.match_host.clone(),
@@ -1526,7 +1549,7 @@ impl<'a> ComparingServer<'a> {
                     let workload_changed =
                         target_workload_id.is_some() && rule.target_workload_id != target_workload_id;
 
-                    let expected = target_workload_id.map(|id| self.graph.label(EntityType::Workload.key(id)));
+                    let expected = target_workload_id.map(|id| EntityType::Workload.key(id));
                     let target = RuleTarget {
                         hop_id: rule.target_hop_id,
                         workload_id: target_workload_id.or(rule.target_workload_id),
@@ -1535,29 +1558,29 @@ impl<'a> ComparingServer<'a> {
                     };
 
                     if observed.target_port.is_some() {
-                        self.report(rule.into(), "target_port", json!(observed.target_port));
+                        self.report(rule.into(), "target_port", Said::read(json!(observed.target_port)));
                     }
-                    if expected.is_some() {
-                        self.report(rule.into(), "target_workload_id", json!(expected));
+                    if let Some(expected) = expected {
+                        self.report(rule.into(), "target_workload_id", Said::label(self.graph, expected));
                     }
 
                     if port_changed {
                         self.field(
                             rule,
                             "target_port",
-                            json!(rule.target_port),
-                            json!(observed.target_port),
+                            Said::of(rule, json!(rule.target_port)),
+                            Said::read(json!(observed.target_port)),
                             Fix::SetRuleTarget(target),
                         );
                     } else if workload_changed {
-                        let recorded = rule
-                            .target_workload_id
-                            .map(|id| self.graph.label(EntityType::Workload.key(id)));
                         self.field(
                             rule,
                             "target_workload_id",
-                            json!(recorded),
-                            json!(expected),
+                            Said::name(
+                                self.graph,
+                                rule.target_workload_id.map(|id| EntityType::Workload.key(id)),
+                            ),
+                            Said::name(self.graph, expected),
                             Fix::SetRuleTarget(target),
                         );
                     } else {
@@ -1579,7 +1602,7 @@ impl<'a> ComparingServer<'a> {
                     && !matched_rules.contains(&rule.id)
                     && (hop.managed_by.as_deref() == Some("ssh") || rule.attributes["discovered"] == true)
             }) {
-                self.gone(rule, json!(rule.target_port), Fix::Decommission);
+                self.gone(rule, Said::of(rule, json!(rule.target_port)), Fix::Decommission);
             }
         }
     }
@@ -1682,33 +1705,34 @@ impl<'a> ComparingServer<'a> {
             .or_else(|| self.graph.environments.first().map(|env| env.id))
     }
 
-    fn field(&mut self, entity: impl Into<EntityKey>, field: &'static str, recorded: Value, observed: Value, fix: Fix) {
+    fn field(&mut self, entity: impl Into<EntityKey>, field: &'static str, recorded: Said, observed: Said, fix: Fix) {
         let entity = entity.into();
         self.recognized.insert(entity);
         self.report(entity, field, observed.clone());
 
-        if recorded != observed {
+        if recorded.value != observed.value {
+            let difference = self.difference(
+                DifferenceKind::Changed,
+                entity.entity_type,
+                self.graph.label(entity),
+                fix,
+            );
             self.add(Difference {
                 entity: Some(entity),
                 field: Some(field),
                 recorded,
                 observed,
-                ..self.difference(
-                    DifferenceKind::Changed,
-                    entity.entity_type,
-                    self.graph.label(entity),
-                    fix,
-                )
+                ..difference
             });
         }
     }
 
-    fn report(&mut self, entity: EntityKey, field: &'static str, value: Value) {
-        let source = self.source().to_owned();
+    fn report(&mut self, entity: EntityKey, field: &'static str, value: Said) {
+        let source = self.source();
         self.reports.insert((entity, field), Report { source, value });
     }
 
-    fn missing(&mut self, entity_type: EntityType, parent: Option<EntityKey>, label: &str, observed: Value, fix: Fix) {
+    fn missing(&mut self, entity_type: EntityType, parent: Option<EntityKey>, label: &str, observed: Said, fix: Fix) {
         self.add(Difference {
             parent,
             observed,
@@ -1716,7 +1740,7 @@ impl<'a> ComparingServer<'a> {
         });
     }
 
-    fn gone(&mut self, entity: impl Into<EntityKey>, recorded: Value, fix: Fix) {
+    fn gone(&mut self, entity: impl Into<EntityKey>, recorded: Said, fix: Fix) {
         let entity = entity.into();
 
         self.add(Difference {
@@ -1731,14 +1755,14 @@ impl<'a> ComparingServer<'a> {
             key: String::new(),
             origin: self.origin,
             parent: None,
-            source: self.source().to_owned(),
+            source: self.source(),
             kind,
             entity_type,
             entity: None,
             label,
             field: None,
-            recorded: Value::Null,
-            observed: Value::Null,
+            recorded: Said::nothing(),
+            observed: Said::nothing(),
             ignored_id: None,
             fix,
         }
@@ -1752,13 +1776,13 @@ impl<'a> ComparingServer<'a> {
     }
 }
 
-fn difference_key(difference: &Difference) -> String {
+pub(super) fn difference_key(difference: &Difference) -> String {
     [
         difference.entity_type.name(),
         &difference.label,
         difference.field.unwrap_or_default(),
-        &difference.recorded.to_string(),
-        &difference.observed.to_string(),
+        &difference.recorded.value.to_string(),
+        &difference.observed.value.to_string(),
     ]
     .join("|")
 }

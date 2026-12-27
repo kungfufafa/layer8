@@ -13,7 +13,7 @@ use serde_json::{Map, Value, json};
 use crate::graph::billing::split_list;
 use crate::graph::edge::{EdgeTarget, NO_SERVER};
 use crate::graph::paths::covers_host;
-use crate::graph::{Coverage, Graph, IssueKind, Path, StepNote, Target, ZoneIssue};
+use crate::graph::{Coverage, Graph, IssueKind, Path, Said, StepNote, Target, ZoneIssue};
 use crate::models::{
     App, Backup, BackupPlan, Certificate, ComputeCategory, ComputeNode, DataResource, DataStore, Deployment, DnsRecord,
     Domain, EntityKey, EntityType, Environment, EnvironmentClass, Exposure, FieldState, Hop, HopCategory, HopListener,
@@ -58,8 +58,69 @@ pub struct Problem {
     pub severity: Severity,
     pub entity: EntityKey,
     pub label: String,
-    pub host: Option<String>,
-    pub values: Map<String, Value>,
+    pub host: Option<Said>,
+    pub values: Values,
+    /// The other items that its words name.
+    #[serde(skip)]
+    pub others: Vec<EntityKey>,
+    /// Only true because of something that the person reading it doesn't see.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub has_hidden_cause: bool,
+    /// The person reading it sees the item but may not change it, nor mark it as checked.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub is_unchangeable: bool,
+}
+
+impl Problem {
+    /// The hostname that it's about, if any.
+    pub fn host(&self) -> Option<&str> {
+        self.host.as_ref().map(Said::as_str)
+    }
+}
+
+/// What a problem says, by name, each with where it comes from.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Values(Vec<(&'static str, Said)>);
+
+impl Values {
+    pub fn get(&self, name: &str) -> Option<&Value> {
+        self.0.iter().find(|(own, _)| *own == name).map(|(_, said)| &said.value)
+    }
+
+    pub fn to_map(&self) -> Map<String, Value> {
+        self.0
+            .iter()
+            .map(|(name, said)| ((*name).to_owned(), said.value.clone()))
+            .collect()
+    }
+
+    /// Every value as `tell` tells it, or nothing when it doesn't tell one of them.
+    pub(super) fn told(&self, tell: impl Fn(&Said) -> Option<Said>) -> Option<Self> {
+        self.0
+            .iter()
+            .map(|(name, said)| Some((*name, tell(said)?)))
+            .collect::<Option<_>>()
+            .map(Self)
+    }
+
+    pub(super) fn insert(&mut self, name: &'static str, value: Said) {
+        self.0.retain(|(own, _)| *own != name);
+        self.0.push((name, value));
+    }
+}
+
+impl std::ops::Index<&str> for Values {
+    type Output = Value;
+
+    fn index(&self, name: &str) -> &Value {
+        self.get(name).unwrap_or(&Value::Null)
+    }
+}
+
+impl Serialize for Values {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_map(self.0.iter().map(|(name, said)| (name, &said.value)))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Enum, Schema)]
@@ -156,8 +217,31 @@ pub enum ProblemCode {
 }
 
 impl Graph {
-    /// Everything in the inventory that is wrong, risky, or still unknown, most severe first.
+    /// Everything in the inventory that is wrong, risky, or still unknown, most severe first. A part
+    /// tells what the whole inventory finds, and finds itself only what it read for too long and how it
+    /// differs from providers.
     pub fn problems(&self, paths: &[Path]) -> Vec<Problem> {
+        let mut problems = match self.told_problems() {
+            Some(problems) => problems,
+            None => self.found_problems(paths),
+        };
+        let mut findings = Findings {
+            graph: self,
+            problems: Vec::new(),
+        };
+        findings.check_staleness();
+        findings.check_providers();
+        problems.extend(findings.problems);
+        for problem in &mut problems {
+            problem.is_unchangeable = !self.may_change(problem.entity);
+        }
+        problems.sort_by(|a, b| (a.severity, a.code, &a.label).cmp(&(b.severity, b.code, &b.label)));
+
+        problems
+    }
+
+    /// What is wrong in this graph itself, besides what it read.
+    pub(super) fn found_problems(&self, paths: &[Path]) -> Vec<Problem> {
         let mut findings = Findings {
             graph: self,
             problems: Vec::new(),
@@ -186,13 +270,8 @@ impl Graph {
         findings.check_subscriptions(paths);
         findings.check_coverage();
         findings.check_profiles();
-        findings.check_staleness();
-        findings.check_providers();
 
-        let mut problems = findings.problems;
-        problems.sort_by(|a, b| (a.severity, a.code, &a.label).cmp(&(b.severity, b.code, &b.label)));
-
-        problems
+        findings.problems
     }
 }
 
@@ -205,17 +284,35 @@ struct Findings<'a> {
 struct Finding<'a>(Option<&'a mut Problem>);
 
 impl Finding<'_> {
-    fn on(mut self, host: &str) -> Self {
+    fn on(mut self, host: Said) -> Self {
         if let Some(problem) = &mut self.0 {
-            problem.host = Some(host.to_owned());
+            problem.host = Some(host);
         }
 
         self
     }
 
-    fn with(mut self, name: &str, value: impl Into<Value>) -> Self {
+    fn with(mut self, name: &'static str, value: Said) -> Self {
         if let Some(problem) = &mut self.0 {
-            problem.values.insert(name.to_owned(), value.into());
+            problem.values.insert(name, value);
+        }
+
+        self
+    }
+
+    /// A value that the item of the problem holds itself.
+    fn own(self, name: &'static str, value: impl Into<Value>) -> Self {
+        let entity = self.0.as_ref().map(|problem| problem.entity);
+
+        match entity {
+            Some(entity) => self.with(name, Said::of(entity, value)),
+            None => self,
+        }
+    }
+
+    fn naming(mut self, others: impl IntoIterator<Item = EntityKey>) -> Self {
+        if let Some(problem) = &mut self.0 {
+            problem.others = others.into_iter().collect();
         }
 
         self
@@ -236,7 +333,10 @@ impl Findings<'_> {
             entity,
             label: self.graph.label(entity),
             host: None,
-            values: Map::new(),
+            values: Values::default(),
+            others: Vec::new(),
+            has_hidden_cause: false,
+            is_unchangeable: false,
         });
 
         Finding(self.problems.last_mut())
@@ -256,7 +356,7 @@ impl Findings<'_> {
             return Finding(None);
         }
 
-        self.add(severity, code, entity).with("field", field)
+        self.add(severity, code, entity).with("field", Said::fixed(field))
     }
 
     fn check_providers(&mut self) {
@@ -265,16 +365,23 @@ impl Findings<'_> {
                 continue;
             };
 
+            // The key repeats both sides...
+            let behind = [&difference.source, &difference.recorded, &difference.observed]
+                .into_iter()
+                .flat_map(|said| said.from.items().to_vec());
+            let key = Said::items(iter::once(entity).chain(behind), difference.key);
+
             self.add(Severity::Warning, ProblemCode::DiffersFromProvider, entity)
-                .with("key", difference.key)
+                .with("key", key)
                 .with("source", difference.source)
-                .with("field", difference.field)
+                .with("field", Said::fixed(difference.field))
                 .with("recorded", difference.recorded)
                 .with("observed", difference.observed);
         }
     }
 
     fn check_paths(&mut self, paths: &[Path]) {
+        let graph = self.graph;
         let used: HashSet<EntityKey> = paths.iter().flat_map(|path| &path.reached).copied().collect();
 
         for path in paths {
@@ -282,7 +389,7 @@ impl Findings<'_> {
 
             if path.has(StepNote::HopLoop) || path.has(StepNote::CnameLoop) {
                 self.add(Severity::Error, ProblemCode::PathLoop, subdomain)
-                    .on(&path.host);
+                    .on(host(graph, path));
             }
 
             let dead_end = path.steps.iter().find(|step| {
@@ -310,10 +417,11 @@ impl Findings<'_> {
                     _ => Severity::Warning,
                 };
                 let note = serde_json::to_value(step.note).unwrap_or_default();
+                let host = host(graph, path);
                 self.add(severity, ProblemCode::PathIncomplete, subdomain)
-                    .on(&path.host)
-                    .with("note", note)
-                    .with("at", step.label.clone());
+                    .on(host)
+                    .with("note", Said::fixed(note))
+                    .with("at", Said::words(&step.label));
             }
         }
 
@@ -367,7 +475,7 @@ impl Findings<'_> {
                     TunnelStatus::Healthy | TunnelStatus::Unknown => continue,
                 };
                 self.add(severity, ProblemCode::TunnelDown, hop)
-                    .with("status", json!(tunnel.status));
+                    .with("status", Said::read(json!(tunnel.status)));
             }
         }
     }
@@ -387,8 +495,8 @@ impl Findings<'_> {
                 && !is_own_process
             {
                 self.add(Severity::Error, ProblemCode::PortMismatch, rule)
-                    .with("target_port", target_port)
-                    .with("listen_port", listen_port);
+                    .own("target_port", target_port)
+                    .with("listen_port", Said::items(target.map(EntityKey::from), listen_port));
             }
         }
 
@@ -402,8 +510,9 @@ impl Findings<'_> {
                 continue;
             }
 
+            let count = Said::items(rules.iter().map(|rule| EntityKey::from(*rule)), rules.len());
             self.add(Severity::Error, ProblemCode::DuplicateMatch, rules[0])
-                .with("count", rules.len());
+                .with("count", count);
         }
 
         for listeners in duplicates(
@@ -432,17 +541,19 @@ impl Findings<'_> {
                 continue;
             }
 
-            let address = listeners[0]
-                .ip_id
-                .map(|id| self.graph.label(EntityType::Ip.key(id)))
-                .unwrap_or_default();
+            // Its address rather than its label, which tells apart addresses that look alike elsewhere...
+            let ip = listeners[0].ip_id.and_then(|id| self.graph.find::<Ip>(id));
+            let address = ip.map_or("", |ip| ip.address.as_str());
+            let address = format!("{address}:{}", listeners[0].port.unwrap_or_default());
+            let ip = ip.map(EntityKey::from);
+            let all = listeners.iter().map(|listener| EntityKey::from(*listener));
 
             self.add(Severity::Error, ProblemCode::ListenerConflict, listeners[0])
                 .with(
                     "address",
-                    format!("{address}:{}", listeners[0].port.unwrap_or_default()),
+                    Said::items(ip.into_iter().chain([listeners[0].into()]), address),
                 )
-                .with("count", listeners.len());
+                .with("count", Said::items(all, listeners.len()));
         }
 
         for workloads in duplicates(
@@ -474,21 +585,23 @@ impl Findings<'_> {
             }
 
             let address = workloads[0].listen_address.clone().unwrap_or_default();
+            let all = workloads.iter().map(|workload| EntityKey::from(*workload));
 
             self.add(Severity::Warning, ProblemCode::ListenConflict, workloads[0])
-                .with(
+                .own(
                     "address",
                     format!("{address}:{}", workloads[0].listen_port.unwrap_or_default()),
                 )
-                .with("count", workloads.len());
+                .with("count", Said::items(all, workloads.len()));
         }
     }
 
     fn check_dns(&mut self, paths: &[Path]) {
+        let graph = self.graph;
         for subdomain in &self.graph.subdomains {
             if subdomain.domain_id.is_none() {
                 self.add(Severity::Error, ProblemCode::SubdomainOrphan, subdomain)
-                    .on(&subdomain.hostname);
+                    .on(Said::label(graph, subdomain));
             }
 
             let has_dns = self
@@ -504,7 +617,7 @@ impl Findings<'_> {
 
             if !has_dns && has_app && subdomain.lifecycle != Lifecycle::Planned {
                 self.add(Severity::Error, ProblemCode::DnsMissing, subdomain)
-                    .on(&subdomain.hostname);
+                    .on(Said::label(graph, subdomain));
             }
         }
 
@@ -519,7 +632,8 @@ impl Findings<'_> {
         }
 
         for path in paths {
-            let Some(address) = &path.address else { continue };
+            let Some(words) = &path.address else { continue };
+            let address = words.text.as_str();
             let is_production = path.workload_id.is_some_and(|id| self.graph.is_production(id));
 
             if !is_production || !path.listeners.is_empty() {
@@ -540,15 +654,17 @@ impl Findings<'_> {
                     ProblemCode::ProdDnsOtherEnv,
                     EntityType::Subdomain.key(path.subdomain_id),
                 )
-                .on(&path.host)
-                .with("target", address.as_str())
-                .with("server", server.name.as_str());
+                .on(host(graph, path))
+                .with("target", Said::words(words))
+                .with("server", Said::label(graph, server));
             }
         }
     }
 
     fn check_target(&mut self, record: &DnsRecord) {
-        let host = self.graph.label(EntityType::Subdomain.key(record.subdomain_id));
+        let graph = self.graph;
+        let subdomain = EntityType::Subdomain.key(record.subdomain_id);
+        let host = self.graph.label(subdomain);
         let target = record.target.trim_end_matches('.');
         let edge = self.graph.edge_of(record, &host);
 
@@ -585,12 +701,13 @@ impl Findings<'_> {
         };
 
         self.add(severity, ProblemCode::DnsDangling, record)
-            .on(&host)
-            .with("target", target)
-            .with("reason", reason);
+            .on(Said::label(graph, subdomain))
+            .own("target", target)
+            .with("reason", Said::fixed(reason));
     }
 
     fn check_tls(&mut self, paths: &[Path]) {
+        let graph = self.graph;
         for path in paths {
             let listeners: Vec<_> = path
                 .listeners
@@ -632,36 +749,44 @@ impl Findings<'_> {
                 });
 
             let uncovered = listeners.iter().find_map(|listener| {
-                let hostnames: Vec<_> = certificates_of(listener)
+                let certificates = certificates_of(listener);
+                let hostnames: Vec<_> = certificates
                     .iter()
                     .flat_map(|certificate| split_list(&certificate.hostnames))
                     .collect();
 
                 // Visitors come in at a wildcard with the names below it...
-                let mut visited: Vec<_> = self
+                let mut visited: Vec<(&str, EntityKey)> = self
                     .graph
                     .active_rules_at((*listener).into())
                     .filter(|rule| self.graph.is_for(rule, &path.host))
-                    .filter_map(|rule| rule.match_host.as_deref())
+                    .filter_map(|rule| Some((rule.match_host.as_deref()?, rule.into())))
                     .collect();
 
                 if visited.is_empty() {
-                    visited.push(&path.host);
+                    visited.push((&path.host, subdomain));
                 }
 
-                visited.retain(|host| !hostnames.iter().any(|name| covers_host(name, host)));
+                visited.retain(|(host, _)| !hostnames.iter().any(|name| covers_host(name, host)));
 
-                (!hostnames.is_empty() && !visited.is_empty()).then(|| (hostnames.join(", "), visited.join(", ")))
+                (!hostnames.is_empty() && !visited.is_empty()).then(|| {
+                    let certificates = certificates.iter().map(|certificate| EntityKey::from(*certificate));
+                    let missing: Vec<&str> = visited.iter().map(|(host, _)| *host).collect();
+                    (
+                        Said::items(certificates, hostnames.join(", ")),
+                        Said::items(visited.iter().map(|(_, key)| *key), missing.join(", ")),
+                    )
+                })
             });
 
             if !is_terminated {
                 self.add(Severity::Warning, ProblemCode::TlsTerminationUnknown, subdomain)
-                    .on(&path.host);
+                    .on(host(graph, path));
             }
 
             if let Some((hostnames, missing)) = uncovered {
                 self.add(Severity::Error, ProblemCode::CertHostname, subdomain)
-                    .on(&path.host)
+                    .on(host(graph, path))
                     .with("hostnames", hostnames)
                     .with("missing", missing);
             }
@@ -685,31 +810,28 @@ impl Findings<'_> {
 
     fn check_addresses(&mut self) {
         for ip in &self.graph.ips {
-            let cidr = ip
-                .network_id
-                .and_then(|id| self.graph.find::<Network>(id))
-                .and_then(|network| network.cidr.as_deref());
+            let network = ip.network_id.and_then(|id| self.graph.find::<Network>(id));
+            let cidr = network.and_then(|network| network.cidr.as_deref());
 
-            let (Some(cidr), Ok(address)) = (cidr, ip.address.parse::<IpAddr>()) else {
+            let (Some(network), Some(cidr), Ok(address)) = (network, cidr, ip.address.parse::<IpAddr>()) else {
                 continue;
             };
 
             if cidr.parse::<Cidr>().is_ok_and(|range| !range.contains(address)) {
                 self.add(Severity::Error, ProblemCode::IpOutsideCidr, ip)
-                    .with("cidr", cidr);
+                    .with("cidr", Said::of(network, cidr));
             }
         }
     }
 
     fn check_references(&mut self) {
+        let graph = self.graph;
         // A DNS record that points at a decommissioned IP is reported as dangling instead...
         for edge in self.graph.edges.iter().filter(|edge| edge.via != "target") {
             if self.graph.is_decommissioned(edge.to) {
-                let target = self.graph.label(edge.to);
-
                 self.add(Severity::Error, ProblemCode::RefsDecommissioned, edge.from)
-                    .with("target", target)
-                    .with("target_type", edge.to.entity_type.name());
+                    .with("target", Said::label(graph, edge.to))
+                    .with("target_type", Said::fixed(edge.to.entity_type.name()));
             }
         }
     }
@@ -750,6 +872,7 @@ impl Findings<'_> {
     }
 
     fn check_exposure(&mut self) {
+        let graph = self.graph;
         for listener in &self.graph.listeners {
             let database = self
                 .graph
@@ -757,21 +880,24 @@ impl Findings<'_> {
                 .filter(|_| listener.lifecycle == Lifecycle::Active && self.graph.is_open_to_anyone(listener));
 
             if let Some(database) = database {
+                let rules = self.graph.active_rules_at(listener.into()).map(EntityKey::from);
+                let behind = Said::items(iter::once(listener.into()).chain(rules), database);
                 self.missing(Severity::Error, ProblemCode::DatabaseExposed, listener, "public_access")
-                    .with("database", database);
+                    .with("database", behind);
             }
         }
 
         for store in &self.graph.data_stores {
             if let Some((server, port)) = self.graph.open_port_of(store) {
                 self.missing(Severity::Warning, ProblemCode::DatabaseExposed, store, "public_access")
-                    .with("server", server.name.as_str())
-                    .with("port", port);
+                    .with("server", Said::label(graph, server))
+                    .with("port", Said::read(port));
             }
         }
     }
 
     fn check_resilience(&mut self, paths: &[Path]) {
+        let graph = self.graph;
         for deployment in self.graph.deployments.iter().filter(|it| self.graph.is_critical(it)) {
             for target in self.graph.related(deployment, RelationType::DependsOn) {
                 let is_hard = self
@@ -782,11 +908,9 @@ impl Findings<'_> {
                 if let Some(target) = self.graph.find::<Deployment>(target.id).filter(|_| is_hard)
                     && let Some(reason) = self.weakness_of(target)
                 {
-                    let label = self.graph.label(target.into());
-
                     self.add(Severity::Error, ProblemCode::TierInversion, deployment)
-                        .with("target", label)
-                        .with("reason", reason);
+                        .with("target", Said::label(graph, target))
+                        .with("reason", Said::fixed(reason));
                 }
             }
 
@@ -804,23 +928,26 @@ impl Findings<'_> {
                     workload.fewest_instances().unwrap_or(1) as usize,
                 );
 
+                let server = Said::label(graph, machine);
                 if instances > 1 {
+                    let counted = hosts.iter().map(|host| EntityKey::from(*host));
                     self.add(Severity::Warning, ProblemCode::SpofHost, workload)
-                        .with("server", machine.name.as_str())
-                        .with("instances", instances);
+                        .with("server", server)
+                        .with("instances", Said::items(counted.chain([workload.into()]), instances));
                 } else if !self.graph.is_restarted_elsewhere(machine) {
                     self.add(Severity::Info, ProblemCode::SpofHost, workload)
-                        .with("server", machine.name.as_str());
+                        .with("server", server);
                 }
             }
         }
 
         for (hop, apps) in self.graph.single_ways(paths) {
             let names: Vec<&str> = apps.iter().take(3).map(|app| app.service_name.as_str()).collect();
+            let all = || apps.iter().map(|app| EntityKey::from(*app));
 
             self.missing(Severity::Warning, ProblemCode::SpofHop, hop, "standby")
-                .with("count", apps.len())
-                .with("apps", names.join(", "));
+                .with("count", Said::items(all(), apps.len()))
+                .with("apps", Said::items(all(), names.join(", ")));
         }
     }
 
@@ -873,20 +1000,21 @@ impl Findings<'_> {
 
             if age > max {
                 self.add(Severity::Warning, ProblemCode::RestoreStale, store)
-                    .with("days", age)
-                    .with("max", max);
+                    .own("days", age)
+                    .with("max", Said::fixed(max));
             }
         }
     }
 
     fn check_backups(&mut self) {
+        let graph = self.graph;
         for store in &self.graph.data_stores {
             if let Some(machine) = self.graph.machine_under_backup(store) {
                 let is_planned = self.graph.plan_of(store.id).is_some();
 
                 self.add(Severity::Warning, ProblemCode::BackupSameServer, store)
-                    .with("server", machine.name.as_str())
-                    .with("is_planned", is_planned);
+                    .with("server", Said::label(graph, machine))
+                    .own("is_planned", is_planned);
             }
         }
 
@@ -898,21 +1026,21 @@ impl Findings<'_> {
             let finished = self.graph.finished_backups.iter().find(is_own);
             let tested = self.graph.tested_backups.iter().find(is_own);
 
-            if let Some(failure) = finished.and_then(|backup| backup.failure.as_deref()) {
+            if let Some((backup, failure)) = finished.and_then(|backup| Some((backup, backup.failure.as_deref()?))) {
                 self.add(Severity::Error, ProblemCode::BackupFailed, store)
-                    .with("reason", failure);
+                    .with("reason", Said::failure(backup.id, failure, false));
             }
 
             if self.graph.is_overdue(plan) {
                 let running = self.graph.running_backups.iter().find(is_own);
                 self.add(Severity::Error, ProblemCode::BackupOverdue, store)
-                    .with("is_running", running.is_some())
-                    .with("since", json!(running.or(finished).map(|backup| backup.started_at)));
+                    .own("is_running", running.is_some())
+                    .own("since", json!(running.or(finished).map(|backup| backup.started_at)));
             }
 
-            if let Some(failure) = tested.and_then(|backup| backup.test_failure.as_deref()) {
+            if let Some((backup, failure)) = tested.and_then(|backup| Some((backup, backup.test_failure.as_deref()?))) {
                 self.add(Severity::Error, ProblemCode::RestoreFailed, store)
-                    .with("reason", failure);
+                    .with("reason", Said::failure(backup.id, failure, true));
             }
         }
     }
@@ -927,7 +1055,7 @@ impl Findings<'_> {
 
             if monitor.status == MonitorStatus::Down {
                 self.add(Severity::Error, ProblemCode::NotAnswering, entity)
-                    .with("reason", monitor.failure.as_deref());
+                    .with("reason", Said::read(monitor.failure.as_deref()));
             }
 
             if let Some(expiry) = monitor.expiring_certificate(now) {
@@ -938,12 +1066,13 @@ impl Findings<'_> {
                     Severity::Warning
                 };
                 self.add(severity, ProblemCode::CertificateExpiring, entity)
-                    .with("days", days);
+                    .with("days", Said::read(days));
             }
         }
     }
 
     fn check_people(&mut self) {
+        let graph = self.graph;
         for deployment in &self.graph.deployments {
             let people: Vec<_> = self
                 .graph
@@ -953,12 +1082,12 @@ impl Findings<'_> {
 
             for person in people.iter().filter(|person| !person.active) {
                 self.add(Severity::Warning, ProblemCode::PicInactive, deployment)
-                    .with("person", person.name.as_str());
+                    .with("person", Said::label(graph, *person));
             }
 
             if self.graph.is_critical(deployment) && people.len() == 1 {
                 self.add(Severity::Warning, ProblemCode::Tier1SinglePic, deployment)
-                    .with("person", people[0].name.as_str());
+                    .with("person", Said::label(graph, people[0]));
             }
         }
     }
@@ -986,9 +1115,10 @@ impl Findings<'_> {
             }
 
             if care.nameservers_match == Some(false) {
+                let hosts = self.graph.related(domain, RelationType::DnsHostedAt);
                 self.add(Severity::Error, ProblemCode::DomainNsMismatch, domain)
-                    .with("dns_host", care.dns_host)
-                    .with("nameservers", domain.nameservers.clone());
+                    .with("dns_host", Said::items(hosts, care.dns_host))
+                    .own("nameservers", domain.nameservers.clone());
             }
         }
     }
@@ -1002,27 +1132,27 @@ impl Findings<'_> {
 
             if records.is_broken {
                 self.add(Severity::Error, ProblemCode::NameserversSilent, domain)
-                    .with("nameservers", domain.nameservers.clone());
+                    .own("nameservers", domain.nameservers.clone());
                 continue;
             }
 
             let Some(arrival) = route.arrivals.first() else {
-                if route.mailbox.is_some() {
+                if let Some(mailbox) = route.mailbox {
                     self.add(Severity::Error, ProblemCode::MailUndeliverable, domain)
-                        .with("mailbox", route.mailbox);
+                        .with("mailbox", mailbox);
                 }
                 continue;
             };
 
             if let Some(server) = records.servers.iter().find(|server| server.addresses.is_empty()) {
                 self.add(Severity::Error, ProblemCode::MailUndeliverable, domain)
-                    .with("host", server.host.clone());
+                    .with("host", Said::read(server.host.as_str()));
             }
 
             if route.is_detour {
                 self.add(Severity::Warning, ProblemCode::MailDetour, domain)
                     .with("arrival", arrival.clone())
-                    .with("mailbox", route.mailbox.clone());
+                    .with("mailbox", route.mailbox.clone().unwrap_or_else(Said::nothing));
             }
 
             // A spare server elsewhere is fine, unless that's a service with mailboxes of its own...
@@ -1033,7 +1163,7 @@ impl Findings<'_> {
                     .any(|server| MailService::of_host(&server.host).is_some())
             {
                 self.add(Severity::Warning, ProblemCode::MailSplit, domain)
-                    .with("places", route.arrivals.join(", "));
+                    .with("places", Said::joined(&route.arrivals, ", "));
             }
 
             let slowest = records.servers.iter().max_by_key(|server| server.greeting_ms);
@@ -1042,8 +1172,8 @@ impl Findings<'_> {
                 && greeting_ms >= SLOW_GREETING_MS
             {
                 self.add(Severity::Warning, ProblemCode::MailServerSlow, domain)
-                    .with("host", server.host.clone())
-                    .with("seconds", greeting_ms / 1000);
+                    .with("host", Said::read(server.host.as_str()))
+                    .with("seconds", Said::read(greeting_ms / 1000));
             }
 
             self.check_senders(domain, records, route.sender);
@@ -1058,7 +1188,7 @@ impl Findings<'_> {
         match &records.spf {
             None => {
                 self.add(Severity::Warning, ProblemCode::SpfMissing, domain)
-                    .with("include", include);
+                    .with("include", Said::fixed(include));
             }
             Some(spf) => {
                 if let Some(fault) = &spf.fault {
@@ -1070,14 +1200,14 @@ impl Findings<'_> {
                     };
 
                     self.add(Severity::Error, ProblemCode::SpfBroken, domain)
-                        .with("reason", reason)
-                        .with("detail", detail);
+                        .with("reason", Said::fixed(reason))
+                        .with("detail", Said::read(detail));
                 }
 
                 if let Some(service) = sender.filter(|service| !spf.includes.iter().any(|name| service.owns(name))) {
                     self.add(Severity::Warning, ProblemCode::SpfIncomplete, domain)
-                        .with("service", service.name)
-                        .with("include", service.spf);
+                        .with("service", Said::fixed(service.name))
+                        .with("include", Said::fixed(service.spf));
                 }
             }
         }
@@ -1086,8 +1216,8 @@ impl Findings<'_> {
             && !records.dkim.iter().any(|found| found == key)
         {
             self.add(Severity::Info, ProblemCode::DkimMissing, domain)
-                .with("service", service.name)
-                .with("key", key);
+                .with("service", Said::fixed(service.name))
+                .with("key", Said::fixed(key));
         }
 
         if records.dmarc.is_none() {
@@ -1117,16 +1247,17 @@ impl Findings<'_> {
 
             if conflicts > 0 {
                 self.add(Severity::Warning, ProblemCode::DnsConflict, domain)
-                    .with("count", conflicts);
+                    .with("count", Said::read(conflicts));
             }
             if leftovers > 0 {
                 self.add(Severity::Info, ProblemCode::DnsLeftover, domain)
-                    .with("count", leftovers);
+                    .with("count", Said::read(leftovers));
             }
         }
     }
 
     fn check_subscriptions(&mut self, paths: &[Path]) {
+        let graph = self.graph;
         let severity_at = |days: i64| {
             if days <= CRITICAL_DAYS {
                 Severity::Error
@@ -1148,8 +1279,12 @@ impl Findings<'_> {
             }
 
             if billing.needs_split {
+                let projects = billing
+                    .shares
+                    .iter()
+                    .map(|share| EntityType::Project.key(share.project_id));
                 self.add(Severity::Info, ProblemCode::SubscriptionSplitMissing, subscription)
-                    .with("projects", billing.shares.len());
+                    .with("projects", Said::items(projects, billing.shares.len()));
             }
 
             if subscription.skips_expiry() {
@@ -1174,12 +1309,12 @@ impl Findings<'_> {
                 0..=CRITICAL_DAYS => ProblemCode::SubscriptionExpiryCritical,
                 _ => ProblemCode::SubscriptionExpiry,
             };
-            self.add(severity_at(days), code, subscription).with("days", days);
+            self.add(severity_at(days), code, subscription).own("days", days);
 
             if subscription.auto_renew != Some(true) {
                 self.add(severity_at(days), ProblemCode::SubscriptionAutoRenew, subscription)
-                    .with("days", days)
-                    .with("auto_renew", subscription.auto_renew);
+                    .own("days", days)
+                    .own("auto_renew", subscription.auto_renew);
             }
         }
 
@@ -1190,16 +1325,16 @@ impl Findings<'_> {
 
             for subscription in self.graph.subscriptions_of(path) {
                 if let Some(days) = self.graph.days_left_to_renew(subscription) {
-                    let label = self.graph.label(subscription.into());
+                    let host = host(graph, path);
 
                     self.add(
                         severity_at(days),
                         ProblemCode::ProdSubscriptionExpiring,
                         EntityType::Subdomain.key(path.subdomain_id),
                     )
-                    .on(&path.host)
-                    .with("subscription", label)
-                    .with("days", days);
+                    .on(host)
+                    .with("subscription", Said::label(graph, subscription))
+                    .with("days", Said::of(subscription, days));
                 }
             }
         }
@@ -1517,6 +1652,11 @@ fn purchase_of(certificate: &Certificate) -> Option<(BTreeSet<String>, Option<St
 }
 
 /// Groups the items that have the same key, leaving out the ones without a duplicate.
+/// The hostname that a path is for.
+fn host(graph: &Graph, path: &Path) -> Said {
+    Said::label(graph, EntityType::Subdomain.key(path.subdomain_id))
+}
+
 fn duplicates<'a, T, K: Eq + Hash + Ord>(
     items: impl Iterator<Item = &'a T>,
     key: impl Fn(&'a T) -> Option<K>,

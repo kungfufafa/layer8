@@ -45,8 +45,7 @@ impl Shown {
             entities.extend(&path.reached);
             entities.extend(path.steps.iter().filter_map(|step| step.entity));
             entities.extend(
-                path.address
-                    .as_deref()
+                path.address()
                     .and_then(|address| graph.server_near(address, EntityType::Subdomain.key(path.subdomain_id)))
                     .map(EntityKey::from),
             );

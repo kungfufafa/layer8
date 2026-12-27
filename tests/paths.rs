@@ -28,7 +28,7 @@ async fn a_hostname_is_followed_from_dns_to_the_server(_app: Application) -> lar
     seeders::inventory().await?;
 
     let path = path_of("api.example.com").await?;
-    let labels: Vec<_> = path.steps.iter().map(|step| step.label.as_str()).collect();
+    let labels: Vec<_> = path.steps.iter().map(|step| step.label.text.as_str()).collect();
 
     assert_eq!(path.status, PathStatus::Complete);
     assert_eq!(
@@ -183,7 +183,7 @@ async fn a_shared_address_leads_to_the_proxy_that_knows_the_host(_app: Applicati
     }
 
     for (hostname, proxy) in [("a.example.com", "proxy-1"), ("b.example.com", "proxy-2")] {
-        assert_eq!(path_of(hostname).await?.steps[2].label, proxy);
+        assert_eq!(path_of(hostname).await?.steps[2].label.text, proxy);
     }
 
     Ok(())
@@ -258,14 +258,14 @@ async fn a_router_decides_which_server_gets_the_requests(_app: Application) -> l
     }
 
     let path = path_of("www.example.com").await?;
-    assert_eq!(path.steps[2].label, "router 192.0.2.10");
-    assert_eq!(path.steps[3].label, "new www.example.com");
+    assert_eq!(path.steps[2].label.text, "router 192.0.2.10");
+    assert_eq!(path.steps[3].label.text, "new www.example.com");
     assert!(path.reached.contains(&EntityKey::from(&routers[0])));
     assert!(!path.reached.contains(&EntityKey::from(&proxies[0])));
 
     // One that only passes SSH on has nothing to do with the website...
     let path = path_of("git.example.com").await?;
-    assert_eq!(path.steps[2].label, "old git.example.com");
+    assert_eq!(path.steps[2].label.text, "old git.example.com");
     assert!(!path.reached.contains(&EntityKey::from(&routers[1])));
 
     Ok(())
@@ -323,7 +323,7 @@ async fn the_most_specific_rule_wins(_app: Application) -> laravel::Result<()> {
             .steps
             .iter()
             .filter(|step| step.kind == StepKind::Hop && step.entity.is_some())
-            .map(|step| step.label.as_str())
+            .map(|step| step.label.text.as_str())
             .collect();
 
         assert_eq!(hops, ["proxy", target], "{hostname}");

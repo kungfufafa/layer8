@@ -62,6 +62,7 @@ pub fn routes(route: &mut Router) {
         resource!(ai_connections);
         resource!(ai_models);
         resource!(users);
+        resource!(users::access).single();
         resource!(users::password_reset).single();
         resource!(users::two_factor).single();
     });

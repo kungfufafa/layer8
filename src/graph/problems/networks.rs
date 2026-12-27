@@ -1,7 +1,8 @@
 use std::collections::BTreeSet;
 
 use super::{Findings, ProblemCode, Severity};
-use crate::models::{Lifecycle, Network, Project, address_scope};
+use crate::graph::Said;
+use crate::models::{EntityKey, Lifecycle, Network, Project, address_scope};
 use crate::sources::is_public;
 use crate::support::cidr::Cidr;
 
@@ -33,8 +34,9 @@ impl Findings<'_> {
             let network = one.0;
 
             self.add(Severity::Warning, ProblemCode::NetworkOverlap, network)
-                .with("other", graph.label((*other).into()))
-                .with("cidr", network.cidr.clone());
+                .with("other", Said::label(graph, *other))
+                .own("cidr", network.cidr.clone())
+                .naming([(*other).into()]);
         }
     }
 }
@@ -58,7 +60,8 @@ impl Findings<'_> {
             });
 
             self.add(Severity::Warning, ProblemCode::IpUsedTwice, ip)
-                .with("other", holder.map(|other| graph.label(other.into())));
+                .with("other", Said::name(graph, holder.map(EntityKey::from)))
+                .naming(holder.map(EntityKey::from));
         }
     }
 }

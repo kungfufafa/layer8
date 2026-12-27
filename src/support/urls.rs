@@ -46,6 +46,16 @@ pub fn reachable(text: &str) -> Option<String> {
     if is_port { Some(text.to_owned()) } else { clean(text) }
 }
 
+/// The host of an address such as `https://app.example.com/health` or `192.0.2.10:5432`.
+pub fn host_of(address: &str) -> Option<String> {
+    let url = Url::parse(address)
+        .ok()
+        .filter(Url::has_host)
+        .or_else(|| Url::parse(&format!("tcp://{address}")).ok())?;
+
+    url.host_str().map(str::to_owned)
+}
+
 /// Turns the address of a server into one without a path, on the usual port unless it names a
 /// scheme or a port itself. Returns `None` when what is sent there could be read along the way.
 pub fn secure_origin(text: &str, usual_port: u16) -> Option<String> {

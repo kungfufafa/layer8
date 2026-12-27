@@ -61,7 +61,7 @@ enum Part {
 
 pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<Json<Value>> {
     let conversations = Conversation::query()
-        .filter(Conversation::is_of(&user))
+        .filter(Conversation::is_open_to(&user))
         .latest(Conversation::updated_at)
         .limit(SHOWN)
         .get()
@@ -97,10 +97,10 @@ pub async fn show(
     Authenticated(user): Authenticated<User>,
     conversation: Conversation,
 ) -> laravel::Result<Json<Value>> {
-    ensure_own(&user, &conversation)?;
+    ensure_open(&user, &conversation)?;
 
     let turns = turns(&conversation.messages().await?)?;
-    let graph = Graph::load().await?;
+    let graph = Graph::visible().await?;
     let turns: Vec<CheckedTurn> = turns.into_iter().map(|turn| turn.check(&graph)).collect();
     let items = changeable(&graph, turns.iter().flat_map(|turn| &turn.suggestions));
 
@@ -119,6 +119,14 @@ pub async fn destroy(
 
 fn ensure_own(user: &User, conversation: &Conversation) -> laravel::Result<()> {
     if conversation.belongs_to(user) {
+        Ok(())
+    } else {
+        Err(laravel::abort(404))
+    }
+}
+
+fn ensure_open(user: &User, conversation: &Conversation) -> laravel::Result<()> {
+    if conversation.is_open(user) {
         Ok(())
     } else {
         Err(laravel::abort(404))

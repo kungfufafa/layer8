@@ -16,7 +16,7 @@ impl Graph {
 
     /// The name people know an entity by, built from its parents when it has no name of its own.
     pub fn label(&self, key: EntityKey) -> String {
-        self.known_label(key).unwrap_or_else(|| format!("#{}", key.id))
+        self.known_label(key).unwrap_or_else(|| self.unknown_label(key))
     }
 
     fn known_label(&self, key: EntityKey) -> Option<String> {

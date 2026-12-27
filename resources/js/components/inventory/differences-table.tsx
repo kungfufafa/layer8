@@ -143,9 +143,9 @@ interface ActionsProps {
 function DifferenceActions({ difference, onPublish }: ActionsProps) {
     const { key, label, source, ignored_id } = difference;
     const reverseAction = reverseActionOf(difference);
-    const { canEdit, isAdmin } = useRole();
+    const { canEdit, isAdmin, canOpen } = useRole();
 
-    if (!canEdit) {
+    if (!canEdit || !canOpen('/applied-differences')) {
         return null;
     }
 
@@ -191,7 +191,8 @@ function DifferenceActions({ difference, onPublish }: ActionsProps) {
 }
 
 export function DifferencesTable({ differences }: { differences: Difference[] }) {
-    const { canEdit } = useRole();
+    const { canEdit: mayEdit, canOpen } = useRole();
+    const canEdit = mayEdit && canOpen('/applied-differences');
     const [view, setView] = useState<View>('all');
     const [text, setText] = useState('');
     const [selection, setSelection] = useState<RowSelectionState>({});

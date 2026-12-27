@@ -25,7 +25,7 @@ import type { WatchedMonitor } from '@/types/monitors';
 
 export function MonitorMenu({ monitor }: { monitor: WatchedMonitor }) {
     const [action, setAction] = useState<'edit' | 'remove' | null>(null);
-    const { id, name, entity, is_paused } = monitor;
+    const { id, name, entity, is_paused, changeable } = monitor;
     const close = () => setAction(null);
     const { canEdit } = useRole();
 
@@ -40,7 +40,7 @@ export function MonitorMenu({ monitor }: { monitor: WatchedMonitor }) {
         }
     };
 
-    if (!canEdit) {
+    if (!canEdit || !changeable) {
         return null;
     }
 

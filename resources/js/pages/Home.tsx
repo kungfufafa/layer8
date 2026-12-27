@@ -19,7 +19,7 @@ import { Empty, Page, Section, Sections } from '@/components/page';
 import { Card, CardContent, CardFooter } from '@/components/ui/card';
 import { useDirectory } from '@/hooks/use-directory';
 import { useNow } from '@/hooks/use-now';
-import { useRole } from '@/hooks/use-role';
+import { useAbilities, useRole } from '@/hooks/use-role';
 import { useScope } from '@/hooks/use-scope';
 import { useSetupHidden } from '@/hooks/use-setup-hidden';
 import { hasStopped } from '@/lib/interruptions';
@@ -133,6 +133,7 @@ function Glances({
     const now = useNow();
     const { listings } = useDirectory();
     const { scope, includes } = useScope();
+    const { canOpen } = useRole();
     const glances: Glance[] = [];
 
     const watched = monitors.filter(({ entity, is_paused }) => !is_paused && (entity ? includes(entity) : !scope));
@@ -208,7 +209,7 @@ function Glances({
         });
     }
 
-    if (sync.sources > 0) {
+    if (sync.sources > 0 && canOpen('/syncs')) {
         const isStopped = hasStopped(interruptions, 'scheduler');
         const unread = interruptions.filter(({ kind }) => kind !== 'process').length;
 
@@ -282,6 +283,7 @@ interface AttentionProps {
 }
 
 function Attention({ problems, apart, rest }: AttentionProps) {
+    const abilities = useAbilities();
     const shown = pick(problems);
     const hidden = problems.length - shown.length;
     const more = [hidden > 0 && `${hidden} masalah lagi`, rest > 0 && `${rest} info`].filter(Boolean).join(' dan ');
@@ -293,7 +295,7 @@ function Attention({ problems, apart, rest }: AttentionProps) {
                 {shown.length > 0 ? (
                     <ul className={cn('divide-y', apart.length > 0 && 'border-t')}>
                         {shown.map((problem) => {
-                            const { title, hint } = describeProblem(problem);
+                            const { title, hint } = describeProblem(problem, abilities);
 
                             return (
                                 <li

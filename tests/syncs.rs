@@ -319,7 +319,7 @@ async fn a_record_that_was_changed_or_deleted_elsewhere_is_reported(app: Applica
         (DifferenceKind::Changed, Some("target"))
     );
     assert_eq!(
-        (&found[1].recorded, &found[1].observed),
+        (&found[1].recorded.value, &found[1].observed.value),
         (&json!("192.0.2.10"), &json!("192.0.2.25"))
     );
 

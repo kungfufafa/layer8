@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use laravel::db::{self, Values, col};
 use laravel::lang;
 use laravel::model::Model;
@@ -19,6 +21,9 @@ pub struct Snapshot {
     field_meta: Vec<Value>,
     policy_attachments: Vec<Value>,
     detached: Vec<Detached>,
+    /// The projects of each deleted item, which tell whose it was.
+    #[serde(default)]
+    owners: Vec<(EntityKey, BTreeSet<u64>)>,
 }
 
 /// A child that stays behind without its parent.
@@ -40,6 +45,7 @@ impl Snapshot {
                 row["created_at"] = serde_json::to_value(graph.made_at(entity))?;
                 snapshot.entities.push((entity.entity_type, row));
             }
+            snapshot.owners.push((entity, graph.effective_projects(entity).ids));
 
             for child in entity.entity_type.children() {
                 if child.on_delete == OnDelete::Detach {
@@ -80,6 +86,36 @@ impl Snapshot {
         }
 
         Ok(snapshot)
+    }
+
+    /// Whether this deleted item belonged to these projects only.
+    pub fn was_within(&self, key: EntityKey, projects: &BTreeSet<u64>) -> bool {
+        self.owners
+            .iter()
+            .find(|(owned, _)| *owned == key)
+            .is_some_and(|(_, owners)| !owners.is_empty() && owners.is_subset(projects))
+    }
+
+    pub fn rows(&self) -> impl Iterator<Item = (EntityKey, &Value)> + '_ {
+        self.entities
+            .iter()
+            .filter_map(|(entity_type, row)| Some((entity_type.key(row["id"].as_u64()?), row)))
+    }
+
+    pub fn keys(&self) -> impl Iterator<Item = EntityKey> + '_ {
+        self.entities
+            .iter()
+            .filter_map(|(entity_type, row)| Some(entity_type.key(row["id"].as_u64()?)))
+    }
+
+    /// What a restore makes or changes: everything that was deleted, and what was detached from it.
+    pub fn touched(&self) -> Vec<EntityKey> {
+        let detached = self
+            .detached
+            .iter()
+            .map(|detached| detached.child.0.key(detached.child.1));
+
+        self.keys().chain(detached).collect()
     }
 
     pub fn count(&self, entity_type: EntityType) -> usize {
@@ -123,6 +159,8 @@ impl Snapshot {
     }
 
     async fn bring_back(self) -> laravel::Result<()> {
+        let back: Vec<EntityKey> = self.keys().collect();
+
         for (entity_type, mut row) in self.entities {
             find_parents(entity_type, &mut row).await?;
 
@@ -147,7 +185,7 @@ impl Snapshot {
                 let relation: Relation = serde_json::from_value(row.clone())?;
 
                 if relation.rel_type == RelationType::RunsOn {
-                    refuse_loop(relation.from_key(), relation.to_key()).await?;
+                    refuse_loop(relation.from_key(), relation.to_key(), &back).await?;
                 }
 
                 insert::<Relation>(row).await?;

@@ -35,7 +35,7 @@ impl Graph {
             .filter(|problem| {
                 let is_on_the_way = problem.code == ProblemCode::TunnelDown && path.reached.contains(&problem.entity);
 
-                problem.severity != Severity::Info && (problem.host.as_ref() == Some(&path.host) || is_on_the_way)
+                problem.severity != Severity::Info && (problem.host() == Some(path.host.as_str()) || is_on_the_way)
             })
             .take(MAX_FINDINGS)
             .cloned()
@@ -78,8 +78,7 @@ impl Graph {
             .iter()
             .flat_map(|&id| self.subscriptions_covering(EntityType::ComputeNode.key(id)));
         let internet = path
-            .address
-            .as_deref()
+            .address()
             .and_then(|address| self.ip_at(address, EntityType::Subdomain.key(path.subdomain_id)))
             .and_then(|ip| self.internet_subscription(ip));
 

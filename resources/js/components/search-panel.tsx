@@ -15,6 +15,7 @@ import {
     CommandShortcut,
 } from '@/components/ui/command';
 import { useDirectory } from '@/hooks/use-directory';
+import { useRole } from '@/hooks/use-role';
 import { entities } from '@/lib/entities';
 import { keyOf } from '@/lib/inventory';
 import { addLinkOf, connectLinks, hrefOf, pages } from '@/lib/navigation';
@@ -36,6 +37,7 @@ const actions = [
 export function SearchPanel({ onClose }: { onClose: () => void }) {
     const { setTheme } = useTheme();
     const { listings } = useDirectory();
+    const { canOpen } = useRole();
 
     const visit = (href: string) => {
         onClose();
@@ -65,12 +67,14 @@ export function SearchPanel({ onClose }: { onClose: () => void }) {
                 <CommandList className="max-h-none flex-1">
                     <CommandEmpty>Tidak ada hasil.</CommandEmpty>
                     <CommandGroup heading="Halaman">
-                        {pages.map(({ label, href, icon }) => (
-                            <CommandItem key={href} value={`halaman ${label}`} onSelect={() => visit(href)}>
-                                <IconBox icon={icon} />
-                                {label}
-                            </CommandItem>
-                        ))}
+                        {pages
+                            .filter(({ href }) => canOpen(href))
+                            .map(({ label, href, icon }) => (
+                                <CommandItem key={href} value={`halaman ${label}`} onSelect={() => visit(href)}>
+                                    <IconBox icon={icon} />
+                                    {label}
+                                </CommandItem>
+                            ))}
                     </CommandGroup>
                     <CommandGroup heading="Inventaris">
                         {items.map(({ key, label, type, icon, href }) => (
@@ -87,12 +91,14 @@ export function SearchPanel({ onClose }: { onClose: () => void }) {
                         ))}
                     </CommandGroup>
                     <CommandGroup heading="Tambah dan hubungkan">
-                        {actions.map(({ label, href, icon }) => (
-                            <CommandItem key={href} value={label} onSelect={() => visit(href)}>
-                                <IconBox icon={icon} />
-                                {label}
-                            </CommandItem>
-                        ))}
+                        {actions
+                            .filter(({ href }) => canOpen(href))
+                            .map(({ label, href, icon }) => (
+                                <CommandItem key={href} value={label} onSelect={() => visit(href)}>
+                                    <IconBox icon={icon} />
+                                    {label}
+                                </CommandItem>
+                            ))}
                     </CommandGroup>
                     <CommandGroup heading="Tema">
                         {themes.map((theme) => (

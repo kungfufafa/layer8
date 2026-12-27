@@ -5,6 +5,7 @@ use crate::models::{
     BackupPlan, ComputeNode, DataStore, EntityKey, EntityType, Lifecycle, Monitor, ServerConnection, Subdomain,
 };
 use crate::sources::{ObservedHost, Probe};
+use crate::support::urls;
 
 /// A monitor, with what it takes to check it.
 #[derive(Clone, Debug)]
@@ -24,6 +25,19 @@ impl Graph {
             .iter()
             .find(|monitor| monitor.entity() == Some(entity))
             .filter(|_| self.probe(entity).is_some())
+    }
+
+    /// What a monitor is about: its part of the inventory, or for a check of an address of its own, the
+    /// subdomain at that address. That subdomain keeps a monitor of its own too, which the job adds.
+    pub fn watched_by(&self, monitor: &Monitor) -> Option<EntityKey> {
+        monitor.entity().or_else(|| {
+            let host = urls::host_of(monitor.address.as_deref()?)?;
+
+            self.subdomains
+                .iter()
+                .find(|subdomain| subdomain.hostname.eq_ignore_ascii_case(&host))
+                .map(EntityKey::from)
+        })
     }
 
     /// Every monitor that there still is something to check for.
@@ -127,15 +141,15 @@ impl Graph {
     fn place_at_the_end_of(&self, path: &Path) -> Option<String> {
         let server = path.servers.first().and_then(|id| self.find::<ComputeNode>(*id));
         let subdomain = EntityType::Subdomain.key(path.subdomain_id);
-        let server = server.or_else(|| self.server_near(path.address.as_deref()?, subdomain));
+        let server = server.or_else(|| self.server_near(path.address()?, subdomain));
 
         server
             .map(|server| server.name.clone())
-            .or_else(|| path.address.clone())
+            .or_else(|| path.address().map(str::to_owned))
             .or_else(|| {
                 let mut steps = path.steps.iter().rev();
 
-                Some(steps.find(|step| step.kind == StepKind::Dns)?.label.clone())
+                Some(steps.find(|step| step.kind == StepKind::Dns)?.label.text.clone())
             })
     }
 

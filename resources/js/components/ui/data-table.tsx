@@ -362,6 +362,7 @@ export function createSelectColumn<TData extends RowData>({
             <Checkbox
                 aria-label={`Pilih ${getLabel(row.original)}`}
                 checked={row.getIsSelected()}
+                disabled={!row.getCanSelect()}
                 onCheckedChange={(checked) => row.toggleSelected(Boolean(checked))}
             />
         ),
@@ -406,6 +407,8 @@ interface DataTableProps<TData extends RowData> {
     onSortingChange?: OnChangeFn<SortingState>;
     rowSelection?: RowSelectionState;
     onRowSelectionChange?: OnChangeFn<RowSelectionState>;
+    /** Which rows may be picked, when not every one may. */
+    canSelect?: (row: TData) => boolean;
     initialPageSize?: number;
     /** Takes the height of its rows, for a table in a card instead of one that fills the page. */
     isEmbedded?: boolean;
@@ -427,6 +430,7 @@ export function DataTable<TData extends RowData>({
     onSortingChange,
     rowSelection,
     onRowSelectionChange,
+    canSelect,
     isEmbedded = false,
     initialPageSize = isEmbedded ? 25 : 50,
     isRowActive,
@@ -469,7 +473,7 @@ export function DataTable<TData extends RowData>({
         getRowId,
         // Pages that refresh by themselves would jump back to the first rows every time.
         autoResetPageIndex: false,
-        enableRowSelection: Boolean(onRowSelectionChange),
+        enableRowSelection: onRowSelectionChange ? (row) => canSelect?.(row.original) ?? true : false,
         columnResizeMode: 'onChange',
         state: {
             sorting: activeSorting,

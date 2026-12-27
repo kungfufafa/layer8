@@ -8,8 +8,9 @@ import { Button } from '@/components/ui/button';
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from '@/components/ui/command';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { useDirectory } from '@/hooks/use-directory';
+import { useRole } from '@/hooks/use-role';
 import { entities } from '@/lib/entities';
-import { keyOf } from '@/lib/inventory';
+import { hiddenLabel, keyOf } from '@/lib/inventory';
 import { blankItem, toPayload } from '@/lib/items';
 import type { EntityKey, EntityType, Listing } from '@/types/inventory';
 
@@ -143,6 +144,7 @@ interface EntitySelectProps {
 
 export function EntitySelect({ id, type, value, exclude, isInvalid, onChange }: EntitySelectProps) {
     const { find } = useDirectory();
+    const { seesEveryClient } = useRole();
     const { icon: Icon, label } = entities[type];
     const selected = value ? [{ entity_type: type, id: value }] : [];
 
@@ -168,7 +170,7 @@ export function EntitySelect({ id, type, value, exclude, isInvalid, onChange }: 
                 <Icon className="text-foreground-secondary" />
                 <span className="truncate">
                     {selected.length > 0
-                        ? (find(selected[0])?.label ?? `#${value}`)
+                        ? (find(selected[0])?.label ?? (seesEveryClient ? `#${value}` : hiddenLabel))
                         : `Pilih ${label.charAt(0).toLowerCase()}${label.slice(1)}`}
                 </span>
                 <IconSelector className="ml-auto text-muted-foreground" />

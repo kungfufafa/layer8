@@ -3,8 +3,8 @@ use std::collections::{BTreeSet, HashSet};
 use laravel::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::graph::Graph;
 use crate::graph::edge::{EdgeTarget, NO_SERVER};
+use crate::graph::{Graph, Words};
 use crate::models::{
     ComputeCategory, ComputeNode, DataStore, DnsRecord, EntityKey, EntityType, Environment, EnvironmentClass, Hop,
     HopCategory, HopListener, HopRule, Lifecycle, Provider, RelationType, Subdomain, Workload,
@@ -24,7 +24,7 @@ pub struct Path {
     #[serde(skip)]
     pub listeners: Vec<u64>,
     #[serde(skip)]
-    pub address: Option<String>,
+    pub address: Option<Words>,
     #[serde(skip)]
     pub servers: Vec<u64>,
     /// Everything that requests can pass and end up at. The steps only follow the first address and
@@ -46,8 +46,8 @@ pub enum PathStatus {
 pub struct Step {
     pub kind: StepKind,
     pub status: StepStatus,
-    pub label: String,
-    pub detail: Option<String>,
+    pub label: Words,
+    pub detail: Option<Words>,
     pub entity: Option<EntityKey>,
     pub note: Option<StepNote>,
 }
@@ -97,7 +97,8 @@ pub enum StepNote {
 
 /// Where requests go once DNS and the edge of a provider are behind them.
 enum Lead<'a> {
-    Address(&'a str),
+    /// The address that a record points at.
+    Address(&'a DnsRecord),
     Tunnel(&'a Hop),
     /// There is nowhere to go on to, whether or not something answered.
     End,
@@ -109,6 +110,11 @@ impl Path {
         self.workload_id.is_some() && !self.has(StepNote::RouteUnknown)
     }
 
+    /// The address that the record of the hostname points at, if it points at one.
+    pub fn address(&self) -> Option<&str> {
+        self.address.as_ref().map(|address| address.text.as_str())
+    }
+
     pub fn has_dns(&self) -> bool {
         self.status != PathStatus::NoDns
     }
@@ -117,22 +123,24 @@ impl Path {
         self.steps.iter().any(|step| step.note == Some(note))
     }
 
-    fn found(&mut self, kind: StepKind, entity: EntityKey, label: String, detail: Option<String>) {
+    /// A step on the item that its label comes from, so that whoever doesn't see the item isn't told the
+    /// step either.
+    fn found(&mut self, kind: StepKind, label: Words, detail: Option<Words>) {
         self.steps.push(Step {
             kind,
             status: StepStatus::Ok,
+            entity: label.from.items().first().copied(),
             label,
             detail,
-            entity: Some(entity),
             note: None,
         });
     }
 
-    fn stuck(&mut self, kind: StepKind, status: StepStatus, note: StepNote, label: impl Into<String>) {
+    fn stuck(&mut self, kind: StepKind, status: StepStatus, note: StepNote, label: Words) {
         self.steps.push(Step {
             kind,
             status,
-            label: label.into(),
+            label,
             detail: None,
             entity: None,
             note: Some(note),
@@ -156,7 +164,8 @@ impl Path {
 
 impl Graph {
     pub fn paths(&self) -> Vec<Path> {
-        self.subdomains.iter().map(|subdomain| self.path(subdomain)).collect()
+        self.paths_seen()
+            .unwrap_or_else(|| self.subdomains.iter().map(|subdomain| self.path(subdomain)).collect())
     }
 
     pub fn path(&self, subdomain: &Subdomain) -> Path {
@@ -173,9 +182,10 @@ impl Graph {
         };
 
         match self.follow_dns(subdomain, &mut path) {
-            Lead::Address(address) => {
-                path.address = Some(address.to_owned());
-                self.follow_address(address, &mut path);
+            Lead::Address(record) => {
+                let address = record.target.trim_end_matches('.');
+                path.address = Some(Words::of(record, address));
+                self.follow_address(record, address, &mut path);
             }
             Lead::Tunnel(tunnel) => {
                 let listeners = self.active_listeners_of(tunnel.into());
@@ -191,8 +201,7 @@ impl Graph {
             path.reached.insert(workload.into());
             path.found(
                 StepKind::Workload,
-                workload.into(),
-                self.label(workload.into()),
+                Words::label(self, workload),
                 workload_detail(workload),
             );
 
@@ -535,16 +544,20 @@ impl Graph {
                     StepNote::CnameOutsideInventory
                 };
                 self.pass(edge, path);
-                path.stuck(StepKind::Dns, StepStatus::Unknown, note, &subdomain.hostname);
+                path.stuck(
+                    StepKind::Dns,
+                    StepStatus::Unknown,
+                    note,
+                    Words::of(subdomain, &subdomain.hostname),
+                );
 
                 return Lead::End;
             };
 
             path.found(
                 StepKind::Dns,
-                record.into(),
-                record.target.clone(),
-                Some(record.record_type.clone()),
+                Words::of(record, &record.target),
+                Some(Words::of(record, &record.record_type)),
             );
             edge = edge.or_else(|| self.edge_of(record, &path.host));
 
@@ -553,9 +566,11 @@ impl Graph {
                 path.workload_id = Some(workload.id);
                 path.found(
                     StepKind::Workload,
-                    workload.into(),
-                    self.label(workload.into()),
-                    Some(self.name_of_kind("runtime", &workload.runtime_kind)),
+                    Words::label(self, workload),
+                    Some(Words::of(
+                        workload,
+                        self.name_of_kind("runtime", &workload.runtime_kind),
+                    )),
                 );
 
                 return Lead::End;
@@ -567,9 +582,14 @@ impl Graph {
                 self.pass(edge, path);
 
                 let Some(edge) = edge.filter(|_| target == NO_SERVER) else {
-                    return Lead::Address(target);
+                    return Lead::Address(record);
                 };
-                path.stuck(StepKind::Hop, StepStatus::Unknown, StepNote::NoMatchingRule, &edge.name);
+                path.stuck(
+                    StepKind::Hop,
+                    StepStatus::Unknown,
+                    StepNote::NoMatchingRule,
+                    Words::label(self, edge),
+                );
 
                 return Lead::End;
             }
@@ -578,7 +598,12 @@ impl Graph {
                 self.pass(edge, path);
 
                 let Some(tunnel) = self.tunnel(id) else {
-                    path.stuck(StepKind::Hop, StepStatus::Unknown, StepNote::TunnelUnknown, id);
+                    path.stuck(
+                        StepKind::Hop,
+                        StepStatus::Unknown,
+                        StepNote::TunnelUnknown,
+                        Words::of(record, id),
+                    );
                     return Lead::End;
                 };
 
@@ -592,15 +617,16 @@ impl Graph {
                     Some(edge) => {
                         let provider = edge.attributes["provider_id"].as_u64().and_then(|id| self.find(id));
                         let provider: Option<&Provider> = provider;
-                        let name = provider.map_or(&edge.name, |provider| &provider.name).clone();
                         let entity = provider.map_or(edge.into(), EntityKey::from);
-                        path.found(StepKind::Hosting, entity, name, Some("R2".to_owned()));
+                        // That it's a bucket at R2 is what the record's target says...
+                        let bucket = Words::of(record, "R2");
+                        path.found(StepKind::Hosting, Words::label(self, entity), Some(bucket));
                     }
                     None => path.stuck(
                         StepKind::Dns,
                         StepStatus::Unknown,
                         StepNote::CnameOutsideInventory,
-                        target,
+                        Words::of(record, target),
                     ),
                 }
 
@@ -618,7 +644,7 @@ impl Graph {
             StepKind::Dns,
             StepStatus::Problem,
             StepNote::CnameLoop,
-            &subdomain.hostname,
+            Words::of(subdomain, &subdomain.hostname),
         );
 
         Lead::End
@@ -627,7 +653,7 @@ impl Graph {
     /// Goes through the edge of a provider, if there is one on the way.
     fn pass(&self, edge: Option<&Hop>, path: &mut Path) {
         if let Some(edge) = edge {
-            path.found(StepKind::Hop, edge.into(), edge.name.clone(), None);
+            path.found(StepKind::Hop, Words::label(self, edge), None);
         }
     }
 
@@ -637,7 +663,7 @@ impl Graph {
             .find(|subdomain| subdomain.hostname.eq_ignore_ascii_case(hostname))
     }
 
-    fn follow_address(&self, address: &str, path: &mut Path) {
+    fn follow_address(&self, record: &DnsRecord, address: &str, path: &mut Path) {
         let subdomain = EntityType::Subdomain.key(path.subdomain_id);
         let Some(ip) = self.ip_at(address, subdomain) else {
             let note = if self.ips_at(address).next().is_some() {
@@ -646,11 +672,11 @@ impl Graph {
                 StepNote::IpNotInInventory
             };
 
-            return path.stuck(StepKind::Ip, StepStatus::Problem, note, address);
+            return path.stuck(StepKind::Ip, StepStatus::Problem, note, Words::of(record, address));
         };
 
-        let network = ip.network_id.map(|id| self.label(EntityType::Network.key(id)));
-        path.found(StepKind::Ip, ip.into(), ip.address.clone(), network);
+        let network = ip.network_id.map(|id| Words::label(self, EntityType::Network.key(id)));
+        path.found(StepKind::Ip, Words::of(ip, &ip.address), network);
 
         let mut listeners = self.entrances_at(ip.into(), &path.host);
 
@@ -670,10 +696,15 @@ impl Graph {
                     return self.end_at(server, path);
                 }
             } else if let Some(provider) = self.hosting_of(&path.host) {
-                return path.found(StepKind::Hosting, provider.into(), provider.name.clone(), None);
+                return path.found(StepKind::Hosting, Words::label(self, provider), None);
             }
 
-            return path.stuck(StepKind::Hop, StepStatus::Unknown, StepNote::NoListener, address);
+            return path.stuck(
+                StepKind::Hop,
+                StepStatus::Unknown,
+                StepNote::NoListener,
+                Words::of(record, address),
+            );
         };
 
         listeners.retain(|listener| listener.hop_id == hop_id);
@@ -685,7 +716,7 @@ impl Graph {
         let mut next = Some((hop_id, listeners));
 
         while let Some((hop_id, listeners)) = next.take() {
-            let label = self.label(EntityType::Hop.key(hop_id));
+            let label = Words::label(self, EntityType::Hop.key(hop_id));
 
             if !seen.insert(hop_id) {
                 return path.stuck(StepKind::Hop, StepStatus::Problem, StepNote::HopLoop, label);
@@ -696,17 +727,10 @@ impl Graph {
                 Some(rule) => self.find::<HopListener>(rule.listener_id),
                 None => listeners.first().copied(),
             };
-            let port = listener
-                .and_then(|listener| listener.port)
-                .map(|port| format!(":{port}"));
-            let service = rule.and_then(HopRule::service).map(str::to_owned);
+            let port = listener.and_then(|listener| Some(Words::of(listener, format!(":{}", listener.port?))));
+            let service = rule.and_then(|rule| Some(Words::of(rule, rule.service()?)));
 
-            path.found(
-                StepKind::Hop,
-                EntityType::Hop.key(hop_id),
-                label.clone(),
-                port.or(service),
-            );
+            path.found(StepKind::Hop, label.clone(), port.or(service));
             path.listeners.extend(listener.map(|listener| listener.id));
 
             let hop = self.find::<Hop>(hop_id);
@@ -732,18 +756,17 @@ impl Graph {
 
                 return path.found(
                     StepKind::Workload,
-                    workload.into(),
-                    self.label(workload.into()),
+                    Words::label(self, workload),
                     workload_detail(workload),
                 );
             }
 
             let Some(target) = rule.target_hop_id.and_then(|id| self.find::<Hop>(id)) else {
                 if let (Some(tunnel), Some(service)) = (tunnel, rule.service()) {
-                    return self.follow_service(tunnel, service, path);
+                    return self.follow_service(tunnel, rule, service, path);
                 }
                 if let Some(service) = rule.service().filter(|_| is_router) {
-                    return self.follow_forward(service, path);
+                    return self.follow_forward(rule, service, path);
                 }
 
                 return path.stuck(StepKind::Hop, StepStatus::Unknown, StepNote::RuleWithoutTarget, label);
@@ -761,7 +784,7 @@ impl Graph {
     }
 
     /// Ends at the server when a tunnel leads to something that isn't a website, such as SSH.
-    fn follow_service(&self, tunnel: &Hop, service: &str, path: &mut Path) {
+    fn follow_service(&self, tunnel: &Hop, rule: &HopRule, service: &str, path: &mut Path) {
         let server = self.hosts_of(tunnel).first().copied();
 
         match (Destination::of(service), server) {
@@ -769,24 +792,20 @@ impl Graph {
                 StepKind::Server,
                 StepStatus::Unknown,
                 StepNote::TunnelHostUnknown,
-                service,
+                Words::of(rule, service),
             ),
             (Destination::Web { .. }, Some(_)) => path.stuck(
                 StepKind::Workload,
                 StepStatus::Unknown,
                 StepNote::RuleWithoutTarget,
-                service,
+                Words::of(rule, service),
             ),
-            (_, Some(server)) => {
-                let place = server.site.clone().or_else(|| server.location.clone());
-                path.servers.push(server.id);
-                path.found(StepKind::Server, server.into(), server.name.clone(), place);
-            }
+            (_, Some(server)) => self.reach(server, path),
         }
     }
 
     /// Ends at the server that a router passes requests on to when it isn't known what listens there.
-    fn follow_forward(&self, service: &str, path: &mut Path) {
+    fn follow_forward(&self, rule: &HopRule, service: &str, path: &mut Path) {
         let server = match Destination::of(service) {
             Destination::Web { host, .. } | Destination::Other { host, .. } => {
                 self.server_near(&host, EntityType::Subdomain.key(path.subdomain_id))
@@ -802,7 +821,7 @@ impl Graph {
                     StepKind::Server,
                     StepStatus::Unknown,
                     StepNote::ForwardTargetUnknown,
-                    address,
+                    Words::of(rule, address),
                 );
             }
         }
@@ -815,10 +834,18 @@ impl Graph {
         }
 
         for server in std::iter::once(server).chain(self.servers_of(server)) {
-            let place = server.site.clone().or_else(|| server.location.clone());
-            path.servers.push(server.id);
-            path.found(StepKind::Server, server.into(), server.name.clone(), place);
+            self.reach(server, path);
         }
+    }
+
+    fn reach(&self, server: &ComputeNode, path: &mut Path) {
+        let place = server.site.as_ref().or(server.location.as_ref());
+        path.servers.push(server.id);
+        path.found(
+            StepKind::Server,
+            Words::label(self, server),
+            place.map(|place| Words::of(server, place)),
+        );
     }
 
     /// Who hosts the website of a domain, which is what the domain itself and `www` in front of it open.
@@ -909,14 +936,12 @@ impl Graph {
                 StepKind::Server,
                 StepStatus::Unknown,
                 StepNote::ServerUnknown,
-                self.label(workload),
+                Words::label(self, workload),
             );
         }
 
         for server in servers {
-            let place = server.site.clone().or_else(|| server.location.clone());
-            path.servers.push(server.id);
-            path.found(StepKind::Server, server.into(), server.name.clone(), place);
+            self.reach(server, path);
         }
     }
 }
@@ -971,9 +996,11 @@ fn likeliness(port: Option<u16>) -> u8 {
     }
 }
 
-fn workload_detail(workload: &Workload) -> Option<String> {
-    workload
+fn workload_detail(workload: &Workload) -> Option<Words> {
+    let detail = workload
         .listen_port
         .map(|port| format!(":{port}"))
-        .or_else(|| workload.socket.clone())
+        .or_else(|| workload.socket.clone());
+
+    detail.map(|detail| Words::of(workload, detail))
 }

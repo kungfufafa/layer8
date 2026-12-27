@@ -106,8 +106,7 @@ pub fn view(graph: &Graph, all_paths: &[Path], problems: &[Problem], selection: 
 /// at, with the apps, data, and services that those need in turn.
 pub fn focus_ids(model: &TopologyModel, graph: &Graph, path: &Path) -> BTreeSet<String> {
     let server_at_address = path
-        .address
-        .as_deref()
+        .address()
         .filter(|_| path.servers.is_empty())
         .and_then(|address| graph.server_near(address, EntityType::Subdomain.key(path.subdomain_id)))
         .map(|server| server.id);

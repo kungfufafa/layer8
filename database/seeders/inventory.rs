@@ -359,7 +359,7 @@ pub async fn inventory() -> laravel::Result<()> {
         ),
         ("shop.example.org", Lifecycle::Planned, "web", "DNS belum dibuat.", None),
     ] {
-        let domain_id = parent_domain(hostname).await?.map(|domain| domain.id);
+        let domain_id = parent_domain(hostname, &[]).await?.map(|domain| domain.id);
         let subdomain = create!(Subdomain {
             hostname,
             domain_id,
@@ -384,7 +384,7 @@ pub async fn inventory() -> laravel::Result<()> {
         ("example.net", &portal, 21, None),
         ("example.org", &shop, 75, Some(false)),
     ] {
-        let Some(domain) = parent_domain(name).await? else {
+        let Some(domain) = parent_domain(name, &[]).await? else {
             continue;
         };
         let subscription = create!(Subscription {
