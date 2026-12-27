@@ -16,6 +16,8 @@ use crate::models::{
 
 /// How long a window that ended is still listed.
 const ENDED_SHOWN_DAYS: i64 = 7;
+/// How far ahead a window may start.
+const FURTHEST_START_DAYS: i64 = 366;
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -34,7 +36,7 @@ pub struct WindowInput {
     ends_at: Option<Timestamp>,
     #[validate(required, max_length(500), label = "reason")]
     reason: String,
-    /// Where the person is, to tell the times of a window in the history.
+    /// Where the person is, to count the days of a window and to tell its times in the history.
     #[validate(timezone)]
     timezone: Option<String>,
 }
@@ -89,7 +91,7 @@ pub async fn store(
     ensure_may_mute(&graph, &Clearance::current()?, target)?;
     let (now, zone) = (laravel::now().timestamp(), input.timezone.as_deref());
     let starts_at = input.starts_at.map_or(now, |starts_at| starts_at.max(now));
-    let ends_at = check_times(starts_at, input.ends_at, now)?;
+    let ends_at = check_times(starts_at, input.ends_at, now, zone)?;
 
     let window = create!(MaintenanceWindow {
         client_id: input.client_id,
@@ -140,7 +142,7 @@ pub async fn update(
             .starts_at
             .map_or(maintenance_window.starts_at, |starts_at| starts_at.max(now)),
     };
-    let ends_at = check_times(starts_at, input.ends_at, now)?;
+    let ends_at = check_times(starts_at, input.ends_at, now, zone)?;
     let reason = input.reason.trim();
     let diff: Vec<FieldChange> = (reason != maintenance_window.reason)
         .then(|| FieldChange::new("reason".to_owned(), json!(maintenance_window.reason), json!(reason)))
@@ -286,8 +288,17 @@ fn target_of(input: &WindowInput) -> laravel::Result<Option<EntityKey>> {
     }
 }
 
-/// The end of a window, which comes after its start and later than now, within the longest a window lasts.
-fn check_times(starts_at: Timestamp, ends_at: Option<Timestamp>, now: Timestamp) -> laravel::Result<Timestamp> {
+/// The end of a window, which comes after its start and later than now, within the days that a window lasts
+/// at most where the person is. It starts within a year.
+fn check_times(
+    starts_at: Timestamp,
+    ends_at: Option<Timestamp>,
+    now: Timestamp,
+    zone: Option<&str>,
+) -> laravel::Result<Timestamp> {
+    if starts_at > now + (FURTHEST_START_DAYS * 24).hours() {
+        invalid!(starts_at => lang::get!("A window starts within a year."));
+    }
     let Some(ends_at) = ends_at else {
         invalid!(ends_at => lang::get!("Choose when it ends."));
     };
@@ -297,7 +308,11 @@ fn check_times(starts_at: Timestamp, ends_at: Option<Timestamp>, now: Timestamp)
     if ends_at <= starts_at {
         invalid!(ends_at => lang::get!("The end has to come after the start."));
     }
-    if ends_at > starts_at + (LONGEST_WINDOW_DAYS * 24).hours() {
+    let latest = starts_at
+        .in_tz(zone.unwrap_or("UTC"))?
+        .checked_add(LONGEST_WINDOW_DAYS.days())?
+        .timestamp();
+    if ends_at > latest {
         invalid!(ends_at => lang::get!("A window lasts at most :days days.", days = LONGEST_WINDOW_DAYS));
     }
 

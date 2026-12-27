@@ -933,7 +933,28 @@ async fn a_window_ends_after_it_starts_in_the_future_and_within_thirty_days(app:
     )
     .await;
     refused(json!({ "ends_at": "2026-12-24T04:00:00Z", "reason": "" }), "reason").await;
+    refused(
+        json!({ "starts_at": "9999-12-01T00:00:00Z", "ends_at": "9999-12-02T00:00:00Z" }),
+        "starts_at",
+    )
+    .await;
+    refused(
+        json!({ "starts_at": "2027-12-25T04:00:00Z", "ends_at": "2027-12-25T05:00:00Z" }),
+        "starts_at",
+    )
+    .await;
+    // Thirty days on the calendar of New York, from midnight to midnight, are an hour longer when summer time ends...
+    let new_york =
+        json!({ "everything": true, "starts_at": "2027-11-01T04:00:00Z", "ends_at": "2027-12-01T05:00:00Z" });
+    refused(new_york.clone(), "ends_at").await;
+    let mut a_minute_more = new_york.clone();
+    a_minute_more["ends_at"] = json!("2027-12-01T05:01:00Z");
+    a_minute_more["timezone"] = json!("America/New_York");
+    refused(a_minute_more, "ends_at").await;
     assert_eq!(MaintenanceWindow::query().count().await?, 0);
+    let mut in_new_york = new_york;
+    in_new_york["timezone"] = json!("America/New_York");
+    mute(&app, &admin, in_new_york).await?.delete().await?;
 
     let window = mute(
         &app,
