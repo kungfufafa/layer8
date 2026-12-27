@@ -80,6 +80,23 @@ jobs:
                   done
                   beats && exit 1
 
+            - name: Finish a download while stopping
+              run: |
+                  asset=$(docker compose exec -T web sh -c 'ls -S public/build/assets/*.js | head -n 1')
+                  size=$(docker compose exec -T web stat -c %s "$asset")
+                  # About six seconds, so that the download is still running when the stop begins...
+                  curl -fsS --limit-rate $((size / 6)) -o slow "http://localhost:8000${asset#public}" &
+                  download=$!
+                  sleep 2
+                  docker compose stop web queue scheduler
+                  wait $download
+                  test "$(stat -c %s slow)" = "$size"
+                  for service in web queue scheduler; do
+                      test "$(docker inspect -f '{{.State.ExitCode}}' "$(docker compose ps -aq "$service")")" = 0
+                  done
+                  docker compose up -d
+                  timeout 120 sh -c 'until curl -fsS http://localhost:8000/up; do sleep 2; done'
+
             - name: Run the programs that backups need, without root
               run: |
                   for service in web queue scheduler; do
