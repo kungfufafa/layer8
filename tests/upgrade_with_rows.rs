@@ -1,15 +1,15 @@
-//! Somebody who runs Layer8 as it was before the swarm, at fbbf5d94, with something in every table, upgrades
-//! and loses nothing. The migrations of that commit build its schema. Every other migration is newer, and the
-//! test picks it up by itself from `database/migrations`.
+//! Somebody who runs Layer8 as it was at fbbf5d94, the oldest version that this test upgrades from, with something
+//! in every table, upgrades and loses nothing. The migrations of that commit build its schema. Every other
+//! migration is newer, and the test picks it up by itself from `database/migrations`.
 //!
-//! A later track has something to do here in four cases. A migration that means to change a value of an old
-//! column names it in `CHANGED` with why. A new column or table that a migration fills from old rows gets an
-//! assertion of its own about what it holds, as `assert_makers_found` has for the makers of old links. A page
-//! that leaves Layer8, such as a download or a login elsewhere, goes in `NOT_PAGES`. And a page whose parameter
-//! is the id of a new table needs its row: every page is visited by itself with the id 1 for each parameter, but
-//! only the old tables are filled, so the track adds that row right after the upgrade, before the pages are
-//! visited. A track is the first 13 characters of a migration's name, such as `2026_12_26_15`, and its migrations
-//! run in their own order but in any order with those of other tracks.
+//! A new migration needs something here in four cases. One that means to change a value of an old column names it
+//! in `CHANGED` with why. A new column or table that a migration fills from old rows gets an assertion of its own
+//! about what it holds, as `assert_makers_found` has for the makers of old links. A page that leaves Layer8, such
+//! as a download or a login elsewhere, goes in `NOT_PAGES`. And a page whose parameter is the id of a new table
+//! needs its row: every page is visited by itself with the id 1 for each parameter, but only the old tables are
+//! filled, so that row is added right after the upgrade, before the pages are visited. Migrations whose names
+//! share their first 13 characters, such as `2026_12_26_15`, form a group that runs in its own order, but in any
+//! order with other groups, because pull requests can be merged in any order.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -1960,9 +1960,7 @@ async fn assert_signing_in(app: &Application, installed: &Installed) -> laravel:
 }
 
 #[laravel::test(app = app_of_its_own)]
-async fn an_installation_from_before_the_swarm_upgrades_without_losing_anything(
-    app: Application,
-) -> laravel::Result<()> {
+async fn an_old_installation_upgrades_without_losing_anything(app: Application) -> laravel::Result<()> {
     assert_before_unchanged();
     install_before(&app).await?;
     let installed = fill(Sealed::new().await?).await?;
@@ -1999,17 +1997,17 @@ async fn an_installation_from_before_the_swarm_upgrades_without_losing_anything(
     let admin = User::find_or_fail(installed.users[0]).await?;
     assert_eq!(answers(&app, &admin, installed.conversation).await, shown);
 
-    // A track's migrations can run after those of a later one, as when its pull request is merged later. Each
-    // track, from the last one to the first, runs by itself on the same rows, so the framework has to run the
-    // ones with older names too...
+    // A group of migrations can run after newer ones, when its pull request is merged later. Each group, from
+    // the last one to the first, runs by itself on the same rows, so the framework has to run the ones with
+    // older names too...
     install_before(&app).await?;
     let installed = fill(installed.sealed).await?;
     let newer = newer();
-    let mut tracks: Vec<&str> = newer.iter().map(|name| &name[..13]).collect();
-    tracks.dedup();
+    let mut groups: Vec<&str> = newer.iter().map(|name| &name[..13]).collect();
+    groups.dedup();
     let mut waiting = newer.clone();
-    for track in tracks.into_iter().rev() {
-        waiting.retain(|name| !name.starts_with(track));
+    for group in groups.into_iter().rev() {
+        waiting.retain(|name| !name.starts_with(group));
         pretend_ran(&waiting).await?;
         app.command("migrate --force").await.assert_successful();
         forget(&waiting).await?;
