@@ -26,6 +26,9 @@ const CONFIG: &str = "[lokal]\ntype = local\n";
 /// How `rclone crypt` starts what it encrypts. The stand-in keeps the rest readable, which the real one doesn't.
 const HEADER: &[u8] = b"RCLONE\0\0";
 
+/// What the fake keeps for a file that it lists but can't read anymore.
+const LOST: &[u8] = b"lost";
+
 /// A key that the backup doesn't have.
 const OLD_KEY: &str = "base64:AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=";
 const NEW_KEY: &str = "base64:AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=";
@@ -266,6 +269,10 @@ fn rclone(places: &[(String, PathBuf)], process: &Invocation) -> FakeResult {
 
             process::result()
         }
+        // A file that an S3 server lists, but lost before it was read, only ends too soon...
+        ["cat", target] if read_at(places, &config, target).as_deref() == Some(LOST) => process::result()
+            .exit_code(1)
+            .error_output("ERROR : Failed to send to output: unexpected EOF"),
         ["cat", target] => {
             read_at(places, &config, target).map_or_else(missing, |contents| process::result().output(contents))
         }
@@ -507,12 +514,15 @@ async fn layer8_comes_back_from_an_encrypted_storage_and_from_its_copy(app: Appl
     .await?;
     let kept = rows().await?;
 
-    app.command("db:backup")
-        .await
-        .assert_successful()
+    let made = app.command("db:backup").await;
+    made.assert_successful()
         .assert_error_output_contains("Salinannya juga disimpan di Kedua.");
+    for step in ["Mem-backup database Layer8...", "Menyalin backup ke Kedua..."] {
+        assert_eq!(made.error_output().matches(step).count(), 1, "{}", made.error_output());
+    }
     let backup = SelfBackup::latest().await?.expect("a backup was made");
     assert_eq!(backup.encryption_key_id, Some(key.id));
+    made.assert_error_output_contains(&format!("{}.bin.", backup.path.clone().unwrap_or_default()));
     let copy = BackupCopy::query().first_or_fail().await?;
     assert_eq!((copy.status, copy.encryption_key_id), (CopyStatus::Succeeded, None));
     let path = backup.path.expect("it's kept");
@@ -542,6 +552,16 @@ async fn layer8_comes_back_from_an_encrypted_storage_and_from_its_copy(app: Appl
         .await
         .assert_exit_code(1)
         .assert_error_output_contains("tidak ada di Lokal");
+    update!(lokal { name: "Lokal Saya" }).await?;
+    app.command_args([
+        "db:restore",
+        "layer8-20261226T190000Z-1a2b3c4d5e6f-k3x9q2.sql.gz",
+        "--storage=Lokal Saya",
+    ])
+    .await
+    .assert_exit_code(1)
+    .assert_error_output_contains("db:backups --storage='Lokal Saya' menampilkan");
+    update!(lokal { name: "Lokal" }).await?;
     let key_text = fs::read_to_string(&key_file)?;
     let (missing_key, cut) = (
         "tidak ada di sebelah backup di Lokal, atau kosong",
@@ -553,6 +573,11 @@ async fn layer8_comes_back_from_an_encrypted_storage_and_from_its_copy(app: Appl
         .assert_exit_code(1)
         .assert_error_output_contains(missing_key);
     fs::remove_file(&key_file)?;
+    restore(&format!("{name}.bin"))
+        .await
+        .assert_exit_code(1)
+        .assert_error_output_contains(missing_key);
+    fs::write(&key_file, LOST)?;
     restore(&format!("{name}.bin"))
         .await
         .assert_exit_code(1)
@@ -580,6 +605,10 @@ async fn layer8_comes_back_from_an_encrypted_storage_and_from_its_copy(app: Appl
     assert_eq!(rows().await?, kept);
 
     fs::remove_file(downloads.path().join(format!("{name}.key")))?;
+    app.command_args([restore[0], restore[1], restore[2], "--key="])
+        .await
+        .assert_exit_code(1)
+        .assert_error_output_contains("Kunci yang diberikan lewat --key kosong.");
     User::factory().create().await?;
     let given = format!("--key={}", fs::read_to_string(&key_file)?);
     app.command_args([restore[0], restore[1], restore[2], &given])

@@ -20,7 +20,8 @@ use crate::models::{
 };
 use crate::support::credentials::{self, Unopened};
 use crate::support::own_database::{Database, Dump, Engine, close_to_others, private_folder};
-use crate::support::rclone::{ENCRYPTED_SUFFIX, Entry, Storage, section, stored};
+use crate::support::rclone::{ENCRYPTED_SUFFIX, Entry, Storage, is_missing, section, stored};
+use crate::support::ssh::quote;
 
 /// The folder of Layer8's own backups at a storage.
 pub const SELF_BACKUP_FOLDER: &str = "layer8";
@@ -167,7 +168,7 @@ pub async fn self_backup_destination(name: Option<&str>) -> laravel::Result<Resu
         .await?;
     let names = destinations
         .iter()
-        .map(|destination| destination.name.as_str())
+        .map(|destination| argument(&destination.name))
         .collect::<Vec<_>>()
         .join(", ");
 
@@ -245,9 +246,10 @@ pub async fn restore_self_from(
     };
     if !kept.iter().any(|entry| entry.name == name) {
         return Ok(Err(lang::get!(
-            "The backup :name isn't at :storage. db:backups --storage=:storage lists the backups that are there.",
+            "The backup :name isn't at :storage. db:backups --storage=:argument lists the backups that are there.",
             name = name,
-            storage = destination.name.clone()
+            storage = destination.name.clone(),
+            argument = argument(&destination.name)
         )));
     }
     let name = name
@@ -511,11 +513,23 @@ async fn key_beside_at(
     match storage.read_plain(&file).await {
         Ok(encrypted) if !encrypted.trim().is_empty() => open_key(&encrypted),
         Ok(_) => Err(missing()),
+        // Some S3 servers answer a file that was deleted meanwhile by ending what they send too soon...
+        Err(failure) if is_missing(&failure) || failure.contains("unexpected EOF") => Err(missing()),
         Err(failure) => Err(lang::get!(
             "The key that lies next to the backup couldn't be read: :reason",
             reason = failure
         )),
     }
+}
+
+/// A name the way a shell takes it as one argument, in quotes where it needs them.
+fn argument(name: &str) -> String {
+    let is_plain = !name.is_empty()
+        && name
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || "-_.:/@+".contains(character));
+
+    if is_plain { name.to_owned() } else { quote(name) }
 }
 
 /// What `rclone crypt` says of a file that a key doesn't open, or that ends too soon, in the words of a person.
@@ -560,6 +574,11 @@ fn is_encrypted(file: &Path) -> Result<bool, String> {
 /// the key file beside it.
 async fn decrypt(file: &Path, key: Option<&str>) -> laravel::Result<Result<(TempDir, PathBuf), String>> {
     let encrypted = match key {
+        Some(key) if key.trim().is_empty() => {
+            return Ok(Err(lang::get!(
+                "The key given with --key is empty. Give the contents of the .key file that lies next to the backup at the storage."
+            )));
+        }
         Some(key) => key.to_owned(),
         None => match fs::read_to_string(key_beside(file)) {
             Ok(encrypted) if !encrypted.trim().is_empty() => encrypted,

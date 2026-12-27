@@ -273,8 +273,10 @@ pub async fn removals() -> laravel::Result<BTreeMap<u64, Removal>> {
 }
 
 /// Before a storage is removed, each backup kept there whose copy arrived becomes a backup at the storage of
-/// that copy, with its key. The copies of the others are forgotten with them.
-pub async fn keep_copies_of(destination: &BackupDestination) -> laravel::Result<()> {
+/// that copy, with its key. The copies of the others are forgotten with them, and so are the copies kept there.
+/// Returns `false` while a copy from or to the storage runs, or when one started meanwhile, since it would
+/// write a file that no row knows. The caller rolls back what was changed until then.
+pub async fn keep_copies_of(destination: &BackupDestination) -> laravel::Result<bool> {
     let backups: Vec<u64> = Backup::query()
         .filter(Backup::backup_destination_id.eq(destination.id))
         .pluck(Backup::id)
@@ -284,12 +286,20 @@ pub async fn keep_copies_of(destination: &BackupDestination) -> laravel::Result<
         .pluck(SelfBackup::id)
         .await?;
     let copies = BackupCopy::query()
-        .filter(BackupCopy::backup_id.is_in(backups) | BackupCopy::self_backup_id.is_in(own))
+        .filter(
+            BackupCopy::backup_id.is_in(backups)
+                | BackupCopy::self_backup_id.is_in(own)
+                | BackupCopy::backup_destination_id.eq(destination.id),
+        )
         .get()
         .await?;
 
+    if copies.iter().any(|copy| copy.status == CopyStatus::Running) {
+        return Ok(false);
+    }
+
     for copy in copies {
-        if copy.status == CopyStatus::Succeeded {
+        if copy.status == CopyStatus::Succeeded && copy.backup_destination_id != destination.id {
             match (copy.backup_id, copy.self_backup_id) {
                 (Some(id), _) => {
                     Backup::query()
@@ -310,10 +320,19 @@ pub async fn keep_copies_of(destination: &BackupDestination) -> laravel::Result<
                 (None, None) => {}
             }
         }
-        copy.delete().await?;
+
+        let deleted = BackupCopy::query()
+            .filter(BackupCopy::id.eq(copy.id))
+            .filter(BackupCopy::status.eq(copy.status))
+            .delete()
+            .await?;
+
+        if deleted == 0 {
+            return Ok(false);
+        }
     }
 
-    Ok(())
+    Ok(true)
 }
 
 /// Where the key of one of Layer8's own backups lies, encrypted with `APP_KEY`, next to the backup.

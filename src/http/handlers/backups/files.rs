@@ -3,7 +3,7 @@ use laravel::prelude::*;
 use laravel::stream::try_stream;
 
 use crate::actions::{Side, kept_at};
-use crate::models::Backup;
+use crate::models::{Backup, BackupCopy};
 
 #[laravel::query]
 pub struct Origin {
@@ -18,6 +18,9 @@ pub async fn show(
     Params((_, file)): Params<(u64, usize)>,
     Query(origin): Query<Origin>,
 ) -> laravel::Result<Download> {
+    if origin.side == Side::Copy && BackupCopy::arrived_of(&backup).await?.is_none() {
+        return Err(laravel::abort(404));
+    }
     let storage = match kept_at(&backup, origin.side).await? {
         Ok((_, storage)) => storage,
         Err(failure) => return Err(laravel::Error::msg(failure)),

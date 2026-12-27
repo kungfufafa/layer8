@@ -692,7 +692,7 @@ fn is_not_installed(error: &laravel::Error) -> bool {
         .is_some_and(|error| error.kind() == io::ErrorKind::NotFound)
 }
 
-fn is_missing(failure: &str) -> bool {
+pub fn is_missing(failure: &str) -> bool {
     ["object not found", "directory not found", "file not found"]
         .iter()
         .any(|reason| failure.contains(reason))

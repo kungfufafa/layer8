@@ -334,12 +334,7 @@ pub async fn kept_at(backup: &Backup, side: Side) -> laravel::Result<Result<(Bac
     let (destination_id, key_id) = match side {
         Side::First => (backup.backup_destination_id, backup.encryption_key_id),
         Side::Copy => {
-            let copy = BackupCopy::query()
-                .filter(BackupCopy::backup_id.eq(backup.id))
-                .filter(BackupCopy::status.eq(CopyStatus::Succeeded))
-                .first()
-                .await?;
-            let Some(copy) = copy else {
+            let Some(copy) = BackupCopy::arrived_of(backup).await? else {
                 return Ok(Err(lang::get!("This backup has no second copy.")));
             };
 

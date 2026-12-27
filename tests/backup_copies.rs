@@ -7,7 +7,7 @@ use app::actions::{Aged, back_up, copy_told, expired, fail_copy, send_alerts, st
 use app::graph::{Graph, ProblemCode};
 use app::models::{
     Backup, BackupCopy, BackupDestination, BackupKey, BackupPlan, BackupStatus, Change, ChangeAction, ComputeCategory,
-    ComputeNode, CopyStatus, DataStore, KEPT_AT_LEAST, SelfBackup, ServerConnection, User,
+    ComputeNode, CopyStatus, CryptKey, DataStore, KEPT_AT_LEAST, SelfBackup, ServerConnection, User,
 };
 use app::support::rclone::sections;
 use app::testing::{stored_sessions, with_stored_sessions};
@@ -342,6 +342,86 @@ async fn a_backup_is_copied_to_the_second_storage_and_tried_out_from_either(app:
     download.assert_ok();
     assert_eq!(download.text(), "dump");
     assert!(!problems(&plan).await?.contains(&ProblemCode::BackupCopyFailed));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_backup_without_a_copy_that_arrived_has_no_second_side(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let world = World::default();
+    let _processes = world.fake();
+    app.travel_to(at("2026-12-23T03:00:00Z"));
+    plan(&app, &admin).await?;
+    let backup = Backup::query().first_or_fail().await?;
+    let mut copy = copy_of(&backup).await?;
+    update!(copy {
+        status: CopyStatus::Failed
+    })
+    .await?;
+
+    app.get(format!("/backups/{}/files/0?side=copy", backup.id))
+        .acting_as(&admin)
+        .await
+        .assert_not_found();
+    app.post(format!("/backups/{}/test", backup.id))
+        .json(json!({ "side": "copy" }))
+        .from("/backups")
+        .acting_as(&admin)
+        .await
+        .assert_not_found();
+    assert!(!Backup::find_or_fail(backup.id).await?.is_testing);
+    app.get(format!("/backups/{}/files/0", backup.id))
+        .acting_as(&admin)
+        .await
+        .assert_ok();
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_storage_is_removed_only_while_no_copy_from_or_to_it_runs(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let world = World::default();
+    let _processes = world.fake();
+    app.travel_to(at("2026-12-23T03:00:00Z"));
+    let (plan, first, second) = plan(&app, &admin).await?;
+    let third = storage(&app, &admin, "Ketiga", "backups/third/").await?;
+    app.put(format!("/backup-plans/{}", plan.id))
+        .json(schedule(third.id, None))
+        .from("/backups")
+        .acting_as(&admin)
+        .await
+        .assert_redirect_back_without_errors();
+    let backup = Backup::query().first_or_fail().await?;
+    let mut copy = copy_of(&backup).await?;
+    update!(copy {
+        status: CopyStatus::Running
+    })
+    .await?;
+
+    // A copy that ends after its row is gone would leave a file at the second storage that nothing knows...
+    for storage in [&first, &second] {
+        app.delete(format!("/backup-destinations/{}", storage.id))
+            .from("/backups")
+            .acting_as(&admin)
+            .await
+            .assert_invalid_messages(&[("destination", "sedang disalin dari atau ke sini")]);
+    }
+    assert!(BackupDestination::find(first.id).await?.is_some());
+    assert_eq!(copy_of(&backup).await?.status, CopyStatus::Running);
+
+    update!(copy {
+        status: CopyStatus::Failed
+    })
+    .await?;
+    app.delete(format!("/backup-destinations/{}", first.id))
+        .from("/backups")
+        .acting_as(&admin)
+        .await
+        .assert_redirect_back_without_errors();
+    assert!(BackupCopy::find(copy.id).await?.is_none());
+    assert!(Backup::find(backup.id).await?.is_none());
 
     Ok(())
 }
@@ -1087,6 +1167,48 @@ async fn keys_stay_after_their_backups_and_their_storage_are_gone(app: Applicati
         .await?;
     assert_eq!(change.summary, "Kunci enkripsi Pertama ditampilkan.");
     assert_eq!(change.changed_by, admin.name);
+
+    Ok(())
+}
+
+/// An id can come back once its row is gone, as SQLite gives out the highest one again.
+#[laravel::test]
+async fn keys_of_an_earlier_storage_with_the_same_id_stay_apart(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let world = World::default();
+    let _processes = world.fake();
+    let storage = storage(&app, &admin, "Pertama", "backups/first/").await?;
+    app.post(format!("/backup-destinations/{}/encryption", storage.id))
+        .from("/backups")
+        .acting_as(&admin)
+        .await
+        .assert_redirect_back_without_errors();
+    create!(BackupKey {
+        backup_destination_id: storage.id,
+        storage_name: Some("Lama".to_owned()),
+        secret: CryptKey::random()?.encrypted()?,
+        fingerprint: "lama",
+        created_at: laravel::now().timestamp(),
+    })
+    .await?;
+
+    app.post(format!("/backup-destinations/{}/key-disclosure", storage.id))
+        .json(json!({ "current_password": "password" }))
+        .acting_as(&admin)
+        .await
+        .assert_json_count_at("0.keys", 1)
+        .assert_json_missing_path("0.keys.1");
+    app.delete(format!("/backup-destinations/{}", storage.id))
+        .from("/backups")
+        .acting_as(&admin)
+        .await
+        .assert_redirect_back_without_errors();
+
+    let names: Vec<Option<String>> = BackupKey::query()
+        .order_by(BackupKey::id)
+        .pluck(BackupKey::storage_name)
+        .await?;
+    assert_eq!(names, [Some("Pertama".to_owned()), Some("Lama".to_owned())]);
 
     Ok(())
 }
