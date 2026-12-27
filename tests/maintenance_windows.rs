@@ -518,6 +518,40 @@ async fn what_is_still_down_when_the_scheduler_comes_back_after_a_window_is_told
     Ok(())
 }
 
+/// A sending from before the upgrade names no item. What it says tells what it's about, so it waits out a window
+/// over its server too.
+#[laravel::test]
+async fn a_sending_from_before_the_upgrade_waits_out_a_window_over_what_it_says(
+    app: Application,
+) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    add_telegram(&app, &admin).await?;
+    let (toko, _) = two_sides().await?;
+    app.travel_to(at("2026-12-24T03:00:00Z"));
+    run(&app, 1, MINUTE, 200, true).await?;
+    run(&app, 4, MINUTE, 502, false).await?;
+    for mut sending in AlertSending::query().get().await? {
+        let subjects: Vec<String> = sending
+            .subjects
+            .iter()
+            .filter(|subject| !subject.starts_with("item:"))
+            .cloned()
+            .collect();
+        update!(sending { subjects: subjects }).await?;
+    }
+    mute(
+        &app,
+        &admin,
+        json!({ "compute_node_id": toko.server.id, "ends_at": "2026-12-24T05:00:00Z" }),
+    )
+    .await?;
+
+    assert_eq!(run(&app, 90, MINUTE, 502, true).await?, Vec::<String>::new());
+    assert_eq!(run(&app, 2, HOUR, 502, true).await?, [DOWN]);
+
+    Ok(())
+}
+
 #[laravel::test]
 async fn a_window_of_another_client_mutes_nothing_of_this_one(app: Application) -> laravel::Result<()> {
     let admin = User::factory().create().await?;

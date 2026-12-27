@@ -474,8 +474,7 @@ fn any_subject(subjects: impl Iterator<Item = Subject>) -> db::Condition {
         .unwrap_or_else(|| AlertSending::id.eq(0))
 }
 
-/// Until when a window holds back each of these sendings: as long as everything that it is about is muted. Rows
-/// from before items were remembered are about everything.
+/// Until when a window holds back each of these sendings: as long as everything that it is about is muted.
 pub async fn held_until(sendings: &[AlertSending], now: Timestamp) -> laravel::Result<BTreeMap<u64, Timestamp>> {
     if sendings.is_empty() {
         return Ok(BTreeMap::new());
@@ -486,31 +485,51 @@ pub async fn held_until(sendings: &[AlertSending], now: Timestamp) -> laravel::R
     }
 
     let graph = Graph::load().await?;
-    let until = |sending: &AlertSending| {
-        let items: Vec<Option<EntityKey>> = sending
-            .subjects
-            .iter()
-            .filter_map(|text| match Subject::parse(text) {
-                Some(Subject::Item(key)) => Some(graph.item_of(&key)),
-                _ => None,
-            })
-            .collect();
-        if items.is_empty() {
-            return graph.muted_until(&windows, None, now);
-        }
-
-        items
+    let until = |sending: &AlertSending| match items_of(&graph, sending)[..] {
+        [] => graph.muted_until(&windows, None, now),
+        ref items => items
             .iter()
             .map(|item| graph.muted_until(&windows, *item, now))
             .collect::<Option<Vec<Timestamp>>>()?
             .into_iter()
-            .min()
+            .min(),
     };
 
     Ok(sendings
         .iter()
         .filter_map(|sending| Some((sending.id, until(sending)?)))
         .collect())
+}
+
+/// The items that a sending is about. One from before they were remembered names them by what it says, and one
+/// that says nothing about the inventory, such as that Layer8 stopped, is about everything.
+fn items_of(graph: &Graph, sending: &AlertSending) -> Vec<Option<EntityKey>> {
+    let subjects: Vec<Subject> = sending
+        .subjects
+        .iter()
+        .filter_map(|text| Subject::parse(text))
+        .collect();
+    let remembered: Vec<Option<EntityKey>> = subjects
+        .iter()
+        .filter_map(|subject| match subject {
+            Subject::Item(key) => Some(graph.item_of(key)),
+            _ => None,
+        })
+        .collect();
+    if !remembered.is_empty() {
+        return remembered;
+    }
+
+    subjects
+        .iter()
+        .filter_map(|subject| match subject {
+            Subject::Monitor(id) | Subject::Certificate { monitor_id: id, .. } => {
+                Some(graph.item_of(&format!("monitor:{id}")))
+            }
+            Subject::Problem { subject, .. } => Some(graph.item_of(subject)),
+            _ => None,
+        })
+        .collect()
 }
 
 /// What one process took over to send.
