@@ -218,19 +218,18 @@ async fn the_command_that_ssh_carries_reads_the_same_names(_app: Application) {
 #[laravel::test]
 async fn a_volume_is_read_where_docker_keeps_it(_app: Application) {
     let folder = Folder::new();
+    let volume = "-v app's $HOME\ndata";
     folder.stand_in(
         "docker",
         &format!(
-            r#"if [ "$1 $2 $3 $4 $5" != 'volume inspect --format {{{{.Mountpoint}}}} --' ]; then echo "unexpected: $*" >&2; exit 9; fi
-case "$6" in
-app_data.1) printf '%s\n' {} ;;
-*) echo "Error response from daemon: get $6: no such volume" >&2; exit 1 ;;
-esac"#,
+            r#"if [ "$# $1 $2 $3 $4 $5" != '6 volume inspect --format {{{{.Mountpoint}}}} --' ]; then echo "unexpected: $*" >&2; exit 9; fi
+if [ "$6" = {} ]; then printf '%s\n' {}; else echo "Error response from daemon: get $6: no such volume" >&2; exit 1; fi"#,
+            quote(volume),
             quote(&folder.path("volume/_data"))
         ),
     );
 
-    let made = folder.run(&volume_archive_script("app_data.1"), b"");
+    let made = folder.run(&volume_archive_script(volume), b"");
     assert_eq!(made.status, 0, "{}", made.said);
     assert_eq!(entries(&made.said), Some(3), "{}", made.said);
 
