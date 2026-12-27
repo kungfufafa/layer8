@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use app::actions::{AccessInput, add_monitors, change_role, mark_checked, record_edit, relate, set_access};
 use app::ai::agents::Assistant;
-use app::graph::{FieldKind, Graph, Problem, Step, StepNote, StepStatus};
+use app::graph::{Cell, FieldKind, Graph, Problem, Step, StepNote, StepStatus};
 use app::models::{
     AiConnection, AiProvider, App, Backup, BackupDestination, BackupPlan, BackupStatus, Certificate, Change,
     ChangeAction, Clearance, Client, ComputeCategory, ComputeNode, Conversation, ConversationMessage, DataResource,
@@ -17,6 +17,7 @@ use app::sources::{MailRecords, Observation, ObservedDomain, ObservedRecord, Obs
 use laravel::ai::Agent as _;
 use laravel::db::{self, Values, col, values};
 use laravel::http::Method;
+use laravel::lang;
 use laravel::model::{create, update};
 use laravel::testing::prelude::*;
 use laravel::time::ToSpan;
@@ -364,6 +365,7 @@ impl Secrets {
                 true => graph.label(key),
                 false => format!("{} {}", json!(graph.row(key)), graph.label(key)),
             })
+            .chain(form_words())
             .collect();
         let words = graph
             .keys()
@@ -404,6 +406,20 @@ impl Secrets {
 
         words.chain(keys).collect()
     }
+}
+
+/// The words that an export heads its columns with and writes its choices in, which everyone reads.
+fn form_words() -> impl Iterator<Item = String> {
+    EntityType::all()
+        .flat_map(EntityType::form_columns)
+        .flat_map(|column| {
+            let choices = match column.cell {
+                Cell::Choice(choices) => choices,
+                _ => &[],
+            };
+            std::iter::once(column.label).chain(choices.iter().map(|(_, word)| *word))
+        })
+        .map(|word| format!(" {} ", lang::get!(word)))
 }
 
 /// The label of an item and the columns that name or address it.
