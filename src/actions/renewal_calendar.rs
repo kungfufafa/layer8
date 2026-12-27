@@ -9,7 +9,7 @@ use laravel::url;
 
 use crate::graph::Graph;
 use crate::http::handlers::calendar;
-use crate::models::{CalendarFeed, Change, ChangeAction, Clearance, Lifecycle, ServiceKind, User};
+use crate::models::{CalendarFeed, Change, ChangeAction, Clearance, ServiceKind, User};
 use crate::support::ics;
 use crate::support::tokens::{hash_token, random_token};
 
@@ -132,9 +132,10 @@ pub async fn renewal_calendar(user: &User) -> laravel::Result<String> {
     Ok(calendar.finish())
 }
 
-/// Subscriptions, which include the domains that are registered, and certificates, of those in use.
+/// What expires, as Renewals reads it, on the day it does.
 fn renewals(graph: &Graph) -> Vec<Renewal> {
-    let subscriptions = graph.running_subscriptions().filter_map(|subscription| {
+    let renewals = graph.renewals();
+    let subscriptions = renewals.subscriptions.iter().filter_map(|&(subscription, _)| {
         let name = graph.label(subscription.into());
 
         Some(Renewal {
@@ -147,22 +148,17 @@ fn renewals(graph: &Graph) -> Vec<Renewal> {
             auto_renew: subscription.auto_renew,
         })
     });
-    let paths = graph.paths();
-    let certificates = graph
-        .certificates
-        .iter()
-        .filter(|certificate| certificate.lifecycle != Lifecycle::Decommissioned)
-        .filter_map(|certificate| {
-            Some(Renewal {
-                uid: format!("certificate-{}", certificate.id),
-                on: graph.certificate_expiry(certificate, &paths).expires_on?,
-                summary: lang::get!(
-                    "The SSL certificate of :name expires",
-                    name = graph.label(certificate.into())
-                ),
-                auto_renew: certificate.auto_renew,
-            })
-        });
+    let certificates = renewals.certificates.iter().filter_map(|&(certificate, ref expiry)| {
+        Some(Renewal {
+            uid: format!("certificate-{}", certificate.id),
+            on: expiry.expires_on?,
+            summary: lang::get!(
+                "The SSL certificate of :name expires",
+                name = graph.label(certificate.into())
+            ),
+            auto_renew: certificate.auto_renew,
+        })
+    });
 
     subscriptions.chain(certificates).collect()
 }

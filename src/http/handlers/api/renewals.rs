@@ -3,18 +3,19 @@ use serde_json::{Value, json};
 
 use crate::graph::{ExpiryBucket, Graph};
 use crate::http::handlers::api::{self, Params};
-use crate::models::{EntityKey, EntityType, Lifecycle, RelationType};
+use crate::models::{EntityKey, EntityType, RelationType};
 
 /// What runs out, and what it costs in a month, as Segera habis tells it.
 pub async fn index(request: Request) -> laravel::Result<Json<Value>> {
     let params = Params::of(&request, &["client"])?;
     let graph = api::graph(params.get("client")).await?;
     let at = |key: EntityKey| api::pointer(&graph, key);
+    let renewals = graph.renewals();
 
-    let subscriptions: Vec<Value> = graph
-        .running_subscriptions()
-        .map(|subscription| {
-            let billing = graph.billing(subscription);
+    let subscriptions: Vec<Value> = renewals
+        .subscriptions
+        .iter()
+        .map(|&(subscription, ref billing)| {
             let runs_out = billing.bucket != ExpiryBucket::NotApplicable;
 
             json!({
@@ -31,14 +32,10 @@ pub async fn index(request: Request) -> laravel::Result<Json<Value>> {
         })
         .collect();
 
-    let paths = graph.paths();
-    let certificates: Vec<Value> = graph
+    let certificates: Vec<Value> = renewals
         .certificates
         .iter()
-        .filter(|certificate| certificate.lifecycle != Lifecycle::Decommissioned)
-        .map(|certificate| {
-            let expiry = graph.certificate_expiry(certificate, &paths);
-
+        .map(|&(certificate, ref expiry)| {
             json!({
                 "item": at(certificate.into()),
                 "hostnames": api::list(&certificate.hostnames),
@@ -51,18 +48,14 @@ pub async fn index(request: Request) -> laravel::Result<Json<Value>> {
         })
         .collect();
 
-    let rest = graph.cost_without_project();
-    let has_rest = !rest.monthly.is_empty() || !rest.unpriced.is_empty();
-    let costs: Vec<Value> = graph
-        .projects
+    let costs: Vec<Value> = renewals
+        .costs
         .iter()
-        .map(|project| (at(project.into()), graph.project_cost(project.id)))
-        .chain(has_rest.then_some((Value::Null, rest)))
         .map(|(project, cost)| {
             let unpriced = cost.unpriced.iter().map(|id| EntityType::Subscription.key(*id));
 
             json!({
-                "project": project,
+                "project": project.map_or(Value::Null, |project| at(project.into())),
                 "monthly": cost.monthly.iter().map(|(currency, amount)| api::money(amount, currency)).collect::<Vec<_>>(),
                 "unpriced": seen(&graph, unpriced),
             })
