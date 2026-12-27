@@ -15,7 +15,7 @@ use laravel::http::header::CONTENT_TYPE;
 use laravel::prelude::*;
 use laravel::session::Session;
 use laravel::validation::{InvalidInput, ValidatesRequest, invalid};
-use laravel::{inertia, lang};
+use laravel::{inertia, lang, task};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
@@ -51,9 +51,11 @@ pub async fn check(session: &Session, sheet: &mut Sheet, until: Instant) -> lara
         if Instant::now() >= until && !checked.is_empty() {
             break;
         }
+        let started = Instant::now();
         let result = Box::pin(file.check(session, &view, &access, sheet, index)).await?;
         sheet.rows[index].result = Some(result);
         checked.push(sheet.rows[index].line);
+        rest_after(started).await;
     }
     inertia::flash("toast", Value::Null)?;
 
@@ -79,6 +81,7 @@ pub async fn save(session: &Session, sheet: &mut Sheet, until: Instant) -> larav
             if Instant::now() >= until && !done.is_empty() {
                 break 'passes;
             }
+            let started = Instant::now();
             match Box::pin(save_row(session, &mut view, &access, sheet, index)).await? {
                 Some(result) => {
                     sheet.rows[index].result = Some(result);
@@ -86,6 +89,7 @@ pub async fn save(session: &Session, sheet: &mut Sheet, until: Instant) -> larav
                 }
                 None => waiting.push(index),
             }
+            rest_after(started).await;
         }
         if waiting.len() == due.len() {
             for index in waiting {
@@ -104,6 +108,14 @@ pub async fn save(session: &Session, sheet: &mut Sheet, until: Instant) -> larav
     inertia::flash("toast", Value::Null)?;
 
     Ok(done)
+}
+
+/// Waits as long as a row took, so that an import works at most half of the time. SQLite gives its write
+/// lock to whoever asks while it is free, and a waiting save or login asks again only after a pause, so
+/// without the rest the next row would take the lock from them every time. On a busy server the rest also
+/// leaves the processor to other people's requests, one of which may hold the lock.
+async fn rest_after(started: Instant) {
+    task::sleep(started.elapsed()).await;
 }
 
 /// Saves one row, unless it waits for an item that a later row adds.
