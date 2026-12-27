@@ -2078,7 +2078,8 @@ esac
         let mut files = Files::open(office, &access).await?.map_err(laravel::Error::msg)?;
         let path = StoragePath::parse("arsip/terpotong.bin").expect("a path");
         // A browser that is still sending when the app stops waiting for it...
-        let contents = stream::iter([Ok::<_, std::io::Error>(Bytes::from_static(b"separuh"))]).chain(stream::pending());
+        let contents = stream::iter([Ok::<_, std::io::Error>(Bytes::from_static(b"separuh"))])
+            .chain(stream::once(std::future::pending()));
 
         let cut = tokio::time::timeout(std::time::Duration::from_secs(2), files.upload(&path, contents, false)).await;
 
