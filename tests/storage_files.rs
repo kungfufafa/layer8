@@ -6,9 +6,9 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use app::models::{
-    Access, Backup, BackupDestination, BackupFile, BackupFiles, BackupPlace, BackupPlan, BackupStatus, Change,
-    ChangeAction, ComputeCategory, ComputeNode, DataStore, DestinationKind, Engine, Frequency, Role, SelfBackup,
-    StorageAbility, StoragePermission, SubjectType, User,
+    Access, Backup, BackupCopy, BackupDestination, BackupFile, BackupFiles, BackupKey, BackupPlace, BackupPlan,
+    BackupStatus, Change, ChangeAction, ComputeCategory, ComputeNode, CryptKey, DataStore, DestinationKind, Engine,
+    Frequency, Role, SelfBackup, SelfBackupPlan, StorageAbility, StoragePermission, SubjectType, User,
 };
 use laravel::crypt;
 use laravel::db::{self, col};
@@ -471,6 +471,74 @@ async fn the_folders_of_backed_up_servers_are_backups_too(app: Application) -> l
         .await
         .assert_invalid_messages(&[("path", "Ini sudah tidak ada")]);
     assert!(kept.is_file());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn second_copies_stay_hidden_at_the_storage_that_keeps_them(app: Application) -> laravel::Result<()> {
+    let folder = office();
+    let copied = "arsip/kedua/web-1/toko/toko-2026-12-27-020000.dump.bin";
+    for (path, contents) in [(copied, "salinan terenkripsi"), ("arsip/kedua/catatan.txt", "catatan")] {
+        let path = folder.path().join(path);
+        fs::create_dir_all(path.parent().expect("a file is in a folder"))?;
+        fs::write(path, contents)?;
+    }
+    let _rclone = server(folder.path());
+    let first = with_backups_of_web_1(folder.path()).await?;
+    let second = create!(BackupDestination {
+        name: "Kedua",
+        kind: DestinationKind::Sftp,
+        config: crypt::encrypt_string(CONFIG)?,
+        folder: "arsip/kedua",
+        access: Access::BackupsOnly,
+        checked_at: laravel::now().timestamp(),
+    })
+    .await?;
+    let office = storage("Kantor", Access::AllFiles).await?;
+    let manager = given(&office, Role::Editor, StorageAbility::Manage).await?;
+    let mut plan = BackupPlan::query().first_or_fail().await?;
+    let backup = create!(Backup {
+        backup_plan_id: plan.id,
+        backup_destination_id: first.id,
+        status: BackupStatus::Succeeded,
+        files: BackupFiles(vec![BackupFile {
+            database: "toko".to_owned(),
+            path: "web-1/toko/toko-2026-12-27-020000.dump".to_owned(),
+            size: 13,
+        }]),
+        started_at: laravel::now().timestamp(),
+    })
+    .await?;
+    let hidden_at_second = async || {
+        assert_eq!(
+            names(&listing(&app, &manager, &folder_at(&office, "arsip/kedua")).await),
+            ["catatan.txt"]
+        );
+        app.get(file_at(&office, copied))
+            .acting_as(&manager)
+            .await
+            .assert_not_found();
+        delete_at(&app, &manager, file_at(&office, "arsip/kedua/web-1"))
+            .await
+            .assert_invalid_messages(&[("path", "Ini sudah tidak ada")]);
+    };
+
+    // While the plan copies there, and after it stopped while its copy stays...
+    update!(plan {
+        copy_destination_id: Some(second.id)
+    })
+    .await?;
+    hidden_at_second().await;
+    BackupCopy::of_backup(&backup, second.id).await?;
+    update!(plan {
+        copy_destination_id: None
+    })
+    .await?;
+    hidden_at_second().await;
+
+    assert_eq!(fs::read_to_string(folder.path().join(copied))?, "salinan terenkripsi");
+    assert_eq!(Change::query().count().await?, 0);
 
     Ok(())
 }
@@ -1171,9 +1239,14 @@ async fn the_backups_of_a_storage_stay_hidden_however_another_one_reaches_them(
 async fn backups_stay_hidden_after_their_plan_server_and_store_are_gone(app: Application) -> laravel::Result<()> {
     let folder = office();
     let forgotten = "arsip/lama/db/db-2025-12-01-020000.sql.gz";
+    // Encrypted, and the key beside one of Layer8's own...
+    let encrypted = "arsip/lama/db/db-2025-11-30-020000.sql.gz.bin";
+    let key = "arsip/lama/layer8/layer8-20251130T020000Z-0123456789ab-a1b2c3.sqlite.gz.key";
     for (path, contents) in [
         ("arsip/web-1/toko/toko-2026-12-27-020000.dump", "cadangan toko"),
         (forgotten, "cadangan lama"),
+        (encrypted, "cadangan terenkripsi"),
+        (key, "kunci"),
         ("arsip/lama/catatan.txt", "catatan lama"),
     ] {
         let path = folder.path().join(path);
@@ -1211,11 +1284,18 @@ async fn backups_stay_hidden_after_their_plan_server_and_store_are_gone(app: App
         names(&listing(&app, &manager, &folder_at(&office, "arsip")).await),
         ["lama", "laporan", "catatan.txt"]
     );
-    assert_eq!(
-        names(&listing(&app, &manager, &folder_at(&office, "arsip/lama/db")).await),
-        Vec::<String>::new()
-    );
-    for path in ["arsip/web-1/toko/toko-2026-12-27-020000.dump", forgotten] {
+    for path in ["arsip/lama/db", "arsip/lama/layer8"] {
+        assert_eq!(
+            names(&listing(&app, &manager, &folder_at(&office, path)).await),
+            Vec::<String>::new()
+        );
+    }
+    for path in [
+        "arsip/web-1/toko/toko-2026-12-27-020000.dump",
+        forgotten,
+        encrypted,
+        key,
+    ] {
         app.get(file_at(&office, path))
             .acting_as(&manager)
             .await
@@ -1235,6 +1315,11 @@ async fn backups_stay_hidden_after_their_plan_server_and_store_are_gone(app: App
             .is_file()
     );
     assert_eq!(fs::read_to_string(folder.path().join(forgotten))?, "cadangan lama");
+    assert_eq!(
+        fs::read_to_string(folder.path().join(encrypted))?,
+        "cadangan terenkripsi"
+    );
+    assert_eq!(fs::read_to_string(folder.path().join(key))?, "kunci");
     assert!(!folder.path().join("arsip/lama/catatan.txt").exists());
 
     Ok(())
@@ -1254,7 +1339,8 @@ async fn the_upgrade_remembers_where_the_backups_from_before_are(app: Applicatio
         path: path.to_owned(),
         size: 13,
     };
-    create!(Backup {
+    let second = storage("Kedua", Access::BackupsOnly).await?;
+    let backup = create!(Backup {
         backup_plan_id: plan.id,
         backup_destination_id: office.id,
         status: BackupStatus::Succeeded,
@@ -1265,7 +1351,7 @@ async fn the_upgrade_remembers_where_the_backups_from_before_are(app: Applicatio
         started_at: laravel::now().timestamp(),
     })
     .await?;
-    create!(SelfBackup {
+    let own = create!(SelfBackup {
         backup_destination_id: office.id,
         status: BackupStatus::Succeeded,
         path: "layer8/layer8-20261227T020000Z-0123456789ab-k3x9q2.sqlite.gz",
@@ -1282,6 +1368,9 @@ async fn the_upgrade_remembers_where_the_backups_from_before_are(app: Applicatio
         started_at: laravel::now().timestamp(),
     })
     .await?;
+    // Their second copies, which lie at the same paths at another storage...
+    BackupCopy::of_backup(&backup, second.id).await?;
+    BackupCopy::of_self_backup(&own, second.id).await?;
 
     for _ in 0..2 {
         db::table("migrations")
@@ -1300,7 +1389,12 @@ async fn the_upgrade_remembers_where_the_backups_from_before_are(app: Applicatio
     remembered.sort();
     assert_eq!(
         remembered,
-        [(office.id, "layer8".to_owned()), (office.id, "web-1".to_owned())]
+        [
+            (office.id, "layer8".to_owned()),
+            (office.id, "web-1".to_owned()),
+            (second.id, "layer8".to_owned()),
+            (second.id, "web-1".to_owned()),
+        ]
     );
 
     Ok(())
@@ -1677,6 +1771,71 @@ async fn a_file_that_calls_itself_a_form_is_never_read_before_it_may_come(app: A
 
 /// What streams through `rclone`, with a script in its place that keeps files in the folder that the settings
 /// of a storage name.
+#[laravel::test]
+async fn a_storage_shows_admins_what_uses_it_its_keys_and_what_removing_it_does(
+    app: Application,
+) -> laravel::Result<()> {
+    let first = storage("Kantor", Access::AllFiles).await?;
+    let second = storage("Kedua", Access::BackupsOnly).await?;
+    let mut plan = plan_of_web_1(&first).await?;
+    update!(plan {
+        copy_destination_id: Some(second.id)
+    })
+    .await?;
+    create!(SelfBackupPlan {
+        backup_destination_id: second.id,
+        copy_destination_id: first.id,
+        frequency: Frequency::Daily,
+        hour: 2,
+        timezone: "Asia/Jakarta",
+        keep_days: 7,
+    })
+    .await?;
+    BackupKey::keep(&first, &CryptKey::random()?).await?;
+    let gone = storage("Lama", Access::BackupsOnly).await?;
+    BackupKey::keep(&gone, &CryptKey::random()?).await?;
+    BackupKey::outlive(&gone).await?;
+    gone.delete().await?;
+    let admin = User::factory().create().await?;
+    let viewer = given(&first, Role::Viewer, StorageAbility::View).await?;
+
+    // Either storage of a plan, and of Layer8's own schedule, is in use...
+    app.get("/backup-destinations")
+        .acting_as(&admin)
+        .await
+        .assert_inertia()
+        .equals(&format!("used_by.{}", first.id), json!(["toko", "Layer8"]))
+        .equals(&format!("used_by.{}", second.id), json!(["toko", "Layer8"]))
+        .equals(&format!("keys.counts.{}", first.id), 1)
+        .missing(&format!("keys.counts.{}", second.id))
+        .equals("keys.removed", json!(["Lama"]))
+        .equals("removals", json!({}))
+        .equals("has_self_backup", true);
+    app.get(folder_at(&first, ""))
+        .acting_as(&admin)
+        .await
+        .assert_inertia()
+        .equals("key_count", 1)
+        .equals("has_self_backup", true);
+
+    app.get("/backup-destinations")
+        .acting_as(&viewer)
+        .await
+        .assert_inertia()
+        .equals("used_by", Value::Null)
+        .equals("keys", Value::Null)
+        .equals("removals", Value::Null)
+        .equals("has_self_backup", false);
+    app.get(folder_at(&first, ""))
+        .acting_as(&viewer)
+        .await
+        .assert_inertia()
+        .equals("key_count", 0)
+        .equals("has_self_backup", false);
+
+    Ok(())
+}
+
 #[cfg(unix)]
 mod streaming {
     use std::fs;

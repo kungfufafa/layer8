@@ -30,7 +30,15 @@ import {
     DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { useRole } from '@/hooks/use-role';
-import { describeSchedule, isBusy, planStatuses, statusOf } from '@/lib/backups';
+import {
+    describeCopy,
+    describeSchedule,
+    encryptionOf,
+    isBusy,
+    planStatuses,
+    statusOf,
+    storagesOf,
+} from '@/lib/backups';
 import { formatDateTime } from '@/lib/inventory';
 import type { Destination, Plan } from '@/types/backups';
 
@@ -47,6 +55,13 @@ export function PlanRow({ plan, destinations, onOpen }: Props) {
     const newest = backups.find(({ status }) => status === 'succeeded');
     const { label, color } = planStatuses[statusOf(plan)];
     const destination = destinations.find(({ id }) => id === plan.backup_destination_id);
+    const storages = storagesOf(plan, destinations)
+        .map(({ name }) => name)
+        .join(' dan ');
+    const copyFailure = latest?.copy?.status === 'failed' && describeCopy(latest.copy, destinations);
+    const canTestCopy = newest?.copy?.status === 'succeeded' && destination?.failure != null;
+    const test = (side: 'first' | 'copy') =>
+        router.post(`/backups/${newest?.id}/test`, { side }, { preserveScroll: true, only: ['plans'] });
     const close = () => setAction(null);
     const { isAdmin } = useRole();
 
@@ -66,9 +81,13 @@ export function PlanRow({ plan, destinations, onOpen }: Props) {
                         {latest.failure ?? `Gagal dipulihkan: ${latest.test_failure}`}
                     </p>
                 )}
+                {copyFailure && (
+                    <p className="text-xs whitespace-pre-line wrap-anywhere text-destructive">{copyFailure}</p>
+                )}
                 <p className="text-xs text-muted-foreground">
                     {[
-                        `${describeSchedule(plan)} ke ${destination?.name}`,
+                        `${describeSchedule(plan)}${storages && ` ke ${storages}`}`,
+                        encryptionOf(plan, destinations),
                         last_succeeded_at && `terakhir berhasil ${formatDateTime(last_succeeded_at)}`,
                     ]
                         .filter(Boolean)
@@ -96,18 +115,14 @@ export function PlanRow({ plan, destinations, onOpen }: Props) {
                                 >
                                     <IconPlayerPlay /> Backup sekarang
                                 </DropdownMenuItem>
-                                <DropdownMenuItem
-                                    disabled={!newest || isBusy(plan)}
-                                    onClick={() =>
-                                        router.post(
-                                            `/backups/${newest?.id}/test`,
-                                            {},
-                                            { preserveScroll: true, only: ['plans'] },
-                                        )
-                                    }
-                                >
+                                <DropdownMenuItem disabled={!newest || isBusy(plan)} onClick={() => test('first')}>
                                     <IconRestore /> Coba restore
                                 </DropdownMenuItem>
+                                {canTestCopy && (
+                                    <DropdownMenuItem disabled={isBusy(plan)} onClick={() => test('copy')}>
+                                        <IconRestore /> Coba restore dari salinan kedua
+                                    </DropdownMenuItem>
+                                )}
                             </>
                         )}
                         <DropdownMenuItem onClick={onOpen}>
@@ -133,8 +148,9 @@ export function PlanRow({ plan, destinations, onOpen }: Props) {
                         <AlertDialogHeader>
                             <AlertDialogTitle>Berhenti mem-backup {name}?</AlertDialogTitle>
                             <AlertDialogDescription>
-                                File yang sudah tersimpan tidak dihapus dari {destination?.name}, tapi daftarnya hilang
-                                dari Layer8. Databasenya sendiri tidak berubah.
+                                File yang sudah tersimpan tetap ada di {storages || 'penyimpanannya'}, tapi daftarnya
+                                hilang dari Layer8. Kunci enkripsinya tetap disimpan, jadi file yang terenkripsi masih
+                                bisa dibuka dengan &ldquo;Tampilkan kunci&rdquo;. Databasenya sendiri tidak berubah.
                             </AlertDialogDescription>
                         </AlertDialogHeader>
                         <AlertDialogFooter>

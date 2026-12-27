@@ -18,6 +18,10 @@ const START_WITHIN_HOURS: i64 = 1;
 /// How long a backup may take before its job is stopped.
 pub const BACKUP_TIMEOUT_HOURS: i64 = 12;
 
+/// So many of the newest backups that succeeded stay whatever their age, at each storage that keeps them, so
+/// that a run of failures never leaves none.
+pub const KEPT_AT_LEAST: usize = 3;
+
 /// A place that `rclone` can keep backups at.
 #[model]
 pub struct BackupDestination {
@@ -46,6 +50,8 @@ pub struct BackupDestination {
     pub total_bytes: Option<u64>,
     /// When the space above was read, which can be before the latest check.
     pub usage_read_at: Option<Timestamp>,
+    /// What new backups are encrypted with there, or `None` while they're kept as they are.
+    pub encryption_key_id: Option<u64>,
 }
 
 /// What Layer8 may do at a place besides keeping backups. Only Google Drive also holds it to that.
@@ -85,6 +91,8 @@ pub struct BackupPlan {
     /// The server that the databases are read through.
     pub compute_node_id: u64,
     pub backup_destination_id: u64,
+    /// Where every backup that succeeded is copied to besides.
+    pub copy_destination_id: Option<u64>,
     pub engine: Engine,
     /// The container that the databases run in, or `None` when they run on the server itself.
     pub container: Option<String>,
@@ -131,6 +139,8 @@ pub struct Backup {
     /// When its files were last restored into a temporary database.
     pub tested_at: Option<Timestamp>,
     pub test_failure: Option<String>,
+    /// What its files are encrypted with, or `None` when they're kept as they are.
+    pub encryption_key_id: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
@@ -444,12 +454,16 @@ impl Backup {
         .await
     }
 
+    /// Records that a backup begins, with what its storage encrypts new backups with now.
     pub async fn start(plan: &BackupPlan) -> laravel::Result<Self> {
+        let destination = BackupDestination::find_or_fail(plan.backup_destination_id).await?;
+
         create!(Self {
             backup_plan_id: plan.id,
             backup_destination_id: plan.backup_destination_id,
             status: BackupStatus::Running,
             started_at: laravel::now().timestamp(),
+            encryption_key_id: destination.encryption_key_id,
         })
         .await
     }

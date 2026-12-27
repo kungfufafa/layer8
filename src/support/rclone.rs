@@ -17,6 +17,7 @@ use serde::Deserialize;
 use tempfile::{NamedTempFile, TempDir};
 
 use crate::config::services::Rclone;
+use crate::models::CryptKey;
 use crate::support::ssh::private_file;
 
 pub use files::{FileEntry, Found, StoragePath, too_large};
@@ -73,6 +74,12 @@ const PIECE: u64 = 64 * 1024 * 1024;
 
 const CHECK_FILE: &str = ".layer8-check";
 
+/// What `rclone crypt` adds to the name of a file that it encrypts and whose name it keeps readable.
+pub const ENCRYPTED_SUFFIX: &str = ".bin";
+
+/// The place in the settings that encrypts what is kept, unless one of the user's own places is called so.
+const ENCRYPTING: &str = "layer8-encrypted";
+
 /// Settings that make `rclone` run a program on this computer.
 const UNSAFE_SETTINGS: [&str; 2] = ["ssh", "bearer_token_command"];
 
@@ -84,6 +91,8 @@ pub struct Storage {
     program: String,
     config: NamedTempFile,
     root: String,
+    /// The place in the settings that encrypts what is kept, when it is kept encrypted.
+    encrypting: Option<String>,
     /// Whether the settings already say how an SFTP server identifies itself.
     knows_host: bool,
 }
@@ -127,6 +136,8 @@ impl From<About> for Usage {
 struct Stat {
     #[serde(rename = "Size")]
     size: u64,
+    #[serde(rename = "Hashes", default)]
+    hashes: BTreeMap<String, String>,
 }
 
 /// A file in a folder.
@@ -146,10 +157,37 @@ impl Storage {
             program: program(),
             config: private_file(config)?,
             root: format!("{name}:{folder}"),
+            encrypting: None,
             knows_host: sections(config)
                 .values()
                 .any(|settings| settings.contains_key("host_keys")),
         })
+    }
+
+    /// A place whose files are encrypted with `rclone crypt` and this key, with their names kept readable, so
+    /// that lists and retention work with them, and `rclone` with the key opens them without Layer8.
+    pub async fn open_encrypted(config: &str, folder: &str, key: &CryptKey) -> Result<Self, String> {
+        let plain = Self::open(config, folder).map_err(|error| error.to_string())?;
+        let names = sections(config);
+        let name = (1..)
+            .map(|number| match number {
+                1 => ENCRYPTING.to_owned(),
+                number => format!("{ENCRYPTING}-{number}"),
+            })
+            .find(|name| !names.contains_key(name))
+            .unwrap_or_default();
+        let encrypting = crypt_section(&name, &plain.root, key).await?;
+
+        Ok(Self {
+            config: private_file(&format!("{}\n\n{encrypting}", config.trim_end()))
+                .map_err(|error| error.to_string())?,
+            encrypting: Some(name),
+            ..plain
+        })
+    }
+
+    pub fn is_encrypted(&self) -> bool {
+        self.encrypting.is_some()
     }
 
     /// Checks that backups can be kept there, and asks how much space is left. The space is `None` when the
@@ -239,29 +277,70 @@ impl Storage {
         Ok(())
     }
 
-    /// The files directly in a folder, which is empty when it doesn't exist.
+    /// The files directly in a folder as they lie there, which is empty when it doesn't exist. An encrypted file
+    /// ends in [`ENCRYPTED_SUFFIX`].
     pub async fn list(&self, folder: &str) -> Result<Vec<Entry>, String> {
-        match run(self.rclone(["lsjson", "--files-only", &self.path(folder)])).await {
+        match run(self.rclone(["lsjson", "--files-only", &self.plain_path(folder)])).await {
             Ok(listed) => serde_json::from_slice(listed.output_bytes()).map_err(|error| error.to_string()),
             Err(failure) if is_missing(&failure) => Ok(Vec::new()),
             Err(failure) => Err(failure),
         }
     }
 
+    /// Deletes a file as it lies there, such as one that [`stored`] names.
     pub async fn delete(&self, path: &str) -> Result<(), String> {
-        match run(self.rclone(["deletefile", &self.path(path)])).await {
+        match run(self.rclone(["deletefile", &self.plain_path(path)])).await {
             Err(failure) if !is_missing(&failure) => Err(failure),
             _ => Ok(()),
         }
     }
 
-    /// Deletes what interrupted backups left behind in a folder.
+    /// Deletes what interrupted backups left behind in a folder, encrypted or not.
     pub async fn tidy(&self, folder: &str) -> Result<(), String> {
-        let folder = self.path(folder);
+        let folder = self.plain_path(folder);
+        let partial = format!("*.partial{{,{ENCRYPTED_SUFFIX}}}");
 
-        run(self.rclone(["delete", &folder, "--include", "*.partial", "--min-age", "1d"])).await?;
+        run(self.rclone(["delete", &folder, "--include", &partial, "--min-age", "1d"])).await?;
 
         Ok(())
+    }
+
+    /// Keeps a short text as it is, also at a place that encrypts what it keeps.
+    pub async fn write_plain(&self, path: &str, text: &str) -> Result<(), String> {
+        run(self.rclone(["rcat", &self.plain_path(path)]).input(text.to_owned())).await?;
+
+        Ok(())
+    }
+
+    pub async fn read_plain(&self, path: &str) -> Result<String, String> {
+        Ok(run(self.rclone(["cat", &self.plain_path(path)]))
+            .await?
+            .output()
+            .into_owned())
+    }
+
+    /// The size of a file, and its checksums of every kind that the place knows, which is none where it's
+    /// encrypted.
+    pub async fn stat(&self, path: &str) -> Result<(u64, BTreeMap<String, String>), String> {
+        let stat = run(self.rclone(["lsjson", "--stat", "--hash", &self.path(path)])).await?;
+
+        serde_json::from_slice(stat.output_bytes())
+            .map(|Stat { size, hashes }| (size, hashes))
+            .map_err(|error| error.to_string())
+    }
+
+    /// A command that prints a file of this place, for a pipeline that keeps it at another one.
+    pub fn reader(&self, path: &str) -> Vec<String> {
+        let config = format!("RCLONE_CONFIG={}", self.config.path().display());
+
+        [
+            "env".to_owned(),
+            config,
+            self.program.clone(),
+            "cat".to_owned(),
+            self.path(path),
+        ]
+        .into()
     }
 
     /// Reads a piece of a file, because a whole one can be larger than the memory.
@@ -272,16 +351,22 @@ impl Storage {
         Ok(run(read).await?.output_bytes().to_vec())
     }
 
-    /// The settings as `rclone` left them, because it renews logins and remembers servers there.
+    /// The settings as `rclone` left them, because it renews logins and remembers servers there. What encrypts
+    /// isn't part of them.
     pub fn config(&self) -> laravel::Result<String> {
-        Ok(fs::read_to_string(self.config.path())?)
+        let config = fs::read_to_string(self.config.path())?;
+
+        Ok(match &self.encrypting {
+            Some(name) => without_section(&config, name),
+            None => config,
+        })
     }
 
     async fn size(&self, target: &str) -> Result<u64, String> {
         let stat = run(self.rclone(["lsjson", "--stat", target])).await?;
 
         serde_json::from_slice(stat.output_bytes())
-            .map(|Stat { size }| size)
+            .map(|Stat { size, .. }| size)
             .map_err(|error| error.to_string())
     }
 
@@ -303,6 +388,13 @@ impl Storage {
     }
 
     fn path(&self, path: &str) -> String {
+        match &self.encrypting {
+            Some(name) => format!("{name}:{path}"),
+            None => self.plain_path(path),
+        }
+    }
+
+    fn plain_path(&self, path: &str) -> String {
         if self.root.ends_with([':', '/']) {
             format!("{}{path}", self.root)
         } else {
@@ -380,6 +472,14 @@ pub async fn version_of(program: &str) -> Option<String> {
     (answer.successful() && first.starts_with("rclone ")).then(|| first.to_owned())
 }
 
+/// The name that a file lies under at a place, which [`ENCRYPTED_SUFFIX`] ends when it's encrypted.
+pub fn stored(path: &str, is_encrypted: bool) -> String {
+    match is_encrypted {
+        true => format!("{path}{ENCRYPTED_SUFFIX}"),
+        false => path.to_owned(),
+    }
+}
+
 /// Writes settings in the format of `rclone`.
 pub fn section(name: &str, settings: &[(&str, &str)]) -> String {
     let mut section = format!("[{name}]\n");
@@ -390,6 +490,23 @@ pub fn section(name: &str, settings: &[(&str, &str)]) -> String {
     }
 
     section
+}
+
+/// The settings of a place on top of `remote` whose files are encrypted with this key as Layer8 keeps backups,
+/// which also opens them with `rclone` alone.
+pub async fn crypt_section(name: &str, remote: &str, key: &CryptKey) -> Result<String, String> {
+    Ok(section(
+        name,
+        &[
+            ("type", "crypt"),
+            ("remote", remote),
+            ("password", &obscure(&key.password).await?),
+            ("password2", &obscure(&key.salt).await?),
+            ("filename_encryption", "off"),
+            ("directory_name_encryption", "false"),
+            ("suffix", ENCRYPTED_SUFFIX),
+        ],
+    ))
 }
 
 /// Hides a password the way that `rclone` expects it in its settings.
@@ -516,6 +633,26 @@ pub fn without_settings(config: &str, keys: &[&str]) -> String {
     format!("{}\n", kept.join("\n"))
 }
 
+/// The settings without the place of this name, wherever `rclone` put it when it wrote them again.
+fn without_section(config: &str, name: &str) -> String {
+    let header = format!("[{name}]");
+    let mut is_removed = false;
+    let kept: Vec<&str> = config
+        .lines()
+        .filter(|line| {
+            let line = line.trim();
+
+            if line.starts_with('[') {
+                is_removed = line == header;
+            }
+
+            !is_removed
+        })
+        .collect();
+
+    format!("{}\n", kept.join("\n").trim_end())
+}
+
 /// How the server of these settings identified itself when it was first connected.
 pub fn known_host(config: &str) -> Option<String> {
     sections(config)
@@ -554,9 +691,9 @@ async fn run(process: Process) -> Result<ProcessResult, String> {
 async fn ended(process: Process) -> Result<ProcessResult, String> {
     match process.run().await {
         Ok(result) => Ok(result),
-        Err(error) if is_not_installed(&error) => {
-            Err(lang::get!("rclone isn't installed on the computer Layer8 runs on."))
-        }
+        Err(error) if is_not_installed(&error) => Err(lang::get!(
+            "rclone isn't installed on the computer Layer8 runs on. rclone:install installs it."
+        )),
         Err(error) if error.is::<ProcessTimedOut>() => Err(lang::get!("It took too long.")),
         Err(error) => Err(error.to_string()),
     }

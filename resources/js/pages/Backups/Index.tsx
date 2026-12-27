@@ -3,6 +3,7 @@ import { IconCloud, IconDatabaseExport, IconPlus } from '@tabler/icons-react';
 import { useEffect, useState } from 'react';
 
 import { AddPlans } from '@/components/backups/add-plans';
+import { SELF_BACKUP_SECTION } from '@/components/backups/encryption';
 import { PlanPanel } from '@/components/backups/plan-panel';
 import { PlanRow } from '@/components/backups/plan-row';
 import { SelfBackupCard } from '@/components/backups/self-backup';
@@ -13,7 +14,7 @@ import { useConnecting } from '@/hooks/use-connecting';
 import { useRole } from '@/hooks/use-role';
 import { isBusy } from '@/lib/backups';
 import { connectLinks, queryOf } from '@/lib/navigation';
-import type { Destination, Plan, SelfBackups } from '@/types/backups';
+import type { Destination, Plan, SelfBackups, StorageKeys } from '@/types/backups';
 
 interface Props {
     plans: Plan[];
@@ -21,6 +22,8 @@ interface Props {
     has_servers: boolean;
     /** Only for admins. */
     self_backup: SelfBackups | null;
+    /** Which key opens each backup, for admins. */
+    keys: StorageKeys | null;
 }
 
 export default function Index({ plans, destinations, has_servers, self_backup }: Props) {
@@ -28,7 +31,11 @@ export default function Index({ plans, destinations, has_servers, self_backup }:
     const open = plans.find(({ id }) => id === openId);
     const closePanel = () => setOpenId(null);
     const isRunning = plans.some(isBusy) || self_backup?.is_running;
-    const { start, stop } = usePoll(3000, { only: ['plans', 'destinations', 'self_backup'] }, { autoStart: false });
+    const { start, stop } = usePoll(
+        3000,
+        { only: ['plans', 'destinations', 'self_backup', 'keys'] },
+        { autoStart: false },
+    );
     const { url } = usePage();
 
     // Storages were added here before they had a page of their own, and older links still lead here...
@@ -55,7 +62,7 @@ export default function Index({ plans, destinations, has_servers, self_backup }:
                     <IconCloud /> <span className="max-md:sr-only">Penyimpanan</span>
                 </Button>
             }
-            panel={open && <PlanPanel plan={open} onClose={closePanel} />}
+            panel={open && <PlanPanel plan={open} destinations={destinations} onClose={closePanel} />}
             onClosePanel={closePanel}
         >
             <Sections>
@@ -67,6 +74,7 @@ export default function Index({ plans, destinations, has_servers, self_backup }:
                 </Section>
                 {self_backup && (
                     <Section
+                        id={SELF_BACKUP_SECTION}
                         title="Layer8"
                         description="Database Layer8 sendiri, supaya semuanya bisa dipulihkan kalau servernya hilang."
                     >

@@ -47,6 +47,10 @@ interface Props {
     has_new_host_key: boolean;
     /** Who besides the admins may use it, which only admins are told. */
     people: Person[] | null;
+    /** How many encryption keys it keeps, for admins. */
+    key_count: number;
+    /** Whether Layer8 backs up its own database, where the encryption keys are. */
+    has_self_backup: boolean;
     google_callback: string;
     microsoft_callback: string;
     /** Nothing where its files aren't shown. */
@@ -106,6 +110,12 @@ export default function Show(props: Props) {
                             <Trouble {...props} />
                         </div>
                     )}
+                    {storage.encryption_key_id !== null && (
+                        <p className="shrink-0 border-b border-border-light px-3 py-2 text-xs text-muted-foreground">
+                            Enkripsi di sini hanya untuk backup. File yang diunggah dan dibuka di halaman ini tidak
+                            terenkripsi.
+                        </p>
+                    )}
                     <Bar storage={storage} path={path} filter={filter} search={search} onGo={go} />
                     {uploads.progress}
                     <div
@@ -127,13 +137,23 @@ export default function Show(props: Props) {
 }
 
 /** How a storage is doing, with what an admin can do about it where it fails. */
-function Trouble({ storage, has_new_host_key, google_callback, microsoft_callback }: Props) {
+function Trouble({
+    storage,
+    has_new_host_key,
+    key_count,
+    has_self_backup,
+    google_callback,
+    microsoft_callback,
+}: Props) {
     return (
         <StorageCard
             storage={storage}
             storages={[storage]}
             hasNewHostKey={has_new_host_key}
             usedBy={[]}
+            keyCount={key_count}
+            removal={null}
+            hasSelfBackup={has_self_backup}
             callbacks={{ google: google_callback, microsoft: microsoft_callback }}
             isOwnPage
         />

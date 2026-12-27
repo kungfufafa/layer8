@@ -1,7 +1,17 @@
 import { Link, router } from '@inertiajs/react';
-import { IconDotsVertical, IconHeartbeat, IconKey, IconLogin2, IconPencil, IconTrash } from '@tabler/icons-react';
+import {
+    IconDotsVertical,
+    IconHeartbeat,
+    IconKey,
+    IconLock,
+    IconLockOpen,
+    IconLogin2,
+    IconPencil,
+    IconTrash,
+} from '@tabler/icons-react';
 import { useState } from 'react';
 
+import { EncryptionDialog, type EncryptionChange, KeysDialog } from '@/components/backups/encryption';
 import { DestinationForm } from '@/components/storages/destination-form';
 import {
     AlertDialog,
@@ -24,9 +34,19 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Status } from '@/components/ui/status';
 import { useRole } from '@/hooks/use-role';
-import { accesses, addressOf, choiceOf, healthOf, logins, storageChoices, usageOf } from '@/lib/backups';
+import {
+    accesses,
+    addressOf,
+    choiceOf,
+    describeRemoval,
+    healthOf,
+    logins,
+    storageChoices,
+    trashes,
+    usageOf,
+} from '@/lib/backups';
 import { formatDateTime } from '@/lib/inventory';
-import type { Destination } from '@/types/backups';
+import type { Destination, Removal } from '@/types/backups';
 import type { Storage } from '@/types/storages';
 
 interface Props {
@@ -34,8 +54,14 @@ interface Props {
     storages: Storage[];
     /** The server showed another key than when it was first connected. */
     hasNewHostKey: boolean;
-    /** What it keeps backups of, which only admins are told. */
+    /** What it keeps backups or second copies of, which only admins are told. */
     usedBy: string[];
+    /** How many encryption keys it keeps, for admins. */
+    keyCount: number;
+    /** What removing it does to the backups kept there, for admins. */
+    removal: Removal | null;
+    /** Whether Layer8 backs up its own database, where the keys are. */
+    hasSelfBackup: boolean;
     callbacks: Callbacks;
     /** It stands on its own page, which shows why it fails and what fixes it, and where it isn't removed. */
     isOwnPage?: boolean;
@@ -47,15 +73,36 @@ export interface Callbacks {
     microsoft: string;
 }
 
-export function StorageCard({ storage, storages, hasNewHostKey, usedBy, callbacks, isOwnPage = false }: Props) {
-    const [action, setAction] = useState<'edit' | 'remove' | 'accept' | null>(null);
+export function StorageCard({
+    storage,
+    storages,
+    hasNewHostKey,
+    usedBy,
+    keyCount,
+    removal,
+    hasSelfBackup,
+    callbacks,
+    isOwnPage = false,
+}: Props) {
+    const [action, setAction] = useState<'edit' | 'remove' | 'accept' | 'keys' | EncryptionChange | null>(null);
     const [isChecking, setIsChecking] = useState(false);
-    const { id, name, kind, access, checked_at, failure, failing_since } = storage;
+    const [refusal, setRefusal] = useState<string | null>(null);
+    const { id, name, kind, access, checked_at, failure, failing_since, encryption_key_id } = storage;
     const { icon: Icon, label } = storageChoices[choiceOf(storage)];
     const health = healthOf(storage);
     const login = logins[kind];
     const isReady = checked_at !== null && failure === null;
-    const close = () => setAction(null);
+    const isEncrypted = encryption_key_id !== null;
+    const close = () => {
+        setAction(null);
+        setRefusal(null);
+    };
+    const remove = () =>
+        router.delete(`/backup-destinations/${id}`, {
+            preserveScroll: true,
+            onSuccess: close,
+            onError: (errors) => setRefusal(Object.values(errors).join(' ')),
+        });
     const logIn = () => router.get(`/backup-destinations/${id}/authorization`);
     const checkAt = (url: string) =>
         router.post(
@@ -124,6 +171,25 @@ export function StorageCard({ storage, storages, hasNewHostKey, usedBy, callback
                                         <IconLogin2 /> {isReady ? `Masuk lagi ke ${login}` : `Masuk ke ${login}`}
                                     </DropdownMenuItem>
                                 )}
+                                {isEncrypted ? (
+                                    <>
+                                        <DropdownMenuItem onClick={() => setAction('renew')}>
+                                            <IconLock /> Ganti kunci enkripsi
+                                        </DropdownMenuItem>
+                                        <DropdownMenuItem onClick={() => setAction('off')}>
+                                            <IconLockOpen /> Berhenti mengenkripsi
+                                        </DropdownMenuItem>
+                                    </>
+                                ) : (
+                                    <DropdownMenuItem onClick={() => setAction('on')}>
+                                        <IconLock /> Enkripsi backup baru
+                                    </DropdownMenuItem>
+                                )}
+                                {keyCount > 0 && (
+                                    <DropdownMenuItem onClick={() => setAction('keys')}>
+                                        <IconKey /> Tampilkan kunci
+                                    </DropdownMenuItem>
+                                )}
                                 {!isOwnPage && (
                                     <DropdownMenuItem variant="destructive" onClick={() => setAction('remove')}>
                                         <IconTrash /> Hapus
@@ -140,8 +206,12 @@ export function StorageCard({ storage, storages, hasNewHostKey, usedBy, callback
                     </p>
                 )}
                 {checked_at && <Usage storage={storage} />}
+                {checked_at && trashes[kind] && <p className="text-xs text-muted-foreground">{trashes[kind]}</p>}
                 <div className="mt-auto flex flex-wrap items-center gap-2">
                     <Badge variant={access === 'all_files' ? 'sky' : 'gray'}>{accesses[access]}</Badge>
+                    <Badge variant="gray">
+                        {isEncrypted ? 'Backup baru terenkripsi' : 'Backup baru tidak terenkripsi'}
+                    </Badge>
                     {usedBy.length > 0 && (
                         <span className="min-w-0 truncate text-xs text-muted-foreground">
                             Backup {usedBy.join(', ')}
@@ -163,6 +233,16 @@ export function StorageCard({ storage, storages, hasNewHostKey, usedBy, callback
             </CardContent>
             {action === 'edit' && (
                 <DestinationForm destination={storage} destinations={storages} callbacks={callbacks} onClose={close} />
+            )}
+            {(action === 'on' || action === 'renew' || action === 'off') && (
+                <EncryptionDialog destination={storage} change={action} hasSelfBackup={hasSelfBackup} onClose={close} />
+            )}
+            {action === 'keys' && (
+                <KeysDialog
+                    title={`Kunci enkripsi ${name}`}
+                    url={`/backup-destinations/${id}/key-disclosure`}
+                    onClose={close}
+                />
             )}
             {action === 'accept' && (
                 <AlertDialog open onOpenChange={(isOpen) => !isOpen && close()}>
@@ -191,21 +271,25 @@ export function StorageCard({ storage, storages, hasNewHostKey, usedBy, callback
                             <AlertDialogDescription>
                                 {usedBy.length > 0
                                     ? `Pindahkan dulu backup ${usedBy.join(', ')} ke penyimpanan lain, atau hentikan.`
-                                    : 'Loginnya dihapus dari Layer8. File yang sudah ada di sana tidak dihapus.'}
+                                    : [
+                                          'Loginnya dihapus dari Layer8. File yang sudah ada di sana tidak dihapus.',
+                                          removal && describeRemoval(removal),
+                                          keyCount > 0 &&
+                                              `Kunci enkripsinya tetap bisa ditampilkan admin dengan nama ${name}.`,
+                                      ]
+                                          .filter(Boolean)
+                                          .join(' ')}
                             </AlertDialogDescription>
+                            {refusal && (
+                                <AlertDialogDescription role="alert" className="text-destructive">
+                                    {refusal}
+                                </AlertDialogDescription>
+                            )}
                         </AlertDialogHeader>
                         <AlertDialogFooter>
                             <AlertDialogCancel>{usedBy.length > 0 ? 'Tutup' : 'Batal'}</AlertDialogCancel>
                             {usedBy.length === 0 && (
-                                <AlertDialogAction
-                                    variant="destructive"
-                                    onClick={() =>
-                                        router.delete(`/backup-destinations/${id}`, {
-                                            preserveScroll: true,
-                                            onSuccess: close,
-                                        })
-                                    }
-                                >
+                                <AlertDialogAction variant="destructive" onClick={remove}>
                                     Hapus
                                 </AlertDialogAction>
                             )}

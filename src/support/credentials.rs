@@ -6,7 +6,9 @@ use laravel::db::{self, Values, col};
 use laravel::model::Model;
 use sha2::Sha256;
 
-use crate::models::{AiConnection, BackupDestination, Change, LinkedAccount, NotificationChannel, SshKey, User};
+use crate::models::{
+    AiConnection, BackupDestination, BackupKey, Change, LinkedAccount, NotificationChannel, SshKey, User,
+};
 
 /// How many rows are read at once, because the change history can be long.
 const CHUNK: u64 = 500;
@@ -56,10 +58,11 @@ pub struct Reencryption {
 
 /// Every column that keeps a secret encrypted with `APP_KEY`. A test fails when anything else is
 /// encrypted, because a secret that isn't here is lost once its key is forgotten.
-pub fn encrypted_columns() -> [EncryptedColumn; 7] {
+pub fn encrypted_columns() -> [EncryptedColumn; 8] {
     [
         EncryptedColumn::of::<AiConnection>("api_key", "name"),
         EncryptedColumn::of::<BackupDestination>("config", "name"),
+        EncryptedColumn::of::<BackupKey>("secret", "fingerprint"),
         EncryptedColumn::of::<Change>("secret_diff", "summary"),
         EncryptedColumn::of::<LinkedAccount>("token", "name"),
         EncryptedColumn::of::<NotificationChannel>("token", "name"),

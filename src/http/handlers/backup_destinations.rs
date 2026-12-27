@@ -1,8 +1,10 @@
 pub mod access;
 pub mod authorization;
 pub mod check;
+pub mod encryption;
 pub mod files;
 pub mod host_key;
+pub mod key_disclosure;
 pub mod names;
 
 use std::collections::BTreeMap;
@@ -14,13 +16,14 @@ use laravel::validation::invalid;
 use serde_json::{Value, json};
 
 use crate::actions::{
-    Files, NewDestination, delete_destination, rclone_installation, relabel_destination, save_destination, upload_limit,
+    Files, NewDestination, delete_destination, rclone_installation, relabel_destination, removals, save_destination,
+    upload_limit,
 };
 use crate::graph::Graph;
 use crate::http::inventory::toast;
 use crate::models::{
-    Access, BackupDestination, Clearance, DataStore, DestinationKind, Role, SelfBackupPlan, SshKey, StorageAbility,
-    StoragePermission, User,
+    Access, BackupDestination, BackupKey, Clearance, DataStore, DestinationKind, Role, SelfBackupPlan, SshKey,
+    StorageAbility, StoragePermission, User,
 };
 use crate::support::rclone::{self, StoragePath};
 
@@ -113,6 +116,15 @@ pub async fn index() -> laravel::Result<Page> {
         true => Some(used_by().await?),
         false => None,
     };
+    let removals = match is_admin {
+        true => Some(removals().await?),
+        false => None,
+    };
+    let keys = match is_admin {
+        true => Some(keys().await?),
+        false => None,
+    };
+    let has_self_backup = is_admin && SelfBackupPlan::current().await?.is_some();
 
     Ok(inertia::render(
         "Storages/Index",
@@ -120,6 +132,9 @@ pub async fn index() -> laravel::Result<Page> {
             storages,
             new_host_keys,
             used_by,
+            removals,
+            keys,
+            has_self_backup,
             "google_callback" => laravel::url::to(authorization::GOOGLE_CALLBACK),
             "microsoft_callback" => laravel::url::to(authorization::MICROSOFT_CALLBACK),
             "rclone" => inertia::defer(rclone::version),
@@ -147,6 +162,17 @@ pub async fn show(backup_destination: BackupDestination, Query(query): Query<Fol
         true => Some(people(&backup_destination).await?),
         false => None,
     };
+    let key_count = match is_admin {
+        true => {
+            BackupKey::query()
+                .filter(BackupKey::backup_destination_id.eq(backup_destination.id))
+                .filter(BackupKey::storage_name.is_null())
+                .count()
+                .await?
+        }
+        false => 0,
+    };
+    let has_self_backup = is_admin && SelfBackupPlan::current().await?.is_some();
 
     Ok(inertia::render(
         "Storages/Show",
@@ -160,6 +186,8 @@ pub async fn show(backup_destination: BackupDestination, Query(query): Query<Fol
             deletes_to_trash,
             has_new_host_key,
             people,
+            key_count,
+            has_self_backup,
             "upload_limit" => upload_limit(),
             "google_callback" => laravel::url::to(authorization::GOOGLE_CALLBACK),
             "microsoft_callback" => laravel::url::to(authorization::MICROSOFT_CALLBACK),
@@ -274,6 +302,25 @@ fn out_of_reach() -> String {
     lang::get!("This storage can't be reached right now. Ask an admin to check it.")
 }
 
+/// How many keys each storage keeps, the names of the removed storages whose keys are kept, and the
+/// fingerprint of each key, which tells which one opens a backup.
+pub(crate) async fn keys() -> laravel::Result<Value> {
+    let mut counts: BTreeMap<u64, usize> = BTreeMap::new();
+    let mut removed: Vec<String> = Vec::new();
+    let mut fingerprints: BTreeMap<u64, String> = BTreeMap::new();
+
+    for key in BackupKey::query().get().await? {
+        fingerprints.insert(key.id, key.fingerprint);
+        match key.storage_name {
+            Some(name) if !removed.contains(&name) => removed.push(name),
+            Some(_) => {}
+            None => *counts.entry(key.backup_destination_id).or_default() += 1,
+        }
+    }
+
+    Ok(json!({ "counts": counts, "removed": removed, "fingerprints": fingerprints }))
+}
+
 /// Everyone besides the admins, who open every storage anyway, with what each may do at this one.
 async fn people(destination: &BackupDestination) -> laravel::Result<Vec<Value>> {
     let given: BTreeMap<u64, StorageAbility> = StoragePermission::query()
@@ -303,24 +350,24 @@ async fn people(destination: &BackupDestination) -> laravel::Result<Vec<Value>> 
         .collect())
 }
 
-/// What each storage keeps the backups of, which has to move before the storage may be removed.
+/// What each storage keeps the backups or the second copies of, which have to move before the storage may be removed.
 async fn used_by() -> laravel::Result<BTreeMap<u64, Vec<String>>> {
     let graph = Graph::visible().await?;
     let mut used_by: BTreeMap<u64, Vec<String>> = BTreeMap::new();
 
+    let mut use_at = |first: u64, second: Option<u64>, name: &str| {
+        for storage in [Some(first), second].into_iter().flatten() {
+            used_by.entry(storage).or_default().push(name.to_owned());
+        }
+    };
+
     for plan in &graph.backup_plans {
         if let Some(store) = graph.find::<DataStore>(plan.data_store_id) {
-            used_by
-                .entry(plan.backup_destination_id)
-                .or_default()
-                .push(store.name.clone());
+            use_at(plan.backup_destination_id, plan.copy_destination_id, &store.name);
         }
     }
     if let Some(plan) = SelfBackupPlan::current().await? {
-        used_by
-            .entry(plan.backup_destination_id)
-            .or_default()
-            .push("Layer8".to_owned());
+        use_at(plan.backup_destination_id, plan.copy_destination_id, "Layer8");
     }
 
     Ok(used_by)

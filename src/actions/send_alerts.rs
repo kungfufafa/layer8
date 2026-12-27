@@ -399,6 +399,7 @@ fn conditions(graph: &Graph, apart: &[AdminProblem], timezone: &str) -> laravel:
 
                 (kind, subject, stage, detail)
             }
+            ProblemCode::BackupCopyFailed => (ConditionKind::Backup, subject, "copy_failed", copy_failed(reason)),
             ProblemCode::RestoreFailed => (
                 ConditionKind::Backup,
                 subject,
@@ -490,8 +491,18 @@ fn describe_apart(
                 lang::get!(":percent% of its space is used.", percent = percent),
             ))
         }
+        ProblemCode::BackupCopyFailed => Ok((
+            ConditionKind::Backup,
+            "copy_failed",
+            copy_failed(values["reason"].as_str().unwrap_or_default()),
+        )),
         code => describe_backup(code, values, describe),
     }
+}
+
+/// The second copy of a backup that failed every try, of a client's database or of Layer8's own.
+fn copy_failed(reason: &str) -> String {
+    lang::get!("The second copy of the latest backup failed: :reason", reason = reason)
 }
 
 /// A backup that failed or is overdue, of a client's database or of Layer8's own.

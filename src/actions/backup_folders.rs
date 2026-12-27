@@ -15,8 +15,14 @@ use std::time::Duration;
 use crate::actions::SELF_BACKUP_FOLDER;
 use crate::actions::back_up::{file_name, is_dump};
 use crate::actions::self_backup::is_self_backup;
-use crate::models::{Backup, BackupDestination, BackupPlace, BackupPlan, ComputeNode, DestinationKind, SelfBackup};
-use crate::support::rclone::{Alignment, Host, Place, StoragePath, names_of};
+use crate::models::{
+    Backup, BackupCopy, BackupDestination, BackupPlace, BackupPlan, ComputeNode, DestinationKind, SelfBackup,
+};
+use crate::support::rclone::{Alignment, ENCRYPTED_SUFFIX, Host, Place, StoragePath, names_of};
+
+/// What Layer8 adds to the name of a backup at a storage: the ending that rclone crypt gives what it encrypted,
+/// the ending of one still on its way, and the ending of the key that lies beside one.
+const ADDED_ENDINGS: [&str; 3] = [ENCRYPTED_SUFFIX, ".partial", ".key"];
 
 /// How long the address of a computer may take to be looked up.
 const LOOKUP_LIMIT: Duration = Duration::from_secs(2);
@@ -99,51 +105,67 @@ pub async fn backup_folders(destination: &BackupDestination, config: &str) -> la
     })
 }
 
-/// Where a storage keeps backups, below its folder: Layer8's own, one folder for each server whose databases are
-/// backed up there, the backups that are kept there, and the folders that Layer8 remembers having put backups in.
-/// Whether each is a file.
+/// Where a storage keeps backups, below its folder: the folders that Layer8 puts them in, and the backups and the
+/// second copies that it knows are there, which lie at the same path as the first. Whether each is a file. Another
+/// kind of backup adds its folders or its files here.
 async fn kept_in(destination: &BackupDestination) -> laravel::Result<Vec<(Vec<String>, bool)>> {
-    let servers: Vec<u64> = BackupPlan::query()
-        .filter(BackupPlan::backup_destination_id.eq(destination.id))
-        .pluck(BackupPlan::compute_node_id)
-        .await?;
-    let server_names: Vec<String> = ComputeNode::query()
-        .filter(ComputeNode::id.is_in(servers))
-        .pluck(ComputeNode::name)
-        .await?;
-    let remembered: Vec<String> = BackupPlace::query()
-        .filter(BackupPlace::backup_destination_id.eq(destination.id))
-        .pluck(BackupPlace::path)
-        .await?;
-    let files: Vec<String> = Backup::query()
-        .filter(Backup::backup_destination_id.eq(destination.id))
+    let id = destination.id;
+    let copies = BackupCopy::query()
+        .filter(BackupCopy::backup_destination_id.eq(id))
         .get()
-        .await?
+        .await?;
+    let copied: Vec<u64> = copies.iter().filter_map(|copy| copy.backup_id).collect();
+    let copied_own: Vec<u64> = copies.iter().filter_map(|copy| copy.self_backup_id).collect();
+    let backups = Backup::query()
+        .filter(Backup::backup_destination_id.eq(id) | Backup::id.is_in(copied))
+        .get()
+        .await?;
+    // Also of Layer8's own backups that failed after their file got its name...
+    let own = SelfBackup::query()
+        .filter(SelfBackup::backup_destination_id.eq(id) | SelfBackup::id.is_in(copied_own))
+        .get()
+        .await?;
+    let files: Vec<String> = backups
         .into_iter()
         .flat_map(|backup| backup.files.0)
         .map(|file| file.path)
+        .chain(own.into_iter().filter_map(|backup| backup.path))
         .collect();
-    let own: Vec<String> = SelfBackup::query()
-        .filter(SelfBackup::backup_destination_id.eq(destination.id))
-        .get()
-        .await?
-        .into_iter()
-        .filter_map(|backup| backup.path)
+    let folders = [
+        vec![SELF_BACKUP_FOLDER.to_owned()],
+        server_folders(id).await?,
+        BackupPlace::query()
+            .filter(BackupPlace::backup_destination_id.eq(id))
+            .pluck(BackupPlace::path)
+            .await?,
+        files
+            .iter()
+            .filter_map(|path| path.split('/').next().map(str::to_owned))
+            .collect(),
+    ]
+    .concat();
+    let kept: BTreeSet<(Vec<String>, bool)> = folders
+        .iter()
+        .map(|folder| (names_of(folder), false))
+        .chain(files.iter().map(|path| (names_of(path), true)))
+        .filter(|(names, _)| !names.is_empty())
         .collect();
-    let folders = [SELF_BACKUP_FOLDER.to_owned()]
-        .into_iter()
-        .chain(server_names.iter().map(|name| file_name(name)))
-        .chain(remembered)
-        .chain(
-            files
-                .iter()
-                .filter_map(|path| path.split('/').next().map(str::to_owned)),
-        )
-        .map(|folder| (names_of(&folder), false));
-    let files = files.iter().chain(&own).map(|path| (names_of(path), true));
-    let kept: BTreeSet<(Vec<String>, bool)> = folders.chain(files).filter(|(names, _)| !names.is_empty()).collect();
 
     Ok(kept.into_iter().collect())
+}
+
+/// The folders of the servers whose databases are backed up at a storage, or copied there.
+async fn server_folders(id: u64) -> laravel::Result<Vec<String>> {
+    let servers: Vec<u64> = BackupPlan::query()
+        .filter(BackupPlan::backup_destination_id.eq(id) | BackupPlan::copy_destination_id.eq(id))
+        .pluck(BackupPlan::compute_node_id)
+        .await?;
+    let names: Vec<String> = ComputeNode::query()
+        .filter(ComputeNode::id.is_in(servers))
+        .pluck(ComputeNode::name)
+        .await?;
+
+    Ok(names.iter().map(|name| file_name(name)).collect())
 }
 
 /// The addresses of the computers that may be the one looked through, by their names, or `None` for a name that
@@ -183,8 +205,16 @@ impl BackupFolders {
     /// Whether what is at a path is a backup, or inside a folder of them.
     pub fn hold(&self, path: &StoragePath) -> bool {
         let names = self.names_of(path);
+        let mut stored = names.clone();
+        if let Some(name) = stored.last_mut() {
+            *name = backup_name(name).to_owned();
+        }
 
-        is_named_like_one(path) || self.kept.iter().any(|kept| kept.holds(&names))
+        is_named_like_one(path)
+            || self
+                .kept
+                .iter()
+                .any(|kept| kept.holds(&names) || (kept.is_file && kept.holds(&stored)))
     }
 
     /// Whether a backup may be inside this folder.
@@ -246,8 +276,17 @@ fn is_named_like_one(path: &StoragePath) -> bool {
         return false;
     };
 
+    let name = backup_name(name);
+
     match folder.eq_ignore_ascii_case(SELF_BACKUP_FOLDER) {
         true => is_self_backup(name),
         false => is_dump(folder, name),
     }
+}
+
+/// The name that Layer8 gave a backup, from the name of one of its files at a storage.
+fn backup_name(name: &str) -> &str {
+    ADDED_ENDINGS
+        .iter()
+        .fold(name, |name, ending| name.strip_suffix(ending).unwrap_or(name))
 }

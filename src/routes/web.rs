@@ -9,9 +9,10 @@ use crate::http::handlers::{
     domains, environments, evaluations, external_services, findings, home, hop_listeners, hop_rules, hops,
     ignored_differences, ips, kept_records, kinds, linked_accounts, login, mail_checks, monitors, networks,
     notification_channels, password, password_resets, people, policies, problems, project_assignments, projects,
-    providers, published_differences, rclone_installation, renewals, self_backup_plan, self_backups,
-    server_connections, settings, setup, subdomains, subscriptions, syncs, teams, telegram_chats, telegram_messages,
-    templates, topology, two_factor, two_factor_challenge, users, verifications, workloads, zone_checks, zone_edits,
+    providers, published_differences, rclone_installation, removed_storage_keys, renewals, self_backup_plan,
+    self_backups, server_connections, settings, setup, subdomains, subscriptions, syncs, teams, telegram_chats,
+    telegram_messages, templates, topology, two_factor, two_factor_challenge, users, verifications, workloads,
+    zone_checks, zone_edits,
 };
 use crate::http::middleware::{authorize_storage, reject_secrets, remember_author};
 use crate::models::StorageAbility;
@@ -29,7 +30,7 @@ pub fn routes(route: &mut Router) {
         route.put("/reset-password", password_resets::update);
     });
 
-    route.middleware(Authenticate).group(|route| {
+    route.middleware((Authenticate, remember_author)).group(|route| {
         route.post("/logout", login::destroy);
         resource!(password).single();
         resource!(two_factor).single();
@@ -38,7 +39,6 @@ pub fn routes(route: &mut Router) {
         resource!(backup_destinations).middleware_for([Action::Show], authorize_storage(StorageAbility::View));
         resource!(backup_destinations::files)
             .single()
-            .middleware(remember_author)
             .middleware_for([Action::Show], authorize_storage(StorageAbility::View))
             .middleware_for(
                 [Action::Store, Action::Destroy],
@@ -50,10 +50,7 @@ pub fn routes(route: &mut Router) {
         resource!(backup_destinations::names)
             .single()
             .middleware(authorize_storage(StorageAbility::Manage));
-        // Who may use a storage is written down at it, like when it's given on the person's page...
-        resource!(backup_destinations::access)
-            .single()
-            .middleware(remember_author);
+        resource!(backup_destinations::access).single();
         route.get(
             "/backup-destinations/{backup_destination}/authorization",
             backup_destinations::authorization::create,
@@ -74,6 +71,9 @@ pub fn routes(route: &mut Router) {
             "/backup-destinations/{backup_destination}/host-key",
             backup_destinations::host_key::store,
         );
+        resource!(backup_destinations::encryption).single();
+        resource!(backup_destinations::key_disclosure).single();
+        resource!(removed_storage_keys).single();
         resource!(rclone_installation).single();
         resource!(notification_channels);
         resource!(notification_channels::pause).single();

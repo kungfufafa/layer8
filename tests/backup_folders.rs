@@ -13,6 +13,9 @@ use laravel::testing::prelude::*;
 /// The name of a backup of Layer8 itself, which Layer8 keeps in a folder `layer8` below the folder of a storage.
 const OWN_BACKUP: &str = "layer8-20261227T020000Z-0123456789ab-k3x9q2.sqlite.gz";
 
+/// What a backup is called at a storage: as it is, encrypted by rclone crypt, still on its way, and its key.
+const STORED: [&str; 5] = ["", ".bin", ".partial", ".partial.bin", ".key"];
+
 /// A way to reach one tree of folders, and where its folders really start in that tree.
 struct Setting {
     kind: DestinationKind,
@@ -307,9 +310,13 @@ async fn a_backup_is_hidden_through_every_storage_that_reaches_it_and_nothing_el
         for spot in &same_tree {
             let folder = spot.real(spot.folder);
             let backups = spot.backups();
+            probes.extend(
+                STORED
+                    .iter()
+                    .map(|ending| below(&backups, &[&format!("{OWN_BACKUP}{ending}")])),
+            );
             probes.extend([
                 backups.clone(),
-                below(&backups, &[OWN_BACKUP]),
                 below(&backups, &["lama", "catatan.txt"]),
                 below(&folder, &["catatan.txt"]),
                 folder.clone(),
@@ -318,8 +325,11 @@ async fn a_backup_is_hidden_through_every_storage_that_reaches_it_and_nothing_el
         }
         for decoy in [
             &["lain", "layer8", "catatan.txt"][..],
+            &["lain", "layer8", "catatan.txt.bin"],
             &["layer8"],
             &["kantor", "catatan.txt"],
+            &["kantor", "catatan.txt.key"],
+            &["kantor", &format!("{OWN_BACKUP}.bin")],
         ] {
             probes.push(below(&start, decoy));
         }
