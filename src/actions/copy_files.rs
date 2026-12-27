@@ -25,10 +25,10 @@ use crate::support::rclone::{self, Alignment, Pair, Place, Said, Side, Stats, St
 /// The queue that copies wait in, which a worker of its own works, so that a large copy never holds up a backup.
 pub const COPY_QUEUE: &str = "copies";
 
-/// How often a running copy writes how far it is, and looks whether it was asked to stop.
+/// How often a running copy writes how far it is, and looks whether it was asked to stop or the person may still do it.
 const BEAT: Duration = Duration::from_secs(2);
 
-/// How often a running copy looks again whether the person may still do it, and where backups are.
+/// How often a running copy looks again where backups are at both storages.
 const RECHECK: Duration = Duration::from_secs(30);
 
 /// How long a copy may wait before the page says that nothing works on copies.
@@ -304,8 +304,8 @@ pub async fn copy_files(transfer: StorageTransfer) -> laravel::Result<()> {
     let ended = match run(&transfer, &mut tally).await {
         Ok(ended) => ended,
         Err(error) => {
-            tracing::warn!(transfer = transfer.id, %error, "a copy between storages stopped");
-            Ended::Failed(TransferFailure::Failed, Some(error.to_string()))
+            tracing::warn!(transfer = transfer.id, %error, "a try of a copy between storages broke off");
+            return interrupted(&transfer).await;
         }
     };
 
@@ -551,11 +551,11 @@ async fn watch(transfer: &StorageTransfer, mut copying: rclone::Copying, tally: 
                 Some(said) => tally.hear(said),
                 None => break None,
             },
-            _ = beats.tick() => {
-                if let Some(ended) = beat(transfer, tally).await? {
-                    break Some(ended);
-                }
-            }
+            _ = beats.tick() => match beat(transfer, tally).await {
+                Ok(Some(ended)) => break Some(ended),
+                Ok(None) => {}
+                Err(error) => tracing::warn!(transfer = transfer.id, %error, "a copy couldn't write how far it is"),
+            },
             _ = checks.tick() => {
                 if let Some(failure) = still_allowed(transfer, tally).await? {
                     break Some(Ended::Failed(failure, None));
@@ -608,13 +608,14 @@ async fn alive<T>(transfer: &StorageTransfer, step: impl Future<Output = T>) -> 
     }
 }
 
-/// Writes how far the copy is, unless it was asked to stop or taken over, and then says how it ends.
+/// Writes how far the copy is, unless it was asked to stop, taken over, or may no longer go on, and then says how it
+/// ends.
 async fn beat(transfer: &StorageTransfer, tally: &Tally) -> laravel::Result<Option<Ended>> {
     let Some(now) = StorageTransfer::find(transfer.id).await? else {
         return Ok(Some(Ended::Taken));
     };
-    if now.source_destination_id.is_none() || now.target_destination_id.is_none() {
-        return Ok(Some(Ended::Failed(TransferFailure::StorageRemoved, None)));
+    if let Err(failure) = parties(&now).await? {
+        return Ok(Some(Ended::Failed(failure, None)));
     }
     if now.cancel_requested_at.is_some() {
         return Ok(Some(Ended::Cancelled));
