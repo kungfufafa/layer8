@@ -7,7 +7,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::actions::backup_plans::describe_plan;
-use crate::models::{Access, BackupDestination, BackupPlan, DestinationKind, SelfBackupPlan};
+use crate::actions::keep_copies_of;
+use crate::models::{Access, BackupDestination, BackupKey, BackupPlan, DestinationKind, SelfBackupPlan};
 use crate::support::rclone::{self, Storage, Usage, Visit};
 
 /// A place for backups, with settings for `rclone` in its own format.
@@ -224,6 +225,20 @@ pub async fn delete_destination(destination: BackupDestination) -> laravel::Resu
         invalid!(destination => lang::get!("Layer8 itself is backed up here. Choose another storage for it first."));
     }
 
+    let keeps_copies = BackupPlan::query()
+        .filter(BackupPlan::copy_destination_id.eq(destination.id))
+        .exists()
+        .await?
+        || SelfBackupPlan::current()
+            .await?
+            .is_some_and(|plan| plan.copy_destination_id == Some(destination.id));
+
+    if keeps_copies {
+        invalid!(destination => lang::get!("Second copies of backups are made here. Choose another second storage first."));
+    }
+
+    keep_copies_of(&destination).await?;
+    BackupKey::outlive(&destination).await?;
     destination.delete().await?;
 
     Ok(())

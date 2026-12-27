@@ -3,6 +3,7 @@ use std::future::IntoFuture;
 use app::actions::{confirm_two_factor, start_two_factor};
 use app::models::User;
 use app::support::totp;
+use app::testing::{stored_sessions, with_stored_sessions};
 use laravel::crypt;
 use laravel::model::update;
 use laravel::testing::TestResponse;
@@ -54,7 +55,7 @@ async fn codes_are_those_of_rfc_6238(_app: Application) {
     }
 }
 
-#[laravel::test]
+#[laravel::test(app = with_stored_sessions)]
 async fn two_factor_login_is_on_after_the_password_and_one_code(app: Application) -> laravel::Result<()> {
     let user = User::factory().viewer().create().await?;
 
@@ -82,19 +83,27 @@ async fn two_factor_login_is_on_after_the_password_and_one_code(app: Application
         .assert_invalid(&["current_password"]);
     confirm("password", "000000".to_owned()).await.assert_invalid(&["code"]);
     let confirmed = confirm("password", code(&secret, 0)).await;
-    confirmed.assert_valid(&[]);
+    confirmed
+        .assert_ok()
+        .assert_header_contains("cache-control", "no-store")
+        .assert_json_count_at("recovery_codes", 8);
+    let codes = shown_codes(&confirmed)?;
+    assert!(
+        stored_sessions()
+            .await?
+            .iter()
+            .all(|stored| codes.iter().all(|code| !stored.contains(code)))
+    );
 
     let user = User::find_or_fail(user.id).await?;
     assert!(user.has_two_factor());
-    app.get("/password/edit")
+    let page = app
+        .get("/password/edit")
         .acting_as(&user)
         .with_cookies_from(&confirmed)
-        .await
-        .assert_inertia()
-        .has_flash("recovery_codes.7")
-        .missing_flash("recovery_codes.8");
-    let page = app.get("/password/edit").acting_as(&user).await;
+        .await;
     assert!(!page.text().contains(&readable));
+    assert!(codes.iter().all(|code| !page.text().contains(code)));
     page.assert_inertia()
         .equals("two_factor.is_on", true)
         .equals("two_factor.setup", json!(null))
@@ -410,6 +419,13 @@ async fn an_admin_or_the_console_turns_it_off_for_someone(app: Application) -> l
     Ok(())
 }
 
+/// The recovery codes that a response shows.
+fn shown_codes(response: &TestResponse) -> laravel::Result<Vec<String>> {
+    let shown: serde_json::Value = serde_json::from_str(&response.text())?;
+
+    Ok(serde_json::from_value(shown["recovery_codes"].clone())?)
+}
+
 #[laravel::test]
 async fn someone_turns_it_off_or_renews_their_codes_with_their_password(app: Application) -> laravel::Result<()> {
     let user = User::factory().viewer().create().await?;
@@ -421,7 +437,11 @@ async fn someone_turns_it_off_or_renews_their_codes_with_their_password(app: App
         .json(json!({ "current_password": "password" }))
         .acting_as(&user)
         .await;
-    renewed.assert_valid(&[]);
+    renewed
+        .assert_ok()
+        .assert_header_contains("cache-control", "no-store")
+        .assert_json_count_at("recovery_codes", 8);
+    assert!(!shown_codes(&renewed)?.contains(&old_codes[0]));
     let logged_in = log_in(&app, &user).await;
     answer(&app, &logged_in, json!({ "recovery_code": old_codes[0] }))
         .await

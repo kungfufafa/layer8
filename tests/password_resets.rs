@@ -4,6 +4,7 @@ use app::actions::{confirm_two_factor, make_reset_link, start_two_factor};
 use app::mail::PasswordResetLink;
 use app::models::{PasswordReset, User};
 use app::support::totp;
+use app::testing::{stored_sessions, with_stored_sessions};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use laravel::testing::TestResponse;
@@ -51,7 +52,7 @@ async fn turn_on_two_factor(user: &User) -> laravel::Result<Vec<String>> {
     confirm_two_factor(&pending, &totp::code(&secret, step)?).await
 }
 
-#[laravel::test]
+#[laravel::test(app = with_stored_sessions)]
 async fn an_admin_makes_a_link_that_lets_someone_choose_a_new_password(app: Application) -> laravel::Result<()> {
     let admin = User::factory().create().await?;
     let sari = User::factory().viewer().create().await?;
@@ -60,18 +61,15 @@ async fn an_admin_makes_a_link_that_lets_someone_choose_a_new_password(app: Appl
         .post(format!("/users/{}/password-reset", sari.id))
         .acting_as(&admin)
         .await;
-    made.assert_valid(&[]);
+    made.assert_ok()
+        .assert_header_contains("cache-control", "no-store")
+        .assert_json_path("user_id", sari.id)
+        .assert_json_path("is_emailed", false)
+        .assert_json_path("minutes", 30);
+    let token = token_in(&made.text());
+    assert!(stored_sessions().await?.iter().all(|stored| !stored.contains(&token)));
     let page = app.get("/users").acting_as(&admin).with_cookies_from(&made).await;
-    page.assert_inertia()
-        .flash("reset_link.user_id", sari.id)
-        .flash("reset_link.is_emailed", false)
-        .flash("reset_link.minutes", 30);
-    let token = token_in(&page.text());
-    app.get("/users")
-        .acting_as(&admin)
-        .await
-        .assert_inertia()
-        .missing_flash("reset_link");
+    assert!(!page.text().contains(&token));
 
     open(&app, &token)
         .await
@@ -280,10 +278,9 @@ async fn the_link_is_emailed_when_layer8_can_send_email(app: Application) -> lar
         .post(format!("/users/{}/password-reset", sari.id))
         .acting_as(&admin)
         .await;
-    let page = app.get("/users").acting_as(&admin).with_cookies_from(&made).await;
-    page.assert_inertia().flash("reset_link.is_emailed", true);
+    made.assert_json_path("is_emailed", true);
 
-    let token = token_in(&page.text());
+    let token = token_in(&made.text());
     mail.assert_queued_where::<PasswordResetLink>(|queued| {
         queued.has_to(&sari.email)
             && queued
@@ -326,10 +323,9 @@ async fn the_link_is_still_shown_when_the_email_fails(app: Application) -> larav
         .post(format!("/users/{}/password-reset", sari.id))
         .acting_as(&admin)
         .await;
-    let page = app.get("/users").acting_as(&admin).with_cookies_from(&made).await;
-    page.assert_inertia().flash("reset_link.is_emailed", false);
+    made.assert_json_path("is_emailed", false);
 
-    choose(&app, &token_in(&page.text()), "kata sandi baru")
+    choose(&app, &token_in(&made.text()), "kata sandi baru")
         .await
         .assert_redirect_to("/login");
 

@@ -1,6 +1,8 @@
 pub mod authorization;
 pub mod check;
+pub mod encryption;
 pub mod host_key;
+pub mod key_disclosure;
 
 use laravel::lang;
 use laravel::prelude::*;
