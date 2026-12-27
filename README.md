@@ -285,6 +285,7 @@ Sesudah menyala, Layer8 menyesuaikan tabelnya kalau versinya lebih baru dari cad
 | `cargo fmt` | Merapikan kode Rust |
 | `npm run types:check` | Memeriksa tipe TypeScript |
 | `npm run check:fix` | Memeriksa dan merapikan kode frontend |
+| `npm test` | Menjalankan tes frontend dengan Vitest. Berkasnya `*.test.ts` atau `*.test.tsx`, di sebelah kode yang dites |
 
 Layer8 dibuat dengan [Laravel for Rust](https://laravel.com/rust/docs), [Inertia](https://inertiajs.com), React, dan Tailwind CSS. Susunan folder dan aturan penulisan kodenya ada di [AGENTS.md](AGENTS.md).
 

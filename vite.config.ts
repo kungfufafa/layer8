@@ -28,6 +28,10 @@ export default defineConfig(({ isSsrBuild }) => ({
         icons({ compiler: 'jsx', jsx: 'react' }),
     ]),
     ssr: isSsrBuild ? { noExternal: true } : undefined,
+    test: {
+        include: ['resources/js/**/*.test.{ts,tsx}'],
+        environment: 'jsdom',
+    },
     server: {
         host: 'localhost',
         watch: { ignored: ['**/storage/**', '**/target/**'] },
