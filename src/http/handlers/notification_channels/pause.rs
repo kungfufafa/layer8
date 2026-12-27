@@ -1,14 +1,19 @@
-use laravel::lang;
 use laravel::model::update;
 use laravel::prelude::*;
+use laravel::{db, lang};
 
-use crate::http::handlers::notification_channels::forget_waiting;
+use crate::actions::drop_waiting;
 use crate::http::inventory::toast;
 use crate::models::NotificationChannel;
 
+/// Nothing that waited goes out after it's resumed. What a process is sending at this moment may still arrive.
 pub async fn store(mut notification_channel: NotificationChannel) -> laravel::Result<Redirect> {
-    update!(notification_channel { is_paused: true }).await?;
-    forget_waiting(notification_channel.id).await?;
+    let id = notification_channel.id;
+    db::transaction(async |_| {
+        update!(notification_channel { is_paused: true }).await?;
+        drop_waiting(id).await
+    })
+    .await?;
 
     toast(&lang::get!(":name was paused.", name = notification_channel.name))
 }

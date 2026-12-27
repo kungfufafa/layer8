@@ -3,10 +3,10 @@ use std::collections::BTreeMap;
 use laravel::model::{row, update};
 use laravel::prelude::*;
 use laravel::time::Timestamp;
-use laravel::{cache, lang};
+use laravel::{cache, db, lang};
 use serde_json::{Map, Value};
 
-use crate::actions::{announce, send_due};
+use crate::actions::{Subject, announce, drop_what_is_over, heard_down, send_due};
 use crate::graph::{AdminProblem, Graph, Interruption, Part, ProblemCode, Target, admin_problems};
 use crate::models::{
     Alert, AlertItem, AlertKind, Announcement, Monitor, MonitorStatus, NotificationChannel, Outage, Process,
@@ -48,10 +48,16 @@ async fn send_new() -> laravel::Result<()> {
         .await?;
 
     for group in group(&targets, fallen) {
-        announce(&channels, &graph, group.alert(AlertKind::Down, &targets), async || {
-            update!(Outage::query().filter(Outage::id.is_in(group.ids())) { is_announced: true }).await?;
-            Ok(())
-        })
+        announce(
+            &channels,
+            &graph,
+            group.alert(AlertKind::Down, &targets),
+            &group.about(Subject::Down),
+            async || {
+                update!(Outage::query().filter(Outage::id.is_in(group.ids())) { is_announced: true }).await?;
+                Ok(())
+            },
+        )
         .await?;
     }
 
@@ -64,10 +70,17 @@ async fn send_new() -> laravel::Result<()> {
         .await?;
 
     for group in group(&targets, recovered) {
-        announce(&channels, &graph, group.alert(AlertKind::Up, &targets), async || {
-            update!(Outage::query().filter(Outage::id.is_in(group.ids())) { is_end_announced: true }).await?;
-            Ok(())
-        })
+        let heard = heard_down(&channels, &group.ids()).await?;
+        announce(
+            &heard,
+            &graph,
+            group.alert(AlertKind::Up, &targets),
+            &group.about(Subject::Up),
+            async || {
+                update!(Outage::query().filter(Outage::id.is_in(group.ids())) { is_end_announced: true }).await?;
+                Ok(())
+            },
+        )
         .await?;
     }
 
@@ -103,6 +116,14 @@ fn group<'a>(targets: &'a [Target<'a>], outages: Vec<Outage>) -> Vec<Group<'a>> 
 impl Group<'_> {
     fn ids(&self) -> Vec<u64> {
         self.members.iter().map(|(_, outage)| outage.id).collect()
+    }
+
+    /// That each outage began or ended, and on which monitor.
+    fn about(&self, news: fn(u64) -> Subject) -> Vec<Subject> {
+        self.members
+            .iter()
+            .flat_map(|(_, outage)| [news(outage.id), Subject::Monitor(outage.monitor_id)])
+            .collect()
     }
 
     fn alert(&self, kind: AlertKind, targets: &[Target<'_>]) -> Alert {
@@ -209,7 +230,15 @@ async fn warn_about_certificates(
         link: "/monitors".to_owned(),
     };
 
-    announce(channels, graph, alert, async || {
+    let about: Vec<Subject> = expiring
+        .iter()
+        .map(|(target, expiry)| Subject::Certificate {
+            monitor_id: target.monitor.id,
+            expires_at: expiry.as_second(),
+        })
+        .collect();
+
+    announce(channels, graph, alert, &about, async || {
         for (target, expiry) in expiring {
             update!(Monitor::query().filter(Monitor::id.eq(target.monitor.id)) {
                 certificate_announced: expiry
@@ -246,10 +275,14 @@ async fn warn_about_problems(channels: &[NotificationChannel], graph: &Graph) ->
         .collect();
 
     if !over.is_empty() {
-        Announcement::query()
-            .filter(Announcement::id.is_in(over))
-            .delete()
-            .await?;
+        db::transaction(async move |_| {
+            Announcement::query()
+                .filter(Announcement::id.is_in(over))
+                .delete()
+                .await?;
+            drop_what_is_over().await
+        })
+        .await?;
     }
 
     for kind in [
@@ -272,7 +305,15 @@ async fn warn_about_problems(channels: &[NotificationChannel], graph: &Graph) ->
             continue;
         }
 
-        announce(channels, graph, kind.alert(&new), async || {
+        let about: Vec<Subject> = new
+            .iter()
+            .map(|condition| Subject::Problem {
+                subject: condition.subject.clone(),
+                stage: condition.stage.clone(),
+            })
+            .collect();
+
+        announce(channels, graph, kind.alert(&new), &about, async || {
             let rows = new.iter().map(|condition| {
                 row!(Announcement {
                     subject: &condition.subject,

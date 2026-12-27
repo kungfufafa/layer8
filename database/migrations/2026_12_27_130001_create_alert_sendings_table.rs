@@ -12,7 +12,9 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
                 .constrained()
                 .cascade_on_delete();
             table.text("payload");
-            table.enumeration("state", ["queued", "sending", "sent", "failed"]);
+            table.jsonb("subjects").default("[]");
+            table.boolean("lasts").default(false);
+            table.enumeration("state", ["queued", "sending", "sent", "failed", "dropped"]);
             table.integer("attempts").default(0);
             table.timestamp_tz("next_try_at");
             table.timestamp_tz("dispatched_at").nullable();

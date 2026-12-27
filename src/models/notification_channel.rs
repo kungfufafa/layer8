@@ -43,6 +43,8 @@ pub struct NotificationChannel {
     /// Why the latest message didn't arrive.
     pub failure: Option<String>,
     pub failed_at: Option<Timestamp>,
+    /// The first of the failures since something last arrived.
+    pub failing_since: Option<Timestamp>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Enum)]

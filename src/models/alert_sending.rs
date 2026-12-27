@@ -1,4 +1,5 @@
 use laravel::crypt;
+use laravel::db::Json;
 use laravel::model::model;
 use laravel::prelude::*;
 use laravel::time::Timestamp;
@@ -15,6 +16,12 @@ pub struct AlertSending {
     /// The alert as JSON, encrypted, because what failed elsewhere may say more than it should.
     #[serde(skip)]
     pub payload: String,
+    /// What it says is true, such as `down:12`, so that it's dropped once none of that is true anymore.
+    pub subjects: Json<Vec<String>>,
+    /// Tried every hour after its first four tries while what it says is true, because it's about something that
+    /// lasts. Without subjects it's about something that happened once, which four tries are enough for.
+    #[default]
+    pub lasts: bool,
     pub state: SendingState,
     /// The tries so far, counted when one starts, so that a try that a dead process cut off counts too.
     #[default]
@@ -39,6 +46,8 @@ pub enum SendingState {
     Sending,
     Sent,
     Failed,
+    /// What it said stopped being true before it arrived, or its channel was paused.
+    Dropped,
 }
 
 impl AlertSending {

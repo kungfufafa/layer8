@@ -2,10 +2,12 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use app::actions::{deliver_due, send_alerts};
+use app::actions::{announce, deliver_due, send_alerts};
+use app::graph::Graph;
 use app::jobs::DeliverAlerts;
 use app::models::{
-    AlertSending, Client, EntityKey, NotificationChannel, Project, SendingState, ServiceKind, Subscription, User,
+    Alert, AlertKind, AlertSending, Client, EntityKey, NotificationChannel, Project, SendingState, ServiceKind,
+    Subscription, User,
 };
 use app::support::webhook::Webhook;
 use laravel::http::client;
@@ -362,14 +364,62 @@ async fn a_failing_webhook_holds_up_no_other_channel_and_is_tried_again(app: App
 }
 
 #[laravel::test]
-async fn a_webhook_that_keeps_failing_is_given_up_after_four_tries(app: Application) -> laravel::Result<()> {
+async fn a_webhook_that_keeps_failing_is_tried_every_hour_while_the_problem_lasts(
+    app: Application,
+) -> laravel::Result<()> {
     let receiver = Receiver::start().await;
     let webhook = add_webhook(&app, &admin().await?, &receiver.url(), None).await?;
     app.travel_to(at("2026-12-24T03:00:00Z"));
-    subscription("alfa.example", "2027-01-10").await?;
+    let mut domain = subscription("alfa.example", "2027-01-10").await?;
     receiver.answer_with([Answer::Status(503); 10]);
 
-    for minutes in [0, 1, 5, 15, 60] {
+    for minutes in [0, 1, 5, 15, 60, 59, 1] {
+        app.travel(minutes.minutes());
+        send_alerts().await?;
+    }
+
+    assert_eq!(receiver.heard().len(), 6);
+    let [sending] = sendings().await?.try_into().expect("one sending");
+    assert_eq!((sending.state, sending.attempts), (SendingState::Queued, 6));
+    assert_eq!(sending.next_try_at, at("2026-12-24T06:21:00Z"));
+    assert_eq!(
+        sending.failure.as_deref(),
+        Some("Alamatnya menjawab dengan status 503.")
+    );
+    let failing = channel(webhook.id).await?;
+    assert_eq!(failing.failing_since, Some(at("2026-12-24T03:00:00Z")));
+    assert_eq!(failing.failed_at, Some(at("2026-12-24T05:21:00Z")));
+
+    update!(domain {
+        expires_on: on("2028-06-01")
+    })
+    .await?;
+    app.travel(1.days());
+    send_alerts().await?;
+
+    assert_eq!(receiver.heard().len(), 6);
+    assert_eq!(sendings().await?[0].state, SendingState::Dropped);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn what_says_nothing_that_lasts_is_given_up_after_four_tries(app: Application) -> laravel::Result<()> {
+    let receiver = Receiver::start().await;
+    add_webhook(&app, &admin().await?, &receiver.url(), None).await?;
+    app.travel_to(at("2026-12-24T03:00:00Z"));
+    receiver.answer_with([Answer::Status(503); 10]);
+    let channels = NotificationChannel::query().get().await?;
+    announce(
+        &channels,
+        &Graph::load().await?,
+        Alert::example(AlertKind::Problem),
+        &[],
+        async || Ok(()),
+    )
+    .await?;
+
+    for minutes in [0, 1, 5, 15, 60, 60] {
         app.travel(minutes.minutes());
         send_alerts().await?;
     }
@@ -377,11 +427,6 @@ async fn a_webhook_that_keeps_failing_is_given_up_after_four_tries(app: Applicat
     assert_eq!(receiver.heard().len(), 4);
     let [sending] = sendings().await?.try_into().expect("one sending");
     assert_eq!((sending.state, sending.attempts), (SendingState::Failed, 4));
-    assert_eq!(
-        sending.failure.as_deref(),
-        Some("Alamatnya menjawab dengan status 503.")
-    );
-    assert!(channel(webhook.id).await?.failure.is_some());
 
     Ok(())
 }
@@ -550,9 +595,7 @@ async fn the_scheduler_sends_what_the_queue_did_not_take_in_time(app: Applicatio
 }
 
 #[laravel::test]
-async fn what_a_dead_process_was_sending_is_sent_again_unless_it_was_the_last_try(
-    app: Application,
-) -> laravel::Result<()> {
+async fn what_a_dead_process_was_sending_is_sent_again(app: Application) -> laravel::Result<()> {
     let receiver = Receiver::start().await;
     add_webhook(&app, &admin().await?, &receiver.url(), None).await?;
     app.travel_to(at("2026-12-24T03:00:00Z"));
@@ -582,6 +625,7 @@ async fn what_a_dead_process_was_sending_is_sent_again_unless_it_was_the_last_tr
     let [sending] = sendings().await?.try_into().expect("one sending");
     assert_eq!((sending.state, sending.attempts), (SendingState::Sent, 2));
 
+    // What lasts is sent again after any number of tries...
     let mut beta = Subscription::query()
         .filter(Subscription::plan_name.eq("beta.example"))
         .first_or_fail()
@@ -591,15 +635,49 @@ async fn what_a_dead_process_was_sending_is_sent_again_unless_it_was_the_last_tr
     })
     .await?;
     send_alerts().await?;
-    die_while_sending(4).await?;
+    die_while_sending(7).await?;
     app.travel(11.minutes());
     send_alerts().await?;
 
-    assert_eq!(receiver.heard().len(), 1);
+    assert_eq!(receiver.heard().len(), 2);
     let last = sendings().await?.remove(1);
-    assert_eq!(last.state, SendingState::Failed);
+    assert_eq!((last.state, last.attempts), (SendingState::Sent, 8));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn what_happened_once_and_died_on_its_last_try_is_told_as_failed(app: Application) -> laravel::Result<()> {
+    let receiver = Receiver::start().await;
+    add_webhook(&app, &admin().await?, &receiver.url(), None).await?;
+    app.travel_to(at("2026-12-24T03:00:00Z"));
+    let _queue = queue::fake();
+    let channels = NotificationChannel::query().get().await?;
+    announce(
+        &channels,
+        &Graph::load().await?,
+        Alert::example(AlertKind::Problem),
+        &[],
+        async || Ok(()),
+    )
+    .await?;
+    let mut sending = AlertSending::query().first_or_fail().await?;
+    update!(sending {
+        state: SendingState::Sending,
+        claim: "dead",
+        claimed_at: laravel::now().timestamp(),
+        attempts: 4,
+    })
+    .await?;
+
+    app.travel(11.minutes());
+    send_alerts().await?;
+
+    assert!(receiver.heard().is_empty());
+    let [sending] = sendings().await?.try_into().expect("one sending");
+    assert_eq!(sending.state, SendingState::Failed);
     assert_eq!(
-        last.failure.as_deref(),
+        sending.failure.as_deref(),
         Some("Layer8 berhenti saat mengirim ini, jadi mungkin tidak sampai.")
     );
 
@@ -607,7 +685,7 @@ async fn what_a_dead_process_was_sending_is_sent_again_unless_it_was_the_last_tr
 }
 
 #[laravel::test]
-async fn a_paused_channel_forgets_what_waits_for_it(app: Application) -> laravel::Result<()> {
+async fn a_paused_channel_drops_what_waits_for_it(app: Application) -> laravel::Result<()> {
     let admin = admin().await?;
     let receiver = Receiver::start().await;
     let webhook = add_webhook(&app, &admin, &receiver.url(), None).await?;
@@ -622,9 +700,16 @@ async fn a_paused_channel_forgets_what_waits_for_it(app: Application) -> laravel
         .assert_redirect();
     app.travel(1.minutes());
     send_alerts().await?;
+    app.delete(format!("/notification-channels/{}/pause", webhook.id))
+        .acting_as(&admin)
+        .await
+        .assert_redirect();
+    app.travel(1.hours());
+    send_alerts().await?;
 
     assert_eq!(receiver.heard().len(), 1);
-    assert!(sendings().await?.is_empty());
+    let [sending] = sendings().await?.try_into().expect("one sending");
+    assert_eq!(sending.state, SendingState::Dropped);
 
     Ok(())
 }

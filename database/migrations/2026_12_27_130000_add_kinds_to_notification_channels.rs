@@ -31,5 +31,13 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
             .await?;
     }
 
+    if !tx.schema().has_column(TABLE, "failing_since").await? {
+        tx.schema()
+            .alter(TABLE, |table| {
+                table.timestamp_tz("failing_since").nullable();
+            })
+            .await?;
+    }
+
     Ok(())
 }

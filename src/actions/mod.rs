@@ -50,7 +50,10 @@ pub use check_zones::{check_zones, check_zones_at, check_zones_of};
 pub use connect_server::{NewConnection, connect_server};
 pub use create_first_user::create_first_user;
 pub use delete_entity::{delete_entities, delete_entity};
-pub use deliver_alerts::{ATTEMPTS, announce, deliver_due, record_success, send_due};
+pub use deliver_alerts::{
+    ATTEMPTS, Subject, announce, deliver_due, drop_waiting, drop_what_is_over, heard_down, record_success, send_due,
+    try_again_now,
+};
 pub use describe::{Details, LinkTarget, Links, describe, protect};
 pub use edit_zone::{ZoneWish, edit_zone, undo_zone_edit};
 pub use evaluate_inventory::{evaluate, fail_evaluation, start_evaluation, start_weekly_evaluations};
