@@ -57,11 +57,15 @@ impl Findings<'_> {
                     "is_changed",
                     confirmation.is_none() && !is_checked && changed.and_then(date) == Some(since),
                 );
-            // Someone with limits hears of a source only when it read something that they see...
+            // Someone with limits hears of a source only when it read something that they see, and only when
+            // they may read its name: the confirmations are those of the whole inventory...
             match confirmation.filter(|confirmation| graph.row(confirmation.read).is_some()) {
                 Some(Vouch {
                     source: Some(source), ..
-                }) => finding.with("source", source.clone()),
+                }) => match graph.told_said(source) {
+                    Some(source) => finding.with("source", source),
+                    None => finding,
+                },
                 Some(Vouch { source: None, .. }) => finding.own("is_monitored", true),
                 None => finding,
             };

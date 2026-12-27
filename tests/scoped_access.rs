@@ -6655,6 +6655,102 @@ async fn a_stale_item_names_no_account_that_read_only_another_client(app: Applic
 }
 
 #[laravel::test]
+async fn a_stale_item_names_no_server_of_another_client_that_read_it(app: Application) -> laravel::Result<()> {
+    app.travel_to(
+        "2027-01-01T08:00:00Z"
+            .parse::<laravel::time::Timestamp>()
+            .expect("a moment"),
+    );
+    GraphSetting::update_or_create(
+        GraphSetting::key.eq("verification_started_on"),
+        create!(GraphSetting {
+            value: "2027-01-01",
+            ..
+        }),
+    )
+    .await?;
+    let alfa = two_clients().await?;
+    let admin = User::factory().create().await?;
+    let viewer = limited_to(&alfa.client, Role::Viewer).await?;
+    let hidden = ComputeNode::query()
+        .filter(ComputeNode::name.eq("vm-app-1"))
+        .first_or_fail()
+        .await?;
+
+    // An app of theirs on the server of the other client, and one on their own. Each server reads itself...
+    for (server, name) in [(&hidden, "alfa-tamu"), (&alfa.server, "alfa-rumah")] {
+        let own = create!(App { service_name: name }).await?;
+        let environment = Environment::query()
+            .filter(Environment::name.eq("Production"))
+            .first_or_fail()
+            .await?;
+        let deployment = create!(Deployment {
+            app: &own,
+            environment: &environment
+        })
+        .await?;
+        let workload = create!(Workload {
+            deployment: &deployment,
+            role: "web"
+        })
+        .await?;
+        relate(&own, RelationType::BelongsToProject, &alfa.project).await?;
+        relate(&workload, RelationType::RunsOn, server).await?;
+        let found = json!({
+            "scanned": true,
+            "workloads": [{
+                "service_name": name,
+                "framework_kind": null,
+                "runtime_kind": "php-fpm",
+                "listen_address": null,
+                "listen_port": null,
+                "socket": null,
+            }],
+        });
+        ServerConnection::update_or_create(
+            ServerConnection::compute_node_id.eq(server.id),
+            create!(ServerConnection {
+                host: "203.0.113.220",
+                port: 22,
+                username: "root",
+                host_key: "",
+                discovery: serde_json::from_value::<ServerDiscovery>(found)?,
+                read_at: laravel::now().timestamp(),
+                ..
+            }),
+        )
+        .await?;
+    }
+    app.travel_to(
+        "2027-06-01T08:00:00Z"
+            .parse::<laravel::time::Timestamp>()
+            .expect("a moment"),
+    );
+
+    let sources = |user: &User| {
+        let response = app.get("/problems").acting_as(user);
+        async move {
+            let problems = props_of(&response.await)["problems"].clone();
+            ["alfa-tamu", "alfa-rumah"].map(|label| {
+                problems
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|problem| problem["code"] == "data_stale" && problem["label"] == label)
+                    .map(|problem| problem["values"]["source"].clone())
+            })
+        }
+    };
+
+    assert_eq!(sources(&admin).await, [Some(json!("vm-app-1")), Some(json!("alfa-vm"))]);
+    assert_eq!(sources(&viewer).await, [Some(Value::Null), Some(json!("alfa-vm"))]);
+    let answer = tool_answer(&app, &viewer, "list_problems", json!({})).await?;
+    assert!(!answer.contains("vm-app-1"), "{answer}");
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn an_admin_made_an_editor_again_gets_no_storage_back(app: Application) -> laravel::Result<()> {
     let admin = User::factory().create().await?;
     let editor = person(Role::Editor).await?;

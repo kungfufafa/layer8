@@ -619,7 +619,7 @@ impl Graph {
 
     /// A value as the part may tell it, decided the same way. An item it only knows by name, such as a
     /// registrar, it calls by that name.
-    fn told_said(&self, said: &Said) -> Option<Said> {
+    pub(super) fn told_said(&self, said: &Said) -> Option<Said> {
         match &said.from {
             Source::Label(key) if self.row(*key).is_some() || self.is_offered(*key) => Some(Said::label(self, *key)),
             Source::Label(_) => None,
