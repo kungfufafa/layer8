@@ -1,6 +1,6 @@
 import { Deferred, Link, router } from '@inertiajs/react';
 import { IconChevronLeft, IconChevronRight, IconCloud, IconSearch, IconUpload, IconX } from '@tabler/icons-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { Empty, Page, Sections } from '@/components/page';
 import { FileRow } from '@/components/storages/file-row';
@@ -100,6 +100,7 @@ interface BarProps {
 /** Where someone is, with a filter for the open folder and a search below it. */
 function Bar({ storage, path, filter, search, onGo }: BarProps) {
     const [words, setWords] = useState(search ?? filter ?? '');
+    const typing = useRef<ReturnType<typeof setTimeout>>(undefined);
     const names = namesOf(path);
 
     useEffect(() => {
@@ -107,9 +108,9 @@ function Bar({ storage, path, filter, search, onGo }: BarProps) {
             return;
         }
 
-        const typing = setTimeout(() => onGo({ path, filter: words.trim() }), 300);
+        typing.current = setTimeout(() => onGo({ path, filter: words.trim() }), 300);
 
-        return () => clearTimeout(typing);
+        return () => clearTimeout(typing.current);
     }, [words]);
 
     return (
@@ -139,6 +140,8 @@ function Bar({ storage, path, filter, search, onGo }: BarProps) {
                 className="flex items-center gap-1 max-md:w-full"
                 onSubmit={(event) => {
                     event.preventDefault();
+                    // A filter that is still waiting for the typing to stop would replace the search...
+                    clearTimeout(typing.current);
                     if (words.trim()) {
                         onGo({ path, search: words.trim() });
                     }
