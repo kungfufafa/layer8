@@ -7,16 +7,17 @@ use app::models::{
     AiConnection, AiProvider, App, Backup, BackupDestination, BackupPlan, BackupStatus, Certificate, Change,
     ChangeAction, Clearance, Client, ComputeCategory, ComputeNode, Conversation, ConversationMessage, DataResource,
     DataStore, Deployment, DestinationKind, DnsRecord, Domain, Engine, EntityKey, EntityType, Environment, Exposure,
-    ExternalService, Frequency, GraphSetting, Hop, HopCategory, HopListener, HopRule, Ip, Lifecycle, Limits,
-    LinkedAccount, MailCheck, Monitor, MonitorStatus, Network, Outage, Person, Policy, PolicyAttachment, Project,
-    Provider, Relation, RelationType, Role, SelfBackup, SelfBackupPlan, ServerConnection, ServiceKind, StorageAbility,
-    StoragePermission, Subdomain, Subscription, Team, User, Workload, ZoneCheck,
+    ExternalService, Frequency, GraphSetting, Hop, HopCategory, HopListener, HopRule, ImportDraft, Ip, Lifecycle,
+    Limits, LinkedAccount, MailCheck, Monitor, MonitorStatus, Network, Outage, Person, Policy, PolicyAttachment,
+    Project, Provider, Relation, RelationType, Role, SelfBackup, SelfBackupPlan, ServerConnection, ServiceKind,
+    StorageAbility, StoragePermission, Subdomain, Subscription, Team, User, Workload, ZoneCheck,
 };
 use app::seeders;
 use app::sources::{MailRecords, Observation, ObservedDomain, ObservedRecord, ObservedServer, ServerDiscovery, Specs};
 use laravel::ai::Agent as _;
 use laravel::db::{self, Values, col, values};
 use laravel::http::Method;
+use laravel::http::client::Attachment;
 use laravel::lang;
 use laravel::model::{create, update};
 use laravel::testing::prelude::*;
@@ -576,6 +577,29 @@ async fn assert_no_page_shows_b(app: &Application, alfa: &Alfa, secrets: &Secret
         }
     }
 
+    for entity_type in EntityType::all() {
+        let file = app
+            .get(format!("/exports/{}", entity_type.name()))
+            .acting_as(&editor)
+            .await
+            .text();
+        app.post("/imports")
+            .acting_as(&editor)
+            .attach("file", Attachment::from_data(file.into_bytes(), "file.csv"))
+            .form([("kind", entity_type.name())])
+            .await
+            .assert_redirect();
+        let draft = ImportDraft::query().latest(ImportDraft::id).first_or_fail().await?;
+        let page = format!("/imports/{}", draft.id);
+        let found = secrets.found_in(&page_text(&app.get(&page).acting_as(&editor).await));
+
+        assert!(
+            found.is_empty(),
+            "{page}, their own file of {}, shows another client: {found:?}",
+            entity_type.name()
+        );
+    }
+
     Ok(())
 }
 
@@ -710,7 +734,7 @@ async fn nothing_of_another_client_can_be_changed_through_any_route(app: Applica
 /// as `<kind>_id`, `<kind>_ids`, `ids`, `entities`, `items`, `relations`, or `entity_type` with `id`.
 /// The walk refuses a route that is open to them and neither here nor in `ITEMS_ELSEWHERE`, so that
 /// whoever adds one decides.
-const USUAL_FIELDS: [&str; 40] = [
+const USUAL_FIELDS: [&str; 42] = [
     "/setup",
     "/logout",
     "/password",
@@ -747,6 +771,8 @@ const USUAL_FIELDS: [&str; 40] = [
     "/changes/{change}/restoration",
     "/verifications",
     "/templates/{template}/applications",
+    "/imports",
+    "/imports/{import}/confirmation",
     "/mail-checks",
     "/zone-checks",
     "/monitors",

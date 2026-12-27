@@ -46,7 +46,7 @@ use crate::models::{
 pub use access::{Scope, ensure_within_access, out_of_reach, unseen, way_told, with_graph_as_found};
 pub use billing::{Coverage, DomainCare, ExpiryBucket, ProjectCost, SubscriptionBilling};
 pub use certificates::CertificateExpiry;
-pub use columns::{Cell, Column, LINK_EXTRA, cell_text};
+pub use columns::{Cell, Column, LINK_EXTRA, cell_text, fill};
 pub use differences::{
     Comparison, Confirmation, Difference, DifferenceKind, DifferenceOrigin, Fix, Report, Reports, RuleTarget,
 };

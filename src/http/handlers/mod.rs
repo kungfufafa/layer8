@@ -26,6 +26,7 @@ pub mod hop_listeners;
 pub mod hop_rules;
 pub mod hops;
 pub mod ignored_differences;
+pub mod imports;
 pub mod ips;
 pub mod kept_records;
 pub mod kinds;

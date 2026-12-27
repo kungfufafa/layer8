@@ -32,10 +32,9 @@ impl DomainInput {
 
         Ok(rules.field(
             "name",
-            [if request.route_is(update) {
-                unique.ignore_route::<Domain>("domain")
-            } else {
-                unique
+            [match inventory::edited(request, EntityType::Domain) {
+                Some(id) => unique.ignore(id),
+                None => unique,
             }],
         ))
     }

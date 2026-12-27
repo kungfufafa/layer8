@@ -14,7 +14,7 @@ use serde_json::Value;
 use crate::models::User;
 use crate::support::secrets;
 
-pub use access::{authorize_access, authorize_storage};
+pub use access::{authorize_access, authorize_storage, check_input, ensure_changeable};
 pub use handle_inertia_requests::HandleInertiaRequests;
 pub use roles::authorize_role;
 pub use setup::require_setup;
@@ -35,11 +35,16 @@ pub async fn reject_secrets(mut request: Request, next: Next) -> laravel::Result
     request.load_input().await?;
 
     let input: HashMap<String, Value> = request.parse()?;
-    let input = Value::Object(input.into_iter().collect());
+    refuse_secrets(&Value::Object(input.into_iter().collect()))?;
 
-    if let Some(field) = secrets::find(&input) {
+    Ok(next.run(request).await)
+}
+
+/// Refuses input with a password, token, or key in any of its fields.
+pub fn refuse_secrets(input: &Value) -> laravel::Result<()> {
+    if let Some(field) = secrets::find(input) {
         invalid!(field.to_string() => lang::get!("This looks like a secret. Only write its name or where it's kept."));
     }
 
-    Ok(next.run(request).await)
+    Ok(())
 }

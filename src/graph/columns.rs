@@ -353,23 +353,35 @@ impl Column {
     }
 }
 
+impl EntityType {
+    /// What the form of a new item of this kind begins with.
+    pub fn blank_form(self) -> Map<String, Value> {
+        let mut form = empty_form(json!([]));
+
+        for column in self.form_columns() {
+            let initial = match (column.relation(), column.initial) {
+                (Some(_), _) => json!([]),
+                (None, Some("true")) => json!(true),
+                (None, initial) => json!(initial),
+            };
+            fill(&mut form, &column, initial);
+        }
+
+        form
+    }
+}
+
 impl Graph {
     /// What the edit form of an item begins with, in the shape that it sends: its fields, its group of
     /// renewal fields, what a policy is attached to, and its details with every link.
     pub fn form_of(&self, key: EntityKey) -> Map<String, Value> {
         let fields = self.fields(key);
         let value = |name: &str| fields.get(name).cloned().unwrap_or(Value::Null);
-        let mut form = Map::new();
-        let mut links = Vec::new();
+        let mut form = empty_form(json!(value("not_applicable").as_array().cloned().unwrap_or_default()));
 
         for column in key.entity_type.form_columns() {
-            if let Some(rel_type) = column.relation() {
-                let targets = value(column.field);
-                links.push(json!({ "rel_type": rel_type, "targets": targets.as_array().cloned().unwrap_or_default() }));
-                continue;
-            }
-
             let current = match column.field {
+                _ if column.relation().is_some() => json!(value(column.field).as_array().cloned().unwrap_or_default()),
                 "targets" => json!(value("protects").as_array().cloned().unwrap_or_default()),
                 "kinds" => json!(kinds_in(value("kinds").as_str().unwrap_or_default())),
                 "recorded_public_ip" => value("attributes.recorded_public_ip"),
@@ -378,26 +390,8 @@ impl Graph {
                     None => value(field),
                 },
             };
-
-            match column.field.split_once('.') {
-                Some((group, name)) => {
-                    let group = form.entry(group).or_insert_with(|| json!({}));
-                    group[name] = current;
-                }
-                None => {
-                    form.insert(column.field.to_owned(), current);
-                }
-            }
+            fill(&mut form, &column, current);
         }
-
-        let details = json!({
-            "lifecycle": form.remove("lifecycle"),
-            "tags": form.remove("tags").filter(|tags| *tags != ""),
-            "notes": form.remove("notes").filter(|notes| *notes != ""),
-            "not_applicable": value("not_applicable").as_array().cloned().unwrap_or_default(),
-            "links": links,
-        });
-        form.insert("details".to_owned(), details);
 
         form
     }
@@ -474,6 +468,53 @@ pub fn cell_text(column: &Column, value: &Value) -> String {
         }
         value => text_of(value),
     }
+}
+
+/// Gives a column's field a value in the form, where the form sends it.
+pub fn fill(form: &mut Map<String, Value>, column: &Column, value: Value) {
+    if let Some(rel_type) = column.relation() {
+        let links = &mut form["details"]["links"];
+        let given = links
+            .as_array_mut()
+            .into_iter()
+            .flatten()
+            .find(|links| links["rel_type"] == json!(rel_type));
+        match given {
+            Some(links) => links["targets"] = value,
+            None => {
+                if let Some(links) = links.as_array_mut() {
+                    links.push(json!({ "rel_type": rel_type, "targets": value }));
+                }
+            }
+        }
+        return;
+    }
+
+    match column.field.split_once('.') {
+        Some((group, name)) => {
+            let group = form.entry(group).or_insert_with(|| json!({}));
+            group[name] = value;
+        }
+        None if DETAILS.contains(&column.field) => {
+            let is_blank = column.field != "lifecycle" && value == "";
+            form["details"][column.field] = if is_blank { Value::Null } else { value };
+        }
+        None => {
+            form.insert(column.field.to_owned(), value);
+        }
+    }
+}
+
+fn empty_form(not_applicable: Value) -> Map<String, Value> {
+    let details = json!({
+        "lifecycle": null,
+        "tags": null,
+        "notes": null,
+        "not_applicable": not_applicable,
+        "links": [],
+    });
+
+    Map::from_iter([("details".to_owned(), details)])
 }
 
 fn value_in(form: &Map<String, Value>, column: &Column) -> Value {
