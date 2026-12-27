@@ -80,8 +80,17 @@ impl ValidationRule for ServerPath {
             path.starts_with('/') && !path.contains('\0') && path.split('/').all(|part| part != "." && part != "..")
         };
 
+        // The whole disk, or what the kernel makes up as it's read rather than keeps.
+        let is_refused = |path: &str| {
+            let first = path.split('/').find(|part| !part.is_empty());
+            first.is_none_or(|first| ["proc", "sys", "dev"].contains(&first))
+        };
+
         match text(field) {
             Some(path) if !is_path(path) => Err(field.reject("Enter a full path, such as /srv/app, without . or ..")),
+            Some(path) if is_refused(path) => {
+                Err(field.reject("Enter a path below /, outside /proc, /sys, and /dev, such as /srv/app."))
+            }
             _ => Ok(()),
         }
     }

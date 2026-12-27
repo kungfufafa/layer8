@@ -242,6 +242,17 @@ impl Storage {
             Err(failure) => Err(failure),
         };
 
+        // What another run kept under this name stays as it is...
+        let said = match said {
+            Ok(said) => match self.size(&target).await {
+                Err(missing) if is_missing(&missing) => Ok(said),
+                Ok(_) => Err(lang::get!(
+                    "A file of the same name is already there, so nothing was replaced. Try again in a moment."
+                )),
+                Err(failure) => Err(failure),
+            },
+            failed => failed,
+        };
         let said = match said {
             Ok(said) => said,
             Err(failure) => {

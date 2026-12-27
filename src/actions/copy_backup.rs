@@ -396,6 +396,8 @@ async fn copy_file(
         target.write_plain(&key_file(path), &encrypted).await?;
     }
 
+    // What an earlier try of this copy kept under its name is made again, as nothing else is kept there...
+    forget(target, path).await;
     let copied = target
         .receive(source.reader(path), path, |_, said| explain(said))
         .await?
@@ -430,10 +432,10 @@ async fn copy_file(
     Ok(())
 }
 
-/// Deletes a copy that didn't arrive whole, so that nothing is left of it once the next try uses another key.
+/// Deletes what a try kept of a copy, so that nothing is left of it once the next try uses another key.
 async fn forget(target: &Storage, path: &str) {
     if let Err(failure) = target.delete(&stored(path, target.is_encrypted())).await {
-        tracing::warn!(path, failure, "a broken copy couldn't be deleted");
+        tracing::warn!(path, failure, "what a try kept of a copy couldn't be deleted");
     }
 }
 

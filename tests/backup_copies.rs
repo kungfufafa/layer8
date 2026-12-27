@@ -141,7 +141,12 @@ impl World {
         }
 
         let contents = match command {
-            [ssh, ..] if ssh == "ssh" => b"dump".to_vec(),
+            [ssh, .., remote] if ssh == "ssh" => {
+                if remote.contains("tar -c") {
+                    std::fs::write(format!("{notes}/errors"), "layer8-entries 1\n").expect("the notes can be written");
+                }
+                b"dump".to_vec()
+            }
             [env, source_config, _, cat, source] if env == "env" && cat == "cat" => {
                 let source_config = source_config.strip_prefix("RCLONE_CONFIG=").expect("its settings");
                 let (from, was_encrypted) = place(source_config, source);
@@ -1017,6 +1022,35 @@ async fn a_copy_whose_worker_died_does_not_stay_running(app: Application) -> lar
     let copy = copy_of(&backup).await?;
     assert_eq!((copy.status, copy.tries), (CopyStatus::Failed, 3));
     assert!(problems(&plan).await?.contains(&ProblemCode::BackupCopyFailed));
+
+    Ok(())
+}
+
+/// A worker that was killed right after the copy arrived leaves it there, and the next try makes it again.
+#[laravel::test]
+async fn a_copy_that_arrived_before_its_worker_died_is_made_again(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let world = World::default();
+    let _processes = world.fake();
+    app.travel_to(at("2026-12-23T03:00:00Z"));
+    let (plan, ..) = plan(&app, &admin).await?;
+    start_backup_now(&app, &admin, &plan).await;
+    let backup = Backup::query().latest(Backup::id).first_or_fail().await?;
+    let mut copy = copy_of(&backup).await?;
+    assert_eq!(copy.status, CopyStatus::Succeeded);
+
+    update!(copy {
+        status: CopyStatus::Running,
+        started_at: laravel::now().timestamp()
+    })
+    .await?;
+    fail_copy(copy, &laravel::Error::msg("the worker was killed")).await?;
+    assert_eq!(copy_of(&backup).await?.status, CopyStatus::Waiting);
+    app.travel(1.hours());
+    start_due_copies().await?;
+
+    let copy = copy_of(&backup).await?;
+    assert_eq!((copy.status, copy.failure), (CopyStatus::Succeeded, None));
 
     Ok(())
 }

@@ -1,11 +1,11 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use app::actions::fail_backup;
+use app::actions::{end_stale_restores, fail_backup, restore_files};
 use app::graph::{Graph, ProblemCode};
 use app::models::{
     Backup, BackupDestination, BackupFile, BackupPlan, BackupSource, BackupStatus, ComputeCategory, ComputeNode,
-    DataStore, FileRestore, Role, ServerConnection, User,
+    DataStore, FileRestore, Heartbeat, Process, Role, ServerConnection, User,
 };
 use laravel::model::{create, update};
 use laravel::process::{self, FakeResult, Invocation, ProcessFake};
@@ -71,7 +71,9 @@ fn rclone(files: &Files, process: &Invocation) -> FakeResult {
             files.insert(to.to_owned(), contents);
             process::result()
         }
-        ["lsjson", "--stat", target] => process::result().output(json!({ "Size": files[target].len() }).to_string()),
+        ["lsjson", "--stat", target] => files.get(target).map_or_else(missing, |contents| {
+            process::result().output(json!({ "Size": contents.len() }).to_string())
+        }),
         ["delete", _, "--include", "*.partial{,.bin}", "--min-age", "1d"] => process::result(),
         ["about", "--json", _] => process::result()
             .exit_code(1)
@@ -233,7 +235,13 @@ fn at(moment: &str) -> Timestamp {
     moment.parse().expect("the moment is valid")
 }
 
-const ARCHIVE: &str = "vps-1/srv-app-1-vps-1/srv-app-1-vps-1-2026-12-23-100000.tar.gz";
+/// Where the first backup of the folders is kept, in a folder of their own plan.
+fn archive(plan: &BackupPlan) -> String {
+    format!(
+        "vps-1/srv-app-1-vps-1-{}/srv-app-1-vps-1-2026-12-23-100000.tar.gz",
+        plan.data_store_id
+    )
+}
 
 /// Backs up two folders of a server for the first time.
 async fn folders(app: &Application, user: &User) -> laravel::Result<(BackupPlan, Backup)> {
@@ -290,14 +298,14 @@ async fn folders_are_backed_up_as_one_archive_that_is_read_back_here(app: Applic
     else {
         panic!("one archive was kept: {:?}", backup.files);
     };
-    assert_eq!((path.as_str(), *size, *entries), (ARCHIVE, 7, 42));
+    assert_eq!((path, *size, *entries), (&archive(&plan), 7, 42));
     assert!(
         remark
             .as_deref()
             .is_some_and(|remark| remark.contains("/srv/app/log/today.log")),
         "{remark:?}"
     );
-    assert_eq!(fakes.kept(), [format!("layer8:backups/layer8/{ARCHIVE}")]);
+    assert_eq!(fakes.kept(), [format!("layer8:backups/layer8/{}", archive(&plan))]);
 
     // The server runs tar with every path and pattern as a value, as root where it may...
     let remote = fakes.last_remote();
@@ -439,7 +447,12 @@ async fn what_goes_wrong_on_the_server_is_told_with_what_to_do(app: Application)
         (
             2,
             "tar: srv/app/secret: Cannot open: Permission denied\n",
-            "Layer8 tidak diizinkan melakukan ini di vps-1. Hubungkan servernya sebagai root, atau dengan user yang boleh sudo tanpa password.",
+            "Layer8 tidak diizinkan membaca /srv/app/secret di vps-1. Hubungkan servernya sebagai root, atau dengan user yang boleh sudo tanpa password.",
+        ),
+        (
+            0,
+            "layer8-entries 0\n",
+            "Tidak ada yang bisa di-backup di vps-1: path-nya kosong, atau semua isinya dikecualikan. Periksa path dan pengecualiannya.",
         ),
         (
             255,
@@ -552,6 +565,31 @@ async fn only_what_tar_can_read_back_as_given_is_backed_up(app: Application) -> 
             paths(&server, &destination, &["/srv/app", "/srv/app/"], &[]),
             "paths",
             "sudah termasuk",
+        ),
+        (
+            paths(&server, &destination, &["/srv/app", "/srv//app"], &[]),
+            "paths",
+            "sudah termasuk",
+        ),
+        (
+            paths(&server, &destination, &["/"], &[]),
+            "paths.0",
+            "Isi path di bawah /",
+        ),
+        (
+            paths(&server, &destination, &["/proc"], &[]),
+            "paths.0",
+            "Isi path di bawah /",
+        ),
+        (
+            paths(&server, &destination, &["/sys/kernel"], &[]),
+            "paths.0",
+            "Isi path di bawah /",
+        ),
+        (
+            paths(&server, &destination, &["//dev/"], &[]),
+            "paths.0",
+            "Isi path di bawah /",
         ),
         (
             paths(&server, &destination, &[], &[]),
@@ -725,7 +763,7 @@ async fn a_stopped_plan_and_a_deleted_server_leave_the_archives_where_they_are(
         .acting_as(&user)
         .await
         .assert_redirect();
-    assert_eq!(fakes.kept(), [format!("layer8:backups/layer8/{ARCHIVE}")]);
+    assert_eq!(fakes.kept(), [format!("layer8:backups/layer8/{}", archive(&plan))]);
     assert_eq!(DataStore::find_or_fail(plan.data_store_id).await?.backup_schedule, None);
 
     let server = ComputeNode::query()
@@ -746,6 +784,155 @@ async fn a_stopped_plan_and_a_deleted_server_leave_the_archives_where_they_are(
     assert_eq!(BackupPlan::query().count().await?, 0);
     assert_eq!(fakes.kept().len(), 2);
     app.get("/backups").acting_as(&user).await.assert_ok();
+
+    Ok(())
+}
+
+/// Plans whose names look alike as names of folders keep their archives apart, and no backup replaces a file that
+/// is already there.
+#[laravel::test]
+async fn archives_of_plans_that_look_alike_stay_apart(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let fakes = Fakes::new();
+    app.travel_to(at("2026-12-23T03:00:00Z"));
+    let server = connected_server("vps-1").await?;
+    let destination = destination(&app, &user).await?;
+
+    for input in [
+        paths(&server, &destination, &["/srv/app"], &[]),
+        paths(&server, &destination, &["/srv//app/"], &["*.log"]),
+        volume(&server, &destination, "srv-app"),
+    ] {
+        app.post("/file-plans")
+            .json(input)
+            .acting_as(&user)
+            .await
+            .assert_valid(&[]);
+    }
+
+    let names: Vec<String> = DataStore::query()
+        .order_by(DataStore::id)
+        .pluck(DataStore::name)
+        .await?;
+    assert_eq!(names, ["/srv/app (vps-1)", "/srv/app (vps-1) #2", "srv-app (vps-1)"]);
+    let plans = BackupPlan::query().order_by(BackupPlan::id).get().await?;
+    assert!(matches!(&plans[1].source, BackupSource::Paths { paths, .. } if paths == &["/srv/app"]));
+    let mut kept = Vec::new();
+    for plan in &plans {
+        let backup = plan.latest_backup().await?.expect("it was backed up");
+        assert_eq!(backup.status, BackupStatus::Succeeded, "{:?}", backup.failure);
+        kept.push(format!("layer8:backups/layer8/{}", backup.files.0[0].path()));
+    }
+    kept.sort();
+    assert_eq!(fakes.kept(), kept);
+
+    app.travel_to(at("2026-12-24T03:00:00Z"));
+    let theirs = format!(
+        "layer8:backups/layer8/vps-1/srv-app-vps-1-{0}/srv-app-vps-1-2026-12-24-100000.tar.gz",
+        plans[0].data_store_id
+    );
+    fakes.files.lock().unwrap().insert(theirs.clone(), b"theirs".to_vec());
+    app.post("/backups")
+        .json(json!({ "backup_plan_id": plans[0].id }))
+        .acting_as(&user)
+        .await
+        .assert_valid(&[]);
+
+    let backup = plans[0].latest_backup().await?.expect("it was backed up");
+    assert_eq!(backup.status, BackupStatus::Failed);
+    assert_eq!(
+        backup.failure.as_deref(),
+        Some("Sudah ada file dengan nama yang sama, jadi tidak ada yang ditimpa. Coba lagi sebentar lagi.")
+    );
+    assert_eq!(fakes.files.lock().unwrap()[&theirs], b"theirs");
+    assert!(fakes.kept().iter().all(|path| !path.ends_with(".partial")));
+
+    Ok(())
+}
+
+/// A backup that is being restored or tried out stays past its time, and goes once nothing reads it.
+#[laravel::test]
+async fn retention_waits_for_a_backup_that_is_being_read(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let _fakes = Fakes::new();
+    app.travel_to(at("2026-12-23T03:00:00Z"));
+    let (plan, restoring) = folders(&app, &user).await?;
+    let server = ComputeNode::query().first_or_fail().await?;
+    let mut restore = create!(FileRestore {
+        backup_id: restoring.id,
+        compute_node_id: server.id,
+        folder: "/srv/restored",
+        status: BackupStatus::Running,
+        user_id: user.id,
+        started_at: laravel::now().timestamp(),
+    })
+    .await?;
+    let back_up = async |moment: &str| {
+        app.travel_to(at(moment));
+        app.post("/backups")
+            .json(json!({ "backup_plan_id": plan.id }))
+            .acting_as(&user)
+            .await
+            .assert_valid(&[]);
+        plan.latest_backup().await
+    };
+    let mut testing = back_up("2026-12-24T03:00:00Z").await?.expect("it was backed up");
+    update!(testing { is_testing: true }).await?;
+    back_up("2026-12-25T03:00:00Z").await?;
+    back_up("2026-12-26T03:00:00Z").await?;
+
+    back_up("2027-01-02T03:00:00Z").await?;
+    assert!(Backup::find(restoring.id).await?.is_some());
+    assert!(Backup::find(testing.id).await?.is_some());
+
+    update!(restore {
+        status: BackupStatus::Succeeded
+    })
+    .await?;
+    update!(testing { is_testing: false }).await?;
+    back_up("2027-01-03T03:00:00Z").await?;
+    assert!(Backup::find(restoring.id).await?.is_none());
+    assert!(Backup::find(testing.id).await?.is_none());
+
+    Ok(())
+}
+
+/// A restore that no worker runs anymore ends, and its job does nothing when it comes back.
+#[laravel::test]
+async fn a_restore_ends_once_no_worker_runs(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let fakes = Fakes::new();
+    app.travel_to(at("2026-12-23T03:00:00Z"));
+    let (_, backup) = folders(&app, &user).await?;
+    let server = ComputeNode::query().first_or_fail().await?;
+    let restore = create!(FileRestore {
+        backup_id: backup.id,
+        compute_node_id: server.id,
+        folder: "/srv/restored",
+        status: BackupStatus::Running,
+        user_id: user.id,
+        started_at: laravel::now().timestamp(),
+    })
+    .await?;
+    Heartbeat::record(Process::Worker).await?;
+    Heartbeat::record(Process::Scheduler).await?;
+
+    for minute in 1..=5 {
+        app.travel(1.minutes());
+        Heartbeat::record(Process::Scheduler).await?;
+        end_stale_restores().await?;
+        let status = FileRestore::find_or_fail(restore.id).await?.status;
+        assert_eq!(status == BackupStatus::Running, minute < 5, "at minute {minute}");
+    }
+
+    let ended = FileRestore::find_or_fail(restore.id).await?;
+    assert_eq!(ended.failure.as_deref(), Some("Terhenti sebelum selesai."));
+    restore_files(ended).await?;
+    assert_eq!(
+        FileRestore::find_or_fail(restore.id).await?.status,
+        BackupStatus::Failed
+    );
+    assert!(!fakes.last_remote().contains("tar -x"));
 
     Ok(())
 }

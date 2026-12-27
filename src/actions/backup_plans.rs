@@ -167,8 +167,21 @@ async fn data_store(compute_node_id: u64, name: &str, kind: &str) -> laravel::Re
         return Ok(store);
     }
 
-    let store = create!(DataStore { name: name, kind }).await?;
-    let summary = lang::get!(":name was added from :source.", name = name, source = server);
+    // Two plans of one path tell themselves apart by the number of the later one...
+    let taken: Vec<String> = DataStore::query()
+        .filter(DataStore::name.like(format!("{name}%")))
+        .pluck(DataStore::name)
+        .await?;
+    let name = (1..)
+        .map(|nth| match nth {
+            1 => name.to_owned(),
+            nth => format!("{name} #{nth}"),
+        })
+        .find(|name| !taken.contains(name))
+        .unwrap_or_default();
+
+    let store = create!(DataStore { name: &name, kind }).await?;
+    let summary = lang::get!(":name was added from :source.", name = &name, source = server);
     Change::record(&store, ChangeAction::Create, summary).await?;
 
     Ok(store)

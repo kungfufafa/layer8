@@ -132,6 +132,18 @@ impl Folder {
         ));
     }
 
+    /// Stands in for Docker, which knows one volume and answers with `found` where it keeps it.
+    fn docker_knows(&self, volume: &str, found: &str) {
+        let body = r#"format=$(printf '%s\n%s' '{{.Driver}} {{json .Options}}' '{{.Mountpoint}}')
+if [ "$# $1 $2 $3 $5" != '6 volume inspect --format --' ] || [ "$4" != "$format" ]; then echo "unexpected: $*" >&2; exit 9; fi
+if [ "$6" = @volume ]; then printf '%s\n' @found; else echo "Error response from daemon: get $6: no such volume" >&2; exit 1; fi"#;
+
+        self.stand_in(
+            "docker",
+            &body.replace("@volume", &quote(volume)).replace("@found", &quote(found)),
+        );
+    }
+
     fn archive_of_src(&self) -> Ran {
         let made = self.run(&paths_archive_script(&[self.path("src")], &[]), b"");
         assert_eq!(made.status, 0, "{}", made.said);
@@ -219,15 +231,7 @@ async fn the_command_that_ssh_carries_reads_the_same_names(_app: Application) {
 async fn a_volume_is_read_where_docker_keeps_it(_app: Application) {
     let folder = Folder::new();
     let volume = "-v app's $HOME\ndata";
-    folder.stand_in(
-        "docker",
-        &format!(
-            r#"if [ "$# $1 $2 $3 $4 $5" != '6 volume inspect --format {{{{.Mountpoint}}}} --' ]; then echo "unexpected: $*" >&2; exit 9; fi
-if [ "$6" = {} ]; then printf '%s\n' {}; else echo "Error response from daemon: get $6: no such volume" >&2; exit 1; fi"#,
-            quote(volume),
-            quote(&folder.path("volume/_data"))
-        ),
-    );
+    folder.docker_knows(volume, &format!("local null\n{}", folder.path("volume/_data")));
 
     let made = folder.run(&volume_archive_script(volume), b"");
     assert_eq!(made.status, 0, "{}", made.said);
@@ -310,7 +314,10 @@ async fn a_file_that_layer8_may_not_read_fails_the_backup(_app: Application) {
     assert_eq!(made.status, 2, "{}", made.said);
     assert_eq!(
         archive_failure(Some(made.status), &made.said, SERVER),
-        "Layer8 tidak diizinkan melakukan ini di vps-1. Hubungkan servernya sebagai root, atau dengan user yang boleh sudo tanpa password."
+        format!(
+            "Layer8 tidak diizinkan membaca {} di vps-1. Hubungkan servernya sebagai root, atau dengan user yang boleh sudo tanpa password.",
+            folder.path("src/odd name/a b.txt")
+        )
     );
 }
 
@@ -393,4 +400,197 @@ tar -c -f craft/both.tar -C craft/one link && tar -r -f craft/both.tar -C craft/
     let onto_a_link = folder.run(&unpack_script(&folder.path("dangling")), &made.printed);
     assert_eq!(onto_a_link.status, 3, "{}", onto_a_link.said);
     folder.sh(r#"test ! -e "$root/nowhere""#);
+}
+
+#[laravel::test]
+async fn a_volume_whose_folder_isnt_there_or_mounted_is_not_read(_app: Application) {
+    let folder = Folder::new();
+    let data = folder.path("volume/_data");
+    let no_folder = "Volume Docker ini tidak punya folder di vps-1, jadi tidak bisa dibaca di sana.";
+    let not_mounted = "Volume Docker ini hanya terpasang selama ada container yang memakainya. Jalankan container itu di vps-1, lalu coba lagi.";
+
+    for (found, said) in [
+        ("local null\n".to_owned(), no_folder),
+        (format!("local {{}}\n{}", folder.path("nowhere")), no_folder),
+        (
+            format!(
+                r#"local {{"device":":/export","o":"addr=192.0.2.1","type":"nfs"}}{}{data}"#,
+                '\n'
+            ),
+            not_mounted,
+        ),
+        (format!("other null\n{data}"), not_mounted),
+    ] {
+        folder.docker_knows("app", &found);
+
+        let made = folder.run(&volume_archive_script("app"), b"");
+
+        assert_eq!((made.status, made.printed.len()), (3, 0), "{found}: {}", made.said);
+        assert_eq!(archive_failure(Some(made.status), &made.said, SERVER), said, "{found}");
+    }
+}
+
+#[laravel::test]
+async fn a_server_without_gnu_tar_is_told_what_to_install(_app: Application) {
+    let folder = Folder::new();
+    let made = folder.archive_of_src();
+    folder.stand_in(
+        "tar",
+        r#"if [ "$1" = --version ]; then echo 'bsdtar 3.7.2 - libarchive 3.7.2'; exit 0; fi
+exec "$real" "$@""#,
+    );
+
+    let archived = folder.run(&paths_archive_script(&[folder.path("src")], &[]), b"");
+    let unpacked = folder.run(&unpack_script(&folder.path("restored")), &made.printed);
+
+    for ran in [&archived, &unpacked] {
+        assert_eq!(ran.status, 3, "{}", ran.said);
+        assert_eq!(
+            archive_failure(Some(ran.status), &ran.said, SERVER),
+            "Di vps-1 tidak ada GNU tar, yang dipakai untuk backup dan memulihkan file. Pasang paket tar dari GNU (di Alpine: apk add tar), lalu coba lagi."
+        );
+    }
+    assert!(archived.printed.is_empty());
+    folder.sh(r#"test ! -e "$root/restored""#);
+}
+
+#[laravel::test]
+async fn an_archive_that_would_hold_nothing_fails(_app: Application) {
+    let folder = Folder::new();
+
+    let made = folder.run(&paths_archive_script(&[folder.path("src")], &["*".to_owned()]), b"");
+
+    assert_eq!(made.status, 3, "{}", made.said);
+    assert_eq!(entries(&made.said), Some(0), "{}", made.said);
+    assert_eq!(
+        archive_failure(Some(made.status), &made.said, SERVER),
+        "Tidak ada yang bisa di-backup di vps-1: path-nya kosong, atau semua isinya dikecualikan. Periksa path dan pengecualiannya."
+    );
+}
+
+#[laravel::test]
+async fn an_archive_with_one_name_twice_unpacks_nothing(_app: Application) {
+    let folder = Folder::new();
+    let twice = folder.printed(
+        r#"mkdir -p craft/twice && cd craft/twice && printf 'first\n' >a && tar -c -f ../twice.tar a
+printf 'second\n' >a && tar -r -f ../twice.tar a && gzip -c ../twice.tar"#,
+    );
+
+    let unpacked = folder.run(&unpack_script(&folder.path("new/twice")), &twice);
+
+    assert_eq!(unpacked.status, 2, "{}", unpacked.said);
+    folder.sh(r#"test ! -e "$root/new/twice""#);
+}
+
+#[laravel::test]
+async fn a_new_folder_that_changed_before_unpacking_is_left_as_it_is(_app: Application) {
+    let folder = Folder::new();
+    let made = folder.archive_of_src();
+    folder.stand_in(
+        "mkdir",
+        r#""$real" "$@" || exit
+for last; do :; done
+case $last in */raced) printf 'theirs\n' >"$last/planted" ;; esac"#,
+    );
+
+    let unpacked = folder.run(&unpack_script(&folder.path("new/raced")), &made.printed);
+
+    assert_eq!(unpacked.status, 3, "{}", unpacked.said);
+    assert_eq!(
+        archive_failure(Some(unpacked.status), &unpacked.said, SERVER),
+        "Folder baru di vps-1 diubah pihak lain tepat setelah dibuat, jadi tidak ada yang dibuka. Coba lagi."
+    );
+    assert_eq!(folder.sh(r#"ls -A "$root/new/raced""#), "planted");
+}
+
+#[cfg(unix)]
+#[laravel::test]
+async fn a_new_folder_swapped_for_a_link_unpacks_nothing_anywhere(_app: Application) {
+    let folder = Folder::new();
+    let made = folder.archive_of_src();
+    folder.sh("mkdir elsewhere");
+    folder.stand_in(
+        "mkdir",
+        &format!(
+            r#""$real" "$@" || exit
+for last; do :; done
+case $last in */swapped) rmdir -- "$last" && ln -s {} "$last" ;; esac"#,
+            quote(&folder.path("elsewhere"))
+        ),
+    );
+
+    let unpacked = folder.run(&unpack_script(&folder.path("new/swapped")), &made.printed);
+
+    assert_eq!(unpacked.status, 3, "{}", unpacked.said);
+    folder.sh(r#"test -L "$root/new/swapped" && test -z "$(ls -A "$root/elsewhere")""#);
+}
+
+#[cfg(unix)]
+#[laravel::test]
+async fn a_path_that_is_a_link_is_backed_up_as_what_it_leads_to(_app: Application) {
+    let folder = Folder::new();
+    folder.sh(
+        r#"mkdir -p real/folder/cache other && printf 'deep\n' >real/folder/file && printf 'page\n' >real/folder/cache/page
+ln -s file real/folder/inner && printf 'alone\n' >"real/a file" && printf 'other\n' >other/file
+ln -s "$root/real/folder" "dir link" && ln -s "$root/real/a file" "file link" && ln -s "$root/nowhere" dangling
+ln -s "$root/real/folder/file" one && ln -s "$root/other/file" two && ln -s / "to root""#,
+    );
+    let paths = [folder.path("dir link"), folder.path("file link")];
+
+    let made = folder.run(&paths_archive_script(&paths, &[folder.path("dir link/cache")]), b"");
+
+    assert_eq!(made.status, 0, "{}", made.said);
+    assert_eq!(entries(&made.said), Some(4), "{}", made.said);
+    let unpacked = folder.run(&unpack_script(&folder.path("restored")), &made.printed);
+    assert_eq!(
+        (unpacked.status, unpacked.text()),
+        (0, "4".to_owned()),
+        "{}",
+        unpacked.said
+    );
+    folder.sh(r#"copy="$root/restored/${root#/}"
+test -d "$copy/dir link" && test ! -L "$copy/dir link" && test "$(cat "$copy/dir link/file")" = deep
+test -L "$copy/dir link/inner" && test "$(readlink "$copy/dir link/inner")" = file && test ! -e "$copy/dir link/cache"
+test -f "$copy/file link" && test ! -L "$copy/file link" && test "$(cat "$copy/file link")" = alone
+test ! -e "$copy/real""#);
+
+    for (names, status, said) in [
+        (
+            ["dangling"].as_slice(),
+            2,
+            format!(
+                "{} tidak ada di vps-1. Perbaiki path di jadwal backup-nya.",
+                folder.path("dangling")
+            ),
+        ),
+        (
+            &["one", "two"],
+            3,
+            "Dua path di jadwal backup ini adalah link ke tujuan yang namanya sama, jadi keduanya tidak bisa diikuti. Tulis salah satu tujuannya langsung.".to_owned(),
+        ),
+        (
+            &["to root"],
+            3,
+            "Salah satu path di jadwal backup ini adalah link ke /, /proc, /sys, atau /dev, yang tidak di-backup. Tulis folder yang dimaksud.".to_owned(),
+        ),
+    ] {
+        let paths: Vec<String> = names.iter().map(|name| folder.path(name)).collect();
+        let made = folder.run(&paths_archive_script(&paths, &[]), b"");
+
+        assert_eq!(made.status, status, "{names:?}: {}", made.said);
+        assert_eq!(archive_failure(Some(made.status), &made.said, SERVER), said);
+    }
+}
+
+#[laravel::test]
+async fn tar_is_quoted_on_what_went_wrong_rather_than_that_it_gave_up(_app: Application) {
+    let said = "tar: srv/app: Cannot savedir: Input/output error
+tar: Exiting with failure status due to previous errors
+layer8-entries 3
+";
+
+    assert_eq!(
+        archive_failure(Some(2), said, SERVER),
+        "tar berhenti karena galat (tar: srv/app: Cannot savedir: Input/output error)."
+    );
 }

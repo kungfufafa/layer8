@@ -37,7 +37,7 @@ pub async fn store(Valid(input): Valid<FilePlanInput>) -> laravel::Result<Redire
     }
 
     let schedule = Schedule::from(input.schedule);
-    let paths: Vec<String> = input.paths.iter().map(|path| trimmed(path)).collect();
+    let paths: Vec<String> = input.paths.iter().map(|path| one_spelling(path)).collect();
     let known = || lang::get!("These are backed up on :server already.", server = server.name);
 
     match (input.volume, paths.is_empty()) {
@@ -65,12 +65,11 @@ pub async fn store(Valid(input): Valid<FilePlanInput>) -> laravel::Result<Redire
     toast(&lang::get!("The first backup was started."))
 }
 
-/// A path without the slash at its end, which names the same folder.
-fn trimmed(path: &str) -> String {
-    match path.trim_end_matches('/') {
-        "" => "/".to_owned(),
-        path => path.to_owned(),
-    }
+/// A path with one slash between its parts and none at its end, which names the same folder.
+fn one_spelling(path: &str) -> String {
+    let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
+
+    format!("/{}", parts.join("/"))
 }
 
 /// A path that another one holds, or names again, which would be in the archive twice.

@@ -9,11 +9,11 @@ use crate::actions::{
 use crate::jobs::{BackUp, TestBackup};
 use crate::models::{
     Backup, BackupCopy, BackupDestination, BackupFile, BackupFiles, BackupPlan, BackupSource, BackupStatus, Change,
-    ChangeAction, ComputeNode, CopyStatus, DataResource, DataStore, ServerConnection, SshKey,
+    ChangeAction, ComputeNode, CopyStatus, DataResource, DataStore, FileRestore, ServerConnection, SshKey,
 };
 use crate::sources::{
     COUNT_SCRIPT, FoundDatabase, Place, archive_failure, as_root, dump_script, entries, find_databases,
-    paths_archive_script, remark, restore_script, tar_failure, volume_archive_script,
+    nothing_to_archive, paths_archive_script, remark, restore_script, tar_failure, volume_archive_script,
 };
 use crate::support::rclone::{Storage, explain, stored};
 use crate::support::ssh::{Login, Session, quote};
@@ -263,13 +263,19 @@ async fn open(backup: &Backup, side: Side) -> laravel::Result<Result<Route, Stri
         Err(failure) => return Ok(Err(failure)),
     };
     let store = DataStore::find_or_fail(plan.data_store_id).await?;
+    // Names of files and volumes can look alike once they're names of folders, which the id of the store keeps
+    // apart. Dumps keep the folders that they always had...
+    let folder = match plan.place() {
+        Some(_) => format!("{}/{}", file_name(&server.name), file_name(&store.name)),
+        None => format!("{}/{}-{}", file_name(&server.name), file_name(&store.name), store.id),
+    };
 
     Ok(Ok(Route {
         storage,
         session: Session::open(&login, &private_key)?,
         server: server.name.clone(),
         databases,
-        folder: format!("{}/{}", file_name(&server.name), file_name(&store.name)),
+        folder,
         plan,
         store,
         destination,
@@ -344,19 +350,31 @@ impl Route {
             })
             .await;
 
-        match received {
-            Ok(received) => {
+        let received = match received {
+            Ok(received) => received,
+            Err(failure) => return Ok(Some(failure)),
+        };
+
+        match entries(&received.said).filter(|entries| *entries > 0 && received.size > 0) {
+            Some(entries) => {
                 let files = BackupFiles(vec![BackupFile::Archive {
                     path,
                     size: received.size,
-                    entries: entries(&received.said).unwrap_or_default(),
+                    entries,
                     remark: remark(&received.said),
                 }]);
                 update!(backup { files }).await?;
 
                 Ok(None)
             }
-            Err(failure) => Ok(Some(failure)),
+            None => {
+                let _ = self
+                    .storage
+                    .delete(&stored(&path, backup.encryption_key_id.is_some()))
+                    .await;
+
+                Ok(Some(nothing_to_archive(&self.server)))
+            }
         }
     }
 
@@ -524,8 +542,17 @@ async fn delete_expired(route: &Route) -> laravel::Result<()> {
         })
         .collect();
     let expired = expired(&aged);
+    let restoring: Vec<u64> = FileRestore::query()
+        .filter(FileRestore::status.eq(BackupStatus::Running))
+        .pluck(FileRestore::backup_id)
+        .await?;
+    // What is being read right now goes the next time...
+    let is_idle = |backup: &Backup| !backup.is_testing && !restoring.contains(&backup.id);
 
-    for backup in backups.into_iter().filter(|backup| expired.contains(&backup.id)) {
+    for backup in backups
+        .into_iter()
+        .filter(|backup| expired.contains(&backup.id) && is_idle(backup))
+    {
         let files: Vec<String> = backup.files.0.iter().map(|file| file.path().to_owned()).collect();
         let is_encrypted = backup.encryption_key_id.is_some();
 

@@ -49,8 +49,8 @@ pub use edge::{
     ObservedTunnel, ProgramKind, TUNNEL_SUFFIX, TunnelStatus, UsedData, is_local_host,
 };
 pub use files::{
-    COUNT_SCRIPT, archive_failure, as_root, entries, paths_archive_script, remark, tar_failure, unpack_script,
-    volume_archive_script,
+    COUNT_SCRIPT, archive_failure, as_root, entries, nothing_to_archive, paths_archive_script, remark, tar_failure,
+    unpack_script, volume_archive_script,
 };
 pub use health::{Answer, Finding, PortCheck, Probe, Prober, explain_status};
 pub use mail::{MailRecords, MailServer, Spf, SpfFault, greet, has_key, read_mail_records, read_mail_server};

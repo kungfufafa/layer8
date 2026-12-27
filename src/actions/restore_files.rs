@@ -3,7 +3,9 @@ use laravel::model::{create, update};
 
 use crate::actions::{Side, kept_at};
 use crate::jobs::RestoreFiles;
-use crate::models::{Backup, BackupFile, BackupStatus, ComputeNode, FileRestore, ServerConnection, SshKey};
+use crate::models::{
+    Backup, BackupFile, BackupStatus, ComputeNode, FileRestore, Heartbeat, Process, ServerConnection, SshKey,
+};
 use crate::sources::{archive_failure, as_root, unpack_script};
 use crate::support::ssh::{Session, quote};
 
@@ -32,13 +34,17 @@ pub async fn start_file_restore(
 }
 
 /// Unpacks a backup of files into its new folder, and counts what that gave against what the backup counted.
-pub async fn restore_files(mut restore: FileRestore) -> laravel::Result<()> {
+pub async fn restore_files(restore: FileRestore) -> laravel::Result<()> {
+    if restore.status != BackupStatus::Running {
+        return Ok(());
+    }
+
     let (entries, failure) = match unpack(&restore).await? {
         Ok(unpacked) => (Some(unpacked.count), unpacked.failure),
         Err(failure) => (None, Some(failure)),
     };
 
-    finish(&mut restore, entries, failure).await
+    finish(restore.id, entries, failure).await
 }
 
 /// Records that a restore didn't get to its end, such as when the computer was turned off.
@@ -48,28 +54,27 @@ pub async fn fail_restore(restore: FileRestore, error: &laravel::Error) -> larav
     interrupt(restore).await
 }
 
-/// Ends the restores that ran longer than their job may, which nothing finishes anymore.
+/// Ends the restores that nothing finishes anymore: they ran longer than their job may, or no worker runs.
 pub async fn end_stale_restores() -> laravel::Result<()> {
+    let is_worker_stopped = Process::stopped(&Heartbeat::query().get().await?).contains(&Process::Worker);
     let running = FileRestore::query()
         .filter(FileRestore::status.eq(BackupStatus::Running))
         .get()
         .await?;
 
-    for restore in running.into_iter().filter(FileRestore::should_be_finished) {
-        interrupt(restore).await?;
+    for restore in running {
+        if restore.should_be_finished(is_worker_stopped) {
+            interrupt(restore).await?;
+        }
     }
 
     Ok(())
 }
 
 async fn interrupt(restore: FileRestore) -> laravel::Result<()> {
-    match FileRestore::find(restore.id).await? {
-        Some(mut restore) if restore.status == BackupStatus::Running => {
-            let failure = lang::get!("It was interrupted before it was finished.");
-            finish(&mut restore, None, Some(failure)).await
-        }
-        _ => Ok(()),
-    }
+    let failure = lang::get!("It was interrupted before it was finished.");
+
+    finish(restore.id, None, Some(failure)).await
 }
 
 struct Unpacked {
@@ -126,7 +131,15 @@ async fn unpack(restore: &FileRestore) -> laravel::Result<Result<Unpacked, Strin
     Ok(Ok(Unpacked { count, failure }))
 }
 
-async fn finish(restore: &mut FileRestore, entries: Option<u64>, failure: Option<String>) -> laravel::Result<()> {
+/// Records how it ended, unless that was already recorded.
+async fn finish(id: u64, entries: Option<u64>, failure: Option<String>) -> laravel::Result<()> {
+    let Some(mut restore) = FileRestore::find(id).await? else {
+        return Ok(());
+    };
+    if restore.status != BackupStatus::Running {
+        return Ok(());
+    }
+
     update!(restore {
         status: if failure.is_none() {
             BackupStatus::Succeeded

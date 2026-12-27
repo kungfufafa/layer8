@@ -1,4 +1,3 @@
-use laravel::lang;
 use laravel::model::model;
 use laravel::prelude::*;
 use laravel::time::Timestamp;
@@ -28,16 +27,10 @@ pub struct FileRestore {
 }
 
 impl FileRestore {
-    /// Whether it has been running for longer than its job may, so nothing works on it anymore.
-    pub fn should_be_finished(&self) -> bool {
-        self.status == BackupStatus::Running
-            && self.started_at < (laravel::now() - BACKUP_TIMEOUT_HOURS.hours()).timestamp()
-    }
+    /// Whether nothing works on it anymore: it has been running for longer than its job may, or no worker runs.
+    pub fn should_be_finished(&self, is_worker_stopped: bool) -> bool {
+        let is_too_long = self.started_at < (laravel::now() - BACKUP_TIMEOUT_HOURS.hours()).timestamp();
 
-    /// Tells only that it failed, for someone who wasn't given its storage.
-    pub fn hide_failure(&mut self) {
-        if self.failure.is_some() {
-            self.failure = Some(lang::get!("The restore failed. An admin can see why."));
-        }
+        self.status == BackupStatus::Running && (is_too_long || is_worker_stopped)
     }
 }
