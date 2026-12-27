@@ -236,7 +236,7 @@ export default function Show({ draft, columns, fields, left_out: leftOut, rows }
                 </span>
             </Toolbar>
             <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-border-light px-3 py-2 text-xs">
-                <div className="flex min-w-0 flex-1 flex-col gap-1 text-muted-foreground">
+                <div className="flex min-w-0 grow basis-64 flex-col gap-1 text-muted-foreground">
                     {draft.saved > 0 && (
                         <p className="font-medium text-foreground">
                             {thousands(draft.saved)} baris tersimpan, {thousands(draft.unsaved)} belum.{' '}
