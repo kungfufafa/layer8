@@ -43,6 +43,9 @@ tracing = "0.1"
 url = "2"
 x509-cert = { version = "0.2", default-features = false }
 
+[dev-dependencies]
+ical = { version = "0.11", default-features = false, features = ["ical"] }
+
 # macOS warns that debug builds are large, which is harmless.
 [lints.rust]
 linker_messages = "allow"

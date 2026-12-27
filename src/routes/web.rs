@@ -3,14 +3,15 @@ use laravel::prelude::*;
 use laravel::routing::resource;
 
 use crate::http::handlers::{
-    ai_connections, ai_models, applied_differences, apps, backup_destinations, backup_plans, backups, certificates,
-    changes, channel_tests, clients, compute_nodes, conversations, data_resources, data_stores, deletions, deployments,
-    dns_records, domains, environments, evaluations, external_services, findings, home, hop_listeners, hop_rules, hops,
-    ignored_differences, ips, kept_records, kinds, linked_accounts, login, mail_checks, monitors, networks,
-    notification_channels, password, password_resets, people, policies, problems, project_assignments, projects,
-    providers, published_differences, rclone_installation, renewals, self_backup_plan, self_backups,
-    server_connections, settings, setup, subdomains, subscriptions, syncs, teams, telegram_chats, telegram_messages,
-    templates, topology, two_factor, two_factor_challenge, users, verifications, workloads, zone_checks, zone_edits,
+    ai_connections, ai_models, applied_differences, apps, backup_destinations, backup_plans, backups, calendar_feed,
+    certificates, changes, channel_tests, clients, compute_nodes, conversations, data_resources, data_stores,
+    deletions, deployments, dns_records, domains, environments, evaluations, external_services, findings, home,
+    hop_listeners, hop_rules, hops, ignored_differences, ips, kept_records, kinds, linked_accounts, login, mail_checks,
+    monitors, networks, notification_channels, password, password_resets, people, policies, problems,
+    project_assignments, projects, providers, published_differences, rclone_installation, renewals, self_backup_plan,
+    self_backups, server_connections, settings, setup, subdomains, subscriptions, syncs, teams, telegram_chats,
+    telegram_messages, templates, topology, two_factor, two_factor_challenge, users, verifications, workloads,
+    zone_checks, zone_edits,
 };
 use crate::http::middleware::{reject_secrets, remember_author};
 
@@ -32,6 +33,7 @@ pub fn routes(route: &mut Router) {
         resource!(password).single();
         resource!(two_factor).single();
         route.post("/two-factor/recovery-codes", two_factor::recovery_codes::store);
+        resource!(calendar_feed).single();
         resource!(linked_accounts);
         resource!(backup_destinations);
         route.get(
@@ -64,6 +66,7 @@ pub fn routes(route: &mut Router) {
         resource!(ai_models);
         resource!(users);
         resource!(users::access).single();
+        resource!(users::calendar_feed).single();
         resource!(users::password_reset).single();
         resource!(users::two_factor).single();
     });

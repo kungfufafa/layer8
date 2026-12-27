@@ -4,6 +4,7 @@ mod alert;
 mod alert_sending;
 mod app;
 mod backup;
+mod calendar_feed;
 mod catalog;
 mod change;
 mod client;
@@ -40,6 +41,7 @@ pub use backup::{
     Access, BACKUP_TIMEOUT_HOURS, Backup, BackupDestination, BackupFile, BackupFiles, BackupPlan, BackupStatus,
     DestinationKind, Engine, Frequency, Timing,
 };
+pub use calendar_feed::CalendarFeed;
 pub use catalog::{GraphKind, GraphSetting, StackTemplate};
 pub use change::{Change, ChangeAction, Check, FieldChange, Origin, Subject, SubjectType};
 pub use client::{Client, ClientFactory, Project, ProjectFactory};

@@ -1,6 +1,7 @@
 pub mod certificates;
 pub mod cidr;
 pub mod credentials;
+pub mod ics;
 pub mod mail_services;
 pub mod own_database;
 pub mod rclone;

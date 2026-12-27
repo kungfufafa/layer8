@@ -5,6 +5,8 @@ pub mod apps;
 pub mod backup_destinations;
 pub mod backup_plans;
 pub mod backups;
+pub mod calendar;
+pub mod calendar_feed;
 pub mod certificates;
 pub mod changes;
 pub mod channel_tests;
