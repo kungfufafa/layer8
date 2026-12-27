@@ -1091,10 +1091,15 @@ async fn a_restore_waits_until_web_queue_and_scheduler_have_stopped(app: Applica
         .await
         .assert_error_output_missing("masih berjalan");
 
-    // Each restore kept the database as it was before in the app's own storage...
+    // A server database is copied by its dump program, which doesn't run here, so each restore stopped before
+    // it replaced anything and kept nothing...
     let kept = laravel::config().app.storage_path("app/restore");
     for moment in ["20261226T030000Z", "20261226T030500Z"] {
-        fs::remove_file(kept.join(format!("layer8-before-restore-{moment}.{}", engine.extension())))?;
+        let file = kept.join(format!("layer8-before-restore-{moment}.{}", engine.extension()));
+        match engine {
+            Engine::Sqlite => fs::remove_file(file)?,
+            _ => assert!(!file.exists(), "{}", file.display()),
+        }
     }
 
     Ok(())
