@@ -215,6 +215,32 @@ location / {
 }
 ```
 
+### Pengaturan lain
+
+Semuanya boleh dibiarkan kosong. Dengan Docker, isi di `.env` lalu jalankan `docker compose up -d`. Dengan systemd, isi di `/opt/layer8/.env` lalu nyalakan ulang ketiga unit-nya.
+
+| Variabel | Gunanya | Kalau kosong |
+| --- | --- | --- |
+| `CORS_ALLOWED_ORIGINS` | Situs lain yang boleh membaca API di `/api/v1` dari browser, dipisah koma dan ditulis persis, seperti `https://app.example.com,https://tools.example.com`. `*` ditolak dan Layer8 tidak mau menyala. Halaman Layer8 sendiri tidak pernah bisa dibaca situs lain | Tidak ada situs lain yang boleh |
+| `LOG_CHANNEL` | `stdout` menulis log ke stdout, terpisah dari pesan proses untuk orang, seperti tugas yang dijalankan scheduler, yang tetap di stderr. Bersama `LOG_FORMAT=json`, stdout hanya berisi baris JSON | `stderr`, bercampur dengan pesan proses |
+| `LOG_FORMAT` | `json` menulis log web, queue, scheduler, dan setiap perintah sebagai satu objek JSON per baris, untuk pengumpul log seperti Loki atau Elasticsearch. Pakai bersama `LOG_CHANNEL=stdout`. Token, password, dan isi permintaan tidak ikut ditulis, di bentuk apa pun | `text`, satu baris yang mudah dibaca |
+| `METRICS_TOKEN` | Membuka `/metrics` untuk Prometheus, yang mengirimnya sebagai `Authorization: Bearer`. Buat dengan `openssl rand -hex 32`. Isinya angka tentang Layer8 sendiri, tanpa nama klien atau item: masalah per tingkat, cadangan yang berjalan dan hasil cadangan terakhir tiap rencana, umur cadangan berhasil yang paling lama, penyimpanan per keadaan, job yang menunggu dan yang gagal, proses yang berhenti dan tanda hidup terakhirnya, dan jawaban web per kelas status selain `/up` | `/metrics` menjawab 404 |
+| `SERVER_SHUTDOWN_TIMEOUT` | Detik yang diberikan ke permintaan dan unduhan yang masih berjalan saat web dihentikan. Yang belum selesai lalu diputus. Biarkan di bawah 30, karena Compose dan unit systemd hanya menunggu 30 detik | 20 |
+
+Prometheus membaca `/metrics` seperti ini, dengan token yang sama di berkas `credentials_file`. Jumlah masalah dihitung ulang paling sering sekali semenit.
+
+```yaml
+scrape_configs:
+    - job_name: layer8
+      scheme: https
+      static_configs:
+          - targets: [layer8.example.com]
+      authorization:
+          credentials_file: /etc/prometheus/layer8-token
+```
+
+Untuk peringatan proses yang mati, pakai `layer8_process_stopped == 1`. Scheduler, worker, dan web selalu punya deret ini, juga yang belum pernah menyala, dan isinya 1 saat halaman Masalah menyebut proses itu berhenti. `layer8_process_last_beat_age_seconds` tidak punya deret untuk proses yang belum pernah memberi tanda hidup, jadi peringatan atas umurnya tidak akan berbunyi untuk proses itu.
+
 ### Memperbarui
 
 Cadangkan database dulu, seperti di [bawah](#yang-perlu-disimpan). Tabel disiapkan sendiri sebelum versi baru melayani.
@@ -235,7 +261,7 @@ sudo cp -r public lang /opt/layer8/ && sudo cp -r resources/views /opt/layer8/re
 sudo systemctl restart layer8-web layer8-queue layer8-scheduler
 ```
 
-Backup yang sedang berjalan diberi waktu 10 menit untuk selesai. Yang lebih lama dihentikan dan tercatat gagal, lalu jalan lagi di jadwal berikutnya.
+Saat dihentikan, web tidak menerima permintaan baru dan menyelesaikan yang sedang berjalan, scheduler tidak memulai tugas baru, dan queue tidak mengambil pekerjaan baru. Backup yang sedang berjalan diberi waktu 10 menit untuk selesai. Yang lebih lama dihentikan dan tercatat gagal begitu queue menyala lagi, lalu jalan lagi di jadwal berikutnya. `db:backup` yang dihentikan dengan Ctrl+C, SIGTERM, atau karena sesi SSH-nya tertutup langsung tercatat gagal.
 
 ### Yang perlu disimpan
 
@@ -279,6 +305,7 @@ Sesudah menyala, Layer8 menyesuaikan tabelnya kalau versinya lebih baru dari cad
 | `cargo fmt` | Merapikan kode Rust |
 | `npm run types:check` | Memeriksa tipe TypeScript |
 | `npm run check:fix` | Memeriksa dan merapikan kode frontend |
+| `npm test` | Menjalankan tes frontend dengan Vitest. Berkasnya `*.test.ts` atau `*.test.tsx`, di sebelah kode yang dites |
 
 Layer8 dibuat dengan [Laravel for Rust](https://laravel.com/rust/docs), [Inertia](https://inertiajs.com), React, dan Tailwind CSS. Susunan folder dan aturan penulisan kodenya ada di [AGENTS.md](AGENTS.md).
 

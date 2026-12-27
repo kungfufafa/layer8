@@ -7,12 +7,22 @@ import { PasswordInput } from '@/components/password-input';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 
-export default function Edit({ email, minutes }: { email: string | null; minutes: number }) {
-    const { data, setData, errors, processing, put, reset } = useForm({ password: '', password_confirmation: '' });
+interface Props {
+    email: string | null;
+    token: string | null;
+    minutes: number;
+}
+
+export default function Edit({ email, token, minutes }: Props) {
+    const { data, setData, errors, processing, put, reset } = useForm({
+        token: token ?? '',
+        password: '',
+        password_confirmation: '',
+    });
 
     const save = (event: SubmitEvent<HTMLFormElement>) => {
         event.preventDefault();
-        put(window.location.pathname, { onFinish: () => reset() });
+        put('/reset-password', { onFinish: () => reset() });
     };
 
     return (
