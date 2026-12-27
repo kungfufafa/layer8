@@ -1,0 +1,311 @@
+{
+  "nodes": [
+    {
+      "id": "internet",
+      "parent_id": null,
+      "group": false,
+      "layer": "internet",
+      "type": "internet",
+      "name": "Internet",
+      "detail": "Pengunjung",
+      "count": null,
+      "problem": false,
+      "item": null
+    },
+    {
+      "id": "group-dns",
+      "parent_id": null,
+      "group": true,
+      "layer": "dns",
+      "type": "dns",
+      "name": "DNS",
+      "detail": "Record",
+      "count": 1,
+      "problem": false,
+      "item": null
+    },
+    {
+      "id": "dns-1",
+      "parent_id": "group-dns",
+      "group": false,
+      "layer": "dns",
+      "type": "dns",
+      "name": "app.contoh.id",
+      "detail": "A 203.0.113.10",
+      "count": null,
+      "problem": false,
+      "item": {
+        "kind": "dns_record",
+        "id": 1,
+        "name": "app.contoh.id A"
+      }
+    },
+    {
+      "id": "ip-1",
+      "parent_id": null,
+      "group": false,
+      "layer": "ip",
+      "type": "ip",
+      "name": "203.0.113.10",
+      "detail": "IP publik",
+      "count": null,
+      "problem": false,
+      "item": {
+        "kind": "ip",
+        "id": 1,
+        "name": "203.0.113.10"
+      }
+    },
+    {
+      "id": "group-lan",
+      "parent_id": null,
+      "group": true,
+      "layer": "compute",
+      "type": "lan",
+      "name": "LAN",
+      "detail": "Server",
+      "count": 2,
+      "problem": false,
+      "item": null
+    },
+    {
+      "id": "group-provider-1-jakarta",
+      "parent_id": null,
+      "group": true,
+      "layer": "compute",
+      "type": "cloud",
+      "name": "Contoh Cloud",
+      "detail": "Jakarta",
+      "count": 1,
+      "problem": false,
+      "item": {
+        "kind": "provider",
+        "id": 1,
+        "name": "Contoh Cloud"
+      }
+    },
+    {
+      "id": "group-host-1",
+      "parent_id": "group-provider-1-jakarta",
+      "group": true,
+      "layer": "compute",
+      "type": "vm",
+      "name": "web-1",
+      "detail": "VPS",
+      "count": 2,
+      "problem": false,
+      "item": {
+        "kind": "compute_node",
+        "id": 1,
+        "name": "web-1"
+      }
+    },
+    {
+      "id": "group-host-2",
+      "parent_id": "group-lan",
+      "group": true,
+      "layer": "compute",
+      "type": "host",
+      "name": "arsip",
+      "detail": "Host",
+      "count": 0,
+      "problem": true,
+      "item": {
+        "kind": "compute_node",
+        "id": 2,
+        "name": "arsip"
+      }
+    },
+    {
+      "id": "group-host-3",
+      "parent_id": "group-lan",
+      "group": true,
+      "layer": "compute",
+      "type": "host",
+      "name": "db-1",
+      "detail": "Host",
+      "count": 0,
+      "problem": true,
+      "item": {
+        "kind": "compute_node",
+        "id": 3,
+        "name": "db-1"
+      }
+    },
+    {
+      "id": "hop-1",
+      "parent_id": "group-host-1",
+      "group": false,
+      "layer": "proxy",
+      "type": "proxy",
+      "name": "nginx",
+      "detail": "203.0.113.10:443",
+      "count": null,
+      "problem": false,
+      "item": {
+        "kind": "hop",
+        "id": 1,
+        "name": "nginx"
+      }
+    },
+    {
+      "id": "hop-2",
+      "parent_id": null,
+      "group": false,
+      "layer": "nat",
+      "type": "nat",
+      "name": "cloudflare",
+      "detail": "NAT",
+      "count": null,
+      "problem": false,
+      "item": {
+        "kind": "hop",
+        "id": 2,
+        "name": "cloudflare"
+      }
+    },
+    {
+      "id": "cert-1",
+      "parent_id": "group-host-1",
+      "group": false,
+      "layer": "proxy",
+      "type": "certificate",
+      "name": "contoh.id, app.contoh.id",
+      "detail": "Let's Encrypt",
+      "count": null,
+      "problem": false,
+      "item": {
+        "kind": "certificate",
+        "id": 1,
+        "name": "contoh.id, app.contoh.id"
+      }
+    },
+    {
+      "id": "deploy-1",
+      "parent_id": "group-host-1",
+      "group": false,
+      "layer": "app",
+      "type": "app",
+      "name": "Portal",
+      "detail": "127.0.0.1:8080",
+      "count": null,
+      "problem": true,
+      "item": {
+        "kind": "deployment",
+        "id": 1,
+        "name": "Portal (Production, /srv/portal)"
+      }
+    },
+    {
+      "id": "data-store-1",
+      "parent_id": "group-host-1",
+      "group": true,
+      "layer": "data",
+      "type": "database",
+      "name": "postgres",
+      "detail": "PostgreSQL",
+      "count": 1,
+      "problem": false,
+      "item": {
+        "kind": "data_store",
+        "id": 1,
+        "name": "postgres"
+      }
+    },
+    {
+      "id": "data-data_resource-1",
+      "parent_id": "data-store-1",
+      "group": false,
+      "layer": "data",
+      "type": "database",
+      "name": "portal",
+      "detail": "Database",
+      "count": null,
+      "problem": false,
+      "item": {
+        "kind": "data_resource",
+        "id": 1,
+        "name": "postgres / portal"
+      }
+    },
+    {
+      "id": "group-external",
+      "parent_id": null,
+      "group": true,
+      "layer": "external",
+      "type": "external",
+      "name": "Layanan luar",
+      "detail": "Layanan",
+      "count": 1,
+      "problem": false,
+      "item": null
+    },
+    {
+      "id": "external-1",
+      "parent_id": "group-external",
+      "group": false,
+      "layer": "external",
+      "type": "external",
+      "name": "Payment gateway",
+      "detail": "Pembayaran",
+      "count": null,
+      "problem": false,
+      "item": {
+        "kind": "external_service",
+        "id": 1,
+        "name": "Payment gateway"
+      }
+    }
+  ],
+  "edges": [
+    {
+      "source": "internet",
+      "target": "dns-1",
+      "type": "request",
+      "label": "",
+      "problem": false
+    },
+    {
+      "source": "dns-1",
+      "target": "ip-1",
+      "type": "request",
+      "label": "A",
+      "problem": false
+    },
+    {
+      "source": "ip-1",
+      "target": "hop-1",
+      "type": "request",
+      "label": "",
+      "problem": false
+    },
+    {
+      "source": "hop-1",
+      "target": "hop-2",
+      "type": "request",
+      "label": "8080",
+      "problem": false
+    },
+    {
+      "source": "hop-1",
+      "target": "deploy-1",
+      "type": "request",
+      "label": "203.0.113.10:443 → 8080",
+      "problem": false
+    },
+    {
+      "source": "deploy-1",
+      "target": "data-data_resource-1",
+      "type": "dependency",
+      "label": "memakai data",
+      "problem": false
+    },
+    {
+      "source": "deploy-1",
+      "target": "external-1",
+      "type": "dependency",
+      "label": "memakai layanan",
+      "problem": false
+    }
+  ]
+}

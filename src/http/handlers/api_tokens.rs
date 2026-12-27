@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 use crate::graph::Graph;
 use crate::http::inventory::toast;
+use crate::http::shown::show_once;
 use crate::models::{ApiToken, Change, ChangeAction, Client, Role, User};
 
 #[laravel::input]
@@ -91,8 +92,6 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
     ))
 }
 
-/// Answers with the value of the new token, which is shown once and kept nowhere, not even in the
-/// session.
 pub async fn store(
     Authenticated(user): Authenticated<User>,
     Valid(input): Valid<TokenInput>,
@@ -111,7 +110,7 @@ pub async fn store(
     let summary = lang::get!("API token \":name\" was made.", name = token.name);
     Change::record_about(&user, ChangeAction::Create, summary).await?;
 
-    Ok(Json(json!({ "token": value })).with_header("cache-control", "no-store"))
+    Ok(show_once(json!({ "token": value })))
 }
 
 /// Its owner and any admin may take a token back. To anyone else it doesn't exist.

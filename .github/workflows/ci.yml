@@ -124,22 +124,29 @@ jobs:
             - name: Test
               run: cargo test
 
-            - name: Ansible reads /api/v1/ansible as Layer8 wrote it
+            - name: Ansible reads /api/v1/ansible as Layer8 wrote it, and runs nothing that people typed
               if: matrix.database == 'SQLite'
               env:
                   LAYER8_ANSIBLE_INVENTORY: ${{ runner.temp }}/layer8.json
               run: |
                   pipx install --quiet ansible-core
-                  cargo test --test machine_api ansible_gets_every_server_by_a_name_it_accepts
+                  ansible --version
+                  cargo test --test machine_api ansible_gets_every_server_with_an_address_by_its_own_name
                   script="$RUNNER_TEMP/layer8.sh"
                   printf '#!/bin/sh\nif [ "$1" = "--host" ]; then echo "{}"; else cat "%s"; fi\n' "$LAYER8_ANSIBLE_INVENTORY" > "$script"
                   chmod +x "$script"
-                  ansible-inventory -i "$script" --list > "$RUNNER_TEMP/listed.json" 2> "$RUNNER_TEMP/warnings.txt"
-                  if grep -F '[WARNING]' "$RUNNER_TEMP/warnings.txt"; then exit 1; fi
+                  cd "$RUNNER_TEMP"
+                  ansible-inventory -i "$script" --list --export > listed.json 2> warnings.txt
+                  if grep -F '[WARNING]' warnings.txt; then exit 1; fi
+                  plain='walk(if type == "object" and has("__ansible_unsafe") then .__ansible_unsafe else . end)'
                   groups='del(._meta, .all) | with_entries(select((.value.hosts // []) | length > 0)) | map_values(.hosts | sort)'
-                  diff <(jq -S "$groups" "$LAYER8_ANSIBLE_INVENTORY") <(jq -S "$groups" "$RUNNER_TEMP/listed.json")
-                  diff <(jq -S '._meta.hostvars' "$LAYER8_ANSIBLE_INVENTORY") <(jq -S '._meta.hostvars' "$RUNNER_TEMP/listed.json")
-                  test "$(jq '._meta.hostvars | length' "$RUNNER_TEMP/listed.json")" -ge 2
+                  diff <(jq -S "$groups" "$LAYER8_ANSIBLE_INVENTORY") <(jq -S "$groups" listed.json)
+                  diff <(jq -S "$plain | ._meta.hostvars" "$LAYER8_ANSIBLE_INVENTORY") <(jq -S "$plain | ._meta.hostvars" listed.json)
+                  diff <(jq -S "$plain | .all.vars" "$LAYER8_ANSIBLE_INVENTORY") <(jq -S "$plain | .all.vars" listed.json)
+                  test "$(jq '._meta.hostvars | length' listed.json)" -ge 5
+                  test "$(jq '.all.vars.layer8_without_address | length' listed.json)" -ge 1
+                  ansible all -i "$script" -c local -m debug -a 'msg={{ layer8_item }} {{ layer8_clients }} {{ layer8_projects }}'
+                  if [ -e layer8-pwned ]; then exit 1; fi
 
             - name: Back up and restore MariaDB through a mysql:// address
               if: matrix.database == 'MariaDB'

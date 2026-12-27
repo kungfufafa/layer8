@@ -49,6 +49,8 @@ interface Token {
     created_at: string;
 }
 
+const API_GUIDE = 'https://github.com/kungfufafa/layer8/blob/main/docs/api.md';
+
 const lifetimes: Record<string, string> = { '30': '30 hari', '90': '90 hari', '365': '1 tahun' };
 
 export default function Index({ tokens, clients }: { tokens: Token[]; clients: Client[] }) {
@@ -84,12 +86,17 @@ export default function Index({ tokens, clients }: { tokens: Token[]; clients: C
                 )}
                 <Section
                     title="Cara memakai"
-                    description="Kirim token di header Authorization. Panduan lengkap, juga untuk Ansible dan Terraform, ada di docs/api.md."
+                    description="Kirim token di header Authorization."
                 >
                     <CopyBlock
                         label="Contoh perintah"
                         text={`curl -H "Authorization: Bearer $LAYER8_TOKEN" ${window.location.origin}/api/v1/inventory`}
                     />
+                    <p>
+                        <a href={API_GUIDE} target="_blank" rel="noreferrer" className="text-primary hover:underline">
+                            Panduan lengkap, juga untuk Ansible dan Terraform
+                        </a>
+                    </p>
                 </Section>
             </Sections>
             {isMaking && <TokenForm clients={clients} onClose={() => setIsMaking(false)} />}
@@ -238,7 +245,7 @@ function TokenForm({ clients, onClose }: { clients: Client[]; onClose: () => voi
                         <Choice
                             id="clients"
                             value={isForSome ? 'some' : 'all'}
-                            choices={{ all: 'Semua klien yang boleh saya lihat', some: 'Klien tertentu saja' }}
+                            choices={{ all: 'Semua klien yang boleh Anda lihat', some: 'Klien tertentu saja' }}
                             onChange={(choice) => setIsForSome(choice === 'some')}
                         />
                     </FormField>

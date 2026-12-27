@@ -1,0 +1,2805 @@
+[
+    {
+        "problem": {
+            "code": "subscription_expiry_past",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "subscription",
+                "id": 1
+            },
+            "label": "Hosting Contoh",
+            "host": null,
+            "values": {
+                "days": -3
+            }
+        },
+        "title": "Hosting Contoh: sudah lewat 3 hari",
+        "text": "Perpanjang, lalu perbarui tanggalnya."
+    },
+    {
+        "problem": {
+            "code": "subscription_expiry_critical",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "subscription",
+                "id": 2
+            },
+            "label": "Hosting Contoh",
+            "host": null,
+            "values": {
+                "days": 5
+            }
+        },
+        "title": "Hosting Contoh: habis dalam 5 hari",
+        "text": "Perpanjang sekarang."
+    },
+    {
+        "problem": {
+            "code": "subscription_expiry",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "subscription",
+                "id": 3
+            },
+            "label": "Hosting Contoh",
+            "host": null,
+            "values": {
+                "days": 20
+            }
+        },
+        "title": "Hosting Contoh: habis dalam 20 hari",
+        "text": "Siapkan perpanjangannya."
+    },
+    {
+        "problem": {
+            "code": "subscription_auto_renew",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "subscription",
+                "id": 4
+            },
+            "label": "Domain contoh.id",
+            "host": null,
+            "values": {
+                "auto_renew": false
+            }
+        },
+        "title": "Domain contoh.id: perpanjang otomatis mati",
+        "text": "Masa berlakunya hampir habis, jadi perpanjang manual atau nyalakan perpanjang otomatis."
+    },
+    {
+        "problem": {
+            "code": "subscription_auto_renew",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "subscription",
+                "id": 5
+            },
+            "label": "Domain contoh.id",
+            "host": null,
+            "values": {
+                "auto_renew": null
+            }
+        },
+        "title": "Domain contoh.id: perpanjang otomatis belum diketahui",
+        "text": "Masa berlakunya hampir habis, jadi perpanjang manual atau nyalakan perpanjang otomatis."
+    },
+    {
+        "problem": {
+            "code": "prod_subscription_expiring",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "subdomain",
+                "id": 6
+            },
+            "label": "app.contoh.id",
+            "host": null,
+            "values": {
+                "subscription": "Domain contoh.id",
+                "days": 4
+            }
+        },
+        "title": "app.contoh.id: bergantung pada Domain contoh.id",
+        "text": "Langganan itu habis dalam 4 hari, dan subdomain produksi ini ikut mati."
+    },
+    {
+        "problem": {
+            "code": "differs_from_provider",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "compute_node",
+                "id": 7
+            },
+            "label": "web-1",
+            "host": null,
+            "values": {
+                "source": "Hetzner"
+            }
+        },
+        "title": "web-1: tidak ada di Hetzner",
+        "text": "Hapus atau hentikan juga di sini kalau memang sudah tidak dipakai."
+    },
+    {
+        "problem": {
+            "code": "differs_from_provider",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "domain",
+                "id": 8
+            },
+            "label": "contoh",
+            "host": null,
+            "values": {
+                "source": "Cloudflare",
+                "field": "nameservers",
+                "recorded": "ns1.example.com, ns2.example.com",
+                "observed": "ns1.other.net"
+            }
+        },
+        "title": "contoh: Nameserver berbeda dengan Cloudflare",
+        "text": "Tercatat ns1.example.com, ns2.example.com, kenyataannya ns1.other.net."
+    },
+    {
+        "problem": {
+            "code": "differs_from_provider",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "domain",
+                "id": 9
+            },
+            "label": "contoh",
+            "host": null,
+            "values": {
+                "source": "Cloudflare",
+                "field": "expires_on",
+                "recorded": "2026-03-01",
+                "observed": "2027-03-01"
+            }
+        },
+        "title": "contoh: Habis pada berbeda dengan Cloudflare",
+        "text": "Tercatat 1 Mar 2026, kenyataannya 1 Mar 2027."
+    },
+    {
+        "problem": {
+            "code": "differs_from_provider",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "domain",
+                "id": 10
+            },
+            "label": "contoh",
+            "host": null,
+            "values": {
+                "source": "Cloudflare",
+                "field": "auto_renew",
+                "recorded": true,
+                "observed": false
+            }
+        },
+        "title": "contoh: Perpanjang otomatis berbeda dengan Cloudflare",
+        "text": "Tercatat Ya, kenyataannya Tidak."
+    },
+    {
+        "problem": {
+            "code": "differs_from_provider",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "subscription",
+                "id": 11
+            },
+            "label": "contoh",
+            "host": null,
+            "values": {
+                "source": "Cloudflare",
+                "field": "price",
+                "recorded": "IDR 150000",
+                "observed": "IDR 175000"
+            }
+        },
+        "title": "contoh: Harga per siklus berbeda dengan Cloudflare",
+        "text": "Tercatat Rp 150.000, kenyataannya Rp 175.000."
+    },
+    {
+        "problem": {
+            "code": "differs_from_provider",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "subscription",
+                "id": 12
+            },
+            "label": "contoh",
+            "host": null,
+            "values": {
+                "source": "Cloudflare",
+                "field": "price",
+                "recorded": "USD 12.5",
+                "observed": "USD 14"
+            }
+        },
+        "title": "contoh: Harga per siklus berbeda dengan Cloudflare",
+        "text": "Tercatat US$12,50, kenyataannya US$14."
+    },
+    {
+        "problem": {
+            "code": "differs_from_provider",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "subscription",
+                "id": 13
+            },
+            "label": "contoh",
+            "host": null,
+            "values": {
+                "source": "Cloudflare",
+                "field": "billing_cycle",
+                "recorded": "monthly",
+                "observed": "yearly"
+            }
+        },
+        "title": "contoh: Siklus bayar berbeda dengan Cloudflare",
+        "text": "Tercatat Bulanan, kenyataannya Tahunan."
+    },
+    {
+        "problem": {
+            "code": "differs_from_provider",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "subscription",
+                "id": 14
+            },
+            "label": "contoh",
+            "host": null,
+            "values": {
+                "source": "Cloudflare",
+                "field": "billing_cycle",
+                "recorded": 3,
+                "observed": 12
+            }
+        },
+        "title": "contoh: Siklus bayar berbeda dengan Cloudflare",
+        "text": "Tercatat 3 bulan, kenyataannya 12 bulan."
+    },
+    {
+        "problem": {
+            "code": "differs_from_provider",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "subscription",
+                "id": 15
+            },
+            "label": "contoh",
+            "host": null,
+            "values": {
+                "source": "Cloudflare",
+                "field": "expires_on",
+                "recorded": "2026-02-01",
+                "observed": null
+            }
+        },
+        "title": "contoh: Habis pada berbeda dengan Cloudflare",
+        "text": "Tercatat 1 Feb 2026, kenyataannya belum diisi."
+    },
+    {
+        "problem": {
+            "code": "differs_from_provider",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "subscription",
+                "id": 16
+            },
+            "label": "contoh",
+            "host": null,
+            "values": {
+                "source": "Cloudflare",
+                "field": "provider_ref",
+                "recorded": "C-1001",
+                "observed": "C-1002"
+            }
+        },
+        "title": "contoh: Nomor pelanggan berbeda dengan Cloudflare",
+        "text": "Tercatat C-1001, kenyataannya C-1002."
+    },
+    {
+        "problem": {
+            "code": "differs_from_provider",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "subscription",
+                "id": 17
+            },
+            "label": "contoh",
+            "host": null,
+            "values": {
+                "source": "Cloudflare",
+                "field": "covers",
+                "recorded": "web-1",
+                "observed": "web-2"
+            }
+        },
+        "title": "contoh: Untuk berbeda dengan Cloudflare",
+        "text": "Tercatat web-1, kenyataannya web-2."
+    },
+    {
+        "problem": {
+            "code": "differs_from_provider",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "compute_node",
+                "id": 18
+            },
+            "label": "contoh",
+            "host": null,
+            "values": {
+                "source": "Cloudflare",
+                "field": "name",
+                "recorded": "web-1",
+                "observed": "web-01"
+            }
+        },
+        "title": "contoh: Nama berbeda dengan Cloudflare",
+        "text": "Tercatat web-1, kenyataannya web-01."
+    },
+    {
+        "problem": {
+            "code": "differs_from_provider",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "compute_node",
+                "id": 19
+            },
+            "label": "contoh",
+            "host": null,
+            "values": {
+                "source": "Cloudflare",
+                "field": "recorded_public_ip",
+                "recorded": "203.0.113.10",
+                "observed": "203.0.113.11"
+            }
+        },
+        "title": "contoh: IP publik berbeda dengan Cloudflare",
+        "text": "Tercatat 203.0.113.10, kenyataannya 203.0.113.11."
+    },
+    {
+        "problem": {
+            "code": "differs_from_provider",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "compute_node",
+                "id": 20
+            },
+            "label": "contoh",
+            "host": null,
+            "values": {
+                "source": "Cloudflare",
+                "field": "provider_ref",
+                "recorded": "1001",
+                "observed": "1002"
+            }
+        },
+        "title": "contoh: ID di provider berbeda dengan Cloudflare",
+        "text": "Tercatat 1001, kenyataannya 1002."
+    },
+    {
+        "problem": {
+            "code": "differs_from_provider",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "compute_node",
+                "id": 21
+            },
+            "label": "contoh",
+            "host": null,
+            "values": {
+                "source": "Cloudflare",
+                "field": "provider_id",
+                "recorded": "Hetzner",
+                "observed": "DigitalOcean"
+            }
+        },
+        "title": "contoh: Provider berbeda dengan Cloudflare",
+        "text": "Tercatat Hetzner, kenyataannya DigitalOcean."
+    },
+    {
+        "problem": {
+            "code": "differs_from_provider",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "compute_node",
+                "id": 22
+            },
+            "label": "contoh",
+            "host": null,
+            "values": {
+                "source": "Cloudflare",
+                "field": "notes",
+                "recorded": "lama",
+                "observed": "baru"
+            }
+        },
+        "title": "contoh: Catatan berbeda dengan Cloudflare",
+        "text": "Tercatat lama, kenyataannya baru."
+    },
+    {
+        "problem": {
+            "code": "differs_from_provider",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "dns_record",
+                "id": 23
+            },
+            "label": "contoh",
+            "host": null,
+            "values": {
+                "source": "Cloudflare",
+                "field": "target",
+                "recorded": "203.0.113.10",
+                "observed": "203.0.113.11"
+            }
+        },
+        "title": "contoh: Target berbeda dengan Cloudflare",
+        "text": "Tercatat 203.0.113.10, kenyataannya 203.0.113.11."
+    },
+    {
+        "problem": {
+            "code": "differs_from_provider",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "dns_record",
+                "id": 24
+            },
+            "label": "contoh",
+            "host": null,
+            "values": {
+                "source": "Cloudflare",
+                "field": "proxied",
+                "recorded": true,
+                "observed": false
+            }
+        },
+        "title": "contoh: Lewat proxy Cloudflare berbeda dengan Cloudflare",
+        "text": "Tercatat Ya, kenyataannya Tidak."
+    },
+    {
+        "problem": {
+            "code": "differs_from_provider",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "hop",
+                "id": 25
+            },
+            "label": "contoh",
+            "host": null,
+            "values": {
+                "source": "Cloudflare",
+                "field": "tls_mode",
+                "recorded": "terminate",
+                "observed": "passthrough"
+            }
+        },
+        "title": "contoh: HTTPS berbeda dengan Cloudflare",
+        "text": "Tercatat terminate, kenyataannya passthrough."
+    },
+    {
+        "problem": {
+            "code": "differs_from_provider",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "hop",
+                "id": 26
+            },
+            "label": "contoh",
+            "host": null,
+            "values": {
+                "source": "Cloudflare",
+                "field": "config_location",
+                "recorded": "/etc/nginx/sites-enabled/app",
+                "observed": "/etc/nginx/conf.d/app.conf"
+            }
+        },
+        "title": "contoh: Lokasi konfigurasi berbeda dengan Cloudflare",
+        "text": "Tercatat /etc/nginx/sites-enabled/app, kenyataannya /etc/nginx/conf.d/app.conf."
+    },
+    {
+        "problem": {
+            "code": "differs_from_provider",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "hop_rule",
+                "id": 27
+            },
+            "label": "contoh",
+            "host": null,
+            "values": {
+                "source": "Cloudflare",
+                "field": "target_port",
+                "recorded": 8080,
+                "observed": 3000
+            }
+        },
+        "title": "contoh: Port tujuan berbeda dengan Cloudflare",
+        "text": "Tercatat 8080, kenyataannya 3000."
+    },
+    {
+        "problem": {
+            "code": "differs_from_provider",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "hop_rule",
+                "id": 28
+            },
+            "label": "contoh",
+            "host": null,
+            "values": {
+                "source": "Cloudflare",
+                "field": "target_workload_id",
+                "recorded": "web",
+                "observed": "api"
+            }
+        },
+        "title": "contoh: Teruskan ke workload berbeda dengan Cloudflare",
+        "text": "Tercatat web, kenyataannya api."
+    },
+    {
+        "problem": {
+            "code": "differs_from_provider",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "hop_rule",
+                "id": 29
+            },
+            "label": "contoh",
+            "host": null,
+            "values": {
+                "source": "Cloudflare",
+                "field": "target",
+                "recorded": "http://localhost:8080",
+                "observed": "http://localhost:3000"
+            }
+        },
+        "title": "contoh: target berbeda dengan Cloudflare",
+        "text": "Tercatat http://localhost:8080, kenyataannya http://localhost:3000."
+    },
+    {
+        "problem": {
+            "code": "differs_from_provider",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "hop_rule",
+                "id": 30
+            },
+            "label": "contoh",
+            "host": null,
+            "values": {
+                "source": "Cloudflare",
+                "field": "service",
+                "recorded": "http://localhost:8080",
+                "observed": "http://localhost:3000"
+            }
+        },
+        "title": "contoh: Tujuan berbeda dengan Cloudflare",
+        "text": "Tercatat http://localhost:8080, kenyataannya http://localhost:3000."
+    },
+    {
+        "problem": {
+            "code": "differs_from_provider",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "hop_rule",
+                "id": 31
+            },
+            "label": "contoh",
+            "host": null,
+            "values": {
+                "source": "Cloudflare",
+                "field": "tunnel_id",
+                "recorded": "abc",
+                "observed": "def"
+            }
+        },
+        "title": "contoh: ID tunnel berbeda dengan Cloudflare",
+        "text": "Tercatat abc, kenyataannya def."
+    },
+    {
+        "problem": {
+            "code": "differs_from_provider",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "hop_listener",
+                "id": 32
+            },
+            "label": "contoh",
+            "host": null,
+            "values": {
+                "source": "Cloudflare",
+                "field": "ip_id",
+                "recorded": "203.0.113.10",
+                "observed": "203.0.113.11"
+            }
+        },
+        "title": "contoh: IP berbeda dengan Cloudflare",
+        "text": "Tercatat 203.0.113.10, kenyataannya 203.0.113.11."
+    },
+    {
+        "problem": {
+            "code": "differs_from_provider",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "app",
+                "id": 33
+            },
+            "label": "contoh",
+            "host": null,
+            "values": {
+                "source": "Cloudflare",
+                "field": "framework_kind",
+                "recorded": "laravel",
+                "observed": "rails"
+            }
+        },
+        "title": "contoh: Framework berbeda dengan Cloudflare",
+        "text": "Tercatat laravel, kenyataannya rails."
+    },
+    {
+        "problem": {
+            "code": "differs_from_provider",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "workload",
+                "id": 34
+            },
+            "label": "contoh",
+            "host": null,
+            "values": {
+                "source": "Cloudflare",
+                "field": "runtime_kind",
+                "recorded": "php-fpm",
+                "observed": "node"
+            }
+        },
+        "title": "contoh: Runtime berbeda dengan Cloudflare",
+        "text": "Tercatat php-fpm, kenyataannya node."
+    },
+    {
+        "problem": {
+            "code": "differs_from_provider",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "certificate",
+                "id": 35
+            },
+            "label": "contoh",
+            "host": null,
+            "values": {
+                "source": "Cloudflare",
+                "field": "expires_on",
+                "recorded": "2026-02-01",
+                "observed": "2026-05-01"
+            }
+        },
+        "title": "contoh: expires_on berbeda dengan Cloudflare",
+        "text": "Tercatat 1 Feb 2026, kenyataannya 1 Mei 2026."
+    },
+    {
+        "problem": {
+            "code": "differs_from_provider",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "certificate",
+                "id": 36
+            },
+            "label": "contoh",
+            "host": null,
+            "values": {
+                "source": "Cloudflare",
+                "field": "auto_renew",
+                "recorded": false,
+                "observed": true
+            }
+        },
+        "title": "contoh: Perpanjang otomatis berbeda dengan Cloudflare",
+        "text": "Tercatat Tidak, kenyataannya Ya."
+    },
+    {
+        "problem": {
+            "code": "database_exposed",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "data_store",
+                "id": 37
+            },
+            "label": "db utama",
+            "host": null,
+            "values": {
+                "database": "PostgreSQL",
+                "server": "db-1",
+                "port": 5432
+            }
+        },
+        "title": "db utama: terbuka ke internet",
+        "text": "Port 5432 di db-1 menerima siapa saja. Tutup, atau batasi ke alamat yang perlu. Kalau firewall lain sudah membatasinya, centang “Akses dari internet” di “Memang tidak ada”."
+    },
+    {
+        "problem": {
+            "code": "database_exposed",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "data_store",
+                "id": 38
+            },
+            "label": "db utama",
+            "host": null,
+            "values": {
+                "database": "MySQL",
+                "server": null,
+                "port": null
+            }
+        },
+        "title": "db utama: MySQL terbuka ke internet",
+        "text": "Siapa saja bisa mencoba masuk. Tutup, atau batasi ke alamat yang perlu. Kalau firewall lain sudah membatasinya, centang “Akses dari internet” di “Memang tidak ada”."
+    },
+    {
+        "problem": {
+            "code": "path_loop",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "subdomain",
+                "id": 39
+            },
+            "label": "app.contoh.id",
+            "host": null,
+            "values": {}
+        },
+        "title": "app.contoh.id: jalurnya berputar",
+        "text": "Periksa CNAME dan aturan hop-nya."
+    },
+    {
+        "problem": {
+            "code": "path_loop",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "subdomain",
+                "id": 40
+            },
+            "label": "contoh.id",
+            "host": "www.contoh.id",
+            "values": {}
+        },
+        "title": "www.contoh.id: jalurnya berputar",
+        "text": "Periksa CNAME dan aturan hop-nya."
+    },
+    {
+        "problem": {
+            "code": "runs_on_loop",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "compute_node",
+                "id": 41
+            },
+            "label": "vm-1",
+            "host": null,
+            "values": {
+                "loop": "vm-1 → host-1 → vm-1"
+            }
+        },
+        "title": "vm-1: berjalan di atas dirinya sendiri",
+        "text": "vm-1 → host-1 → vm-1. Ubah salah satu “Berjalan di” supaya putarannya terlepas."
+    },
+    {
+        "problem": {
+            "code": "path_incomplete",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "subdomain",
+                "id": 42
+            },
+            "label": "app.contoh.id",
+            "host": null,
+            "values": {
+                "note": "dns_unknown",
+                "at": "203.0.113.10"
+            }
+        },
+        "title": "app.contoh.id: jalurnya berhenti di 203.0.113.10",
+        "text": "DNS record-nya belum dicatat."
+    },
+    {
+        "problem": {
+            "code": "path_incomplete",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "subdomain",
+                "id": 43
+            },
+            "label": "app.contoh.id",
+            "host": null,
+            "values": {
+                "note": "cname_outside_inventory",
+                "at": "203.0.113.10"
+            }
+        },
+        "title": "app.contoh.id: jalurnya berhenti di 203.0.113.10",
+        "text": "CNAME ini mengarah ke nama di luar inventaris."
+    },
+    {
+        "problem": {
+            "code": "path_incomplete",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "subdomain",
+                "id": 44
+            },
+            "label": "app.contoh.id",
+            "host": null,
+            "values": {
+                "note": "cname_loop",
+                "at": "203.0.113.10"
+            }
+        },
+        "title": "app.contoh.id: jalurnya berhenti di 203.0.113.10",
+        "text": "CNAME-nya berputar balik."
+    },
+    {
+        "problem": {
+            "code": "path_incomplete",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "subdomain",
+                "id": 45
+            },
+            "label": "app.contoh.id",
+            "host": null,
+            "values": {
+                "note": "ip_not_in_inventory",
+                "at": "203.0.113.10"
+            }
+        },
+        "title": "app.contoh.id: jalurnya berhenti di 203.0.113.10",
+        "text": "IP ini belum ada di inventaris."
+    },
+    {
+        "problem": {
+            "code": "path_incomplete",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "subdomain",
+                "id": 46
+            },
+            "label": "app.contoh.id",
+            "host": null,
+            "values": {
+                "note": "ip_unclear",
+                "at": "203.0.113.10"
+            }
+        },
+        "title": "app.contoh.id: jalurnya berhenti di 203.0.113.10",
+        "text": "IP ini ada di beberapa network. Masukkan subdomain dan network-nya ke project klien yang sama."
+    },
+    {
+        "problem": {
+            "code": "path_incomplete",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "subdomain",
+                "id": 47
+            },
+            "label": "app.contoh.id",
+            "host": null,
+            "values": {
+                "note": "no_listener",
+                "at": "203.0.113.10"
+            }
+        },
+        "title": "app.contoh.id: jalurnya berhenti di 203.0.113.10",
+        "text": "Belum ada listener di IP ini."
+    },
+    {
+        "problem": {
+            "code": "path_incomplete",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "subdomain",
+                "id": 48
+            },
+            "label": "app.contoh.id",
+            "host": null,
+            "values": {
+                "note": "no_matching_rule",
+                "at": "203.0.113.10"
+            }
+        },
+        "title": "app.contoh.id: jalurnya berhenti di 203.0.113.10",
+        "text": "Belum ada aturan untuk host ini."
+    },
+    {
+        "problem": {
+            "code": "path_incomplete",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "subdomain",
+                "id": 49
+            },
+            "label": "app.contoh.id",
+            "host": null,
+            "values": {
+                "note": "rule_without_target",
+                "at": "203.0.113.10"
+            }
+        },
+        "title": "app.contoh.id: jalurnya berhenti di 203.0.113.10",
+        "text": "Aturannya belum punya tujuan."
+    },
+    {
+        "problem": {
+            "code": "path_incomplete",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "subdomain",
+                "id": 50
+            },
+            "label": "app.contoh.id",
+            "host": null,
+            "values": {
+                "note": "hop_loop",
+                "at": "203.0.113.10"
+            }
+        },
+        "title": "app.contoh.id: jalurnya berhenti di 203.0.113.10",
+        "text": "Trafiknya berputar balik ke hop yang sama."
+    },
+    {
+        "problem": {
+            "code": "path_incomplete",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "subdomain",
+                "id": 51
+            },
+            "label": "app.contoh.id",
+            "host": null,
+            "values": {
+                "note": "route_unknown",
+                "at": "203.0.113.10"
+            }
+        },
+        "title": "app.contoh.id: jalurnya berhenti di 203.0.113.10",
+        "text": "Dicocokkan dari nama aplikasi. Rute ke sini belum dicatat."
+    },
+    {
+        "problem": {
+            "code": "path_incomplete",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "subdomain",
+                "id": 52
+            },
+            "label": "app.contoh.id",
+            "host": null,
+            "values": {
+                "note": "server_unknown",
+                "at": "203.0.113.10"
+            }
+        },
+        "title": "app.contoh.id: jalurnya berhenti di 203.0.113.10",
+        "text": "Servernya belum dicatat."
+    },
+    {
+        "problem": {
+            "code": "path_incomplete",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "subdomain",
+                "id": 53
+            },
+            "label": "app.contoh.id",
+            "host": null,
+            "values": {
+                "note": "tunnel_unknown",
+                "at": "203.0.113.10"
+            }
+        },
+        "title": "app.contoh.id: jalurnya berhenti di 203.0.113.10",
+        "text": "Tunnel ini tidak ada di akun Cloudflare yang terhubung."
+    },
+    {
+        "problem": {
+            "code": "path_incomplete",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "subdomain",
+                "id": 54
+            },
+            "label": "app.contoh.id",
+            "host": null,
+            "values": {
+                "note": "tunnel_rules_unknown",
+                "at": "203.0.113.10"
+            }
+        },
+        "title": "app.contoh.id: jalurnya berhenti di 203.0.113.10",
+        "text": "Tujuannya diatur di server tunnel itu. Hubungkan servernya lewat SSH supaya terbaca."
+    },
+    {
+        "problem": {
+            "code": "path_incomplete",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "subdomain",
+                "id": 55
+            },
+            "label": "app.contoh.id",
+            "host": null,
+            "values": {
+                "note": "tunnel_host_unknown",
+                "at": "203.0.113.10"
+            }
+        },
+        "title": "app.contoh.id: jalurnya berhenti di 203.0.113.10",
+        "text": "Belum diketahui tunnel ini berjalan di server mana. Hubungkan servernya lewat SSH, atau isi “Berjalan di” pada tunnel-nya."
+    },
+    {
+        "problem": {
+            "code": "path_incomplete",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "subdomain",
+                "id": 56
+            },
+            "label": "app.contoh.id",
+            "host": null,
+            "values": {
+                "note": "forward_target_unknown",
+                "at": "203.0.113.10"
+            }
+        },
+        "title": "app.contoh.id: jalurnya berhenti di 203.0.113.10",
+        "text": "Router meneruskannya ke alamat lokal ini, tapi belum ada server dengan alamat itu. Hubungkan servernya lewat SSH, atau akun Proxmox-nya."
+    },
+    {
+        "problem": {
+            "code": "port_mismatch",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "hop_rule",
+                "id": 57
+            },
+            "label": "app.contoh.id → web",
+            "host": null,
+            "values": {
+                "target_port": 8080,
+                "listen_port": 3000
+            }
+        },
+        "title": "app.contoh.id → web: port tujuan tidak cocok",
+        "text": "Aturannya mengirim ke port 8080, tapi workload-nya listen di 3000."
+    },
+    {
+        "problem": {
+            "code": "duplicate_match",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "hop_listener",
+                "id": 58
+            },
+            "label": "nginx :443",
+            "host": null,
+            "values": {
+                "count": 2
+            }
+        },
+        "title": "nginx :443: ada 2 aturan yang sama",
+        "text": "Hapus salah satunya, karena hanya satu yang akan dipakai."
+    },
+    {
+        "problem": {
+            "code": "listener_conflict",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "compute_node",
+                "id": 59
+            },
+            "label": "web-1",
+            "host": null,
+            "values": {
+                "address": "0.0.0.0:443",
+                "count": 2
+            }
+        },
+        "title": "web-1: 0.0.0.0:443 dipakai 2 listener",
+        "text": "Hapus listener yang dobel."
+    },
+    {
+        "problem": {
+            "code": "listen_conflict",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "compute_node",
+                "id": 60
+            },
+            "label": "web-1",
+            "host": null,
+            "values": {
+                "address": "127.0.0.1:3000",
+                "count": 3
+            }
+        },
+        "title": "web-1: 127.0.0.1:3000 dipakai 3 workload",
+        "text": "Dua proses di server yang sama tidak bisa memakai alamat dan port yang sama."
+    },
+    {
+        "problem": {
+            "code": "tunnel_down",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "hop",
+                "id": 61
+            },
+            "label": "tunnel kantor",
+            "host": null,
+            "values": {
+                "status": "down"
+            }
+        },
+        "title": "tunnel kantor: tunnel-nya mati",
+        "text": "Alamat yang lewat sini tidak bisa dibuka. Periksa cloudflared di servernya."
+    },
+    {
+        "problem": {
+            "code": "tunnel_down",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "hop",
+                "id": 62
+            },
+            "label": "tunnel kantor",
+            "host": null,
+            "values": {
+                "status": "inactive"
+            }
+        },
+        "title": "tunnel kantor: tunnel-nya belum pernah tersambung",
+        "text": "Alamat yang lewat sini tidak bisa dibuka. Periksa cloudflared di servernya."
+    },
+    {
+        "problem": {
+            "code": "tunnel_down",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "hop",
+                "id": 63
+            },
+            "label": "tunnel kantor",
+            "host": null,
+            "values": {
+                "status": "degraded"
+            }
+        },
+        "title": "tunnel kantor: sebagian sambungan tunnel-nya putus",
+        "text": "Masih bisa dibuka. Periksa jaringan server tempat cloudflared berjalan."
+    },
+    {
+        "problem": {
+            "code": "dns_missing",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "subdomain",
+                "id": 64
+            },
+            "label": "app.contoh.id",
+            "host": null,
+            "values": {}
+        },
+        "title": "app.contoh.id: aplikasinya ada, tapi DNS-nya belum dicatat",
+        "text": "Tambahkan DNS record untuk subdomain ini."
+    },
+    {
+        "problem": {
+            "code": "dns_dangling",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "dns_record",
+                "id": 65
+            },
+            "label": "app.contoh.id A",
+            "host": "app.contoh.id",
+            "values": {
+                "target": "203.0.113.99",
+                "reason": "ip_unknown"
+            }
+        },
+        "title": "app.contoh.id A mengarah ke 203.0.113.99",
+        "text": "IP itu belum ada di inventaris. Tambahkan IP-nya, atau perbaiki target DNS."
+    },
+    {
+        "problem": {
+            "code": "dns_dangling",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "dns_record",
+                "id": 66
+            },
+            "label": "app.contoh.id A",
+            "host": "app.contoh.id",
+            "values": {
+                "target": "203.0.113.99",
+                "reason": "ip_decommissioned"
+            }
+        },
+        "title": "app.contoh.id A mengarah ke 203.0.113.99",
+        "text": "IP itu sudah dihentikan. Arahkan DNS ke IP yang masih dipakai."
+    },
+    {
+        "problem": {
+            "code": "dns_dangling",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "dns_record",
+                "id": 67
+            },
+            "label": "app.contoh.id A",
+            "host": "app.contoh.id",
+            "values": {
+                "target": "203.0.113.99",
+                "reason": "ip_unclear"
+            }
+        },
+        "title": "app.contoh.id A mengarah ke 203.0.113.99",
+        "text": "IP itu ada di beberapa network. Masukkan subdomain dan network yang dimaksud ke project klien yang sama."
+    },
+    {
+        "problem": {
+            "code": "dns_dangling",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "dns_record",
+                "id": 68
+            },
+            "label": "app.contoh.id A",
+            "host": "app.contoh.id",
+            "values": {
+                "target": "203.0.113.99",
+                "reason": "outside_inventory"
+            }
+        },
+        "title": "app.contoh.id A mengarah ke 203.0.113.99",
+        "text": "Nama itu di domain sendiri, tapi belum ada di inventaris. Tambahkan subdomain-nya, atau perbaiki target DNS."
+    },
+    {
+        "problem": {
+            "code": "dns_dangling",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "dns_record",
+                "id": 69
+            },
+            "label": "app.contoh.id A",
+            "host": "app.contoh.id",
+            "values": {
+                "target": "203.0.113.99",
+                "reason": "subdomain_decommissioned"
+            }
+        },
+        "title": "app.contoh.id A mengarah ke 203.0.113.99",
+        "text": "Subdomain itu sudah dihentikan. Arahkan CNAME ke yang masih dipakai."
+    },
+    {
+        "problem": {
+            "code": "dns_dangling",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "dns_record",
+                "id": 70
+            },
+            "label": "app.contoh.id A",
+            "host": "app.contoh.id",
+            "values": {
+                "target": "203.0.113.99",
+                "reason": "tunnel_missing"
+            }
+        },
+        "title": "app.contoh.id A mengarah ke 203.0.113.99",
+        "text": "Tunnel itu sudah tidak ada di Cloudflare, jadi alamat ini mati. Arahkan ke tunnel yang masih ada."
+    },
+    {
+        "problem": {
+            "code": "dns_dangling",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "dns_record",
+                "id": 71
+            },
+            "label": "app.contoh.id A",
+            "host": "app.contoh.id",
+            "values": {
+                "target": "203.0.113.99",
+                "reason": "tunnel_unknown"
+            }
+        },
+        "title": "app.contoh.id A mengarah ke 203.0.113.99",
+        "text": "Tunnel itu milik akun Cloudflare yang belum terhubung, atau tokennya belum boleh membaca tunnel."
+    },
+    {
+        "problem": {
+            "code": "dns_without_zone",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "dns_record",
+                "id": 72
+            },
+            "label": "app.contoh.id A",
+            "host": null,
+            "values": {}
+        },
+        "title": "app.contoh.id A: tidak punya domain induk",
+        "text": "Perbaiki subdomain-nya dulu."
+    },
+    {
+        "problem": {
+            "code": "subdomain_orphan",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "subdomain",
+                "id": 73
+            },
+            "label": "app.contoh.id",
+            "host": null,
+            "values": {}
+        },
+        "title": "app.contoh.id: belum punya domain induk",
+        "text": "Buka lalu simpan ulang subdomain-nya. Domain induknya akan dibuat otomatis."
+    },
+    {
+        "problem": {
+            "code": "prod_dns_other_env",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "subdomain",
+                "id": 74
+            },
+            "label": "app.contoh.id",
+            "host": null,
+            "values": {
+                "target": "203.0.113.20",
+                "server": "staging-1"
+            }
+        },
+        "title": "app.contoh.id: subdomain produksi mengarah ke server lain",
+        "text": "203.0.113.20 adalah IP staging-1, yang bukan server produksi."
+    },
+    {
+        "problem": {
+            "code": "domain_ns_mismatch",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "domain",
+                "id": 75
+            },
+            "label": "contoh.id",
+            "host": null,
+            "values": {
+                "dns_host": "Cloudflare",
+                "nameservers": "ns1.example.com, ns2.example.com"
+            }
+        },
+        "title": "contoh.id: nameserver tidak cocok dengan Cloudflare",
+        "text": "Nameserver yang tercatat: ns1.example.com, ns2.example.com."
+    },
+    {
+        "problem": {
+            "code": "nameservers_silent",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "domain",
+                "id": 76
+            },
+            "label": "contoh.id",
+            "host": null,
+            "values": {
+                "nameservers": "ns1.example.com, ns2.example.com"
+            }
+        },
+        "title": "contoh.id: nameserver-nya tidak menjawab",
+        "text": "Website dan email domain ini tidak bisa ditemukan. Cek nameserver-nya di registrar. Yang tercatat: ns1.example.com, ns2.example.com."
+    },
+    {
+        "problem": {
+            "code": "nameservers_silent",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "domain",
+                "id": 77
+            },
+            "label": "contoh.id",
+            "host": null,
+            "values": {
+                "nameservers": null
+            }
+        },
+        "title": "contoh.id: nameserver-nya tidak menjawab",
+        "text": "Website dan email domain ini tidak bisa ditemukan. Cek nameserver-nya di registrar."
+    },
+    {
+        "problem": {
+            "code": "mail_undeliverable",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "domain",
+                "id": 78
+            },
+            "label": "contoh.id",
+            "host": null,
+            "values": {
+                "host": "mail.contoh.id",
+                "mailbox": null
+            }
+        },
+        "title": "contoh.id: email tidak bisa masuk",
+        "text": "MX-nya mengarah ke mail.contoh.id, tapi nama itu tidak punya alamat."
+    },
+    {
+        "problem": {
+            "code": "mail_undeliverable",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "domain",
+                "id": 79
+            },
+            "label": "contoh.id",
+            "host": null,
+            "values": {
+                "host": null,
+                "mailbox": "Google Workspace"
+            }
+        },
+        "title": "contoh.id: email tidak bisa masuk",
+        "text": "Belum ada MX, padahal kotak suratnya di Google Workspace."
+    },
+    {
+        "problem": {
+            "code": "spf_broken",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "domain",
+                "id": 80
+            },
+            "label": "contoh.id",
+            "host": null,
+            "values": {
+                "reason": "repeated",
+                "detail": ""
+            }
+        },
+        "title": "contoh.id: catatan SPF-nya rusak",
+        "text": "Ada lebih dari satu, jadi semuanya diabaikan penerima. Gabungkan jadi satu."
+    },
+    {
+        "problem": {
+            "code": "spf_broken",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "domain",
+                "id": 81
+            },
+            "label": "contoh.id",
+            "host": null,
+            "values": {
+                "reason": "invalid_term",
+                "detail": "google-site-verification=abc"
+            }
+        },
+        "title": "contoh.id: catatan SPF-nya rusak",
+        "text": "Bagian “google-site-verification=abc” membuatnya diabaikan penerima. Kalau itu kode verifikasi, pindahkan ke TXT sendiri."
+    },
+    {
+        "problem": {
+            "code": "spf_broken",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "domain",
+                "id": 82
+            },
+            "label": "contoh.id",
+            "host": null,
+            "values": {
+                "reason": "empty_include",
+                "detail": "_spf.contoh.net"
+            }
+        },
+        "title": "contoh.id: catatan SPF-nya rusak",
+        "text": "_spf.contoh.net tidak punya daftar pengirim. Hapus include itu."
+    },
+    {
+        "problem": {
+            "code": "spf_broken",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "domain",
+                "id": 83
+            },
+            "label": "contoh.id",
+            "host": null,
+            "values": {
+                "reason": "too_many_lookups",
+                "detail": ""
+            }
+        },
+        "title": "contoh.id: catatan SPF-nya rusak",
+        "text": "Terlalu banyak include. Penerima berhenti membaca setelah 10 pencarian DNS."
+    },
+    {
+        "problem": {
+            "code": "mail_detour",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "domain",
+                "id": 84
+            },
+            "label": "contoh.id",
+            "host": null,
+            "values": {
+                "arrival": "ImprovMX",
+                "mailbox": "Google Workspace"
+            }
+        },
+        "title": "contoh.id: email mampir dulu di ImprovMX",
+        "text": "Kotak suratnya di Google Workspace. Arahkan MX langsung ke sana supaya email tidak menunggu diteruskan."
+    },
+    {
+        "problem": {
+            "code": "mail_detour",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "domain",
+                "id": 85
+            },
+            "label": "contoh.id",
+            "host": null,
+            "values": {
+                "arrival": "ImprovMX",
+                "mailbox": null
+            }
+        },
+        "title": "contoh.id: email mampir dulu di ImprovMX",
+        "text": "Layanan itu hanya meneruskan email. Kalau bisa, arahkan MX langsung ke tempat kotak suratnya."
+    },
+    {
+        "problem": {
+            "code": "mail_split",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "domain",
+                "id": 86
+            },
+            "label": "contoh.id",
+            "host": null,
+            "values": {
+                "places": "Google Workspace dan Zoho Mail"
+            }
+        },
+        "title": "contoh.id: email masuk ke beberapa tempat",
+        "text": "MX-nya mengarah ke Google Workspace dan Zoho Mail. Hapus MX yang sudah tidak dipakai supaya tidak ada email yang nyasar."
+    },
+    {
+        "problem": {
+            "code": "mail_server_slow",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "domain",
+                "id": 87
+            },
+            "label": "contoh.id",
+            "host": null,
+            "values": {
+                "host": "mx.contoh.id",
+                "seconds": 7.5
+            }
+        },
+        "title": "contoh.id: server emailnya lambat menjawab",
+        "text": "Dari Layer8, mx.contoh.id butuh 7.5 detik sebelum mau menerima email. Pengirim lain bisa ikut menunggu."
+    },
+    {
+        "problem": {
+            "code": "mail_server_slow",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "domain",
+                "id": 88
+            },
+            "label": "contoh.id",
+            "host": null,
+            "values": {
+                "host": "mx.contoh.id",
+                "seconds": 12
+            }
+        },
+        "title": "contoh.id: server emailnya lambat menjawab",
+        "text": "Dari Layer8, mx.contoh.id butuh 12 detik sebelum mau menerima email. Pengirim lain bisa ikut menunggu."
+    },
+    {
+        "problem": {
+            "code": "spf_missing",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "domain",
+                "id": 89
+            },
+            "label": "contoh.id",
+            "host": null,
+            "values": {
+                "include": "_spf.google.com"
+            }
+        },
+        "title": "contoh.id: belum punya catatan SPF",
+        "text": "Email keluar mudah dicurigai. Tambahkan TXT “v=spf1 include:_spf.google.com ~all”."
+    },
+    {
+        "problem": {
+            "code": "spf_missing",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "domain",
+                "id": 90
+            },
+            "label": "contoh.id",
+            "host": null,
+            "values": {
+                "include": null
+            }
+        },
+        "title": "contoh.id: belum punya catatan SPF",
+        "text": "Email keluar mudah dicurigai. Tambahkan TXT “v=spf1 a mx ~all”."
+    },
+    {
+        "problem": {
+            "code": "spf_incomplete",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "domain",
+                "id": 91
+            },
+            "label": "contoh.id",
+            "host": null,
+            "values": {
+                "service": "Mailgun",
+                "include": "mailgun.org"
+            }
+        },
+        "title": "contoh.id: SPF belum mengizinkan Mailgun",
+        "text": "Email yang dikirim lewat Mailgun mudah dicurigai. Tambahkan include:mailgun.org di SPF-nya."
+    },
+    {
+        "problem": {
+            "code": "dkim_missing",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "domain",
+                "id": 92
+            },
+            "label": "contoh.id",
+            "host": null,
+            "values": {
+                "service": "Google Workspace",
+                "key": "google"
+            }
+        },
+        "title": "contoh.id: DKIM Google Workspace tidak ditemukan",
+        "text": "Nyalakan DKIM di Google Workspace. Abaikan kalau nama kuncinya memang bukan “google”."
+    },
+    {
+        "problem": {
+            "code": "dmarc_missing",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "domain",
+                "id": 93
+            },
+            "label": "contoh.id",
+            "host": null,
+            "values": {}
+        },
+        "title": "contoh.id: belum punya catatan DMARC",
+        "text": "Tambahkan TXT “v=DMARC1; p=none” di _dmarc.contoh.id."
+    },
+    {
+        "problem": {
+            "code": "dns_conflict",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "domain",
+                "id": 94
+            },
+            "label": "contoh.id",
+            "host": null,
+            "values": {
+                "count": 3
+            }
+        },
+        "title": "contoh.id: ada 3 pengaturan DNS yang bentrok",
+        "text": "Biasanya sisa email hosting, padahal kotak suratnya sudah pindah. Aplikasi email jadi salah alamat."
+    },
+    {
+        "problem": {
+            "code": "dns_leftover",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "domain",
+                "id": 95
+            },
+            "label": "contoh.id",
+            "host": null,
+            "values": {
+                "count": 2
+            }
+        },
+        "title": "contoh.id: 2 record DNS sudah tidak dipakai",
+        "text": "Aman dihapus sekaligus."
+    },
+    {
+        "problem": {
+            "code": "tls_termination_unknown",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "subdomain",
+                "id": 96
+            },
+            "label": "app.contoh.id",
+            "host": null,
+            "values": {}
+        },
+        "title": "app.contoh.id: belum jelas HTTPS-nya dibuka di mana",
+        "text": "Isi mode HTTPS di hop yang dilewati, atau tambahkan sertifikat di listener-nya."
+    },
+    {
+        "problem": {
+            "code": "cert_hostname",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "subdomain",
+                "id": 97
+            },
+            "label": "app.contoh.id",
+            "host": null,
+            "values": {
+                "hostnames": "contoh.id, www.contoh.id",
+                "missing": "app.contoh.id"
+            }
+        },
+        "title": "app.contoh.id: tidak tercakup sertifikat",
+        "text": "Sertifikat di listener itu untuk contoh.id, www.contoh.id, belum untuk app.contoh.id."
+    },
+    {
+        "problem": {
+            "code": "http_after_tls",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "hop",
+                "id": 98
+            },
+            "label": "nginx depan",
+            "host": null,
+            "values": {}
+        },
+        "title": "nginx depan: trafik diteruskan tanpa enkripsi",
+        "text": "HTTPS dibuka di sini lalu diteruskan ke port 80 di server lain. Kalau jaringannya memang internal, centang “Enkripsi ke aplikasi” di “Memang tidak ada”."
+    },
+    {
+        "problem": {
+            "code": "ip_outside_cidr",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "ip",
+                "id": 99
+            },
+            "label": "10.0.1.5",
+            "host": null,
+            "values": {
+                "cidr": "10.0.0.0/24"
+            }
+        },
+        "title": "10.0.1.5: di luar network 10.0.0.0/24",
+        "text": "Pilih network yang benar, atau perbaiki CIDR-nya."
+    },
+    {
+        "problem": {
+            "code": "ip_used_twice",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "ip",
+                "id": 100
+            },
+            "label": "10.0.0.5",
+            "host": null,
+            "values": {
+                "other": "10.0.0.5 (LAN kantor)"
+            }
+        },
+        "title": "10.0.0.5: alamat ini dipakai dua kali",
+        "text": "10.0.0.5 (LAN kantor) sudah ada di tempat yang sama, jadi catatan DNS dan router memakai yang itu. Pilih network atau klien lain untuk salah satunya."
+    },
+    {
+        "problem": {
+            "code": "ip_used_twice",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "ip",
+                "id": 101
+            },
+            "label": "10.0.0.5",
+            "host": null,
+            "values": {
+                "other": null
+            }
+        },
+        "title": "10.0.0.5: alamat ini dipakai dua kali",
+        "text": "Alamat lain sudah ada di tempat yang sama, jadi catatan DNS dan router memakai yang itu. Pilih network atau klien lain untuk salah satunya."
+    },
+    {
+        "problem": {
+            "code": "network_overlap",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "network",
+                "id": 102
+            },
+            "label": "LAN kantor",
+            "host": null,
+            "values": {
+                "other": "LAN gudang",
+                "cidr": "10.0.0.0/16"
+            }
+        },
+        "title": "LAN kantor: rentangnya bertabrakan dengan LAN gudang",
+        "text": "Alamat di 10.0.0.0/16 jadi tidak jelas milik network yang mana. Perbaiki CIDR-nya, atau gabungkan keduanya."
+    },
+    {
+        "problem": {
+            "code": "network_overlap",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "network",
+                "id": 103
+            },
+            "label": "LAN kantor",
+            "host": null,
+            "values": {
+                "other": null,
+                "cidr": "10.0.0.0/16"
+            }
+        },
+        "title": "LAN kantor: rentangnya bertabrakan dengan network lain",
+        "text": "Alamat di 10.0.0.0/16 jadi tidak jelas milik network yang mana. Perbaiki CIDR-nya, atau gabungkan keduanya."
+    },
+    {
+        "problem": {
+            "code": "refs_decommissioned",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "workload",
+                "id": 104
+            },
+            "label": "portal web",
+            "host": null,
+            "values": {
+                "target": "db-lama"
+            }
+        },
+        "title": "portal web: masih memakai db-lama yang sudah dihentikan",
+        "text": "Ganti dengan yang masih aktif, atau hentikan juga item ini."
+    },
+    {
+        "problem": {
+            "code": "shared_data",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "data_store",
+                "id": 105
+            },
+            "label": "db utama",
+            "host": null,
+            "values": {}
+        },
+        "title": "db utama: dipakai bersama produksi dan bukan produksi",
+        "text": "Pisahkan databasenya supaya percobaan di staging tidak merusak data asli."
+    },
+    {
+        "problem": {
+            "code": "shared_host",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "compute_node",
+                "id": 106
+            },
+            "label": "web-1",
+            "host": null,
+            "values": {}
+        },
+        "title": "web-1: menjalankan produksi dan bukan produksi",
+        "text": "Beban di staging bisa mengganggu produksi."
+    },
+    {
+        "problem": {
+            "code": "tier_inversion",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "deployment",
+                "id": 107
+            },
+            "label": "Portal produksi",
+            "host": null,
+            "values": {
+                "target": "Redis",
+                "reason": "tier"
+            }
+        },
+        "title": "Portal produksi: bergantung pada Redis",
+        "text": "Aplikasi tier 1 sebaiknya tidak bergantung penuh pada itu, karena tier-nya lebih rendah."
+    },
+    {
+        "problem": {
+            "code": "tier_inversion",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "deployment",
+                "id": 108
+            },
+            "label": "Portal produksi",
+            "host": null,
+            "values": {
+                "target": "Redis",
+                "reason": "environment"
+            }
+        },
+        "title": "Portal produksi: bergantung pada Redis",
+        "text": "Aplikasi tier 1 sebaiknya tidak bergantung penuh pada itu, karena bukan environment produksi."
+    },
+    {
+        "problem": {
+            "code": "tier_inversion",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "deployment",
+                "id": 109
+            },
+            "label": "Portal produksi",
+            "host": null,
+            "values": {
+                "target": "Redis",
+                "reason": "deprecated"
+            }
+        },
+        "title": "Portal produksi: bergantung pada Redis",
+        "text": "Aplikasi tier 1 sebaiknya tidak bergantung penuh pada itu, karena akan dihentikan."
+    },
+    {
+        "problem": {
+            "code": "tier_inversion",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "deployment",
+                "id": 110
+            },
+            "label": "Portal produksi",
+            "host": null,
+            "values": {
+                "target": "Redis",
+                "reason": "owner"
+            }
+        },
+        "title": "Portal produksi: bergantung pada Redis",
+        "text": "Aplikasi tier 1 sebaiknya tidak bergantung penuh pada itu, karena belum punya tim pemilik."
+    },
+    {
+        "problem": {
+            "code": "spof_instance",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "deployment",
+                "id": 111
+            },
+            "label": "Portal produksi",
+            "host": null,
+            "values": {}
+        },
+        "title": "Portal produksi: hanya satu instance",
+        "text": "Aplikasi tier 1 ikut mati kalau instance ini mati."
+    },
+    {
+        "problem": {
+            "code": "spof_host",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "deployment",
+                "id": 112
+            },
+            "label": "Portal produksi",
+            "host": null,
+            "values": {
+                "server": "web-1",
+                "instances": 3
+            }
+        },
+        "title": "Portal produksi: semua instance-nya di satu mesin",
+        "text": "Ada 3 instance, tapi semuanya mati kalau web-1 mati. Pindahkan salah satunya ke mesin lain."
+    },
+    {
+        "problem": {
+            "code": "spof_host",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "deployment",
+                "id": 113
+            },
+            "label": "Portal produksi",
+            "host": null,
+            "values": {
+                "server": "web-1",
+                "instances": 0
+            }
+        },
+        "title": "Portal produksi: bergantung pada satu server",
+        "text": "Aplikasi tier 1 ikut mati kalau web-1 mati."
+    },
+    {
+        "problem": {
+            "code": "spof_hop",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "hop",
+                "id": 114
+            },
+            "label": "nginx depan",
+            "host": null,
+            "values": {
+                "count": 1,
+                "apps": "Portal"
+            }
+        },
+        "title": "nginx depan: satu-satunya jalan ke Portal",
+        "text": "Kalau ini mati, Portal tidak bisa dibuka. Kalau ada cadangannya, catat semua servernya di “Berjalan di”. Kalau memang cukup satu, centang “Cadangan” di “Memang tidak ada”."
+    },
+    {
+        "problem": {
+            "code": "spof_hop",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "hop",
+                "id": 115
+            },
+            "label": "nginx depan",
+            "host": null,
+            "values": {
+                "count": 5,
+                "apps": "Portal, Toko, Blog"
+            }
+        },
+        "title": "nginx depan: satu-satunya jalan ke 5 aplikasi tier 1",
+        "text": "Kalau ini mati, Portal, Toko, Blog, dan 2 lainnya tidak bisa dibuka. Kalau ada cadangannya, catat semua servernya di “Berjalan di”. Kalau memang cukup satu, centang “Cadangan” di “Memang tidak ada”."
+    },
+    {
+        "problem": {
+            "code": "backup_policy_missing",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "data_store",
+                "id": 116
+            },
+            "label": "db utama",
+            "host": null,
+            "values": {}
+        },
+        "title": "db utama: data produksi belum punya jadwal backup",
+        "text": "Hubungkan servernya, lalu tambahkan databasenya di halaman Backup."
+    },
+    {
+        "problem": {
+            "code": "backup_same_server",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "data_store",
+                "id": 117
+            },
+            "label": "db utama",
+            "host": null,
+            "values": {
+                "server": "db-1",
+                "is_planned": false
+            }
+        },
+        "title": "db utama: backup-nya di mesin yang sama",
+        "text": "Kalau db-1 rusak, data dan backup-nya hilang bersamaan. Simpan juga di tempat lain, misalnya S3 atau Google Drive. Kalau sudah, catat tempatnya di “Disimpan ke”."
+    },
+    {
+        "problem": {
+            "code": "restore_untested",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "data_store",
+                "id": 118
+            },
+            "label": "db utama",
+            "host": null,
+            "values": {}
+        },
+        "title": "db utama: backup belum pernah diuji",
+        "text": "Pilih “Coba restore” di halaman Backup, atau catat tanggalnya kalau sudah dicoba sendiri."
+    },
+    {
+        "problem": {
+            "code": "restore_stale",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "data_store",
+                "id": 119
+            },
+            "label": "db utama",
+            "host": null,
+            "values": {
+                "days": 120,
+                "max": 90
+            }
+        },
+        "title": "db utama: uji restore terakhir 120 hari lalu",
+        "text": "Batasnya 90 hari. Uji lagi, lalu catat tanggalnya."
+    },
+    {
+        "problem": {
+            "code": "backup_failed",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "data_store",
+                "id": 120
+            },
+            "label": "db utama",
+            "host": null,
+            "values": {
+                "reason": "Koneksi ke database ditolak."
+            }
+        },
+        "title": "db utama: backup terakhir gagal",
+        "text": "Koneksi ke database ditolak."
+    },
+    {
+        "problem": {
+            "code": "backup_copy_failed",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "data_store",
+                "id": 121
+            },
+            "label": "db utama",
+            "host": null,
+            "values": {
+                "reason": "Kuota penyimpanan habis."
+            }
+        },
+        "title": "db utama: salinan kedua backup terakhir gagal",
+        "text": "Backup-nya ada, tapi hanya di satu penyimpanan. Kuota penyimpanan habis. Perbaiki penyimpanan keduanya, lalu pilih “Cek sekarang” di halaman Backup. Backup berikutnya disalin lagi ke sana."
+    },
+    {
+        "problem": {
+            "code": "backup_overdue",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "data_store",
+                "id": 122
+            },
+            "label": "db utama",
+            "host": null,
+            "values": {
+                "is_running": true,
+                "since": "2026-01-14T22:05:00Z"
+            }
+        },
+        "title": "db utama: backup-nya tidak selesai-selesai",
+        "text": "Berjalan sejak 14 Jan 2026, 22.05. Pastikan queue:work jalan di server Layer8."
+    },
+    {
+        "problem": {
+            "code": "backup_overdue",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "data_store",
+                "id": 123
+            },
+            "label": "db utama",
+            "host": null,
+            "values": {
+                "is_running": false,
+                "since": "2026-01-14T22:05:00Z"
+            }
+        },
+        "title": "db utama: backup-nya terlambat",
+        "text": "Yang terakhir dari 14 Jan 2026, 22.05, padahal jadwal berikutnya sudah lewat."
+    },
+    {
+        "problem": {
+            "code": "restore_failed",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "data_store",
+                "id": 124
+            },
+            "label": "db utama",
+            "host": null,
+            "values": {
+                "reason": "Berkasnya rusak."
+            }
+        },
+        "title": "db utama: backup-nya gagal dipulihkan",
+        "text": "Berkasnya rusak."
+    },
+    {
+        "problem": {
+            "code": "not_answering",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "subdomain",
+                "id": 125
+            },
+            "label": "app.contoh.id",
+            "host": null,
+            "values": {
+                "reason": "Tidak menjawab dalam 10 detik."
+            }
+        },
+        "title": "app.contoh.id: mati",
+        "text": "Tidak menjawab dalam 10 detik."
+    },
+    {
+        "problem": {
+            "code": "certificate_expiring",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "subdomain",
+                "id": 126
+            },
+            "label": "app.contoh.id",
+            "host": null,
+            "values": {
+                "days": 6
+            }
+        },
+        "title": "app.contoh.id: SSL-nya habis dalam 6 hari",
+        "text": "Biasanya diperpanjang otomatis jauh sebelum ini, jadi cek kenapa kali ini gagal."
+    },
+    {
+        "problem": {
+            "code": "certificate_renewal_due",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "certificate",
+                "id": 127
+            },
+            "label": "contoh.id",
+            "host": null,
+            "values": {
+                "days": -2
+            }
+        },
+        "title": "contoh.id: SSL-nya sudah lewat 2 hari",
+        "text": "Tidak ada monitor yang membacanya, jadi perpanjang sendiri lalu isi tanggal habis yang baru."
+    },
+    {
+        "problem": {
+            "code": "pic_inactive",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "deployment",
+                "id": 128
+            },
+            "label": "Portal produksi",
+            "host": null,
+            "values": {
+                "person": "PIC lama"
+            }
+        },
+        "title": "Portal produksi: PIC lama sudah tidak aktif",
+        "text": "Pilih PIC yang baru."
+    },
+    {
+        "problem": {
+            "code": "tier1_single_pic",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "deployment",
+                "id": 129
+            },
+            "label": "Portal produksi",
+            "host": null,
+            "values": {
+                "person": "PIC utama"
+            }
+        },
+        "title": "Portal produksi: PIC-nya hanya PIC utama",
+        "text": "Aplikasi tier 1 sebaiknya punya PIC cadangan."
+    },
+    {
+        "problem": {
+            "code": "prod_workload_unused",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "workload",
+                "id": 130
+            },
+            "label": "portal web",
+            "host": null,
+            "values": {}
+        },
+        "title": "portal web: workload produksi tidak dipakai subdomain mana pun",
+        "text": "Catat subdomainnya, DNS-nya, dan aturan hop yang mengarah ke sini. Kalau memang hanya dipakai di dalam, centang “Subdomain” di “Memang tidak ada”."
+    },
+    {
+        "problem": {
+            "code": "hop_unused",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "hop",
+                "id": 131
+            },
+            "label": "nginx lama",
+            "host": null,
+            "values": {}
+        },
+        "title": "nginx lama: hop tidak dilewati subdomain mana pun",
+        "text": "Lengkapi listener, aturan, dan subdomainnya, atau hentikan kalau sudah tidak dipakai."
+    },
+    {
+        "problem": {
+            "code": "domain_registrar_unknown",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "domain",
+                "id": 132
+            },
+            "label": "contoh.id",
+            "host": null,
+            "values": {}
+        },
+        "title": "contoh.id: registrar belum diketahui",
+        "text": "Isi di mana domain ini didaftarkan."
+    },
+    {
+        "problem": {
+            "code": "domain_dns_host_unknown",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "domain",
+                "id": 133
+            },
+            "label": "contoh.id",
+            "host": null,
+            "values": {}
+        },
+        "title": "contoh.id: tempat mengatur DNS belum diketahui",
+        "text": "Isi provider DNS-nya."
+    },
+    {
+        "problem": {
+            "code": "paid_without_subscription",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "compute_node",
+                "id": 134
+            },
+            "label": "web-1",
+            "host": null,
+            "values": {}
+        },
+        "title": "web-1: belum ada langganannya",
+        "text": "Tambahkan langganannya, atau tandai tidak berlaku kalau memang gratis."
+    },
+    {
+        "problem": {
+            "code": "subscription_covers_nothing",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "subscription",
+                "id": 135
+            },
+            "label": "Hosting Contoh",
+            "host": null,
+            "values": {}
+        },
+        "title": "Hosting Contoh: belum jelas untuk apa",
+        "text": "Pilih domain, server, atau item lain yang dibayar dengan langganan ini."
+    },
+    {
+        "problem": {
+            "code": "subscription_expiry_unknown",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "subscription",
+                "id": 136
+            },
+            "label": "Hosting Contoh",
+            "host": null,
+            "values": {}
+        },
+        "title": "Hosting Contoh: tanggal habis belum diisi",
+        "text": "Isi tanggalnya supaya masuk ke Segera habis."
+    },
+    {
+        "problem": {
+            "code": "subscription_split_missing",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "subscription",
+                "id": 137
+            },
+            "label": "Hosting Contoh",
+            "host": null,
+            "values": {
+                "projects": 3
+            }
+        },
+        "title": "Hosting Contoh: dipakai 3 project tanpa pembagian biaya",
+        "text": "Isi persen tiap project. Selama kosong, biayanya dibagi rata."
+    },
+    {
+        "problem": {
+            "code": "profile_workload",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "deployment",
+                "id": 138
+            },
+            "label": "Portal produksi",
+            "host": null,
+            "values": {}
+        },
+        "title": "Portal produksi: belum punya workload",
+        "text": "Tambahkan proses yang berjalan."
+    },
+    {
+        "problem": {
+            "code": "profile_listen",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "workload",
+                "id": 139
+            },
+            "label": "portal web",
+            "host": null,
+            "values": {}
+        },
+        "title": "portal web: port atau socket belum diketahui",
+        "text": "Isi supaya bisa dicocokkan dengan aturan hop."
+    },
+    {
+        "problem": {
+            "code": "profile_runs_on",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "workload",
+                "id": 140
+            },
+            "label": "portal web",
+            "host": null,
+            "values": {}
+        },
+        "title": "portal web: servernya belum diketahui",
+        "text": "Pilih server tempatnya berjalan."
+    },
+    {
+        "problem": {
+            "code": "profile_owner",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "deployment",
+                "id": 141
+            },
+            "label": "Portal produksi",
+            "host": null,
+            "values": {}
+        },
+        "title": "Portal produksi: belum punya tim pemilik",
+        "text": "Pilih tim pemiliknya."
+    },
+    {
+        "problem": {
+            "code": "profile_pic",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "deployment",
+                "id": 142
+            },
+            "label": "Portal produksi",
+            "host": null,
+            "values": {}
+        },
+        "title": "Portal produksi: belum punya PIC",
+        "text": "Pilih orang yang bisa dihubungi."
+    },
+    {
+        "problem": {
+            "code": "profile_data",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "deployment",
+                "id": 143
+            },
+            "label": "Portal produksi",
+            "host": null,
+            "values": {}
+        },
+        "title": "Portal produksi: datanya belum dicatat",
+        "text": "Pilih database yang dipakai, atau tandai tidak berlaku."
+    },
+    {
+        "problem": {
+            "code": "compute_type_unknown",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "compute_node",
+                "id": 144
+            },
+            "label": "web-1",
+            "host": null,
+            "values": {}
+        },
+        "title": "web-1: jenis host belum diketahui",
+        "text": "VPS, VM, atau fisik?"
+    },
+    {
+        "problem": {
+            "code": "compute_placement_unknown",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "compute_node",
+                "id": 145
+            },
+            "label": "web-1",
+            "host": null,
+            "values": {}
+        },
+        "title": "web-1: lokasinya belum diketahui",
+        "text": "Isi lokasi sendiri, provider, atau region-nya."
+    },
+    {
+        "problem": {
+            "code": "data_stale",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "compute_node",
+                "id": 146
+            },
+            "label": "web-1",
+            "host": null,
+            "values": {
+                "days": 40,
+                "source": "Hetzner"
+            }
+        },
+        "title": "web-1: terakhir dibaca dari Hetzner 40 hari lalu",
+        "text": "Minta admin memastikan datanya masih benar."
+    },
+    {
+        "problem": {
+            "code": "data_stale",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "compute_node",
+                "id": 147
+            },
+            "label": "web-1",
+            "host": null,
+            "values": {
+                "days": 40,
+                "is_monitored": true
+            }
+        },
+        "title": "web-1: terakhir terpantau 40 hari lalu",
+        "text": "Minta admin memastikan datanya masih benar."
+    },
+    {
+        "problem": {
+            "code": "data_stale",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "compute_node",
+                "id": 148
+            },
+            "label": "web-1",
+            "host": null,
+            "values": {
+                "days": 40,
+                "is_checked": true
+            }
+        },
+        "title": "web-1: terakhir dicek 40 hari lalu",
+        "text": "Minta admin memastikan datanya masih benar."
+    },
+    {
+        "problem": {
+            "code": "data_stale",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "compute_node",
+                "id": 149
+            },
+            "label": "web-1",
+            "host": null,
+            "values": {
+                "days": 40,
+                "is_changed": true
+            }
+        },
+        "title": "web-1: terakhir diubah 40 hari lalu",
+        "text": "Minta admin memastikan datanya masih benar."
+    },
+    {
+        "problem": {
+            "code": "data_stale",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "compute_node",
+                "id": 150
+            },
+            "label": "web-1",
+            "host": null,
+            "values": {
+                "days": 40
+            }
+        },
+        "title": "web-1: belum dicek selama 40 hari",
+        "text": "Minta admin memastikan datanya masih benar."
+    },
+    {
+        "problem": {
+            "code": "data_stale",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "compute_node",
+                "id": 151
+            },
+            "label": "web-1",
+            "host": null,
+            "values": {
+                "days": 40,
+                "source": "Hetzner"
+            },
+            "is_unchangeable": true
+        },
+        "title": "web-1: terakhir dibaca dari Hetzner 40 hari lalu",
+        "text": "Minta admin memastikan datanya masih benar."
+    },
+    {
+        "problem": {
+            "code": "links_stale",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "deployment",
+                "id": 152
+            },
+            "label": "Portal produksi",
+            "host": null,
+            "values": {
+                "count": 4,
+                "max_days": 90
+            }
+        },
+        "title": "Portal produksi: 4 hubungan belum dicek lebih dari 90 hari",
+        "text": "Minta admin memastikan hubungannya masih benar."
+    },
+    {
+        "problem": {
+            "code": "project_missing",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "compute_node",
+                "id": 153
+            },
+            "label": "web-1",
+            "host": null,
+            "values": {}
+        },
+        "title": "web-1: belum masuk project",
+        "text": "Pilih project-nya."
+    },
+    {
+        "problem": {
+            "code": "backup_failed",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "data_store",
+                "id": 154
+            },
+            "label": "db utama",
+            "host": null,
+            "values": {
+                "reason": "Koneksi ditolak."
+            },
+            "has_hidden_cause": true
+        },
+        "title": "db utama: ada masalah karena item klien lain",
+        "text": "Minta admin memeriksanya."
+    },
+    {
+        "problem": {
+            "code": "path_loop",
+            "severity": "warning",
+            "entity": {
+                "entity_type": "subdomain",
+                "id": 155
+            },
+            "label": "contoh.id",
+            "host": "www.contoh.id",
+            "values": {},
+            "has_hidden_cause": true
+        },
+        "title": "www.contoh.id: ada masalah karena item klien lain",
+        "text": "Minta admin memeriksanya."
+    },
+    {
+        "admin": {
+            "code": "storage_unreachable",
+            "severity": "error",
+            "subject": "example:156",
+            "label": "S3 kantor",
+            "values": {
+                "since": "2026-01-14T22:05:00Z",
+                "reason": "Kunci aksesnya ditolak."
+            }
+        },
+        "title": "S3 kantor: tidak bisa dihubungi",
+        "text": "Gagal dicek sejak 14 Jan 2026, 22.05: Kunci aksesnya ditolak."
+    },
+    {
+        "admin": {
+            "code": "storage_nearly_full",
+            "severity": "error",
+            "subject": "example:157",
+            "label": "S3 kantor",
+            "values": {
+                "used_percent": 93,
+                "free": 7516192768,
+                "total": 107374182400,
+                "read_at": "2026-01-14T22:05:00Z"
+            }
+        },
+        "title": "S3 kantor: hampir penuh",
+        "text": "93% terpakai, tinggal 7 GB dari 100 GB (per 14 Jan 2026, 22.05)."
+    },
+    {
+        "admin": {
+            "code": "storage_nearly_full",
+            "severity": "error",
+            "subject": "example:158",
+            "label": "NAS",
+            "values": {
+                "used_percent": 97,
+                "free": 524288000,
+                "total": 16492674416640,
+                "read_at": null
+            }
+        },
+        "title": "NAS: hampir penuh",
+        "text": "97% terpakai, tinggal 500 MB dari 15 TB."
+    },
+    {
+        "admin": {
+            "code": "backup_failed",
+            "severity": "error",
+            "subject": "example:159",
+            "label": "Layer8",
+            "values": {
+                "reason": "Kuota habis."
+            }
+        },
+        "title": "Layer8: backup terakhir gagal",
+        "text": "Kuota habis."
+    },
+    {
+        "admin": {
+            "code": "backup_overdue",
+            "severity": "error",
+            "subject": "example:160",
+            "label": "Layer8",
+            "values": {
+                "is_running": false,
+                "since": "2026-01-14T22:05:00Z"
+            }
+        },
+        "title": "Layer8: backup-nya terlambat",
+        "text": "Yang terakhir dari 14 Jan 2026, 22.05, padahal jadwal berikutnya sudah lewat."
+    }
+]

@@ -1,36 +1,45 @@
-use laravel::pagination::{self, Paginator};
+use laravel::lang;
+use laravel::pagination::Paginator;
 use laravel::prelude::*;
-use serde_json::Value;
+use laravel::validation::invalid;
+use serde_json::{Value, json};
 
-use crate::http::handlers::api;
+use crate::http::handlers::api::{self, Params};
 use crate::models::EntityKey;
 
-#[laravel::query]
-pub struct Filters {
-    kind: Option<String>,
-    client: Option<String>,
-    #[default = 100]
-    #[validate(min_value(1), max_value(1000))]
-    per_page: u64,
-}
-
-pub async fn index(Query(filters): Query<Filters>) -> laravel::Result<Json<Paginator<Value>>> {
-    let kind = filters.kind.as_deref().map(api::kind_named).transpose()?;
-    let graph = api::graph(filters.client.as_deref()).await?;
+pub async fn index(request: Request) -> laravel::Result<Json<Value>> {
+    let params = Params::of(&request, &["kind", "client", "per_page", "page"])?;
+    let kind = params.get("kind").map(api::kind_named).transpose()?;
+    let per_page = match params.get("per_page").map(str::parse::<u64>) {
+        None => 100,
+        Some(Ok(per_page @ 1..=1000)) => per_page,
+        Some(_) => invalid!(per_page => lang::get!("Choose from 1 to 1000 items a page.")),
+    };
+    let page = match params.get("page").map(str::parse::<u64>) {
+        None => 1,
+        Some(Ok(page @ 1..)) => page,
+        Some(_) => invalid!(page => lang::get!("Pages start at 1.")),
+    };
+    let graph = api::graph(params.get("client")).await?;
     let keys: Vec<EntityKey> = graph
         .keys()
         .filter(|key| kind.is_none_or(|kind| key.entity_type == kind))
         .collect();
 
-    let page = pagination::current_page();
-    let items = keys
+    let items: Vec<Value> = keys
         .iter()
-        .skip(((page - 1) * filters.per_page) as usize)
-        .take(filters.per_page as usize)
+        .skip(((page - 1) * per_page) as usize)
+        .take(per_page as usize)
         .map(|key| api::item(&graph, *key))
         .collect();
+    let paginator = Paginator::<Value>::new(Vec::new(), keys.len() as u64, per_page, page).with_query_string();
 
-    Ok(Json(
-        Paginator::new(items, keys.len() as u64, filters.per_page, page).with_query_string(),
-    ))
+    Ok(Json(json!({
+        "data": items,
+        "total": keys.len(),
+        "per_page": per_page,
+        "current_page": page,
+        "last_page": paginator.last_page(),
+        "next_page_url": paginator.next_page_url(),
+    })))
 }

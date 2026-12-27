@@ -1,23 +1,25 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use app::actions::{AccessInput, change_role, relate, remove_user, set_access};
-use app::graph::Graph;
+use app::graph::{Graph, ProblemCode};
+use app::http::handlers::api::problems::words;
 use app::models::{
-    ApiToken, Change, ChangeAction, Client, ComputeCategory, ComputeNode, Environment, EnvironmentClass, Project,
-    RelationType, Role, ServerConnection, SubjectType, User,
+    ApiToken, Change, ChangeAction, Client, ComputeCategory, ComputeNode, EntityType, Environment, EnvironmentClass,
+    Project, RelationType, Role, ServerConnection, SubjectType, User,
 };
 use laravel::db;
 use laravel::http::Method;
 use laravel::model::{create, update};
 use laravel::testing::prelude::*;
 use laravel::time::ToSpan;
-use serde_json::Value;
+use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
 /// Acme and Beta, each with a project and a server called "web 1". Acme's server is in production, and
 /// Layer8 logs in to it over SSH.
 struct Two {
     acme: Client,
+    portal: Project,
     beta: Client,
     acme_server: ComputeNode,
     beta_server: ComputeNode,
@@ -65,6 +67,7 @@ async fn two_clients() -> laravel::Result<Two> {
 
     Ok(Two {
         acme,
+        portal,
         beta,
         acme_server,
         beta_server,
@@ -133,19 +136,13 @@ async fn a_token_reads_the_inventory_as_its_owner_sees_it(app: Application) -> l
         .assert_json_path("data.0.id", two.acme_server.id)
         .assert_json_path("data.0.name", "web 1")
         .assert_json_path("data.0.lifecycle", "active")
-        .assert_json_path("data.0.client_ids", json!([two.acme.id]))
+        .assert_json_path("data.0.clients", json!([{ "kind": "client", "id": two.acme.id, "name": "Acme" }]))
         .assert_json_path("data.0.fields.category", "host")
+        .assert_json_path("data.0.fields.environment.kind", "environment")
+        .assert_json_path("data.0.fields.environment.name", "Production")
+        .assert_json_path("data.0.fields.addresses", json!(["203.0.113.10"]))
         .assert_json_missing_path("data.0.fields.environment_id")
-        .assert_json_missing_path("data.0.fields.id");
-    let links = response.json()["data"][0]["links"].clone();
-    assert!(
-        links
-            .as_array()
-            .into_iter()
-            .flatten()
-            .any(|link| link["via"] == "environment_id" && link["kind"] == "environment"),
-        "{links}"
-    );
+        .assert_json_missing_path("data.0.client_ids");
     assert!(!response.text().contains("Beta") && !response.text().contains("Shop"));
 
     Ok(())
@@ -279,7 +276,7 @@ async fn a_token_for_some_clients_reads_only_those_of_its_owners(app: Applicatio
         .token(&of_acme)
         .await
         .assert_ok()
-        .assert_json_path("installation", json!([]));
+        .assert_json_path("problems", json!([]));
 
     Ok(())
 }
@@ -308,6 +305,43 @@ async fn a_client_that_the_token_doesnt_see_answers_like_none(app: Application) 
 }
 
 #[laravel::test]
+async fn a_filter_that_is_empty_or_wrong_is_refused(app: Application) -> laravel::Result<()> {
+    let two = two_clients().await?;
+    let token = token_of(&User::factory().create().await?, None).await?;
+
+    for path in ["inventory", "problems", "topology", "renewals", "ansible"] {
+        for (query, field) in [
+            ("client=", "client"),
+            ("client=acme", "client"),
+            ("client[]=1", "client[]"),
+            ("clients=1", "clients"),
+        ] {
+            app.get(format!("/api/v1/{path}?{query}"))
+                .token(&token)
+                .await
+                .assert_invalid(&[field]);
+        }
+        app.get(format!("/api/v1/{path}?client={}&client={}", two.acme.id, two.beta.id))
+            .token(&token)
+            .await
+            .assert_invalid(&["client"]);
+    }
+    for query in ["per_page=0", "per_page=1001", "per_page=ten", "page=0", "page=-1", "page="] {
+        let field = query.split('=').next().unwrap_or_default();
+        app.get(format!("/api/v1/inventory?{query}"))
+            .token(&token)
+            .await
+            .assert_invalid(&[field]);
+    }
+    app.get("/api/v1/terraform?kind=compute_node&id=one")
+        .token(&token)
+        .await
+        .assert_invalid(&["id"]);
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn the_inventory_comes_in_pages_that_keep_the_filters(app: Application) -> laravel::Result<()> {
     let two = two_clients().await?;
     let token = token_of(&User::factory().create().await?, None).await?;
@@ -319,9 +353,16 @@ async fn the_inventory_comes_in_pages_that_keep_the_filters(app: Application) ->
     first
         .assert_ok()
         .assert_json_path("total", 2)
+        .assert_json_path("per_page", 1)
+        .assert_json_path("current_page", 1)
         .assert_json_path("last_page", 2)
         .assert_json_path("data.0.id", two.acme_server.id)
         .assert_json_count_at("data", 1);
+    let keys: BTreeSet<String> = first.json().as_object().into_iter().flatten().map(|(key, _)| key.clone()).collect();
+    assert_eq!(
+        keys,
+        ["current_page", "data", "last_page", "next_page_url", "per_page", "total"].map(str::to_owned).into()
+    );
     let next = first.json()["next_page_url"].as_str().unwrap_or_default().to_owned();
     assert!(
         next.contains("kind=compute_node") && next.contains("per_page=1"),
@@ -334,7 +375,8 @@ async fn the_inventory_comes_in_pages_that_keep_the_filters(app: Application) ->
     app.get(path)
         .token(&token)
         .await
-        .assert_json_path("data.0.id", two.beta_server.id);
+        .assert_json_path("data.0.id", two.beta_server.id)
+        .assert_json_path("next_page_url", Value::Null);
 
     app.get("/api/v1/inventory?kind=server")
         .token(&token)
@@ -348,58 +390,170 @@ async fn the_inventory_comes_in_pages_that_keep_the_filters(app: Application) ->
     Ok(())
 }
 
-#[laravel::test]
-async fn ansible_gets_every_server_by_a_name_it_accepts(app: Application) -> laravel::Result<()> {
-    let two = two_clients().await?;
-    let token = token_of(&User::factory().create().await?, None).await?;
+/// A text as Ansible reads it from the mark that keeps it from being a template.
+fn plain(value: &Value) -> Value {
+    match value {
+        Value::Object(object) if object.len() == 1 && object.contains_key("__ansible_unsafe") => {
+            object["__ansible_unsafe"].clone()
+        }
+        Value::Object(object) => Value::Object(object.iter().map(|(name, value)| (name.clone(), plain(value))).collect()),
+        Value::Array(values) => Value::Array(values.iter().map(plain).collect()),
+        value => value.clone(),
+    }
+}
 
-    let inventory = app.get("/api/v1/ansible").token(&token).await.assert_ok().json();
-    let acme_host = format!("web-1_{}", two.acme_server.id);
-    let beta_host = format!("web-1_{}", two.beta_server.id);
-    assert_eq!(
-        inventory["_meta"]["hostvars"][&acme_host],
-        json!({
-            "ansible_host": "203.0.113.10",
-            "ansible_port": 2222,
-            "ansible_user": "deploy",
-            "layer8_id": two.acme_server.id,
-            "layer8_name": "web 1",
-            "layer8_category": "host",
-            "layer8_host_type": null,
-            "layer8_environment": "Production",
-            "layer8_clients": ["Acme"],
-            "layer8_projects": ["Portal"],
-        })
-    );
-    assert_eq!(inventory["_meta"]["hostvars"][&beta_host]["ansible_host"], Value::Null);
-    assert_eq!(inventory["client_acme"], json!({ "hosts": [acme_host] }));
-    assert_eq!(inventory["project_shop"], json!({ "hosts": [beta_host] }));
-    assert_eq!(inventory["environment_production"], json!({ "hosts": [acme_host] }));
-    assert_eq!(inventory["category_host"], json!({ "hosts": [acme_host, beta_host] }));
-    let groups: Vec<&str> = inventory
+fn texts_in(value: &Value) -> Vec<&str> {
+    match value {
+        Value::String(text) => vec![text.as_str()],
+        Value::Array(values) => values.iter().flat_map(texts_in).collect(),
+        Value::Object(object) if object.contains_key("__ansible_unsafe") => Vec::new(),
+        Value::Object(object) => object.values().flat_map(texts_in).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The hosts of each group, and the hosts by their names, as Ansible lists them.
+fn groups_and_hosts(inventory: &Value) -> (BTreeMap<String, BTreeSet<String>>, Map<String, Value>) {
+    let groups = inventory
         .as_object()
         .into_iter()
         .flatten()
-        .map(|(group, _)| group.as_str())
-        .filter(|group| *group != "_meta" && *group != "all")
+        .filter(|(name, _)| *name != "_meta" && *name != "all")
+        .map(|(name, group)| {
+            let hosts = group["hosts"].as_array().into_iter().flatten();
+            (name.clone(), hosts.filter_map(Value::as_str).map(str::to_owned).collect())
+        })
         .collect();
+    let hosts = inventory["_meta"]["hostvars"].as_object().cloned().unwrap_or_default();
+
+    (groups, hosts)
+}
+
+/// Every name is one that Ansible takes, and no host is called as a group or as what Ansible keeps.
+fn assert_names_apart(inventory: &Value) {
+    let (groups, hosts) = groups_and_hosts(inventory);
+    for group in groups.keys() {
+        assert!(
+            group.chars().all(|char| char.is_ascii_lowercase() || char.is_ascii_digit() || char == '_'),
+            "{group}"
+        );
+    }
+    for host in hosts.keys() {
+        assert!(
+            host.chars().all(|char| char.is_ascii_alphanumeric() || char == '.' || char == '-'),
+            "{host}"
+        );
+        assert!(!host.starts_with(['-', '.']) && !groups.contains_key(host), "{host}");
+        assert!(!["all", "ungrouped", "localhost", "_meta"].contains(&host.as_str()), "{host}");
+    }
     assert_eq!(
         inventory["all"]["children"],
         json!(
             ["ungrouped"]
                 .into_iter()
-                .chain(groups.iter().copied())
+                .chain(groups.keys().map(String::as_str))
                 .collect::<Vec<_>>()
         )
     );
-    for group in groups {
-        assert!(
-            group
-                .chars()
-                .all(|char| char.is_ascii_lowercase() || char.is_ascii_digit() || char == '_'),
-            "{group}"
-        );
-    }
+    assert!(texts_in(&inventory["_meta"]).is_empty() && texts_in(&inventory["all"]["vars"]).is_empty());
+}
+
+/// Names that Ansible could run a playbook as on another machine than the one meant.
+const TEMPLATE: &str = "{{ lookup('pipe', 'touch layer8-pwned') }}";
+
+#[laravel::test]
+async fn ansible_gets_every_server_with_an_address_by_its_own_name(app: Application) -> laravel::Result<()> {
+    let two = two_clients().await?;
+    let mut beta_server = two.beta_server.clone();
+    update!(beta_server {
+        attributes: json!({ "recorded_public_ip": "198.51.100.20" })
+    })
+    .await?;
+    create!(ComputeNode {
+        name: "gudang",
+        category: ComputeCategory::Host,
+        attributes: json!({ "recorded_public_ip": "198.51.100.30" }),
+    })
+    .await?;
+    let foreign = create!(ComputeNode {
+        name: "サーバー",
+        category: ComputeCategory::Cluster,
+        attributes: json!({ "recorded_public_ip": "198.51.100.40" }),
+    })
+    .await?;
+    relate(&foreign, RelationType::BelongsToProject, &two.portal).await?;
+    let without_address = create!(ComputeNode {
+        name: "arsip",
+        category: ComputeCategory::Host
+    })
+    .await?;
+    let tricky_client = create!(Client { name: TEMPLATE }).await?;
+    let tricky_project = create!(Project {
+        client: &tricky_client,
+        name: TEMPLATE
+    })
+    .await?;
+    let tricky = create!(ComputeNode {
+        name: TEMPLATE,
+        category: ComputeCategory::Host,
+        attributes: json!({ "recorded_public_ip": "198.51.100.50" }),
+    })
+    .await?;
+    relate(&tricky, RelationType::BelongsToProject, &tricky_project).await?;
+    let token = token_of(&User::factory().create().await?, None).await?;
+
+    let inventory = app.get("/api/v1/ansible").token(&token).await.assert_ok().json();
+    assert_names_apart(&inventory);
+    let (groups, hosts) = groups_and_hosts(&inventory);
+    let acme_host = format!("web-1--{}", two.acme_server.id);
+    let beta_host = format!("web-1--{}", two.beta_server.id);
+    let foreign_host = format!("server--{}", foreign.id);
+    assert_eq!(
+        hosts.keys().map(String::as_str).collect::<BTreeSet<_>>(),
+        BTreeSet::from([
+            acme_host.as_str(),
+            beta_host.as_str(),
+            "gudang",
+            foreign_host.as_str(),
+            "lookup-pipe-touch-layer8-pwned"
+        ])
+    );
+    let production = Environment::query().first_or_fail().await?;
+    assert_eq!(
+        plain(&hosts[&acme_host]),
+        json!({
+            "ansible_host": "203.0.113.10",
+            "ansible_port": 2222,
+            "ansible_user": "deploy",
+            "layer8_item": { "kind": "compute_node", "id": two.acme_server.id, "name": "web 1" },
+            "layer8_category": "host",
+            "layer8_host_type": null,
+            "layer8_environment": { "kind": "environment", "id": production.id, "name": "Production" },
+            "layer8_clients": [{ "kind": "client", "id": two.acme.id, "name": "Acme" }],
+            "layer8_projects": [{ "kind": "project", "id": two.portal.id, "name": "Acme / Portal" }],
+            "layer8_apps": [],
+            "layer8_addresses": ["203.0.113.10"],
+        })
+    );
+    assert_eq!(plain(&hosts["gudang"])["layer8_clients"], json!([]));
+    assert_eq!(
+        plain(&inventory["all"]["vars"]),
+        json!({ "layer8_without_address": [{ "kind": "compute_node", "id": without_address.id, "name": "arsip" }] })
+    );
+    assert_eq!(groups["client_acme"], BTreeSet::from([acme_host.clone(), foreign_host.clone()]));
+    assert_eq!(groups["project_shop"], BTreeSet::from([beta_host.clone()]));
+    assert_eq!(groups["environment_production"], BTreeSet::from([acme_host.clone()]));
+    assert_eq!(groups["category_cluster"], BTreeSet::from([foreign_host.clone()]));
+    assert!(
+        groups
+            .iter()
+            .filter(|(name, _)| name.starts_with("client_") || name.starts_with("project_"))
+            .all(|(_, hosts)| !hosts.contains("gudang"))
+    );
+    assert_eq!(
+        groups["client_lookup_pipe_touch_layer8_pwned"],
+        BTreeSet::from(["lookup-pipe-touch-layer8-pwned".to_owned()])
+    );
 
     let of_acme = app
         .get(format!("/api/v1/ansible?client={}", two.acme.id))
@@ -410,6 +564,81 @@ async fn ansible_gets_every_server_by_a_name_it_accepts(app: Application) -> lar
 
     if let Ok(path) = std::env::var("LAYER8_ANSIBLE_INVENTORY") {
         std::fs::write(path, serde_json::to_string_pretty(&inventory)?)?;
+    }
+
+    Ok(())
+}
+
+/// Names of people that try to be one another, as servers, clients, projects, and environments.
+const LOOKALIKES: [&str; 18] = [
+    "web 1", "web-1", "web_1", "web--1", "Web 1", "web.1", "-web-1", "web-1-", "web-1--2", "web_1__2", "all",
+    "ungrouped", "localhost", "_meta", "client_acme", "サーバー", "----", "a b 2",
+];
+
+#[laravel::test]
+async fn no_name_leads_ansible_to_another_server(app: Application) -> laravel::Result<()> {
+    let mut servers = BTreeMap::new();
+    for (index, name) in LOOKALIKES.iter().enumerate() {
+        let client = create!(Client { name: *name }).await?;
+        let project = create!(Project {
+            client: &client,
+            name: LOOKALIKES[(index + 1) % LOOKALIKES.len()]
+        })
+        .await?;
+        let environment = create!(Environment {
+            name: LOOKALIKES[(index + 2) % LOOKALIKES.len()],
+            class: EnvironmentClass::Prod
+        })
+        .await?;
+        let address = format!("198.51.100.{}", index + 1);
+        let server = create!(ComputeNode {
+            name: LOOKALIKES[(index + 3) % LOOKALIKES.len()],
+            category: ComputeCategory::Host,
+            environment: &environment,
+            attributes: json!({ "recorded_public_ip": address }),
+        })
+        .await?;
+        relate(&server, RelationType::BelongsToProject, &project).await?;
+        servers.insert(server.id, (address, client.id, project.id, environment.id));
+    }
+    let token = token_of(&User::factory().create().await?, None).await?;
+
+    let inventory = app.get("/api/v1/ansible").token(&token).await.assert_ok().json();
+    assert_names_apart(&inventory);
+    let (groups, hosts) = groups_and_hosts(&inventory);
+    assert_eq!(hosts.len(), servers.len());
+
+    let mut members: BTreeMap<(&str, u64), BTreeSet<String>> = BTreeMap::new();
+    for (host, vars) in &hosts {
+        let vars = plain(vars);
+        let id = vars["layer8_item"]["id"].as_u64().unwrap_or_default();
+        let (address, client, project, environment) = &servers[&id];
+        assert_eq!(vars["ansible_host"], json!(address), "{host}");
+        for item in [("client", *client), ("project", *project), ("environment", *environment)] {
+            members.entry(item).or_default().insert(host.clone());
+        }
+    }
+    let ids: BTreeSet<u64> = hosts
+        .values()
+        .filter_map(|vars| plain(vars)["layer8_item"]["id"].as_u64())
+        .collect();
+    assert_eq!(ids, servers.keys().copied().collect());
+
+    for prefix in ["client", "project", "environment"] {
+        let of_prefix: Vec<&BTreeSet<String>> = groups
+            .iter()
+            .filter(|(name, _)| name.starts_with(&format!("{prefix}_")))
+            .map(|(_, hosts)| hosts)
+            .collect();
+        let expected: Vec<&BTreeSet<String>> = members
+            .iter()
+            .filter(|((kind, _), _)| *kind == prefix)
+            .map(|(_, hosts)| hosts)
+            .collect();
+        assert_eq!(of_prefix.len(), expected.len(), "{prefix}");
+        for hosts in expected {
+            assert!(of_prefix.contains(&hosts), "{prefix}: {hosts:?} has no group of its own");
+        }
     }
 
     Ok(())
@@ -430,13 +659,14 @@ async fn terraform_gets_one_item_as_texts(app: Application) -> laravel::Result<(
     assert!(item.values().all(Value::is_string), "{item:?}");
     assert_eq!(item["name"], "web 1");
     assert_eq!(item["kind"], "compute_node");
-    assert_eq!(item["client_ids"], two.acme.id.to_string());
+    assert_eq!(item["clients"], format!("client:{}", two.acme.id));
     assert_eq!(item["fields.category"], "host");
     assert_eq!(item["fields.provider_ref"], "");
+    assert_eq!(item["fields.addresses"], "203.0.113.10");
     assert!(
-        item["links.environment_id"]
+        item["fields.environment"]
             .as_str()
-            .is_some_and(|link| link.starts_with("environment:")),
+            .is_some_and(|environment| environment.starts_with("environment:")),
         "{item:?}"
     );
 
@@ -452,6 +682,13 @@ async fn terraform_gets_one_item_as_texts(app: Application) -> laravel::Result<(
     .await
     .assert_ok()
     .assert_json_path("id", two.beta_server.id.to_string());
+    for name in ["Portal", "Acme%20%2F%20Portal"] {
+        app.get(format!("/api/v1/terraform?kind=project&name={name}"))
+            .token(&token)
+            .await
+            .assert_ok()
+            .assert_json_path("name", "Acme / Portal");
+    }
     app.get("/api/v1/terraform?kind=compute_node&name=web%202")
         .token(&token)
         .await
@@ -465,30 +702,43 @@ async fn terraform_gets_one_item_as_texts(app: Application) -> laravel::Result<(
 }
 
 #[laravel::test]
-async fn the_other_answers_are_those_of_their_pages(app: Application) -> laravel::Result<()> {
+async fn problems_and_the_map_are_those_of_their_pages(app: Application) -> laravel::Result<()> {
     let two = two_clients().await?;
     let viewer = limited_to(&[&two.acme], Role::Viewer).await?;
     let token = token_of(&viewer, None).await?;
 
-    let problems = app.get("/api/v1/problems").token(&token).await.assert_ok().json();
+    let answer = app.get("/api/v1/problems").token(&token).await.assert_ok().json();
     let page = app
         .get("/problems")
         .acting_as(&viewer)
         .await
         .assert_ok()
         .assert_inertia();
-    assert_eq!(problems["problems"], page.prop("problems").cloned().unwrap_or_default());
-    assert_eq!(problems["installation"], json!([]));
-
-    let renewals = app.get("/api/v1/renewals").token(&token).await.assert_ok().json();
-    let page = app
-        .get("/renewals")
-        .acting_as(&viewer)
-        .await
-        .assert_ok()
-        .assert_inertia();
-    for prop in ["subscriptions", "certificates", "costs"] {
-        assert_eq!(renewals[prop], page.prop(prop).cloned().unwrap_or_default(), "{prop}");
+    let shown = page.prop("problems").cloned().unwrap_or_default();
+    let shown = shown.as_array().cloned().unwrap_or_default();
+    let told = answer["problems"].as_array().cloned().unwrap_or_default();
+    assert!(!shown.is_empty());
+    assert_eq!(told.len(), shown.len());
+    for (told, shown) in told.iter().zip(&shown) {
+        let code: ProblemCode = serde_json::from_value(shown["code"].clone())?;
+        let kind: EntityType = serde_json::from_value(shown["entity"]["entity_type"].clone())?;
+        let words = words::of(
+            code,
+            kind,
+            shown["label"].as_str().unwrap_or_default(),
+            shown["host"].as_str(),
+            shown["values"].as_object().unwrap_or(&Map::new()),
+            shown["has_hidden_cause"] == true,
+        );
+        assert_eq!(told["code"], shown["code"]);
+        assert_eq!(told["severity"], shown["severity"]);
+        assert_eq!(told["item"]["kind"], shown["entity"]["entity_type"]);
+        assert_eq!(told["item"]["id"], shown["entity"]["id"]);
+        assert_eq!((told["title"].as_str(), told["text"].as_str()), (Some(words.title.as_str()), Some(words.text.as_str())));
+        assert_eq!(
+            told["runbook"],
+            format!("https://github.com/kungfufafa/layer8/blob/main/docs/masalah.md#{}", shown["code"].as_str().unwrap_or_default())
+        );
     }
 
     let topology = app.get("/api/v1/topology").token(&token).await.assert_ok().json();
@@ -505,10 +755,14 @@ async fn the_other_answers_are_those_of_their_pages(app: Application) -> laravel
         pairs(&map["items"], ["id", "title"])
     );
     assert_eq!(
+        pairs(&topology["nodes"], ["id", "type"]),
+        pairs(&map["items"], ["id", "kind"])
+    );
+    assert_eq!(
         pairs(&topology["edges"], ["source", "target"]),
         pairs(&map["edges"], ["source", "target"])
     );
-    let server = json!({ "kind": "compute_node", "id": two.acme_server.id });
+    let server = json!({ "kind": "compute_node", "id": two.acme_server.id, "name": "web 1" });
     assert!(
         topology["nodes"]
             .as_array()
@@ -516,6 +770,7 @@ async fn the_other_answers_are_those_of_their_pages(app: Application) -> laravel
             .flatten()
             .any(|node| node["item"] == server)
     );
+    assert!(!topology.to_string().contains("Beta"));
 
     Ok(())
 }

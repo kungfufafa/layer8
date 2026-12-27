@@ -1,0 +1,174 @@
+{
+  "problems": [
+    {
+      "code": "spof_instance",
+      "severity": "warning",
+      "item": {
+        "kind": "workload",
+        "id": 1,
+        "name": "Portal (Production, /srv/portal) web"
+      },
+      "title": "Portal (Production, /srv/portal) web: hanya satu instance",
+      "text": "Aplikasi tier 1 ikut mati kalau instance ini mati.",
+      "since": null,
+      "runbook": "https://github.com/kungfufafa/layer8/blob/main/docs/masalah.md#spof_instance"
+    },
+    {
+      "code": "tier1_single_pic",
+      "severity": "warning",
+      "item": {
+        "kind": "deployment",
+        "id": 1,
+        "name": "Portal (Production, /srv/portal)"
+      },
+      "title": "Portal (Production, /srv/portal): PIC-nya hanya PIC utama",
+      "text": "Aplikasi tier 1 sebaiknya punya PIC cadangan.",
+      "since": null,
+      "runbook": "https://github.com/kungfufafa/layer8/blob/main/docs/masalah.md#tier1_single_pic"
+    },
+    {
+      "code": "paid_without_subscription",
+      "severity": "warning",
+      "item": {
+        "kind": "compute_node",
+        "id": 2,
+        "name": "arsip"
+      },
+      "title": "arsip: belum ada langganannya",
+      "text": "Tambahkan langganannya, atau tandai tidak berlaku kalau memang gratis.",
+      "since": null,
+      "runbook": "https://github.com/kungfufafa/layer8/blob/main/docs/masalah.md#paid_without_subscription"
+    },
+    {
+      "code": "paid_without_subscription",
+      "severity": "warning",
+      "item": {
+        "kind": "domain",
+        "id": 1,
+        "name": "contoh.id"
+      },
+      "title": "contoh.id: belum ada langganannya",
+      "text": "Tambahkan langganannya, atau tandai tidak berlaku kalau memang gratis.",
+      "since": null,
+      "runbook": "https://github.com/kungfufafa/layer8/blob/main/docs/masalah.md#paid_without_subscription"
+    },
+    {
+      "code": "paid_without_subscription",
+      "severity": "warning",
+      "item": {
+        "kind": "compute_node",
+        "id": 3,
+        "name": "db-1"
+      },
+      "title": "db-1: belum ada langganannya",
+      "text": "Tambahkan langganannya, atau tandai tidak berlaku kalau memang gratis.",
+      "since": null,
+      "runbook": "https://github.com/kungfufafa/layer8/blob/main/docs/masalah.md#paid_without_subscription"
+    },
+    {
+      "code": "spof_host",
+      "severity": "info",
+      "item": {
+        "kind": "workload",
+        "id": 1,
+        "name": "Portal (Production, /srv/portal) web"
+      },
+      "title": "Portal (Production, /srv/portal) web: bergantung pada satu server",
+      "text": "Aplikasi tier 1 ikut mati kalau web-1 mati.",
+      "since": null,
+      "runbook": "https://github.com/kungfufafa/layer8/blob/main/docs/masalah.md#spof_host"
+    },
+    {
+      "code": "compute_type_unknown",
+      "severity": "info",
+      "item": {
+        "kind": "compute_node",
+        "id": 2,
+        "name": "arsip"
+      },
+      "title": "arsip: jenis host belum diketahui",
+      "text": "VPS, VM, atau fisik?",
+      "since": null,
+      "runbook": "https://github.com/kungfufafa/layer8/blob/main/docs/masalah.md#compute_type_unknown"
+    },
+    {
+      "code": "compute_type_unknown",
+      "severity": "info",
+      "item": {
+        "kind": "compute_node",
+        "id": 3,
+        "name": "db-1"
+      },
+      "title": "db-1: jenis host belum diketahui",
+      "text": "VPS, VM, atau fisik?",
+      "since": null,
+      "runbook": "https://github.com/kungfufafa/layer8/blob/main/docs/masalah.md#compute_type_unknown"
+    },
+    {
+      "code": "compute_placement_unknown",
+      "severity": "info",
+      "item": {
+        "kind": "compute_node",
+        "id": 2,
+        "name": "arsip"
+      },
+      "title": "arsip: lokasinya belum diketahui",
+      "text": "Isi lokasi sendiri, provider, atau region-nya.",
+      "since": null,
+      "runbook": "https://github.com/kungfufafa/layer8/blob/main/docs/masalah.md#compute_placement_unknown"
+    },
+    {
+      "code": "compute_placement_unknown",
+      "severity": "info",
+      "item": {
+        "kind": "compute_node",
+        "id": 3,
+        "name": "db-1"
+      },
+      "title": "db-1: lokasinya belum diketahui",
+      "text": "Isi lokasi sendiri, provider, atau region-nya.",
+      "since": null,
+      "runbook": "https://github.com/kungfufafa/layer8/blob/main/docs/masalah.md#compute_placement_unknown"
+    },
+    {
+      "code": "project_missing",
+      "severity": "info",
+      "item": {
+        "kind": "compute_node",
+        "id": 2,
+        "name": "arsip"
+      },
+      "title": "arsip: belum masuk project",
+      "text": "Pilih project-nya.",
+      "since": null,
+      "runbook": "https://github.com/kungfufafa/layer8/blob/main/docs/masalah.md#project_missing"
+    },
+    {
+      "code": "project_missing",
+      "severity": "info",
+      "item": {
+        "kind": "compute_node",
+        "id": 3,
+        "name": "db-1"
+      },
+      "title": "db-1: belum masuk project",
+      "text": "Pilih project-nya.",
+      "since": null,
+      "runbook": "https://github.com/kungfufafa/layer8/blob/main/docs/masalah.md#project_missing"
+    }
+  ],
+  "interruptions": [
+    {
+      "about": "server",
+      "name": "db-1",
+      "item": {
+        "kind": "compute_node",
+        "id": 3,
+        "name": "db-1"
+      },
+      "source": null,
+      "failure": "unauthorized",
+      "since": "2027-01-10T08:00:00Z"
+    }
+  ]
+}

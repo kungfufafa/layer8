@@ -554,6 +554,7 @@ async fn pages_to_walk(app: &Application, alfa: &Alfa) -> laravel::Result<Vec<St
         "/changes?kind=storage".to_owned(),
         "/changes?kind=user".to_owned(),
         format!("/api/v1/inventory?client={}", ids["client"]),
+        "/api/v1/inventory?per_page=1000".to_owned(),
         format!(
             "/api/v1/inventory?client={}&kind=compute_node&per_page=1&page=2",
             alfa.client.id

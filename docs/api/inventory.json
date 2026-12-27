@@ -1,0 +1,987 @@
+{
+  "data": [
+    {
+      "kind": "domain",
+      "id": 1,
+      "name": "contoh.id",
+      "lifecycle": "active",
+      "clients": [
+        {
+          "kind": "client",
+          "id": 1,
+          "name": "Acme"
+        }
+      ],
+      "projects": [
+        {
+          "kind": "project",
+          "id": 1,
+          "name": "Acme / Portal"
+        }
+      ],
+      "tags": [
+        "produksi",
+        "utama"
+      ],
+      "notes": "Domain utama Portal.",
+      "attributes": {},
+      "fields": {
+        "nameservers": [
+          "ns1.example.com",
+          "ns2.example.com"
+        ],
+        "owner": "Tim infrastruktur",
+        "renewal_method": "kartu kredit"
+      },
+      "links": [
+        {
+          "relation": "registered_at",
+          "item": {
+            "kind": "provider",
+            "id": 1,
+            "name": "Contoh Cloud"
+          }
+        },
+        {
+          "relation": "dns_hosted_at",
+          "item": {
+            "kind": "provider",
+            "id": 1,
+            "name": "Contoh Cloud"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "subdomain",
+      "id": 1,
+      "name": "app.contoh.id",
+      "lifecycle": "active",
+      "clients": [
+        {
+          "kind": "client",
+          "id": 1,
+          "name": "Acme"
+        }
+      ],
+      "projects": [
+        {
+          "kind": "project",
+          "id": 1,
+          "name": "Acme / Portal"
+        }
+      ],
+      "tags": [],
+      "notes": "",
+      "attributes": {},
+      "fields": {
+        "hostname": "app.contoh.id",
+        "domain": {
+          "kind": "domain",
+          "id": 1,
+          "name": "contoh.id"
+        }
+      },
+      "links": []
+    },
+    {
+      "kind": "dns_record",
+      "id": 1,
+      "name": "app.contoh.id A",
+      "lifecycle": "active",
+      "clients": [
+        {
+          "kind": "client",
+          "id": 1,
+          "name": "Acme"
+        }
+      ],
+      "projects": [
+        {
+          "kind": "project",
+          "id": 1,
+          "name": "Acme / Portal"
+        }
+      ],
+      "tags": [],
+      "notes": "",
+      "attributes": {},
+      "fields": {
+        "subdomain": {
+          "kind": "subdomain",
+          "id": 1,
+          "name": "app.contoh.id"
+        },
+        "type": "A",
+        "value": "203.0.113.10",
+        "proxied": false
+      },
+      "links": [
+        {
+          "relation": "points_to",
+          "item": {
+            "kind": "ip",
+            "id": 1,
+            "name": "203.0.113.10"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "ip",
+      "id": 1,
+      "name": "203.0.113.10",
+      "lifecycle": "active",
+      "clients": [
+        {
+          "kind": "client",
+          "id": 1,
+          "name": "Acme"
+        }
+      ],
+      "projects": [
+        {
+          "kind": "project",
+          "id": 1,
+          "name": "Acme / Portal"
+        }
+      ],
+      "tags": [],
+      "notes": "",
+      "attributes": {},
+      "fields": {
+        "address": "203.0.113.10",
+        "network": {
+          "kind": "network",
+          "id": 1,
+          "name": "Publik"
+        },
+        "exposure": "public"
+      },
+      "links": []
+    },
+    {
+      "kind": "network",
+      "id": 1,
+      "name": "Publik",
+      "lifecycle": "active",
+      "clients": [
+        {
+          "kind": "client",
+          "id": 1,
+          "name": "Acme"
+        }
+      ],
+      "projects": [
+        {
+          "kind": "project",
+          "id": 1,
+          "name": "Acme / Portal"
+        }
+      ],
+      "tags": [],
+      "notes": "",
+      "attributes": {},
+      "fields": {
+        "cidr": "203.0.113.0/24",
+        "gateway": "203.0.113.1",
+        "vlan": "10"
+      },
+      "links": []
+    },
+    {
+      "kind": "hop",
+      "id": 1,
+      "name": "nginx",
+      "lifecycle": "active",
+      "clients": [
+        {
+          "kind": "client",
+          "id": 1,
+          "name": "Acme"
+        }
+      ],
+      "projects": [
+        {
+          "kind": "project",
+          "id": 1,
+          "name": "Acme / Portal"
+        }
+      ],
+      "tags": [],
+      "notes": "",
+      "attributes": {},
+      "fields": {
+        "category": "proxy",
+        "type": "nginx",
+        "tls_mode": "terminate",
+        "config_location": "/etc/nginx/sites-enabled/portal",
+        "managed_by": "Tim ops"
+      },
+      "links": [
+        {
+          "relation": "runs_on",
+          "item": {
+            "kind": "compute_node",
+            "id": 1,
+            "name": "web-1"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "hop",
+      "id": 2,
+      "name": "cloudflare",
+      "lifecycle": "active",
+      "clients": [
+        {
+          "kind": "client",
+          "id": 1,
+          "name": "Acme"
+        }
+      ],
+      "projects": [
+        {
+          "kind": "project",
+          "id": 1,
+          "name": "Acme / Portal"
+        }
+      ],
+      "tags": [],
+      "notes": "",
+      "attributes": {},
+      "fields": {
+        "category": "forwarding",
+        "type": "cloudflare",
+        "tls_mode": null,
+        "config_location": null,
+        "managed_by": null
+      },
+      "links": []
+    },
+    {
+      "kind": "hop_listener",
+      "id": 1,
+      "name": "nginx :443",
+      "lifecycle": "active",
+      "clients": [
+        {
+          "kind": "client",
+          "id": 1,
+          "name": "Acme"
+        }
+      ],
+      "projects": [
+        {
+          "kind": "project",
+          "id": 1,
+          "name": "Acme / Portal"
+        }
+      ],
+      "tags": [],
+      "notes": "",
+      "attributes": {},
+      "fields": {
+        "hop": {
+          "kind": "hop",
+          "id": 1,
+          "name": "nginx"
+        },
+        "ip": {
+          "kind": "ip",
+          "id": 1,
+          "name": "203.0.113.10"
+        },
+        "port": 443,
+        "protocol": "https"
+      },
+      "links": []
+    },
+    {
+      "kind": "hop_rule",
+      "id": 1,
+      "name": "app.contoh.id/ @ nginx :443",
+      "lifecycle": "active",
+      "clients": [
+        {
+          "kind": "client",
+          "id": 1,
+          "name": "Acme"
+        }
+      ],
+      "projects": [
+        {
+          "kind": "project",
+          "id": 1,
+          "name": "Acme / Portal"
+        }
+      ],
+      "tags": [],
+      "notes": "",
+      "attributes": {},
+      "fields": {
+        "listener": {
+          "kind": "hop_listener",
+          "id": 1,
+          "name": "nginx :443"
+        },
+        "match_host": "app.contoh.id",
+        "match_path": "/",
+        "target_hop": {
+          "kind": "hop",
+          "id": 2,
+          "name": "cloudflare"
+        },
+        "target_workload": {
+          "kind": "workload",
+          "id": 1,
+          "name": "Portal (Production, /srv/portal) web"
+        },
+        "target_port": 8080
+      },
+      "links": []
+    },
+    {
+      "kind": "certificate",
+      "id": 1,
+      "name": "contoh.id, app.contoh.id",
+      "lifecycle": "active",
+      "clients": [
+        {
+          "kind": "client",
+          "id": 1,
+          "name": "Acme"
+        }
+      ],
+      "projects": [
+        {
+          "kind": "project",
+          "id": 1,
+          "name": "Acme / Portal"
+        }
+      ],
+      "tags": [],
+      "notes": "",
+      "attributes": {},
+      "fields": {
+        "listener": {
+          "kind": "hop_listener",
+          "id": 1,
+          "name": "nginx :443"
+        },
+        "hostnames": [
+          "contoh.id",
+          "app.contoh.id"
+        ],
+        "issuer": "Let's Encrypt",
+        "auto_renew": true,
+        "renewal_method": "certbot",
+        "expires_on": "2027-02-20"
+      },
+      "links": []
+    },
+    {
+      "kind": "compute_node",
+      "id": 1,
+      "name": "web-1",
+      "lifecycle": "active",
+      "clients": [
+        {
+          "kind": "client",
+          "id": 1,
+          "name": "Acme"
+        }
+      ],
+      "projects": [
+        {
+          "kind": "project",
+          "id": 1,
+          "name": "Acme / Portal"
+        }
+      ],
+      "tags": [],
+      "notes": "",
+      "attributes": {
+        "recorded_public_ip": "203.0.113.10"
+      },
+      "fields": {
+        "category": "host",
+        "purpose": "web",
+        "host_type": "vps",
+        "environment": {
+          "kind": "environment",
+          "id": 1,
+          "name": "Production"
+        },
+        "provider": {
+          "kind": "provider",
+          "id": 1,
+          "name": "Contoh Cloud"
+        },
+        "provider_ref": "1001",
+        "region": "Jakarta",
+        "site": "Ruang server kantor",
+        "ownership": "paid",
+        "addresses": [
+          "203.0.113.10"
+        ],
+        "apps": [
+          {
+            "kind": "app",
+            "id": 1,
+            "name": "Portal"
+          }
+        ]
+      },
+      "links": []
+    },
+    {
+      "kind": "compute_node",
+      "id": 2,
+      "name": "arsip",
+      "lifecycle": "active",
+      "clients": [],
+      "projects": [],
+      "tags": [],
+      "notes": "",
+      "attributes": {},
+      "fields": {
+        "category": "host",
+        "purpose": "",
+        "host_type": null,
+        "environment": null,
+        "provider": null,
+        "provider_ref": null,
+        "region": null,
+        "site": null,
+        "ownership": null,
+        "addresses": [],
+        "apps": []
+      },
+      "links": []
+    },
+    {
+      "kind": "compute_node",
+      "id": 3,
+      "name": "db-1",
+      "lifecycle": "active",
+      "clients": [],
+      "projects": [],
+      "tags": [],
+      "notes": "",
+      "attributes": {},
+      "fields": {
+        "category": "host",
+        "purpose": "",
+        "host_type": null,
+        "environment": {
+          "kind": "environment",
+          "id": 1,
+          "name": "Production"
+        },
+        "provider": null,
+        "provider_ref": null,
+        "region": null,
+        "site": null,
+        "ownership": null,
+        "addresses": [
+          "10.0.0.5"
+        ],
+        "apps": []
+      },
+      "links": []
+    },
+    {
+      "kind": "app",
+      "id": 1,
+      "name": "Portal",
+      "lifecycle": "active",
+      "clients": [
+        {
+          "kind": "client",
+          "id": 1,
+          "name": "Acme"
+        }
+      ],
+      "projects": [
+        {
+          "kind": "project",
+          "id": 1,
+          "name": "Acme / Portal"
+        }
+      ],
+      "tags": [],
+      "notes": "",
+      "attributes": {},
+      "fields": {
+        "version": "2.4",
+        "tier": 1,
+        "framework": "laravel"
+      },
+      "links": []
+    },
+    {
+      "kind": "deployment",
+      "id": 1,
+      "name": "Portal (Production, /srv/portal)",
+      "lifecycle": "active",
+      "clients": [
+        {
+          "kind": "client",
+          "id": 1,
+          "name": "Acme"
+        }
+      ],
+      "projects": [
+        {
+          "kind": "project",
+          "id": 1,
+          "name": "Acme / Portal"
+        }
+      ],
+      "tags": [],
+      "notes": "",
+      "attributes": {},
+      "fields": {
+        "app": {
+          "kind": "app",
+          "id": 1,
+          "name": "Portal"
+        },
+        "environment": {
+          "kind": "environment",
+          "id": 1,
+          "name": "Production"
+        },
+        "location": "/srv/portal",
+        "environment_name": "production"
+      },
+      "links": [
+        {
+          "relation": "depends_on",
+          "item": {
+            "kind": "external_service",
+            "id": 1,
+            "name": "Payment gateway"
+          }
+        },
+        {
+          "relation": "owned_by",
+          "item": {
+            "kind": "team",
+            "id": 1,
+            "name": "Platform"
+          }
+        },
+        {
+          "relation": "assigned_to",
+          "item": {
+            "kind": "person",
+            "id": 1,
+            "name": "PIC utama"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "workload",
+      "id": 1,
+      "name": "Portal (Production, /srv/portal) web",
+      "lifecycle": "active",
+      "clients": [
+        {
+          "kind": "client",
+          "id": 1,
+          "name": "Acme"
+        }
+      ],
+      "projects": [
+        {
+          "kind": "project",
+          "id": 1,
+          "name": "Acme / Portal"
+        }
+      ],
+      "tags": [],
+      "notes": "",
+      "attributes": {},
+      "fields": {
+        "deployment": {
+          "kind": "deployment",
+          "id": 1,
+          "name": "Portal (Production, /srv/portal)"
+        },
+        "role": "web",
+        "runtime_category": "process",
+        "runtime": "php-fpm",
+        "listen_address": "127.0.0.1",
+        "listen_port": 8080,
+        "socket": "/run/php/php-fpm.sock",
+        "instances": 2,
+        "min_instances": 1,
+        "max_instances": 4
+      },
+      "links": [
+        {
+          "relation": "runs_on",
+          "item": {
+            "kind": "compute_node",
+            "id": 1,
+            "name": "web-1"
+          }
+        },
+        {
+          "relation": "binds_to",
+          "item": {
+            "kind": "data_resource",
+            "id": 1,
+            "name": "postgres / portal"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "data_store",
+      "id": 1,
+      "name": "postgres",
+      "lifecycle": "active",
+      "clients": [
+        {
+          "kind": "client",
+          "id": 1,
+          "name": "Acme"
+        }
+      ],
+      "projects": [
+        {
+          "kind": "project",
+          "id": 1,
+          "name": "Acme / Portal"
+        }
+      ],
+      "tags": [],
+      "notes": "",
+      "attributes": {},
+      "fields": {
+        "category": "database",
+        "type": "postgresql",
+        "backup_schedule": "Setiap hari 02.00",
+        "backup_target": "S3 kantor",
+        "last_restore_test": "2026-12-01"
+      },
+      "links": [
+        {
+          "relation": "runs_on",
+          "item": {
+            "kind": "compute_node",
+            "id": 1,
+            "name": "web-1"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "data_resource",
+      "id": 1,
+      "name": "postgres / portal",
+      "lifecycle": "active",
+      "clients": [
+        {
+          "kind": "client",
+          "id": 1,
+          "name": "Acme"
+        }
+      ],
+      "projects": [
+        {
+          "kind": "project",
+          "id": 1,
+          "name": "Acme / Portal"
+        }
+      ],
+      "tags": [],
+      "notes": "",
+      "attributes": {},
+      "fields": {
+        "data_store": {
+          "kind": "data_store",
+          "id": 1,
+          "name": "postgres"
+        },
+        "type": "database"
+      },
+      "links": []
+    },
+    {
+      "kind": "external_service",
+      "id": 1,
+      "name": "Payment gateway",
+      "lifecycle": "active",
+      "clients": [
+        {
+          "kind": "client",
+          "id": 1,
+          "name": "Acme"
+        }
+      ],
+      "projects": [
+        {
+          "kind": "project",
+          "id": 1,
+          "name": "Acme / Portal"
+        }
+      ],
+      "tags": [],
+      "notes": "",
+      "attributes": {},
+      "fields": {
+        "type": "payment"
+      },
+      "links": []
+    },
+    {
+      "kind": "policy",
+      "id": 1,
+      "name": "SSH hanya dari VPN",
+      "lifecycle": "active",
+      "clients": [
+        {
+          "kind": "client",
+          "id": 1,
+          "name": "Acme"
+        }
+      ],
+      "projects": [
+        {
+          "kind": "project",
+          "id": 1,
+          "name": "Acme / Portal"
+        }
+      ],
+      "tags": [],
+      "notes": "",
+      "attributes": {},
+      "fields": {
+        "category": "firewall",
+        "type": "ufw"
+      },
+      "links": [
+        {
+          "relation": "protects",
+          "item": {
+            "kind": "compute_node",
+            "id": 1,
+            "name": "web-1"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "provider",
+      "id": 1,
+      "name": "Contoh Cloud",
+      "lifecycle": "active",
+      "clients": [
+        {
+          "kind": "client",
+          "id": 1,
+          "name": "Acme"
+        }
+      ],
+      "projects": [
+        {
+          "kind": "project",
+          "id": 1,
+          "name": "Acme / Portal"
+        }
+      ],
+      "tags": [],
+      "notes": "",
+      "attributes": {},
+      "fields": {
+        "services": [
+          "vps",
+          "dns"
+        ],
+        "account": "Akun infrastruktur",
+        "manage_url": "https://panel.example.com",
+        "access_how": "Di password manager, folder Infra",
+        "nameserver_suffixes": [
+          "ns1.example.com",
+          "ns2.example.com"
+        ]
+      },
+      "links": []
+    },
+    {
+      "kind": "subscription",
+      "id": 1,
+      "name": "VPS 4 GB",
+      "lifecycle": "active",
+      "clients": [
+        {
+          "kind": "client",
+          "id": 1,
+          "name": "Acme"
+        }
+      ],
+      "projects": [
+        {
+          "kind": "project",
+          "id": 1,
+          "name": "Acme / Portal"
+        }
+      ],
+      "tags": [],
+      "notes": "",
+      "attributes": {},
+      "fields": {
+        "provider": {
+          "kind": "provider",
+          "id": 1,
+          "name": "Contoh Cloud"
+        },
+        "service": "vps",
+        "plan": "VPS 4 GB",
+        "provider_ref": "C-1001",
+        "starts_on": "2026-02-01",
+        "billing_cycle": "monthly",
+        "cycle_months": 1,
+        "price": {
+          "amount": "12.50",
+          "currency": "USD"
+        },
+        "expires_on": "2027-02-01",
+        "auto_renew": true,
+        "renewal_url": "https://panel.example.com/billing",
+        "payment_method": "Kartu kredit",
+        "owner": "Tim infrastruktur"
+      },
+      "links": [
+        {
+          "relation": "covers",
+          "item": {
+            "kind": "compute_node",
+            "id": 1,
+            "name": "web-1"
+          }
+        },
+        {
+          "relation": "covers",
+          "item": {
+            "kind": "certificate",
+            "id": 1,
+            "name": "contoh.id, app.contoh.id"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "client",
+      "id": 1,
+      "name": "Acme",
+      "lifecycle": "active",
+      "clients": [
+        {
+          "kind": "client",
+          "id": 1,
+          "name": "Acme"
+        }
+      ],
+      "projects": [
+        {
+          "kind": "project",
+          "id": 1,
+          "name": "Acme / Portal"
+        }
+      ],
+      "tags": [],
+      "notes": "",
+      "attributes": {},
+      "fields": {
+        "contact": "Tim infrastruktur"
+      },
+      "links": []
+    },
+    {
+      "kind": "project",
+      "id": 1,
+      "name": "Acme / Portal",
+      "lifecycle": "active",
+      "clients": [
+        {
+          "kind": "client",
+          "id": 1,
+          "name": "Acme"
+        }
+      ],
+      "projects": [
+        {
+          "kind": "project",
+          "id": 1,
+          "name": "Acme / Portal"
+        }
+      ],
+      "tags": [],
+      "notes": "",
+      "attributes": {},
+      "fields": {
+        "client": {
+          "kind": "client",
+          "id": 1,
+          "name": "Acme"
+        }
+      },
+      "links": []
+    },
+    {
+      "kind": "environment",
+      "id": 1,
+      "name": "Production",
+      "lifecycle": "active",
+      "clients": [],
+      "projects": [],
+      "tags": [],
+      "notes": "",
+      "attributes": {},
+      "fields": {
+        "class": "prod"
+      },
+      "links": []
+    },
+    {
+      "kind": "team",
+      "id": 1,
+      "name": "Platform",
+      "lifecycle": "active",
+      "clients": [],
+      "projects": [],
+      "tags": [],
+      "notes": "",
+      "attributes": {},
+      "fields": {},
+      "links": []
+    },
+    {
+      "kind": "person",
+      "id": 1,
+      "name": "PIC utama",
+      "lifecycle": "active",
+      "clients": [],
+      "projects": [],
+      "tags": [],
+      "notes": "",
+      "attributes": {},
+      "fields": {
+        "active": true
+      },
+      "links": []
+    }
+  ],
+  "total": 27,
+  "per_page": 1000,
+  "current_page": 1,
+  "last_page": 1,
+  "next_page_url": null
+}

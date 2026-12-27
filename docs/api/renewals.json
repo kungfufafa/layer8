@@ -1,0 +1,74 @@
+{
+  "subscriptions": [
+    {
+      "item": {
+        "kind": "subscription",
+        "id": 1,
+        "name": "VPS 4 GB"
+      },
+      "provider": {
+        "kind": "provider",
+        "id": 1,
+        "name": "Contoh Cloud"
+      },
+      "expires_on": "2027-02-01",
+      "days_left": 17,
+      "auto_renew": true,
+      "renewal_url": "https://panel.example.com/billing",
+      "price": {
+        "amount": "12.50",
+        "currency": "USD"
+      },
+      "monthly": {
+        "amount": "12.50",
+        "currency": "USD"
+      },
+      "covers": [
+        {
+          "kind": "compute_node",
+          "id": 1,
+          "name": "web-1"
+        },
+        {
+          "kind": "certificate",
+          "id": 1,
+          "name": "contoh.id, app.contoh.id"
+        }
+      ]
+    }
+  ],
+  "certificates": [
+    {
+      "item": {
+        "kind": "certificate",
+        "id": 1,
+        "name": "contoh.id, app.contoh.id"
+      },
+      "hostnames": [
+        "contoh.id",
+        "app.contoh.id"
+      ],
+      "issuer": "Let's Encrypt",
+      "auto_renew": true,
+      "expires_on": "2027-02-20",
+      "days_left": 36,
+      "read_from": null
+    }
+  ],
+  "costs": [
+    {
+      "project": {
+        "kind": "project",
+        "id": 1,
+        "name": "Acme / Portal"
+      },
+      "monthly": [
+        {
+          "amount": "12.50",
+          "currency": "USD"
+        }
+      ],
+      "unpriced": []
+    }
+  ]
+}
