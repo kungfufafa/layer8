@@ -440,6 +440,57 @@ async fn proxmox_reports_its_nodes_and_what_runs_on_them(app: Application) -> la
     Ok(())
 }
 
+/// A guest reports its own addresses, so whoever runs it can report anything, such as an option for `ssh`.
+#[laravel::test]
+async fn what_a_guest_reports_that_isnt_an_address_is_left_out(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let guests = json!([
+        node(),
+        { "type": "qemu", "id": "qemu/101", "vmid": 101, "node": "pve", "name": "web", "status": "running", "template": 0, "uptime": 100 },
+        { "type": "lxc", "id": "lxc/102", "vmid": 102, "node": "pve", "name": "db", "status": "running", "template": 0, "uptime": 100 },
+    ]);
+    let _http = client::fake()
+        .with("192.0.2.1:8006/api2/json/cluster/resources", json!({ "data": guests }))
+        .with(
+            "192.0.2.1:8006/api2/json/nodes/pve/qemu/101/agent/network-get-interfaces",
+            json!({ "data": { "result": [
+                { "name": "eth0", "ip-addresses": [
+                    { "ip-address": "-oProxyCommand=touch layer8-pwned", "ip-address-type": "ipv4" },
+                    { "ip-address": "10.0.0.300", "ip-address-type": "ipv4" },
+                    { "ip-address": "10.0.0.8", "ip-address-type": "ipv4" },
+                ] },
+            ] } }),
+        )
+        .with(
+            "192.0.2.1:8006/api2/json/nodes/pve/qemu/101/agent/get-osinfo",
+            client::response().status(403),
+        )
+        .with(
+            "192.0.2.1:8006/api2/json/nodes/pve/lxc/102/interfaces",
+            json!({ "data": [
+                { "name": "eth0", "inet": "-oProxyCommand=touch layer8-pwned/24" },
+                { "name": "eth1", "inet": "10.0.0.9/24" },
+            ] }),
+        );
+    app.post("/linked-accounts")
+        .json(account("layer8@pve!read=token"))
+        .acting_as(&user)
+        .await
+        .assert_valid(&[]);
+    apply_all().await?;
+
+    assert_eq!(
+        specs(server("qemu/101").await?.id).await?["addresses"],
+        json!(["10.0.0.8"])
+    );
+    assert_eq!(
+        specs(server("lxc/102").await?.id).await?["addresses"],
+        json!(["10.0.0.9"])
+    );
+
+    Ok(())
+}
+
 #[laravel::test]
 async fn a_proxmox_token_must_work_where_it_is_used(app: Application) -> laravel::Result<()> {
     let user = User::factory().create().await?;
