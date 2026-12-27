@@ -32,10 +32,30 @@ pub fn start_folder(destination: &BackupDestination) -> (String, Vec<String>) {
     }
 }
 
-/// The folder of Layer8's own backups, one for each server whose databases are backed up there, and the
-/// folder of every backup that's kept there, whose server may have been renamed or removed since.
+/// The backups in sight where a storage is looked through. Every storage that starts at the same place counts,
+/// such as a second login to the same Drive for the team's files, whose page would show the other's backups.
 pub async fn backup_folders(destination: &BackupDestination) -> laravel::Result<BackupFolders> {
-    let (_, folder) = start_folder(destination);
+    let (start, _) = start_folder(destination);
+    let mut folders = BTreeSet::new();
+
+    for storage in BackupDestination::query()
+        .filter(BackupDestination::kind.eq(destination.kind))
+        .get()
+        .await?
+    {
+        let (other_start, folder) = start_folder(&storage);
+
+        if other_start == start {
+            folders.extend(kept_in(&storage, &folder).await?);
+        }
+    }
+
+    Ok(BackupFolders(folders))
+}
+
+/// The folder of Layer8's own backups in a storage, one for each server whose databases are backed up there,
+/// and the folder of every backup that's kept there, whose server may have been renamed or removed since.
+async fn kept_in(destination: &BackupDestination, folder: &[String]) -> laravel::Result<Vec<Vec<String>>> {
     let servers: Vec<u64> = BackupPlan::query()
         .filter(BackupPlan::backup_destination_id.eq(destination.id))
         .pluck(BackupPlan::compute_node_id)
@@ -53,15 +73,13 @@ pub async fn backup_folders(destination: &BackupDestination) -> laravel::Result<
         .flat_map(|backup| &backup.files.0)
         .filter_map(|file| file.path.split('/').next().map(str::to_owned));
 
-    let folders = [SELF_BACKUP_FOLDER.to_owned()]
+    Ok([SELF_BACKUP_FOLDER.to_owned()]
         .into_iter()
         .chain(server_names.iter().map(|name| file_name(name)))
         .chain(kept)
         .filter(|name| !name.is_empty())
-        .map(|name| lowercase([folder.as_slice(), &[name]].concat().iter()))
-        .collect();
-
-    Ok(BackupFolders(folders))
+        .map(|name| lowercase([folder, &[name]].concat().iter()))
+        .collect())
 }
 
 impl BackupFolders {

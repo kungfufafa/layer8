@@ -460,6 +460,49 @@ async fn the_folders_of_backed_up_servers_are_backups_too(app: Application) -> l
 }
 
 #[laravel::test]
+async fn the_backups_of_another_storage_on_the_same_login_are_backups_too(app: Application) -> laravel::Result<()> {
+    let folder = office();
+    let kept = folder.path().join("cadangan/layer8/layer8-2026.sqlite.gz");
+    fs::create_dir_all(kept.parent().expect("a file is in a folder"))?;
+    fs::write(&kept, "cadangan lain")?;
+    let _rclone = server(folder.path());
+    let office = storage("Kantor", Access::AllFiles).await?;
+    create!(BackupDestination {
+        name: "Cadangan",
+        kind: DestinationKind::Sftp,
+        config: crypt::encrypt_string(CONFIG)?,
+        folder: "cadangan",
+        access: Access::BackupsOnly,
+        checked_at: laravel::now().timestamp(),
+    })
+    .await?;
+    let manager = given(&office, Role::Editor, StorageAbility::Manage).await?;
+    let admin = User::factory().create().await?;
+
+    assert_eq!(
+        names(&listing(&app, &manager, &folder_at(&office, "")).await),
+        ["arsip"]
+    );
+    assert_eq!(
+        names(&listing(&app, &admin, &folder_at(&office, "cadangan")).await),
+        ["layer8"]
+    );
+    let searched = listing(&app, &manager, &format!("{}&search=layer8", folder_at(&office, ""))).await;
+    assert_eq!(names(&searched), Vec::<String>::new());
+    app.get(file_at(&office, "cadangan/layer8/layer8-2026.sqlite.gz"))
+        .acting_as(&manager)
+        .await
+        .assert_not_found();
+    app.delete(file_at(&office, "cadangan"))
+        .acting_as(&admin)
+        .await
+        .assert_redirect();
+    assert!(kept.is_file());
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn what_others_read_is_the_same_whatever_the_backups_hold(app: Application) -> laravel::Result<()> {
     let folder = office();
     let _rclone = server(folder.path());
