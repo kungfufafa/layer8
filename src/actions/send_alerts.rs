@@ -69,11 +69,7 @@ async fn decide() -> laravel::Result<()> {
             group.alert(AlertKind::Down, &targets),
             &group.about(Subject::Down),
             async || {
-                update!(Outage::query().filter(Outage::id.is_in(group.ids())) {
-                    is_announced: true,
-                    tracks_delivery: true,
-                })
-                .await?;
+                update!(Outage::query().filter(Outage::id.is_in(group.ids())) { is_announced: true }).await?;
                 Ok(())
             },
         )

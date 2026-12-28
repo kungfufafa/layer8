@@ -329,7 +329,6 @@ struct Facts {
     certificates: HashMap<u64, Option<i64>>,
     /// Every sending about the monitors whose outages ended, for what each channel last heard about them.
     heard: Vec<AlertSending>,
-    told_before_tracking: BTreeSet<u64>,
 }
 
 impl Facts {
@@ -361,7 +360,6 @@ impl Facts {
         };
         let watched: BTreeSet<u64> = outages.values().map(|outage| outage.monitor_id).collect();
         let mut latest = HashMap::new();
-        let mut told_before_tracking = BTreeSet::new();
         if !watched.is_empty() {
             for outage in Outage::query()
                 .filter(Outage::monitor_id.is_in(watched.clone()))
@@ -370,9 +368,6 @@ impl Facts {
             {
                 let newest = latest.entry(outage.monitor_id).or_insert(outage.id);
                 *newest = (*newest).max(outage.id);
-                if outage.is_announced && !outage.tracks_delivery {
-                    told_before_tracking.insert(outage.monitor_id);
-                }
             }
         }
         let certificates = match monitor_ids.is_empty() {
@@ -412,7 +407,6 @@ impl Facts {
             latest,
             certificates,
             heard,
-            told_before_tracking,
         })
     }
 
@@ -441,7 +435,7 @@ impl Facts {
             return false;
         }
 
-        last_word_is_down(channel_id, outage.monitor_id, &self.heard, &self.told_before_tracking)
+        last_word_is_down(channel_id, outage.monitor_id, &self.heard)
     }
 
     fn already_up(&self, channel_id: u64, outage_id: u64) -> bool {
@@ -454,26 +448,16 @@ impl Facts {
     }
 }
 
-/// A channel's last word about a monitor is down when the last sending it heard or will hear says down, or when
-/// nothing was recorded because it was told before sendings were remembered.
-fn last_word_is_down(
-    channel_id: u64,
-    monitor_id: u64,
-    heard: &[AlertSending],
-    told_before_tracking: &BTreeSet<u64>,
-) -> bool {
+fn last_word_is_down(channel_id: u64, monitor_id: u64, heard: &[AlertSending]) -> bool {
     let monitor = Subject::Monitor(monitor_id).to_string();
-    match heard
+    heard
         .iter()
         .filter(|sending| sending.notification_channel_id == channel_id && sending.subjects.contains(&monitor))
         .filter(|sending| {
             sending.state == SendingState::Sent || (tells_down(sending) && WAITING.contains(&sending.state))
         })
         .max_by_key(|sending| sending.id)
-    {
-        Some(sending) => tells_down(sending),
-        None => told_before_tracking.contains(&monitor_id),
-    }
+        .is_some_and(tells_down)
 }
 
 /// Whether a sending tells that something went down, rather than that it came up.

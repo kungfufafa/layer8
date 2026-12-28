@@ -313,27 +313,6 @@ async fn a_problem_told_before_the_upgrade_is_not_told_again(app: Application) -
     Ok(())
 }
 
-/// An installation from before sendings that told its chat that the shop is down hears that it's up again,
-/// although no sending remembers telling it.
-#[laravel::test]
-async fn a_site_down_before_the_upgrade_is_told_up_after_it(app: Application) -> laravel::Result<()> {
-    add_telegram(&app, &User::factory().create().await?).await?;
-    shop().await?;
-    app.travel_to(at("2026-12-24T03:00:00Z"));
-    run(&app, 1, MINUTE, 200, false).await?;
-    run(&app, 5, MINUTE, 502, false).await?;
-    assert_eq!(Outage::query().count().await?, 1);
-    AlertSending::query().filter(AlertSending::id.gt(0)).delete().await?;
-    let mut legacy = Outage::query().first_or_fail().await?;
-    update!(legacy { tracks_delivery: false }).await?;
-
-    let heard = run(&app, 3, MINUTE, 200, true).await?;
-
-    assert_eq!(heard, ["NYALA shop.example.com"]);
-
-    Ok(())
-}
-
 /// What a webhook was sent, by the id of its sending.
 #[derive(Clone)]
 struct Receiver {
@@ -781,39 +760,6 @@ async fn cleanup_keeps_the_last_word_of_every_site_a_grouped_down_still_names(ap
     assert_eq!(inbox.heard().len(), 2, "{:?}", inbox.heard());
     Ok(())
 }
-
-#[laravel::test]
-async fn a_pre_upgrade_outage_that_flaps_in_a_window_still_hears_up(app: Application) -> laravel::Result<()> {
-    let admin = User::factory().create().await?;
-    app.travel_to(at("2026-12-24T03:00:00Z"));
-    shop().await?;
-    add_telegram(&app, &admin).await?;
-    run(&app, 1, MINUTE, 200, true).await?;
-    run(&app, 5, MINUTE, 502, true).await?;
-    AlertSending::query().filter(AlertSending::id.gt(0)).delete().await?;
-    let mut legacy = Outage::query().first_or_fail().await?;
-    update!(legacy { tracks_delivery: false }).await?;
-    let server = ComputeNode::query().first().await?;
-    if let Some(server) = server {
-        mute_server(&app, &admin, &server).await?;
-    } else {
-        app.post("/maintenance-windows")
-            .json(json!({ "reason": "Ganti disk", "everything": true, "ends_at": laravel::now().timestamp() + 2.hours() }))
-            .acting_as(&admin)
-            .await
-            .assert_valid(&[]);
-    }
-    run(&app, 3, MINUTE, 200, true).await?;
-    run(&app, 4, MINUTE, 502, true).await?;
-    run(&app, 3, MINUTE, 200, true).await?;
-    app.travel(2.hours());
-    let heard = run(&app, 3, MINUTE, 200, true).await?;
-    assert_eq!(heard, [UP]);
-
-    Ok(())
-}
-
-const UP: &str = "NYALA shop.example.com";
 
 #[laravel::test]
 async fn generated_recoveries_name_exactly_the_sites_whose_last_word_is_down(app: Application) -> laravel::Result<()> {
