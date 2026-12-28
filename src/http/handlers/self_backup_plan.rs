@@ -5,7 +5,7 @@ use laravel::prelude::*;
 use crate::actions::start_due_self_backup;
 use crate::http::inventory::toast;
 use crate::models::{BackupDestination, Frequency, SelfBackupPlan};
-use crate::rules::KnownTimezone;
+use crate::rules::{ElsewhereThan, KnownTimezone};
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -13,8 +13,10 @@ pub struct SelfScheduleInput {
     #[validate(exists(BackupDestination::id), label = "destination")]
     backup_destination_id: u64,
     #[validate(
+        bail,
         exists(BackupDestination::id),
         different(backup_destination_id).message("The second storage has to differ from the first."),
+        ElsewhereThan("backup_destination_id"),
         label = "second storage"
     )]
     copy_destination_id: Option<u64>,

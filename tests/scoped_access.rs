@@ -4,8 +4,8 @@ use app::actions::{AccessInput, add_monitors, change_role, mark_checked, record_
 use app::ai::agents::Assistant;
 use app::graph::{Cell, FieldKind, Graph, Problem, Step, StepNote, StepStatus};
 use app::models::{
-    AiConnection, AiProvider, ApiToken, App, Backup, BackupCopy, BackupDestination, BackupPlan, BackupStatus,
-    Certificate, Change, ChangeAction, Clearance, Client, ComputeCategory, ComputeNode, Conversation,
+    AiConnection, AiProvider, ApiToken, App, Backup, BackupCopy, BackupDestination, BackupPlan, BackupSource,
+    BackupStatus, Certificate, Change, ChangeAction, Clearance, Client, ComputeCategory, ComputeNode, Conversation,
     ConversationMessage, CopyStatus, DataResource, DataStore, Deployment, DestinationKind, DnsRecord, Domain, Engine,
     EntityKey, EntityType, Environment, Exposure, ExternalService, Frequency, GraphSetting, Hop, HopCategory,
     HopListener, HopRule, ImportDraft, Ip, Lifecycle, Limits, LinkedAccount, MailCheck, Monitor, MonitorStatus,
@@ -14,7 +14,9 @@ use app::models::{
     User, Workload, ZoneCheck,
 };
 use app::seeders;
-use app::sources::{MailRecords, Observation, ObservedDomain, ObservedRecord, ObservedServer, ServerDiscovery, Specs};
+use app::sources::{
+    MailRecords, Observation, ObservedDomain, ObservedRecord, ObservedServer, Place, ServerDiscovery, Specs,
+};
 use laravel::ai::Agent as _;
 use laravel::db::{self, Values, col, values};
 use laravel::http::Method;
@@ -207,11 +209,15 @@ async fn rows_of_b_behind_every_page(server: &ComputeNode) -> laravel::Result<()
         .first_or_fail()
         .await?;
     let storage = checked(storage("Gudang rahasia-b").await?, "rahasia-b").await?;
+    let source = BackupSource::Database(Place {
+        engine: Engine::Postgres,
+        container: None,
+    });
     let plan = create!(BackupPlan {
         data_store_id: store.id,
         compute_node_id: server.id,
         backup_destination_id: storage.id,
-        engine: Engine::Postgres,
+        source: source,
         frequency: Frequency::Daily,
         hour: 2,
         timezone: "Asia/Jakarta",
@@ -4949,11 +4955,15 @@ async fn how_a_storage_and_its_backups_are_is_told_only_to_whoever_has_it(app: A
         .filter(DataStore::name.eq("alfa-db"))
         .first_or_fail()
         .await?;
+    let source = BackupSource::Database(Place {
+        engine: Engine::Postgres,
+        container: None,
+    });
     let plan = create!(BackupPlan {
         data_store_id: store.id,
         compute_node_id: alfa.server.id,
         backup_destination_id: storage.id,
-        engine: Engine::Postgres,
+        source: source,
         frequency: Frequency::Daily,
         hour: 2,
         timezone: "Asia/Jakarta",
@@ -5009,6 +5019,77 @@ async fn how_a_storage_and_its_backups_are_is_told_only_to_whoever_has_it(app: A
 }
 
 #[laravel::test]
+async fn files_of_a_server_are_told_only_to_whoever_sees_the_server(app: Application) -> laravel::Result<()> {
+    let alfa = two_clients().await?;
+    let beta = create!(Client { name: "Klien Beta" }).await?;
+    let beta_project = create!(Project {
+        client: &beta,
+        name: "Beta Web"
+    })
+    .await?;
+    let of_alfa = limited_to(&alfa.client, Role::Editor).await?;
+    let of_beta = limited_to(&beta, Role::Editor).await?;
+    let read = async |user: &User| -> laravel::Result<String> {
+        let mut read = String::new();
+        for page in ["/", "/backups", "/problems", "/data-stores"] {
+            read += &read_of(&app.get(page).acting_as(user).await, page);
+        }
+
+        Ok(read)
+    };
+    let before = read(&of_beta).await?;
+
+    let storage = storage("Arsip file").await?;
+    let store = create!(DataStore {
+        name: "/srv/rahasia-alfa (alfa-vm)",
+        kind: "files"
+    })
+    .await?;
+    let source = BackupSource::Paths {
+        paths: vec!["/srv/rahasia-alfa".to_owned()],
+        leave_out: vec!["*.pola-alfa".to_owned()],
+    };
+    let plan = create!(BackupPlan {
+        data_store_id: store.id,
+        compute_node_id: alfa.server.id,
+        backup_destination_id: storage.id,
+        source: source,
+        frequency: Frequency::Daily,
+        hour: 2,
+        timezone: "Asia/Jakarta",
+        keep_days: 7,
+    })
+    .await?;
+    let now = laravel::now().timestamp();
+    create!(Backup {
+        backup_plan_id: plan.id,
+        backup_destination_id: storage.id,
+        status: BackupStatus::Failed,
+        failure: "/srv/rahasia-alfa doesn't exist on alfa-vm.",
+        started_at: now,
+        finished_at: now,
+    })
+    .await?;
+
+    assert_eq!(read(&of_beta).await?, before);
+    let seen = read(&of_alfa).await?;
+    assert!(seen.contains("/srv/rahasia-alfa") && seen.contains("*.pola-alfa"));
+
+    Relation::query()
+        .filter(Relation::rel_type.eq(RelationType::BelongsToProject))
+        .filter(Relation::from_type.eq(EntityType::ComputeNode) & Relation::from_id.eq(alfa.server.id))
+        .delete()
+        .await?;
+    relate(&alfa.server, RelationType::BelongsToProject, &beta_project).await?;
+
+    let seen = read(&of_alfa).await?;
+    assert!(!seen.contains("rahasia-alfa") && !seen.contains("pola-alfa"));
+    assert!(read(&of_beta).await?.contains("/srv/rahasia-alfa"));
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn why_a_second_copy_failed_is_told_only_to_whoever_has_its_storage(app: Application) -> laravel::Result<()> {
     let alfa = two_clients().await?;
     let limited = limited_to(&alfa.client, Role::Editor).await?;
@@ -5026,12 +5107,16 @@ async fn why_a_second_copy_failed_is_told_only_to_whoever_has_its_storage(app: A
         .filter(DataStore::name.eq("alfa-db"))
         .first_or_fail()
         .await?;
+    let source = BackupSource::Database(Place {
+        engine: Engine::Postgres,
+        container: None,
+    });
     let plan = create!(BackupPlan {
         data_store_id: store.id,
         compute_node_id: alfa.server.id,
         backup_destination_id: first.id,
         copy_destination_id: second.id,
-        engine: Engine::Postgres,
+        source: source,
         frequency: Frequency::Daily,
         hour: 2,
         timezone: "Asia/Jakarta",

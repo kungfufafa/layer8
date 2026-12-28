@@ -1,11 +1,14 @@
 //! What a storage hides as backups, compared with where the folders of every storage really are. A small world
 //! of two servers, an S3 service, and a Google account is reached by storages of every kind, with settings and
 //! folders spelled in every way that leads to the same place, by other names of the same server, and through
-//! something that keeps names or changes them on the way. Each storage is looked through for the backups of all
-//! of them.
+//! something that keeps names or changes them on the way. A plan backs up the files of a server at one storage and
+//! copies them to the other server. Each storage is looked through for the backups of all of them.
 
 use app::actions::{backup_folders, start_folder};
-use app::models::{Access, BackupDestination, BackupPlace, DestinationKind};
+use app::models::{
+    Access, Backup, BackupCopy, BackupDestination, BackupFile, BackupFiles, BackupPlace, BackupPlan, BackupSource,
+    BackupStatus, ComputeCategory, ComputeNode, DataStore, DestinationKind, Frequency,
+};
 use app::support::rclone::StoragePath;
 use laravel::crypt;
 use laravel::model::create;
@@ -16,6 +19,9 @@ const OWN_BACKUP: &str = "layer8-20261227T020000Z-0123456789ab-k3x9q2.sqlite.gz"
 
 /// What a backup is called at a storage: as it is, encrypted by rclone crypt, still on its way, and its key.
 const STORED: [&str; 5] = ["", ".bin", ".partial", ".partial.bin", ".key"];
+
+/// The server whose files are backed up, which names the folder of its backups at a storage.
+const SERVER: &str = "vps-1";
 
 /// The keys that the two servers are pinned to, of the same type.
 const KEY_A: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAaWInRmUC8VNAeWBlP7NsAoYLyWBR8zserverA";
@@ -340,6 +346,8 @@ struct Spot {
     destination: BackupDestination,
     setting: &'static Setting,
     folder: &'static str,
+    /// Whether the plan of files keeps its archive here, or its second copy.
+    holds_files: bool,
 }
 
 /// The names of a path, the way that `rclone` goes there.
@@ -373,17 +381,29 @@ impl Spot {
         [owned(base), names_of(path)].concat()
     }
 
-    fn backups(&self) -> Vec<String> {
-        [self.real(self.folder), vec!["layer8".to_owned()]].concat()
+    /// The folders that it keeps backups in, below its own: Layer8's, and the server's when it holds files.
+    fn kept(&self) -> Vec<&'static str> {
+        match self.holds_files {
+            true => vec!["layer8", SERVER],
+            false => vec!["layer8"],
+        }
+    }
+
+    fn is_used(&self) -> bool {
+        self.setting.is_used || self.holds_files
     }
 
     /// Where its backups are in a tree, as far as anyone can know there: where it keeps them, or, where something
     /// changes names on the way and it's used for backups, the whole folder that it keeps its files in.
-    fn backups_in(&self, tree: &str) -> Option<Vec<String>> {
+    fn backups_in(&self, tree: &str) -> Vec<Vec<String>> {
         match &self.setting.changes {
-            _ if self.setting.tree == tree => Some(self.backups()),
-            Some(changes) if changes.tree == tree && self.setting.is_used => Some(owned(changes.folder)),
-            _ => None,
+            _ if self.setting.tree == tree => {
+                let folder = self.real(self.folder);
+
+                self.kept().into_iter().map(|kept| below(&folder, &[kept])).collect()
+            }
+            Some(changes) if changes.tree == tree && self.is_used() => vec![owned(changes.folder)],
+            _ => Vec::new(),
         }
     }
 
@@ -434,11 +454,15 @@ impl Spot {
     }
 
     /// Where it keeps backups by the names that its settings give them, below anything that changes names.
-    fn named_backups(&self) -> Option<Vec<String>> {
+    fn named_backups(&self) -> Vec<Vec<String>> {
         match &self.setting.changes {
-            None => Some([self.named(self.folder), vec!["layer8".to_owned()]].concat()),
-            Some(changes) if self.setting.is_used => Some(owned(changes.named)),
-            Some(_) => None,
+            None => {
+                let folder = self.named(self.folder);
+
+                self.kept().into_iter().map(|kept| below(&folder, &[kept])).collect()
+            }
+            Some(changes) if self.is_used() => vec![owned(changes.named)],
+            Some(_) => Vec::new(),
         }
     }
 
@@ -446,6 +470,10 @@ impl Spot {
     fn looked_through(&self) -> String {
         start_folder(&self.destination).0
     }
+}
+
+fn below(path: &[String], names: &[&str]) -> Vec<String> {
+    [path.to_vec(), owned(names)].concat()
 }
 
 /// Whether one path is at or inside the other.
@@ -476,8 +504,21 @@ async fn a_backup_is_hidden_through_every_storage_that_reaches_it_and_nothing_el
                 destination,
                 setting,
                 folder,
+                holds_files: false,
             });
         }
+    }
+    let first = spots
+        .iter()
+        .position(|spot| spot.setting.key == Some(KEY_A) && spot.setting.is_used && spot.folder == "kantor")
+        .expect("a used storage at the first server");
+    let second = spots
+        .iter()
+        .position(|spot| spot.setting.tree == "b" && spot.folder == "kantor")
+        .expect("a storage at the other server");
+    let (archive_folder, archive) = files_backed_up(&spots[first].destination, &spots[second].destination).await?;
+    for spot in [first, second] {
+        spots[spot].holds_files = true;
     }
     let mut failures = Vec::new();
     let mut checked = 0;
@@ -488,25 +529,30 @@ async fn a_backup_is_hidden_through_every_storage_that_reaches_it_and_nothing_el
         let tree = looked.setting.tree;
         let kept_here: Vec<(Vec<String>, &Spot)> = spots
             .iter()
-            .filter_map(|spot| Some((spot.backups_in(tree)?, spot)))
+            .flat_map(|spot| spot.backups_in(tree).into_iter().map(move |backups| (backups, spot)))
             .collect();
         // Through something that changes names, backups that aren't changed alike can't be told from anything else...
         let is_everything = looked.setting.changes.as_ref().is_some_and(|changes| {
             spots.iter().any(|spot| {
                 spot.setting.tree != tree
-                    && spot.setting.is_used
+                    && spot.is_used()
                     && spot
                         .backups_in(changes.tree)
-                        .is_some_and(|backups| overlap(&backups, &owned(changes.folder)))
+                        .iter()
+                        .any(|backups| overlap(backups, &owned(changes.folder)))
             })
         });
-        let below = |path: &[String], names: &[&str]| -> Vec<String> { [path.to_vec(), owned(names)].concat() };
         let mut probes: Vec<Vec<String>> = Vec::new();
         for (backups, _) in &kept_here {
             probes.extend(
                 STORED
                     .iter()
                     .map(|ending| below(backups, &[&format!("{OWN_BACKUP}{ending}")])),
+            );
+            probes.extend(
+                STORED
+                    .iter()
+                    .map(|ending| below(backups, &[&archive_folder, &format!("{archive}{ending}")])),
             );
             probes.extend([
                 backups.clone(),
@@ -570,18 +616,17 @@ async fn a_backup_is_hidden_through_every_storage_that_reaches_it_and_nothing_el
             let view: Vec<String> = [looked.named(&looked.looked_through()), inside.to_vec()].concat();
             let may_be_hidden = match looked.setting.changes {
                 None => spots.iter().any(|spot| {
-                    let Some(kept) = spot.named_backups() else {
-                        return false;
+                    let is_in_it = |kept: &Vec<String>| {
+                        view.windows(kept.len()).any(|part| part == kept.as_slice())
+                            || (1..kept.len().saturating_sub(1)).any(|cut| view.starts_with(&kept[cut..]))
                     };
-                    let is_in_it = view.windows(kept.len()).any(|part| part == kept.as_slice())
-                        || (1..kept.len().saturating_sub(1)).any(|cut| view.starts_with(&kept[cut..]));
 
-                    !looked.is_certain_to(spot) && is_in_it
+                    !looked.is_certain_to(spot) && spot.named_backups().iter().any(is_in_it)
                 }),
                 // Through a change of names, where backups that aren't changed alike may be anywhere below...
                 Some(_) => spots
                     .iter()
-                    .any(|spot| spot.setting.tree != tree && spot.setting.is_used && !looked.is_certain_to(spot)),
+                    .any(|spot| spot.setting.tree != tree && spot.is_used() && !looked.is_certain_to(spot)),
             };
             if is_hidden && !is_backup && !may_be_hidden {
                 failures.push(format!("{} hides {inside:?}", shown()));
@@ -598,4 +643,53 @@ async fn a_backup_is_hidden_through_every_storage_that_reaches_it_and_nothing_el
     );
 
     Ok(())
+}
+
+/// A plan that backs up the files of a server at one storage and copies them to another, with an archive that it
+/// kept at both. The folder of the archive in the folder of the server, and its name.
+async fn files_backed_up(first: &BackupDestination, second: &BackupDestination) -> laravel::Result<(String, String)> {
+    let server = create!(ComputeNode {
+        name: SERVER,
+        category: ComputeCategory::Host
+    })
+    .await?;
+    let store = create!(DataStore {
+        name: "/srv/app (vps-1)",
+        kind: "files"
+    })
+    .await?;
+    let source = BackupSource::Paths {
+        paths: vec!["/srv/app".to_owned()],
+        leave_out: Vec::new(),
+    };
+    let plan = create!(BackupPlan {
+        data_store_id: store.id,
+        compute_node_id: server.id,
+        backup_destination_id: first.id,
+        copy_destination_id: second.id,
+        source: source,
+        frequency: Frequency::Daily,
+        hour: 2,
+        timezone: "Asia/Jakarta",
+        keep_days: 7,
+    })
+    .await?;
+    let folder = format!("srv-app-vps-1-{}", store.id);
+    let name = "srv-app-vps-1-2026-12-27-020000.tar.gz".to_owned();
+    let backup = create!(Backup {
+        backup_plan_id: plan.id,
+        backup_destination_id: first.id,
+        status: BackupStatus::Succeeded,
+        files: BackupFiles(vec![BackupFile::Archive {
+            path: format!("{SERVER}/{folder}/{name}"),
+            size: 2048,
+            entries: 12,
+            remark: None,
+        }]),
+        started_at: laravel::now().timestamp(),
+    })
+    .await?;
+    BackupCopy::of_backup(&backup, second.id).await?;
+
+    Ok((folder, name))
 }

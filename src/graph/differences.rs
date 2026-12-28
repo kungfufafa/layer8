@@ -1225,12 +1225,16 @@ impl<'a> ComparingServer<'a> {
 
     fn find_store(&self, observed: &ObservedStore, expected_name: &str) -> Option<&'a DataStore> {
         let by_plan = self.graph.backup_plans.iter().find_map(|plan| {
-            let matches_engine = match observed.kind.as_str() {
-                "postgresql" => plan.engine == crate::models::Engine::Postgres,
-                "mysql" | "mariadb" => plan.engine == crate::models::Engine::Mysql,
-                _ => false,
-            };
-            (plan.compute_node_id == self.server.id && plan.container == observed.container && matches_engine)
+            let matches_place = plan.place().is_some_and(|place| {
+                let matches_engine = match observed.kind.as_str() {
+                    "postgresql" => place.engine == crate::models::Engine::Postgres,
+                    "mysql" | "mariadb" => place.engine == crate::models::Engine::Mysql,
+                    _ => false,
+                };
+
+                place.container == observed.container && matches_engine
+            });
+            (plan.compute_node_id == self.server.id && matches_place)
                 .then(|| self.graph.find::<DataStore>(plan.data_store_id))
                 .flatten()
                 .filter(|store| store.lifecycle != Lifecycle::Decommissioned)

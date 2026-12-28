@@ -121,6 +121,22 @@ impl Place {
             _ => Alignment::Unknown,
         })
     }
+
+    pub fn is_known_same_host(&self, other: &Place, same_address: impl Fn(&str, &str) -> Option<bool>) -> bool {
+        match (&self.host, &other.host) {
+            (Host::Computer(one), Host::Computer(two)) => {
+                one == two
+                    || matches!((&self.keys, &other.keys), (Some(mine), Some(theirs)) if !mine.is_disjoint(theirs))
+                    || same_address(one, two) == Some(true)
+            }
+            (Host::Account(one), Host::Account(other)) => one == other && tells_accounts_apart(one),
+            _ => false,
+        }
+    }
+}
+
+fn tells_accounts_apart(account: &str) -> bool {
+    account.split_once(':').is_some_and(|(_, rest)| !rest.is_empty())
 }
 
 fn reach(sections: &Sections, name: &str, path: &str, steps: usize) -> Place {

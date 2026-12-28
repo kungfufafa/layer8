@@ -25,6 +25,7 @@ pub mod environments;
 pub mod evaluations;
 pub mod exports;
 pub mod external_services;
+pub mod file_plans;
 pub mod findings;
 pub mod home;
 pub mod hop_listeners;
