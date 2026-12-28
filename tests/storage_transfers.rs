@@ -113,7 +113,7 @@ fn rclone(folders: &BTreeMap<String, PathBuf>, settings: &Settings, process: &In
             .trim_start_matches("layer8-from-")
             .trim_start_matches("layer8-to-");
 
-        folders[remote].join(path)
+        folders[remote].join(path.trim_start_matches('/'))
     };
     let missing = || {
         process::result()
@@ -481,10 +481,15 @@ async fn a_copy_in_the_targets_history_keeps_its_source_private(app: Application
     let admin = User::factory().create().await?;
     let reader = given(Role::Viewer, &[(&depot, StorageAbility::View)]).await?;
     let editor = given(Role::Editor, &[(&depot, StorageAbility::Manage)]).await?;
+    let mut limited = given(Role::Viewer, &[(&depot, StorageAbility::View)]).await?;
+    update!(limited {
+        sees_all_clients: false
+    })
+    .await?;
 
     copy(&app, &admin, (&office, "arsip/laporan"), (&depot, "masuk"), false).await?;
 
-    for user in [&reader, &editor] {
+    for user in [&reader, &editor, &limited] {
         for at in ["/changes", "/changes?kind=storage"] {
             let page = app.get(at).acting_as(user).await;
             let changes = page.assert_inertia().prop("changes").cloned().unwrap_or_default();
@@ -528,6 +533,52 @@ async fn a_copy_preserves_unrelated_partials_at_the_target(app: Application) -> 
 }
 
 #[laravel::test]
+async fn a_file_copy_clears_only_its_own_leftover_beside_the_file(app: Application) -> laravel::Result<()> {
+    let servers = Servers::new();
+    let (_rclone, _) = servers.fake();
+    let (office, depot) = (office().await?, depot().await?);
+    let admin = User::factory().create().await?;
+    let _queue = queue::fake();
+    ask(&app, &admin, (&office, "arsip/catatan.txt"), (&depot, "masuk"), false)
+        .await
+        .assert_valid(&[]);
+    let transfer = latest().await?;
+    app.delete(format!("/storage-transfers/{}", transfer.id))
+        .acting_as(&admin)
+        .await
+        .assert_redirect();
+
+    let own = format!("masuk/catatan.txt.abcd1234{}", partial_of(transfer.id, 1));
+    let other = format!("masuk/catatan.txt.abcd1234{}", partial_of(transfer.id + 9, 1));
+    servers.write(
+        "gudang",
+        &[
+            (own.as_str(), "sisa"),
+            (other.as_str(), "salinan lain"),
+            ("masuk/catatan.txt.user.partial", "berkas orang"),
+        ],
+    );
+    app.post(format!("/storage-transfers/{}/retry", transfer.id))
+        .acting_as(&admin)
+        .await
+        .assert_valid(&[]);
+    let waiting = latest().await?;
+    app.job(CopyFiles { transfer: waiting }).await.assert_succeeded();
+    assert_eq!(servers.read("gudang", &own), None);
+    assert_eq!(servers.read("gudang", &other).as_deref(), Some("salinan lain"));
+    assert_eq!(
+        servers.read("gudang", "masuk/catatan.txt.user.partial").as_deref(),
+        Some("berkas orang")
+    );
+    assert_eq!(
+        servers.read("gudang", "masuk/catatan.txt").as_deref(),
+        Some("catatan rapat")
+    );
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_copy_keeps_empty_folders(app: Application) -> laravel::Result<()> {
     let servers = Servers::new();
     fs::create_dir_all(servers.office.path().join("arsip/kosong/dalam"))?;
@@ -555,6 +606,10 @@ async fn a_copy_between_twin_storages_keeps_the_source(app: Application) -> lara
     let refused = "Salinan tidak bisa ditaruh di tempat asalnya atau di dalamnya";
 
     ask(&app, &admin, (&office, "arsip/catatan.txt"), (&twin, "arsip"), true)
+        .await
+        .assert_invalid_messages(&[("target_folder", refused)]);
+    let rooted = storage("Kantor akar", OFFICE, "/arsip", Access::AllFiles).await?;
+    ask(&app, &admin, (&office, "arsip/catatan.txt"), (&rooted, "arsip"), true)
         .await
         .assert_invalid_messages(&[("target_folder", refused)]);
     assert_eq!(
@@ -1048,6 +1103,53 @@ async fn an_admin_retries_with_the_original_askers_access(app: Application) -> l
     assert!(!servers.depot.path().join("masuk/arsip/layer8").exists());
     let changes = Change::query().order_by(Change::id).get().await?;
     assert_eq!(changes[1].changed_by, admin.name);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_admin_retry_stops_when_the_asker_lost_the_source(app: Application) -> laravel::Result<()> {
+    let servers = Servers::new();
+    let (_rclone, _) = servers.fake();
+    let (office, depot) = (office().await?, depot().await?);
+    let asker = given(
+        Role::Editor,
+        &[(&office, StorageAbility::View), (&depot, StorageAbility::Manage)],
+    )
+    .await?;
+    let admin = User::factory().create().await?;
+    let _queue = queue::fake();
+    ask(&app, &asker, (&office, "arsip"), (&depot, "masuk"), false)
+        .await
+        .assert_valid(&[]);
+    let transfer = latest().await?;
+    let at = format!("/storage-transfers/{}", transfer.id);
+    app.delete(&at).acting_as(&asker).await.assert_redirect();
+    StoragePermission::query()
+        .filter(StoragePermission::user_id.eq(asker.id))
+        .filter(StoragePermission::backup_destination_id.eq(office.id))
+        .delete()
+        .await?;
+    servers.write("gudang", &[("masuk/arsip/catatan.txt", "lama")]);
+    app.post(format!("{at}/retry"))
+        .acting_as(&admin)
+        .await
+        .assert_valid(&[]);
+    app.job(CopyFiles {
+        transfer: latest().await?,
+    })
+    .await
+    .assert_succeeded();
+
+    let ended = latest().await?;
+    assert_eq!(ended.status, TransferStatus::Failed);
+    assert_eq!(ended.failure_code, Some(TransferFailure::AccessTaken));
+    assert_eq!(ended.user_id, Some(asker.id));
+    assert_eq!(
+        servers.read("gudang", "masuk/arsip/catatan.txt").as_deref(),
+        Some("lama")
+    );
+    assert!(!servers.depot.path().join("masuk/arsip/layer8").exists());
 
     Ok(())
 }

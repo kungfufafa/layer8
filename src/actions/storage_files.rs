@@ -1,7 +1,6 @@
 //! The file manager of a storage: what someone finds there, and what they may change. Someone who isn't an
 //! admin never learns that backups are kept there, and nobody changes them here.
 
-use std::collections::BTreeSet;
 use std::pin::Pin;
 use std::time::Duration;
 
@@ -427,28 +426,6 @@ impl Files {
                 .collect()),
             Err(failure) => Err(self.told(failure)),
         })
-    }
-
-    /// The files in the folders that hold these paths below a folder.
-    pub async fn around(&self, folder: &StoragePath, paths: &[String]) -> Vec<StoragePath> {
-        let holding: BTreeSet<StoragePath> = paths
-            .iter()
-            .filter_map(|path| folder.below(path))
-            .map(|path| path.parent())
-            .collect();
-        let mut around = Vec::new();
-
-        for holder in holding {
-            let entries = self.storage.entries(&holder).await.ok().flatten().unwrap_or_default();
-            around.extend(
-                entries
-                    .iter()
-                    .filter(|entry| !entry.is_folder)
-                    .filter_map(|entry| entry.at(&holder)),
-            );
-        }
-
-        around
     }
 
     pub async fn make_folder(&mut self, path: &StoragePath) -> laravel::Result<Result<(), String>> {

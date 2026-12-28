@@ -479,17 +479,20 @@ async fn run(transfer: &StorageTransfer, tally: &mut Tally) -> laravel::Result<E
     };
     let above = path.parent();
     let result = folder.join(path.name().unwrap_or_default()).unwrap_or_default();
-    let present = match alive(transfer, to.present(&result)).await?? {
-        Ok(present) => present,
+    if lands_on_itself(&from, &path, &to, &result).await? {
+        return Ok(Ended::Failed(TransferFailure::Failed, None));
+    }
+    let standing = match alive(transfer, to.present(&folder)).await?? {
+        Ok(standing) => standing,
         Err(told) => return Ok(Ended::Failed(TransferFailure::Unreachable, Some(told))),
     };
     plan(tally, &offered, &path, &folder, &to);
-    tally.existed = present
+    tally.existed = standing
         .iter()
         .filter_map(|path| relative(path, &folder))
         .filter(|path| tally.planned.contains_key(path))
         .collect();
-    to.forget(&left_parts(&present, &folder, transfer.id, None)).await;
+    to.forget(&left_parts(&standing, &folder, transfer.id, None)).await;
     if let Err(told) = make_folders(&mut to, &tally.folders).await? {
         return Ok(Ended::Failed(TransferFailure::Unreachable, Some(told)));
     }
@@ -537,10 +540,10 @@ async fn run(transfer: &StorageTransfer, tally: &mut Tally) -> laravel::Result<E
     keep_settings(&mut from, &source_config).await?;
     keep_settings(&mut to, &target_config).await?;
 
-    if !matches!(ended, Ended::Succeeded | Ended::Taken) {
-        let in_flight: Vec<String> = tally.stats.transferring.iter().map(|file| file.name.clone()).collect();
-        let around = to.around(&folder, &in_flight).await;
-        to.forget(&left_parts(&around, &folder, transfer.id, Some(transfer.tries)))
+    if !matches!(ended, Ended::Succeeded | Ended::Taken)
+        && let Ok(Ok(standing)) = to.present(&folder).await
+    {
+        to.forget(&left_parts(&standing, &folder, transfer.id, Some(transfer.tries)))
             .await;
     }
 
@@ -816,7 +819,7 @@ fn relative(path: &StoragePath, folder: &StoragePath) -> Option<String> {
 }
 
 /// Whether a copy would land on or inside what it copies, or what it copies lies inside where it lands, also where
-/// two storages reach one place. Where that can't be told, it would only skip files that are there already.
+/// two storages reach one place. Where that can't be told, the copy is refused.
 async fn lands_on_itself(from: &Files, path: &StoragePath, to: &Files, result: &StoragePath) -> laravel::Result<bool> {
     let overlap = |one: &[String], other: &[String]| one.starts_with(other) || other.starts_with(one);
 
@@ -825,20 +828,23 @@ async fn lands_on_itself(from: &Files, path: &StoragePath, to: &Files, result: &
     }
 
     let (place, other) = (from.place()?, to.place()?);
-    if alignment_of(&place, &other).await != Some(Alignment::Same) || !place.reads_like(&other) {
-        return Ok(false);
+    match alignment_of(&place, &other).await {
+        None => Ok(false),
+        Some(Alignment::Same) if place.reads_like(&other) => {
+            let full = |place: &Place, path: &StoragePath| -> Vec<String> {
+                let start = place.through.as_ref().map_or(&place.names, |through| &through.names);
+
+                start
+                    .iter()
+                    .cloned()
+                    .chain(path.names().iter().map(|name| name.to_lowercase()))
+                    .collect()
+            };
+
+            Ok(overlap(&full(&place, path), &full(&other, result)))
+        }
+        Some(_) => Ok(true),
     }
-    let full = |place: &Place, path: &StoragePath| -> Vec<String> {
-        let start = place.through.as_ref().map_or(&place.names, |through| &through.names);
-
-        start
-            .iter()
-            .cloned()
-            .chain(path.names().iter().map(|name| name.to_lowercase()))
-            .collect()
-    };
-
-    Ok(overlap(&full(&place, path), &full(&other, result)))
 }
 
 /// Keeps a login that a copy renewed, once no check of the storage runs. Settings saved meanwhile are newer, and
