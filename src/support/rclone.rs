@@ -236,11 +236,58 @@ impl Storage {
         path: &str,
         explain: impl FnOnce(Option<i32>, &str) -> String,
     ) -> Result<Received, String> {
-        let notes = TempDir::new().map_err(|error| error.to_string())?;
         let target = self.path(path);
         let partial = format!("{target}.partial");
+        let said = self.take_in(command, &partial, explain).await?;
+        self.name(&partial, &target).await?;
 
-        let said = match run(self.pipeline(RECEIVE, &partial, &notes, command)).await {
+        Ok(Received {
+            size: self.size(&target).await?,
+            said,
+        })
+    }
+
+    /// Copies a file of another place here under the same name. `check` gets the size and the checksums of what
+    /// arrived, and the copy gets the name only when `check` accepts it, and never over what is there.
+    pub async fn copy_from(
+        &self,
+        source: &Storage,
+        path: &str,
+        check: impl FnOnce(u64, &BTreeMap<String, String>) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let target = self.path(path);
+        let partial = format!("{target}.partial");
+        self.take_in(source.reader(path), &partial, |_, said| explain(said))
+            .await?;
+
+        let checked = match self.stat_at(&partial).await {
+            Ok((size, checksums)) => check(size, &checksums),
+            Err(failure) => Err(failure),
+        };
+        if let Err(failure) = checked {
+            let _ = run(self.rclone(["deletefile", &partial])).await;
+            return Err(failure);
+        }
+
+        self.name(&partial, &target).await
+    }
+
+    /// Whether a file here holds what the file of the same name at another place does, by reading both whole,
+    /// which also tells whether the key here opens it.
+    pub async fn holds_same(&self, source: &Storage, path: &str) -> Result<bool, String> {
+        Ok(self.checksum(path).await? == source.checksum(path).await?)
+    }
+
+    /// Keeps what a command prints as `partial`, and returns what the command said besides. Nothing is left of it
+    /// when the command fails.
+    async fn take_in(
+        &self,
+        command: Vec<String>,
+        partial: &str,
+        explain: impl FnOnce(Option<i32>, &str) -> String,
+    ) -> Result<String, String> {
+        let notes = TempDir::new().map_err(|error| error.to_string())?;
+        let said = match run(self.pipeline(RECEIVE, partial, &notes, command)).await {
             Ok(_) => match note(&notes, "status").trim().parse() {
                 Ok(0) => Ok(note(&notes, "errors")),
                 status => Err(explain(status.ok(), &note(&notes, "errors"))),
@@ -248,31 +295,30 @@ impl Storage {
             Err(failure) => Err(failure),
         };
 
-        // What another run kept under this name stays as it is...
-        let said = match said {
-            Ok(said) => match self.size(&target).await {
-                Err(missing) if is_missing(&missing) => Ok(said),
-                Ok(_) => Err(lang::get!(
-                    "A file of the same name is already there, so nothing was replaced. Try again in a moment."
-                )),
-                Err(failure) => Err(failure),
-            },
-            failed => failed,
-        };
-        let said = match said {
-            Ok(said) => said,
-            Err(failure) => {
-                let _ = run(self.rclone(["deletefile", &partial])).await;
-                return Err(failure);
-            }
-        };
+        if said.is_err() {
+            let _ = run(self.rclone(["deletefile", partial])).await;
+        }
 
-        run(self.rclone(["moveto", &partial, &target])).await?;
+        said
+    }
 
-        Ok(Received {
-            size: self.size(&target).await?,
-            said,
-        })
+    /// Gives what arrived as `partial` its name, unless something has that name already, which stays as it is.
+    async fn name(&self, partial: &str, target: &str) -> Result<(), String> {
+        let is_free = match self.file_size(target).await {
+            Ok(None) => Ok(()),
+            Ok(Some(_)) => Err(lang::get!(
+                "A file of the same name is already there, so nothing was replaced. Try again in a moment."
+            )),
+            Err(failure) => Err(failure),
+        };
+        if let Err(failure) = is_free {
+            let _ = run(self.rclone(["deletefile", partial])).await;
+            return Err(failure);
+        }
+
+        run(self.rclone(["moveto", partial, target])).await?;
+
+        Ok(())
     }
 
     /// Feeds a file to a command, and returns what the command prints. `explain` puts in words why the command
@@ -362,14 +408,18 @@ impl Storage {
             .into_owned())
     }
 
+    pub async fn has_plain_file(&self, path: &str) -> Result<bool, String> {
+        Ok(self.file_size(&self.plain_path(path)).await?.is_some())
+    }
+
+    pub async fn has_file(&self, path: &str) -> Result<bool, String> {
+        Ok(self.file_size(&self.path(path)).await?.is_some())
+    }
+
     /// The size of a file, and its checksums of every kind that the place knows, which is none where it's
     /// encrypted.
     pub async fn stat(&self, path: &str) -> Result<(u64, BTreeMap<String, String>), String> {
-        let stat = run(self.rclone(["lsjson", "--stat", "--hash", &self.path(path)])).await?;
-
-        serde_json::from_slice(stat.output_bytes())
-            .map(|Stat { size, hashes }| (size, hashes))
-            .map_err(|error| error.to_string())
+        self.stat_at(&self.path(path)).await
     }
 
     /// A command that prints a file of this place, for a pipeline that keeps it at another one.
@@ -405,11 +455,41 @@ impl Storage {
         })
     }
 
-    async fn size(&self, target: &str) -> Result<u64, String> {
-        let stat = run(self.rclone(["lsjson", "--stat", target])).await?;
+    async fn stat_at(&self, target: &str) -> Result<(u64, BTreeMap<String, String>), String> {
+        let stat = run(self.rclone(["lsjson", "--stat", "--hash", target])).await?;
 
         serde_json::from_slice(stat.output_bytes())
-            .map(|Stat { size, .. }| size)
+            .map(|Stat { size, hashes }| (size, hashes))
+            .map_err(|error| error.to_string())
+    }
+
+    /// The MD5 of what a file holds, read whole where it's kept.
+    async fn checksum(&self, path: &str) -> Result<String, String> {
+        let summed = run(self
+            .rclone(["hashsum", "md5", "--download", &self.path(path)])
+            .forever())
+        .await?;
+
+        summed
+            .output()
+            .split_whitespace()
+            .next()
+            .map(str::to_lowercase)
+            .ok_or_else(|| lang::get!("The backup isn't there anymore."))
+    }
+
+    async fn size(&self, target: &str) -> Result<u64, String> {
+        self.file_size(target)
+            .await?
+            .ok_or_else(|| lang::get!("The backup isn't there anymore."))
+    }
+
+    async fn file_size(&self, target: &str) -> Result<Option<u64>, String> {
+        // With --files-only a missing file is JSON null even on S3, where --stat alone reports a directory.
+        let stat = run(self.rclone(["lsjson", "--stat", "--files-only", target])).await?;
+
+        serde_json::from_slice::<Option<Stat>>(stat.output_bytes())
+            .map(|entry| entry.map(|file| file.size))
             .map_err(|error| error.to_string())
     }
 

@@ -61,9 +61,10 @@ fn rclone(files: &Files, process: &Invocation) -> FakeResult {
             files.insert(to.to_owned(), contents);
             process::result()
         }
-        ["lsjson", "--stat", target] => files.get(target).map_or_else(missing, |contents| {
-            process::result().output(json!({ "Size": contents.len() }).to_string())
-        }),
+        ["lsjson", "--stat", "--files-only", target] => files.get(target).map_or_else(
+            || process::result().output("null\n"),
+            |contents| process::result().output(json!({ "Size": contents.len() }).to_string()),
+        ),
         ["delete", _, "--include", "*.partial{,.bin}", "--min-age", "1d"] => process::result(),
         ["about", "--json", _] => process::result()
             .exit_code(1)

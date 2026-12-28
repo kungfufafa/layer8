@@ -42,7 +42,9 @@ esac
 
 /// Prints the archive, and writes how many entries it holds as `layer8-entries` next to what tar says. tar lists
 /// each entry after `block` and its place, which tells them apart from what it says, without reopening any output
-/// by name. tar ends with 1 when a file changed while it was read, which is no failure when it says so.
+/// by name. tar ends with 1 when a file changed while it was read, which is no failure when it says so. An
+/// archive of folders alone holds nothing that a plan means, such as when a disk isn't mounted, and fails as one
+/// of nothing does: tar lists a folder with a slash at its end.
 ///
 /// A named path that is a link is followed, to a folder or a file, and lies in the archive under the name that
 /// was given, with what is left out under it. Links inside stay links. tar drops a slash at the end of a name, so
@@ -78,7 +80,7 @@ for name in @names; do
 done
 exec 3>&1
 { tar -c -z -v -R -f - @leave_out "$@" 2>&1 >&3 3>&-; echo "layer8-status $?"; } | awk '
-/^block [0-9]+: / { entries++; next }
+/^block [0-9]+: / { entries++; if (!/\/$/) things++; next }
 /^layer8-status / { status = $2; next }
 /: file changed as we read it$|: File removed before we read it$|: File shrank by / { changed = 1 }
 { print }
@@ -87,6 +89,7 @@ END {
   if (status == "") exit 3
   if (status == 1 && changed) status = 0
   if (status == 0 && entries == 0) { print "layer8: nothing to archive"; exit 3 }
+  if (status == 0 && things == 0) { print "layer8: only empty folders"; exit 3 }
   exit status
 }' >&2 3>&-
 "#;
@@ -259,6 +262,11 @@ pub fn archive_failure(status: Option<i32>, said: &str, server: &str) -> String 
         )
     } else if said.contains("layer8: nothing to archive") {
         nothing_to_archive(server)
+    } else if said.contains("layer8: only empty folders") {
+        lang::get!(
+            "What this plan backs up on :server holds no files, only empty folders, so nothing was kept. Usually a disk, a share, or a volume isn't mounted there, or everything is left out.",
+            server = server
+        )
     } else if said.contains("layer8: a link to what is not kept") {
         lang::get!(
             "A path of the plan is a link to /, /proc, /sys, or /dev, which aren't backed up. Stop this backup, then add it again with the folders that you mean."

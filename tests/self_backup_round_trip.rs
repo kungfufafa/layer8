@@ -279,9 +279,12 @@ fn rclone(places: &[(String, PathBuf)], process: &Invocation) -> FakeResult {
         ["cat", target] => {
             read_at(places, &config, target).map_or_else(missing, |contents| process::result().output(contents))
         }
-        ["lsjson", "--stat", target] => read_at(places, &config, target).map_or_else(missing, |contents| {
-            process::result().output(json!({ "Size": contents.len() }).to_string())
-        }),
+        ["lsjson", "--stat", "--files-only", target] | ["lsjson", "--stat", "--hash", target] => {
+            read_at(places, &config, target).map_or_else(
+                || process::result().output("null\n"),
+                |contents| process::result().output(json!({ "Size": contents.len() }).to_string()),
+            )
+        }
         ["lsjson", "--files-only", target] => match fs::read_dir(local(target)) {
             Ok(entries) => {
                 let files: Vec<Value> = entries
@@ -351,6 +354,33 @@ async fn rows() -> laravel::Result<Value> {
     }))
 }
 
+async fn serve(folder: &Path, kind: &str, login: &[&str]) -> (tokio::process::Child, u16) {
+    use std::net::TcpListener;
+    use tokio::net::TcpStream;
+    use tokio::time::{Duration, sleep, timeout};
+
+    fs::create_dir(folder).unwrap();
+    let address = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    let mut server = tokio::process::Command::new("rclone")
+        .args(["serve", kind, "--addr", &address.to_string()])
+        .args(login)
+        .arg(folder)
+        .env("RCLONE_CONFIG", "")
+        .env("RCLONE_CACHE_DIR", folder.with_extension("cache"))
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    timeout(Duration::from_secs(15), async {
+        while TcpStream::connect(address).await.is_err() {
+            assert!(server.try_wait().unwrap().is_none(), "rclone serve {kind} stopped");
+            sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("rclone started listening");
+    (server, address.port())
+}
+
 #[laravel::test(app = rclone_database)]
 #[ignore = "CI runs this with the rclone from the production image"]
 async fn real_rclone_backs_up_copies_and_restores(app: Application) -> laravel::Result<()> {
@@ -362,35 +392,48 @@ async fn real_rclone_backs_up_copies_and_restores(app: Application) -> laravel::
     let local = Storage::open(CONFIG, &folder("local"))?;
     let archive = "server/one.tar.gz";
     let receive = |text: &str| {
-        local.receive(
-            vec!["printf".into(), "%s".into(), text.into()],
-            archive,
-            |_, error| error.to_owned(),
-        )
+        local.receive(vec!["printf".into(), "%s".into(), text.into()], archive, |_, error| {
+            error.to_owned()
+        })
     };
     assert_eq!(receive("original").await.unwrap().size, 8);
     assert!(receive("replacement").await.is_err());
     assert_eq!(local.read(archive, 0).await.unwrap(), b"original");
 
+    let (mut sftp, port) = serve(&root.path().join("sftp"), "sftp", &["--user", "test", "--pass", "test"]).await;
+    let pass = app::support::rclone::obscure("test").await.unwrap();
+    let source = format!("[first]\ntype = sftp\nhost = 127.0.0.1\nport = {port}\nuser = test\npass = {pass}\n");
+    let (mut s3, port) = serve(
+        &root.path().join("s3"),
+        "s3",
+        &["--auth-key", "testKey,testSecretKey123456"],
+    )
+    .await;
+    let target = format!(
+        "[second]\ntype = s3\nprovider = Rclone\nendpoint = http://127.0.0.1:{port}\naccess_key_id = testKey\nsecret_access_key = testSecretKey123456\n"
+    );
     let _turn = RESTORES.lock().await;
     let earlier_copies = previous_copies();
     User::factory().create().await?;
     let first = create!(BackupDestination {
         name: "Pertama",
         kind: DestinationKind::Other,
-        config: crypt::encrypt_string(CONFIG)?,
-        folder: folder("first"),
+        config: crypt::encrypt_string(&source)?,
+        folder: "first",
     })
     .await?;
     let mut second = create!(BackupDestination {
         name: "Kedua",
         kind: DestinationKind::Other,
-        config: crypt::encrypt_string(CONFIG)?,
-        folder: folder("second"),
+        config: crypt::encrypt_string(&target)?,
+        folder: "bucket/second",
     })
     .await?;
     let key = BackupKey::keep(&second, &CryptKey::random()?).await?;
-    update!(second { encryption_key_id: key.id }).await?;
+    update!(second {
+        encryption_key_id: key.id
+    })
+    .await?;
     create!(SelfBackupPlan {
         backup_destination_id: first.id,
         copy_destination_id: second.id,
@@ -406,6 +449,8 @@ async fn real_rclone_backs_up_copies_and_restores(app: Application) -> laravel::
     assert_eq!(copy.status, CopyStatus::Succeeded, "{:?}", copy.failure);
     let path = SelfBackup::latest().await?.unwrap().path.unwrap();
     let name = path.strip_prefix("layer8/").unwrap();
+    let encrypted = root.path().join(format!("s3/bucket/second/{path}.bin"));
+    assert!(fs::read(encrypted)?.starts_with(HEADER));
     for (storage, suffix) in [("Pertama", ""), ("Kedua", ".bin")] {
         User::factory().create().await?;
         app.command(&format!("db:restore {name}{suffix} --storage={storage} --force"))
@@ -413,6 +458,8 @@ async fn real_rclone_backs_up_copies_and_restores(app: Application) -> laravel::
             .assert_successful();
         assert_eq!(rows().await?, kept, "{storage}");
     }
+    sftp.kill().await?;
+    s3.kill().await?;
     for copy in previous_copies().difference(&earlier_copies) {
         fs::remove_file(copy)?;
     }

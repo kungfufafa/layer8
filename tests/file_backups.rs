@@ -71,9 +71,10 @@ fn rclone(files: &Files, process: &Invocation) -> FakeResult {
             files.insert(to.to_owned(), contents);
             process::result()
         }
-        ["lsjson", "--stat", target] => files.get(target).map_or_else(missing, |contents| {
-            process::result().output(json!({ "Size": contents.len() }).to_string())
-        }),
+        ["lsjson", "--stat", "--files-only", target] => files.get(target).map_or_else(
+            || process::result().output("null\n"),
+            |contents| process::result().output(json!({ "Size": contents.len() }).to_string()),
+        ),
         ["delete", _, "--include", "*.partial{,.bin}", "--min-age", "1d"] => process::result(),
         ["about", "--json", _] => process::result()
             .exit_code(1)
@@ -946,6 +947,50 @@ async fn a_run_that_doesnt_count_what_it_read_never_pushes_a_backup_out(app: App
 
     assert!(Backup::find(first.id).await?.is_some());
     assert!(Backup::find(second.id).await?.is_some());
+    assert_eq!(fakes.kept(), kept);
+
+    Ok(())
+}
+
+/// A folder that was emptied, such as when its disk isn't mounted, makes no backup, so no number of runs of it
+/// push a real one out of those that retention keeps.
+#[laravel::test]
+async fn an_emptied_folder_never_pushes_a_backup_out(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let fakes = Fakes::new();
+    app.travel_to(at("2026-12-23T03:00:00Z"));
+    let (plan, first) = folders(&app, &user).await?;
+    let back_up = async |moment: &str| {
+        app.travel_to(at(moment));
+        app.post("/backups")
+            .json(json!({ "backup_plan_id": plan.id }))
+            .acting_as(&user)
+            .await
+            .assert_valid(&[]);
+        plan.latest_backup().await
+    };
+    let mut real = vec![first.id];
+    for moment in ["2026-12-24T03:00:00Z", "2026-12-25T03:00:00Z"] {
+        real.push(back_up(moment).await?.expect("it was backed up").id);
+    }
+    let kept = fakes.kept();
+    assert_eq!(kept.len(), 3);
+
+    fakes.answer(3, "layer8-entries 3\nlayer8: only empty folders\n", "");
+    for day in 5..=20 {
+        let run = back_up(&format!("2027-01-{day:02}T03:00:00Z")).await?.expect("it ran");
+        assert_eq!(run.status, BackupStatus::Failed);
+        assert_eq!(
+            run.failure.as_deref(),
+            Some(
+                "Yang di-backup jadwal ini di vps-1 tidak berisi file, hanya folder kosong, jadi tidak ada yang disimpan. Biasanya disk, share, atau volume belum di-mount di sana, atau semua isinya dikecualikan."
+            )
+        );
+    }
+
+    for id in real {
+        assert!(Backup::find(id).await?.is_some());
+    }
     assert_eq!(fakes.kept(), kept);
 
     Ok(())

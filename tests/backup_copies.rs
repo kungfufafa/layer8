@@ -3,7 +3,9 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use app::actions::{Aged, back_up, copy_told, expired, fail_copy, send_alerts, start_due_backups, start_due_copies};
+use app::actions::{
+    Aged, back_up, copy_backup, copy_told, expired, fail_copy, send_alerts, start_due_backups, start_due_copies,
+};
 use app::graph::{Graph, ProblemCode};
 use app::models::{
     AlertSending, Backup, BackupCopy, BackupDestination, BackupKey, BackupPlace, BackupPlan, BackupStatus, Change,
@@ -98,19 +100,23 @@ impl World {
                 files.insert(to, contents);
                 process::result()
             }
-            ["lsjson", "--stat", target] | ["lsjson", "--stat", "--hash", target] => {
+            ["lsjson", "--stat", "--files-only", target] | ["lsjson", "--stat", "--hash", target] => {
                 let (at, is_encrypted) = place(&config, target);
                 let Some(stored) = files.get(&at) else {
-                    return missing();
+                    return process::result().output("null\n");
                 };
                 let contents = opened(stored, is_encrypted);
                 let hashes = match is_encrypted {
                     true => json!({}),
-                    false => {
-                        json!({ "md5": format!("{:x}", contents.iter().map(|byte| u64::from(*byte)).sum::<u64>()) })
-                    }
+                    false => json!({ "md5": checksum(&contents) }),
                 };
                 process::result().output(json!({ "Size": contents.len(), "Hashes": hashes }).to_string())
+            }
+            ["hashsum", "md5", "--download", target] => {
+                let (at, is_encrypted) = place(&config, target);
+                files.get(&at).map_or_else(missing, |stored| {
+                    process::result().output(format!("{}  {target}\n", checksum(&opened(stored, is_encrypted))))
+                })
             }
             ["delete", _, "--include", "*.partial{,.bin}", "--min-age", "1d"] => process::result(),
             ["about", "--json", _] => process::result()
@@ -212,6 +218,11 @@ fn opened(stored: &[u8], is_encrypted: bool) -> Vec<u8> {
         true => stored.strip_prefix(HEADER).expect("it was encrypted").to_vec(),
         false => stored.to_vec(),
     }
+}
+
+/// What the fake takes for the MD5 of what a file holds.
+fn checksum(contents: &[u8]) -> String {
+    format!("{:x}", contents.iter().map(|byte| u64::from(*byte)).sum::<u64>())
 }
 
 fn refused() -> FakeResult {
@@ -1033,7 +1044,259 @@ async fn a_copy_whose_worker_died_does_not_stay_running(app: Application) -> lar
     Ok(())
 }
 
-/// A worker that was killed right after the copy arrived leaves it there, and the next try makes it again.
+/// A storage in the folder of the first one, by an address that doesn't tell it apart: another port of the same
+/// server, which Layer8 can't know is one.
+async fn hidden_twin(app: &Application, admin: &User) -> laravel::Result<BackupDestination> {
+    app.post("/backup-destinations")
+        .json(
+            json!({ "name": "Kembar", "kind": "s3", "endpoint": "https://account.r2.cloudflarestorage.com:8443",
+            "folder": "backups/first/", "access_key_id": "key-id", "secret_access_key": "very-secret" }),
+        )
+        .from("/backups")
+        .acting_as(admin)
+        .await
+        .assert_redirect_back_without_errors();
+
+    BackupDestination::query()
+        .filter(BackupDestination::name.eq("Kembar"))
+        .first_or_fail()
+        .await
+}
+
+/// No form takes a second storage that keeps its files in the folder of the first, and a copy to one that was
+/// moved there later copies nothing.
+#[laravel::test]
+async fn a_second_storage_in_the_folder_of_the_first_is_refused(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let world = World::default();
+    let _processes = world.fake();
+    app.travel_to(at("2026-12-23T03:00:00Z"));
+    let (server, first, mut second) = server_and_storages(&app, &admin).await?;
+    let twin = storage(&app, &admin, "Kembar", "backups/first").await?;
+    let refused = "Penyimpanan kedua memakai folder yang sama dengan Pertama, jadi tidak ada salinan kedua.";
+
+    app.post("/backup-plans")
+        .json(json!({
+            "stores": [{ "compute_node_id": server.id, "engine": "postgres", "container": null, "kind": "postgresql" }],
+            "schedule": schedule(first.id, Some(twin.id)),
+        }))
+        .from("/backups")
+        .acting_as(&admin)
+        .await
+        .assert_invalid_messages(&[("schedule.copy_destination_id", refused)]);
+    app.post("/file-plans")
+        .json(
+            json!({ "compute_node_id": server.id, "paths": ["/srv/app"], "leave_out": [], "volume": null,
+            "schedule": schedule(first.id, Some(twin.id)) }),
+        )
+        .from("/backups")
+        .acting_as(&admin)
+        .await
+        .assert_invalid_messages(&[("schedule.copy_destination_id", refused)]);
+    app.put("/self-backup-plan")
+        .json(
+            json!({ "backup_destination_id": first.id, "copy_destination_id": twin.id, "frequency": "daily",
+            "hour": 2, "timezone": "Asia/Jakarta", "keep_days": 7 }),
+        )
+        .from("/backups")
+        .acting_as(&admin)
+        .await
+        .assert_invalid_messages(&[("copy_destination_id", refused)]);
+    assert_eq!(BackupPlan::query().count().await?, 0);
+
+    app.post("/backup-plans")
+        .json(json!({
+            "stores": [{ "compute_node_id": server.id, "engine": "postgres", "container": null, "kind": "postgresql" }],
+            "schedule": schedule(first.id, Some(second.id)),
+        }))
+        .from("/backups")
+        .acting_as(&admin)
+        .await
+        .assert_redirect_back_without_errors();
+    let plan = BackupPlan::query().first_or_fail().await?;
+    update!(second {
+        folder: first.folder.clone()
+    })
+    .await?;
+    app.put(format!("/backup-plans/{}", plan.id))
+        .json(schedule(first.id, Some(second.id)))
+        .from("/backups")
+        .acting_as(&admin)
+        .await
+        .assert_invalid_messages(&[("copy_destination_id", refused)]);
+
+    app.travel(1.days());
+    start_backup_now(&app, &admin, &plan).await;
+    let backup = Backup::query().latest(Backup::id).first_or_fail().await?;
+    let copy = copy_of(&backup).await?;
+    assert_eq!(copy.status, CopyStatus::Waiting);
+    assert_eq!(
+        copy.failure.as_deref(),
+        Some(
+            "Penyimpanan itu memakai folder yang sama dengan Pertama, jadi salinannya akan menjadi backup itu sendiri. Pilih penyimpanan kedua di tempat lain."
+        )
+    );
+    assert!(world.at(FIRST).contains(&format!("{SHOP}-2026-12-24-100000.dump")));
+
+    Ok(())
+}
+
+/// A second storage that is the first by another address finds the backup where its copy goes, and keeps it.
+/// The backup is that copy, as it holds the backup.
+#[laravel::test]
+async fn a_copy_to_the_first_storage_by_another_address_keeps_the_backup(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let world = World::default();
+    let _processes = world.fake();
+    app.travel_to(at("2026-12-23T03:00:00Z"));
+    let (server, first, _) = server_and_storages(&app, &admin).await?;
+    let twin = hidden_twin(&app, &admin).await?;
+
+    for (plans, body) in [
+        (
+            "/backup-plans",
+            json!({
+                "stores": [{ "compute_node_id": server.id, "engine": "postgres", "container": null, "kind": "postgresql" }],
+                "schedule": schedule(first.id, Some(twin.id)),
+            }),
+        ),
+        (
+            "/file-plans",
+            json!({ "compute_node_id": server.id, "paths": ["/srv/app"], "leave_out": [], "volume": null,
+            "schedule": schedule(first.id, Some(twin.id)) }),
+        ),
+    ] {
+        app.post(plans)
+            .json(body)
+            .from("/backups")
+            .acting_as(&admin)
+            .await
+            .assert_redirect_back_without_errors();
+    }
+
+    let backups = Backup::query().get().await?;
+    assert_eq!(backups.len(), 2);
+    for backup in backups {
+        assert_eq!(backup.status, BackupStatus::Succeeded);
+        let copy = copy_of(&backup).await?;
+        assert_eq!((copy.status, copy.failure), (CopyStatus::Succeeded, None));
+        let path = backup.files.0[0].path().to_owned();
+        assert!(world.at(FIRST).contains(&path), "{path}");
+    }
+
+    Ok(())
+}
+
+/// What lies where a copy goes and isn't the backup stays as it is, and the copy fails.
+#[laravel::test]
+async fn a_copy_replaces_nothing_that_lies_where_it_goes(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let world = World::default();
+    let _processes = world.fake();
+    app.travel_to(at("2026-12-23T03:00:00Z"));
+    let theirs = format!("{SECOND}{SHOP}-2026-12-23-100000.dump");
+    world.files.lock().unwrap().insert(theirs.clone(), b"theirs".to_vec());
+
+    plan(&app, &admin).await?;
+
+    let copy = copy_of(&Backup::query().first_or_fail().await?).await?;
+    assert_eq!(copy.status, CopyStatus::Waiting);
+    assert_eq!(
+        copy.failure.as_deref(),
+        Some(
+            "Sudah ada file lain dengan nama yang sama di tempat salinannya, jadi tidak ada yang disalin atau diganti."
+        )
+    );
+    assert_eq!(world.files.lock().unwrap()[&theirs], b"theirs");
+
+    Ok(())
+}
+
+/// A copy that doesn't match its backup never gets the name of one, and nothing is left of it.
+#[laravel::test]
+async fn a_copy_that_doesnt_match_its_backup_leaves_nothing(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let world = World::default();
+    let _processes = world.fake();
+    app.travel_to(at("2026-12-23T03:00:00Z"));
+    let (plan, ..) = plan(&app, &admin).await?;
+    let copied = world.at(SECOND);
+    app.travel(1.days());
+    world.refuse(SECOND);
+    start_backup_now(&app, &admin, &plan).await;
+    let backup = Backup::query().latest(Backup::id).first_or_fail().await?;
+    world.files.lock().unwrap().insert(
+        format!("{FIRST}{SHOP}-2026-12-24-100000.dump"),
+        b"dump, changed".to_vec(),
+    );
+    world.accept();
+
+    app.travel(15.minutes());
+    start_due_copies().await?;
+
+    let copy = copy_of(&backup).await?;
+    assert_eq!((copy.status, copy.tries), (CopyStatus::Waiting, 2));
+    assert_eq!(
+        copy.failure.as_deref(),
+        Some("Salinannya 13 byte, padahal backup-nya 4 byte.")
+    );
+    assert_eq!(world.at(SECOND), copied);
+
+    Ok(())
+}
+
+/// A copy of Layer8's own backup at the first storage by another address, with another key, leaves the key of
+/// the backup where it is, and so the backup readable.
+#[laravel::test]
+async fn a_copy_of_layer8_to_the_first_storage_by_another_address_keeps_its_key(
+    app: Application,
+) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let world = World::default();
+    let _processes = world.fake();
+    let first = storage(&app, &admin, "Pertama", "backups/first/").await?;
+    let twin = hidden_twin(&app, &admin).await?;
+    for storage in [&first, &twin] {
+        app.post(format!("/backup-destinations/{}/encryption", storage.id))
+            .from("/backups")
+            .acting_as(&admin)
+            .await
+            .assert_redirect_back_without_errors();
+    }
+    let key_id = BackupDestination::find_or_fail(first.id).await?.encryption_key_id;
+    let key = BackupKey::find_or_fail(key_id.expect("the first storage encrypts"))
+        .await?
+        .decrypted()?;
+    let path = "layer8/layer8-2026-12-23-100000-0123456789ab-k3x9q2.sql.gz";
+    world.files.lock().unwrap().extend([
+        (format!("{FIRST}{path}.bin"), [HEADER, b"layer8"].concat()),
+        (format!("{FIRST}{path}.key"), key.encrypted()?.into_bytes()),
+    ]);
+    let kept = world.files.lock().unwrap().clone();
+    let backup = create!(SelfBackup {
+        backup_destination_id: first.id,
+        status: BackupStatus::Succeeded,
+        path: path,
+        size: 6u64,
+        key_fingerprint: "0123456789ab",
+        started_at: laravel::now().timestamp(),
+        encryption_key_id: key_id,
+    })
+    .await?;
+
+    let copy = copy_backup(BackupCopy::of_self_backup(&backup, twin.id).await?).await?;
+
+    assert_eq!(copy.status, CopyStatus::Waiting);
+    assert_eq!(
+        copy.failure.as_deref(),
+        Some("Sudah ada kunci lain di tempat kunci salinannya, jadi tidak ada yang disalin atau diganti.")
+    );
+    assert_eq!(*world.files.lock().unwrap(), kept);
+
+    Ok(())
+}
+
+/// A worker that was killed right after the copy arrived leaves it whole there, and the next try keeps it.
 #[laravel::test]
 async fn a_copy_that_arrived_before_its_worker_died_is_made_again(app: Application) -> laravel::Result<()> {
     let admin = User::factory().create().await?;

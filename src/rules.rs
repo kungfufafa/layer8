@@ -1,9 +1,11 @@
 use std::sync::LazyLock;
 
 use laravel::time::tz::TimeZone;
-use laravel::validation::{Field, RuleError, ValidationRule};
+use laravel::validation::{Field, InputValue, Message, RuleError, ValidationRule};
 use regex::Regex;
 
+use crate::actions::keep_files_alike;
+use crate::models::BackupDestination;
 use crate::support::cidr::Cidr;
 use crate::support::{urls, zones};
 
@@ -127,6 +129,35 @@ impl ValidationRule for VolumeName {
         match text(field) {
             Some(name) if !is_name(name) => Err(field.reject("Enter the name of a Docker volume, such as app_data.")),
             _ => Ok(()),
+        }
+    }
+}
+
+/// Refuses a second storage that keeps its files in the same folder as the first one, which the field it names
+/// holds.
+pub struct ElsewhereThan(pub &'static str);
+
+impl ValidationRule for ElsewhereThan {
+    async fn validate(&self, field: &Field<'_>) -> Result<(), RuleError> {
+        let id = |value: Option<&InputValue>| value.and_then(|value| value.deserialize::<u64>().ok());
+        let (Some(first), Some(second)) = (id(field.get(self.0)), id(field.value)) else {
+            return Ok(());
+        };
+        let (Some(first), Some(second)) = (
+            BackupDestination::find(first).await?,
+            BackupDestination::find(second).await?,
+        ) else {
+            return Ok(());
+        };
+
+        match keep_files_alike(&first, &second).await {
+            true => Err(field.reject(
+                Message::new(
+                    "The second storage keeps its files in the same folder as :first, so it would hold no second copy. Choose a storage at another place.",
+                )
+                .with("first", first.name),
+            )),
+            false => Ok(()),
         }
     }
 }

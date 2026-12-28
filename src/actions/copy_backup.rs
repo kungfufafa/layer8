@@ -6,13 +6,13 @@ use laravel::lang;
 use laravel::prelude::*;
 use laravel::time::Timestamp;
 
-use crate::actions::{crypt_key, open_storage, storage_of};
+use crate::actions::{alignment_of, crypt_key, open_storage, storage_of};
 use crate::jobs::CopyBackup;
 use crate::models::{
     Backup, BackupCopy, BackupDestination, BackupPlace, BackupPlan, BackupStatus, COPY_TRIES, CopyStatus, CryptKey,
     KEPT_AT_LEAST, SelfBackup,
 };
-use crate::support::rclone::{Storage, explain, stored};
+use crate::support::rclone::{Alignment, Place, Storage, stored};
 
 /// How long a failed try waits before the next one, after the first and after the second.
 const RETRY_AFTER_MINUTES: [i64; 2] = [15, 60];
@@ -344,6 +344,12 @@ async fn try_copy(copy: &BackupCopy, mut target: BackupDestination) -> laravel::
     let Some(original) = Original::of(copy).await? else {
         return Ok(Err(lang::get!("The backup isn't there anymore.")));
     };
+    if keep_files_alike(&original.destination, &target).await {
+        return Ok(Err(lang::get!(
+            "It keeps its files in the same folder as :first, so a copy there would be the backup itself. Choose a second storage at another place.",
+            first = original.destination.name.clone()
+        )));
+    }
     let keys = match (
         crypt_key(original.key_id).await?,
         crypt_key(copy.encryption_key_id).await?,
@@ -390,7 +396,9 @@ async fn try_copy(copy: &BackupCopy, mut target: BackupDestination) -> laravel::
     Ok(copied)
 }
 
-/// Copies one file, with the key that opens it beside it, and checks that it arrived whole.
+/// Copies one file, with the key that opens it beside it, and checks that it arrived whole. Nothing at the target
+/// is ever replaced or deleted, as it may be the backup itself where both storages reach one folder. A try that
+/// stopped after its copy got its name left that whole, so a file there that holds the backup is the copy.
 async fn copy_file(
     source: &Storage,
     target: &Storage,
@@ -399,51 +407,79 @@ async fn copy_file(
     key: Option<&CryptKey>,
 ) -> Result<(), String> {
     if let Some(key) = key {
-        let encrypted = key.encrypted().map_err(|error| error.to_string())?;
-        target.write_plain(&key_file(path), &encrypted).await?;
+        keep_key_beside(target, path, key).await?;
     }
 
-    // What an earlier try of this copy kept under its name is made again, as nothing else is kept there...
-    forget(target, path).await;
-    let copied = target
-        .receive(source.reader(path), path, |_, said| explain(said))
-        .await?
-        .size;
-
-    if copied != size {
-        forget(target, path).await;
-
-        return Err(lang::get!(
-            "The copy has :copied bytes, but the backup has :size.",
-            copied = copied,
-            size = size
-        ));
+    if target.has_file(path).await? {
+        return match target.holds_same(source, path).await? {
+            true => Ok(()),
+            false => Err(lang::get!(
+                "Another file of the same name is already where the copy goes, so nothing was copied or replaced."
+            )),
+        };
     }
 
-    // What is encrypted has no checksum to compare, and its size was checked...
-    if source.is_encrypted() || target.is_encrypted() {
-        return Ok(());
-    }
+    let (_, kept) = source.stat(path).await?;
+    target
+        .copy_from(source, path, |copied, made| {
+            if copied != size {
+                return Err(lang::get!(
+                    "The copy has :copied bytes, but the backup has :size.",
+                    copied = copied,
+                    size = size
+                ));
+            }
 
-    let ((_, kept), (_, made)) = (source.stat(path).await?, target.stat(path).await?);
-    let differs = kept
-        .iter()
-        .any(|(kind, sum)| made.get(kind).is_some_and(|other| !other.eq_ignore_ascii_case(sum)));
-
-    if differs {
-        forget(target, path).await;
-
-        return Err(lang::get!("The copy differs from the backup."));
-    }
-
-    Ok(())
+            // What is encrypted has no checksum to compare, and its size was checked...
+            let differs = kept
+                .iter()
+                .any(|(kind, sum)| made.get(kind).is_some_and(|other| !other.eq_ignore_ascii_case(sum)));
+            match differs {
+                true => Err(lang::get!("The copy differs from the backup.")),
+                false => Ok(()),
+            }
+        })
+        .await
 }
 
-/// Deletes what a try kept of a copy, so that nothing is left of it once the next try uses another key.
-async fn forget(target: &Storage, path: &str) {
-    if let Err(failure) = target.delete(&stored(path, target.is_encrypted())).await {
-        tracing::warn!(path, failure, "what a try kept of a copy couldn't be deleted");
+/// Puts the key that opens a copy of Layer8's own backup beside it, unless that key is there already. Another
+/// one there stays.
+async fn keep_key_beside(target: &Storage, path: &str, key: &CryptKey) -> Result<(), String> {
+    let file = key_file(path);
+
+    if !target.has_plain_file(&file).await? {
+        let encrypted = key.encrypted().map_err(|error| error.to_string())?;
+        return target.write_plain(&file, &encrypted).await;
     }
+
+    let kept = target.read_plain(&file).await?;
+    match CryptKey::decrypt(kept.trim()).is_ok_and(|kept| kept == *key) {
+        true => Ok(()),
+        false => Err(lang::get!(
+            "Another key is already where the key of the copy goes, so nothing was copied or replaced."
+        )),
+    }
+}
+
+/// Whether two storages keep their files in one folder, so that a copy at one would be the backup at the other.
+/// Places that hide it, such as one server by two names that don't share an address, aren't known.
+pub async fn keep_files_alike(one: &BackupDestination, other: &BackupDestination) -> bool {
+    let place = |storage: &BackupDestination| {
+        storage.decrypted().map_or_else(
+            |_| Place::of("", &storage.folder),
+            |config| Place::of(&config, &storage.folder),
+        )
+    };
+    let (one, other) = (place(one), place(other));
+    let start = |place: &Place| {
+        place
+            .through
+            .as_ref()
+            .map_or(&place.names, |through| &through.names)
+            .clone()
+    };
+
+    alignment_of(&one, &other).await == Some(Alignment::Same) && one.reads_like(&other) && start(&one) == start(&other)
 }
 
 /// Records how a try ended, unless the copy was taken for another try meanwhile. A failed try is followed by

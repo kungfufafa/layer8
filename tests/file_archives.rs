@@ -495,6 +495,49 @@ async fn an_archive_that_would_hold_nothing_fails(_app: Application) {
     );
 }
 
+/// A folder that was emptied, such as when its disk isn't mounted, holds only folders, which isn't a backup of
+/// it. A path that still holds files makes one, whatever the other paths hold.
+#[laravel::test]
+async fn an_archive_of_empty_folders_fails_and_says_why(_app: Application) {
+    let folder = Folder::new();
+    folder.sh("mkdir -p empty hollow/a/b hollow/c volume/empty");
+    folder.docker_knows("emptied", &format!("local null\n{}", folder.path("volume/empty")));
+    let empty = "Yang di-backup jadwal ini di vps-1 tidak berisi file, hanya folder kosong, jadi tidak ada yang disimpan. Biasanya disk, share, atau volume belum di-mount di sana, atau semua isinya dikecualikan.";
+
+    for (at, script, counted) in [
+        ("an empty folder", paths_archive_script(&[folder.path("empty")], &[]), 1),
+        (
+            "only empty folders",
+            paths_archive_script(&[folder.path("hollow")], &[]),
+            4,
+        ),
+        (
+            "everything left out",
+            paths_archive_script(&[folder.path("src")], &[folder.path("src/*")]),
+            1,
+        ),
+        ("an empty volume", volume_archive_script("emptied"), 1),
+        (
+            "two empty paths",
+            paths_archive_script(&[folder.path("empty"), folder.path("hollow")], &[]),
+            5,
+        ),
+    ] {
+        let made = folder.run(&script, b"");
+
+        assert_eq!(made.status, 3, "{at}: {}", made.said);
+        assert_eq!(entries(&made.said), Some(counted), "{at}: {}", made.said);
+        assert_eq!(archive_failure(Some(made.status), &made.said, SERVER), empty, "{at}");
+    }
+
+    let made = folder.run(
+        &paths_archive_script(&[folder.path("src/odd name"), folder.path("empty")], &[]),
+        b"",
+    );
+    assert_eq!(made.status, 0, "{}", made.said);
+    assert_eq!(entries(&made.said), Some(4), "{}", made.said);
+}
+
 #[laravel::test]
 async fn an_archive_with_one_name_twice_unpacks_nothing(_app: Application) {
     let folder = Folder::new();

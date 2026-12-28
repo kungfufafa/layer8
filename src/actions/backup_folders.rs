@@ -96,10 +96,7 @@ pub async fn backup_folders(destination: &BackupDestination, config: &str) -> la
     }
 
     let addresses = addresses_of(&looked_through, places.iter().map(|(place, _)| place)).await;
-    let same_address = |one: &str, other: &str| match (addresses.get(one), addresses.get(other)) {
-        (Some(Some(one)), Some(Some(other))) => Some(!one.is_disjoint(other)),
-        _ => None,
-    };
+    let same_address = |one: &str, other: &str| shares_address(&addresses, one, other);
     let mut folders = BackupFolders {
         root: match &looked_through.through {
             Some(through) => through.names.clone(),
@@ -219,6 +216,21 @@ async fn server_folders(id: u64) -> laravel::Result<Vec<String>> {
         .await?;
 
     Ok(names.iter().map(|name| file_name(name)).collect())
+}
+
+/// How two places lie to each other, with the addresses of their computers looked up where their names differ.
+pub async fn alignment_of(one: &Place, other: &Place) -> Option<Alignment> {
+    let addresses = addresses_of(one, [other].into_iter()).await;
+
+    one.alignment(other, |one, other| shares_address(&addresses, one, other))
+}
+
+/// Whether two computers share an address, or `None` when one of them couldn't be looked up.
+fn shares_address(addresses: &BTreeMap<String, Option<BTreeSet<IpAddr>>>, one: &str, other: &str) -> Option<bool> {
+    match (addresses.get(one), addresses.get(other)) {
+        (Some(Some(one)), Some(Some(other))) => Some(!one.is_disjoint(other)),
+        _ => None,
+    }
 }
 
 /// The addresses of the computers that may be the one looked through, by their names, or `None` for a name that
