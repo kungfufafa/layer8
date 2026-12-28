@@ -1,4 +1,5 @@
 pub mod files;
+pub mod restores;
 pub mod test;
 
 use laravel::inertia::{self, Page, props};
@@ -13,7 +14,7 @@ use crate::http::handlers::backup_destinations::{keys, shown};
 use crate::http::inventory::toast;
 use crate::models::{
     Backup, BackupCopy, BackupDestination, BackupPlan, BackupStatus, Clearance, ComputeNode, DataStore, EntityKey,
-    Role, SelfBackup, SshKey,
+    FileRestore, Role, SelfBackup, SshKey,
 };
 use crate::sources::{FoundStore, find_databases};
 use crate::support::credentials;
@@ -23,6 +24,9 @@ const SHOWN: usize = 30;
 
 /// How many backups of Layer8 itself are listed.
 const SELF_SHOWN: u64 = 10;
+
+/// How many restores of a backup of files are listed.
+const RESTORES_SHOWN: usize = 5;
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -34,13 +38,29 @@ pub struct BackupInput {
 pub async fn index() -> laravel::Result<Page> {
     let graph = Graph::visible().await?;
     let access = Clearance::current()?;
-    let mut backups = Backup::query().latest(Backup::started_at).get().await?;
+    let mut backups = Backup::query()
+        .latest(Backup::started_at)
+        .latest(Backup::id)
+        .get()
+        .await?;
     for backup in &mut backups {
         if !access.may_view_storage(backup.backup_destination_id) {
             backup.hide_failures();
         }
     }
     let copies = copies(&access).await?;
+    // Only admins restore, and a restore can name a server that someone else doesn't see...
+    let is_admin = access.role == Role::Admin;
+    let restores = match is_admin {
+        true => {
+            FileRestore::query()
+                .latest(FileRestore::started_at)
+                .latest(FileRestore::id)
+                .get()
+                .await?
+        }
+        false => Vec::new(),
+    };
     let plans: Vec<Value> = graph
         .backup_plans
         .iter()
@@ -55,7 +75,7 @@ pub async fn index() -> laravel::Result<Page> {
                 "kind": store.map(|store| &store.kind),
                 "store": store.map(EntityKey::from),
                 "server": server.map(|server| &server.name),
-                "engine": plan.engine,
+                "source": plan.source,
                 "backup_destination_id": plan.backup_destination_id,
                 "copy_destination_id": plan.copy_destination_id,
                 "frequency": plan.frequency,
@@ -70,7 +90,11 @@ pub async fn index() -> laravel::Result<Page> {
                     .map(|backup| backup.started_at),
                 "backups": own
                     .take(SHOWN)
-                    .map(|backup| with_copy(backup, copies.iter().find(|copy| copy.backup_id == Some(backup.id))))
+                    .map(|backup| {
+                        let mut shown = with_copy(backup, copies.iter().find(|copy| copy.backup_id == Some(backup.id)));
+                        shown["restores"] = restores_of(&graph, &restores, backup.id);
+                        shown
+                    })
                     .collect::<Vec<_>>(),
             })
         })
@@ -83,14 +107,13 @@ pub async fn index() -> laravel::Result<Page> {
         .filter(|destination| access.may_view_storage(destination.id))
         .map(|destination| shown(destination, &access))
         .collect::<laravel::Result<Vec<_>>>()?;
-    let is_admin = access.role == Role::Admin;
 
     Ok(inertia::render(
         "Backups/Index",
         props! {
             plans,
             destinations,
-            "has_servers" => !graph.connections.is_empty(),
+            "servers" => connected_servers(&graph),
             found => inertia::optional(found),
             "directory" => graph.directory(),
             "self_backup" => if is_admin { Some(self_backup(&graph).await?) } else { None },
@@ -111,6 +134,39 @@ async fn copies(access: &Clearance) -> laravel::Result<Vec<BackupCopy>> {
     Ok(copies)
 }
 
+/// The latest restores of a backup, each with the name of the server that it went to.
+fn restores_of(graph: &Graph, restores: &[FileRestore], backup_id: u64) -> Value {
+    let restores: Vec<Value> = restores
+        .iter()
+        .filter(|restore| restore.backup_id == backup_id)
+        .take(RESTORES_SHOWN)
+        .map(|restore| {
+            let mut shown = json!(restore);
+            shown["server"] = json!(
+                graph
+                    .find::<ComputeNode>(restore.compute_node_id)
+                    .map(|server| &server.name)
+            );
+            shown
+        })
+        .collect();
+
+    json!(restores)
+}
+
+/// The servers that Layer8 can reach over SSH, by name, which is where files are backed up from and restored to.
+fn connected_servers(graph: &Graph) -> Vec<Value> {
+    let mut servers: Vec<Value> = graph
+        .connections
+        .iter()
+        .filter_map(|connection| graph.find::<ComputeNode>(connection.compute_node_id))
+        .map(|server| json!({ "id": server.id, "name": server.name }))
+        .collect();
+    servers.sort_by(|left, right| left["name"].as_str().cmp(&right["name"].as_str()));
+
+    servers
+}
+
 fn with_copy(backup: &impl serde::Serialize, copy: Option<&BackupCopy>) -> Value {
     let mut backup = json!(backup);
     backup["copy"] = json!(copy);
@@ -122,6 +178,7 @@ fn with_copy(backup: &impl serde::Serialize, copy: Option<&BackupCopy>) -> Value
 async fn self_backup(graph: &Graph) -> laravel::Result<Value> {
     let backups = SelfBackup::query()
         .latest(SelfBackup::started_at)
+        .latest(SelfBackup::id)
         .limit(SELF_SHOWN)
         .get()
         .await?;
@@ -180,7 +237,7 @@ async fn found() -> laravel::Result<Vec<Value>> {
             let server = graph.find::<ComputeNode>(id).map(|server| &server.name);
             let is_planned = |store: &FoundStore| {
                 let mut plans = graph.backup_plans.iter();
-                plans.any(|plan| plan.compute_node_id == id && plan.place() == store.place)
+                plans.any(|plan| plan.compute_node_id == id && plan.place() == Some(&store.place))
             };
 
             match found {

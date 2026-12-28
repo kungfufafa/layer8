@@ -1,5 +1,4 @@
-//! Backs Layer8's own database up and restores it for real, with the programs of its engine. Only the
-//! storage is a folder that stands in for `rclone`.
+//! Backs Layer8's own database up and restores it with the programs of its engine.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -25,6 +24,9 @@ const CONFIG: &str = "[lokal]\ntype = local\n";
 
 /// How `rclone crypt` starts what it encrypts. The stand-in keeps the rest readable, which the real one doesn't.
 const HEADER: &[u8] = b"RCLONE\0\0";
+
+/// What the fake keeps for a file that it lists but can't read anymore.
+const LOST: &[u8] = b"lost";
 
 /// A key that the backup doesn't have.
 const OLD_KEY: &str = "base64:AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=";
@@ -62,6 +64,10 @@ fn held_database() -> Application {
 
 fn encrypted_database() -> Application {
     database_named("layer8_round_trip_encrypted")
+}
+
+fn rclone_database() -> Application {
+    database_named("layer8_round_trip_rclone")
 }
 
 fn missing_database() -> Application {
@@ -266,14 +272,19 @@ fn rclone(places: &[(String, PathBuf)], process: &Invocation) -> FakeResult {
 
             process::result()
         }
+        // A file that an S3 server lists, but lost before it was read, only ends too soon...
+        ["cat", target] if read_at(places, &config, target).as_deref() == Some(LOST) => process::result()
+            .exit_code(1)
+            .error_output("ERROR : Failed to send to output: unexpected EOF"),
         ["cat", target] => {
             read_at(places, &config, target).map_or_else(missing, |contents| process::result().output(contents))
         }
-        ["lsjson", "--stat", target] => {
-            let size = read_at(places, &config, target).expect("the file is there").len();
-
-            process::result().output(json!({ "Size": size }).to_string())
-        }
+        ["lsjson", "--stat", "--files-only", target]
+        | ["lsjson", "--stat", "--hash", target]
+        | ["lsjson", "--stat", "--hash", "--files-only", target] => read_at(places, &config, target).map_or_else(
+            || process::result().output("null\n"),
+            |contents| process::result().output(json!({ "Size": contents.len() }).to_string()),
+        ),
         ["lsjson", "--files-only", target] => match fs::read_dir(local(target)) {
             Ok(entries) => {
                 let files: Vec<Value> = entries
@@ -341,6 +352,119 @@ async fn rows() -> laravel::Result<Value> {
         "storages": BackupDestination::query().order_by(BackupDestination::id).get().await?,
         "history": Change::query().order_by(Change::id).get().await?,
     }))
+}
+
+async fn serve(folder: &Path, kind: &str, login: &[&str]) -> (tokio::process::Child, u16) {
+    use std::net::TcpListener;
+    use tokio::net::TcpStream;
+    use tokio::time::{Duration, sleep, timeout};
+
+    fs::create_dir(folder).unwrap();
+    let address = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    let mut server = tokio::process::Command::new("rclone")
+        .args(["serve", kind, "--addr", &address.to_string()])
+        .args(login)
+        .arg(folder)
+        .env("RCLONE_CONFIG", "")
+        .env("RCLONE_CACHE_DIR", folder.with_extension("cache"))
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    timeout(Duration::from_secs(15), async {
+        while TcpStream::connect(address).await.is_err() {
+            assert!(server.try_wait().unwrap().is_none(), "rclone serve {kind} stopped");
+            sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("rclone started listening");
+    (server, address.port())
+}
+
+#[laravel::test(app = rclone_database)]
+#[ignore = "CI runs this with the rclone from the production image"]
+async fn real_rclone_backs_up_copies_and_restores(app: Application) -> laravel::Result<()> {
+    use app::support::rclone::Storage;
+
+    app.command("migrate:fresh --force").await.assert_successful();
+    let root = TempDir::new()?;
+    let folder = |name: &str| root.path().join(name).display().to_string().replace('\\', "/");
+    let local = Storage::open(CONFIG, &folder("local"))?;
+    let archive = "server/one.tar.gz";
+    let receive = |text: &str| {
+        local.receive(vec!["printf".into(), "%s".into(), text.into()], archive, |_, error| {
+            error.to_owned()
+        })
+    };
+    assert_eq!(receive("original").await.unwrap().size, 8);
+    assert!(receive("replacement").await.is_err());
+    assert_eq!(local.read(archive, 0).await.unwrap(), b"original");
+
+    let (mut sftp, port) = serve(&root.path().join("sftp"), "sftp", &["--user", "test", "--pass", "test"]).await;
+    let pass = app::support::rclone::obscure("test").await.unwrap();
+    let source = format!("[first]\ntype = sftp\nhost = 127.0.0.1\nport = {port}\nuser = test\npass = {pass}\n");
+    let (mut s3, port) = serve(
+        &root.path().join("s3"),
+        "s3",
+        &["--auth-key", "testKey,testSecretKey123456"],
+    )
+    .await;
+    fs::create_dir(root.path().join("s3/bucket")).unwrap();
+    let target = format!(
+        "[second]\ntype = s3\nprovider = Other\nendpoint = http://127.0.0.1:{port}\naccess_key_id = testKey\nsecret_access_key = testSecretKey123456\nno_check_bucket = true\n"
+    );
+    let _turn = RESTORES.lock().await;
+    let earlier_copies = previous_copies();
+    User::factory().create().await?;
+    let first = create!(BackupDestination {
+        name: "Pertama",
+        kind: DestinationKind::Other,
+        config: crypt::encrypt_string(&source)?,
+        folder: "first",
+    })
+    .await?;
+    let mut second = create!(BackupDestination {
+        name: "Kedua",
+        kind: DestinationKind::Other,
+        config: crypt::encrypt_string(&target)?,
+        folder: "bucket/second",
+    })
+    .await?;
+    let key = BackupKey::keep(&second, &CryptKey::random()?).await?;
+    update!(second {
+        encryption_key_id: key.id
+    })
+    .await?;
+    create!(SelfBackupPlan {
+        backup_destination_id: first.id,
+        copy_destination_id: second.id,
+        frequency: Frequency::Daily,
+        hour: 2,
+        timezone: "Asia/Jakarta",
+        keep_days: 7,
+    })
+    .await?;
+    let kept = rows().await?;
+    app.command("db:backup").await.assert_successful();
+    let copy = BackupCopy::query().first_or_fail().await?;
+    assert_eq!(copy.status, CopyStatus::Succeeded, "{:?}", copy.failure);
+    let path = SelfBackup::latest().await?.unwrap().path.unwrap();
+    let name = path.strip_prefix("layer8/").unwrap();
+    let encrypted = root.path().join(format!("s3/bucket/second/{path}.bin"));
+    assert!(fs::read(encrypted)?.starts_with(HEADER));
+    for (storage, suffix) in [("Pertama", ""), ("Kedua", ".bin")] {
+        User::factory().create().await?;
+        app.command(&format!("db:restore {name}{suffix} --storage={storage} --force"))
+            .await
+            .assert_successful();
+        assert_eq!(rows().await?, kept, "{storage}");
+    }
+    sftp.kill().await?;
+    s3.kill().await?;
+    for copy in previous_copies().difference(&earlier_copies) {
+        fs::remove_file(copy)?;
+    }
+    Ok(())
 }
 
 #[laravel::test(app = own_database)]
@@ -483,12 +607,14 @@ async fn layer8_comes_back_from_an_encrypted_storage_and_from_its_copy(app: Appl
         name: "Lokal",
         kind: DestinationKind::Other,
         config: crypt::encrypt_string(CONFIG)?,
+        folder: first.path().display().to_string().replace('\\', "/"),
     })
     .await?;
     let kedua = create!(BackupDestination {
         name: "Kedua",
         kind: DestinationKind::Other,
         config: crypt::encrypt_string("[kedua]\ntype = local\n")?,
+        folder: second.path().display().to_string().replace('\\', "/"),
     })
     .await?;
     let key = BackupKey::keep(&lokal, &CryptKey::random()?).await?;
@@ -507,12 +633,15 @@ async fn layer8_comes_back_from_an_encrypted_storage_and_from_its_copy(app: Appl
     .await?;
     let kept = rows().await?;
 
-    app.command("db:backup")
-        .await
-        .assert_successful()
+    let made = app.command("db:backup").await;
+    made.assert_successful()
         .assert_error_output_contains("Salinannya juga disimpan di Kedua.");
+    for step in ["Mem-backup database Layer8...", "Menyalin backup ke Kedua..."] {
+        assert_eq!(made.error_output().matches(step).count(), 1, "{}", made.error_output());
+    }
     let backup = SelfBackup::latest().await?.expect("a backup was made");
     assert_eq!(backup.encryption_key_id, Some(key.id));
+    made.assert_error_output_contains(&format!("{}.bin.", backup.path.clone().unwrap_or_default()));
     let copy = BackupCopy::query().first_or_fail().await?;
     assert_eq!((copy.status, copy.encryption_key_id), (CopyStatus::Succeeded, None));
     let path = backup.path.expect("it's kept");
@@ -542,6 +671,16 @@ async fn layer8_comes_back_from_an_encrypted_storage_and_from_its_copy(app: Appl
         .await
         .assert_exit_code(1)
         .assert_error_output_contains("tidak ada di Lokal");
+    update!(lokal { name: "Lokal Saya" }).await?;
+    app.command_args([
+        "db:restore",
+        "layer8-20261226T190000Z-1a2b3c4d5e6f-k3x9q2.sql.gz",
+        "--storage=Lokal Saya",
+    ])
+    .await
+    .assert_exit_code(1)
+    .assert_error_output_contains("db:backups --storage='Lokal Saya' menampilkan");
+    update!(lokal { name: "Lokal" }).await?;
     let key_text = fs::read_to_string(&key_file)?;
     let (missing_key, cut) = (
         "tidak ada di sebelah backup di Lokal, atau kosong",
@@ -553,6 +692,11 @@ async fn layer8_comes_back_from_an_encrypted_storage_and_from_its_copy(app: Appl
         .assert_exit_code(1)
         .assert_error_output_contains(missing_key);
     fs::remove_file(&key_file)?;
+    restore(&format!("{name}.bin"))
+        .await
+        .assert_exit_code(1)
+        .assert_error_output_contains(missing_key);
+    fs::write(&key_file, LOST)?;
     restore(&format!("{name}.bin"))
         .await
         .assert_exit_code(1)
@@ -580,6 +724,10 @@ async fn layer8_comes_back_from_an_encrypted_storage_and_from_its_copy(app: Appl
     assert_eq!(rows().await?, kept);
 
     fs::remove_file(downloads.path().join(format!("{name}.key")))?;
+    app.command_args([restore[0], restore[1], restore[2], "--key="])
+        .await
+        .assert_exit_code(1)
+        .assert_error_output_contains("Kunci yang diberikan lewat --key kosong.");
     User::factory().create().await?;
     let given = format!("--key={}", fs::read_to_string(&key_file)?);
     app.command_args([restore[0], restore[1], restore[2], &given])
