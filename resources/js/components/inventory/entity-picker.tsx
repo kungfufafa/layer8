@@ -50,25 +50,29 @@ export function PickerPopover({
 
     const text = search.trim();
     const addable = types.length === 1 && entities[types[0]].quickAdd;
-    const isListed = listings.some(
-        ({ entity_type, label }) => entity_type === types[0] && label.toLowerCase() === text.toLowerCase(),
-    );
+    const isListed =
+        isOpen &&
+        listings.some(
+            ({ entity_type, label }) => entity_type === types[0] && label.toLowerCase() === text.toLowerCase(),
+        );
 
     /** The items of each kind that match what was typed, the best first, as the list of the picker ranked them. */
-    const matches = types
-        .map((type) => {
-            const options = listings
-                .filter((listing) => listing.entity_type === type && isOffered(listing))
-                .map((listing) => ({
-                    listing,
-                    score: text ? defaultFilter(`${listing.label} ${keyOf(listing)}`, text) : 1,
-                }))
-                .filter(({ score }) => score > 0)
-                .sort((a, b) => b.score - a.score);
+    const matches = isOpen
+        ? types
+              .map((type) => {
+                  const options = listings
+                      .filter((listing) => listing.entity_type === type && isOffered(listing))
+                      .map((listing) => ({
+                          listing,
+                          score: text ? defaultFilter(`${listing.label} ${keyOf(listing)}`, text) : 1,
+                      }))
+                      .filter(({ score }) => score > 0)
+                      .sort((a, b) => b.score - a.score);
 
-            return { type, options, best: options[0]?.score ?? 0 };
-        })
-        .sort((a, b) => b.best - a.best);
+                  return { type, options, best: options[0]?.score ?? 0 };
+              })
+              .sort((a, b) => b.best - a.best)
+        : [];
 
     const pick = (key: EntityKey) => {
         onPick(key);

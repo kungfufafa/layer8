@@ -140,6 +140,8 @@ macro_rules! graph {
             /// The ids of the addresses that have each value, and of the subdomain that each name leads to.
             addresses: HashMap<String, Vec<u64>>,
             hostnames: HashMap<String, u64>,
+            /// The first monitor of each part of the inventory.
+            monitor_at: HashMap<EntityKey, usize>,
             /// What a graph that only holds what one person sees knows besides.
             limited: Option<Arc<access::Limited>>,
         }
@@ -227,6 +229,7 @@ macro_rules! graph {
                     incoming: HashMap::new(),
                     addresses: HashMap::new(),
                     hostnames: HashMap::new(),
+                    monitor_at: HashMap::new(),
                     limited: None,
                 };
                 graph.connect();
@@ -372,6 +375,12 @@ impl Graph {
             self.hostnames
                 .entry(subdomain.hostname.to_ascii_lowercase())
                 .or_insert(subdomain.id);
+        }
+        self.monitor_at.clear();
+        for (index, monitor) in self.monitors.iter().enumerate() {
+            if let Some(entity) = monitor.entity() {
+                self.monitor_at.entry(entity).or_insert(index);
+            }
         }
 
         for parent in EntityType::all() {

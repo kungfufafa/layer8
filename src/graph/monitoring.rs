@@ -21,9 +21,9 @@ pub struct Target<'a> {
 impl Graph {
     /// The monitor of a part of the inventory, as long as there is something to check.
     pub fn monitor_of(&self, entity: EntityKey) -> Option<&Monitor> {
-        self.monitors
-            .iter()
-            .find(|monitor| monitor.entity() == Some(entity))
+        self.monitor_at
+            .get(&entity)
+            .map(|&index| &self.monitors[index])
             .filter(|_| self.probe(entity).is_some())
     }
 

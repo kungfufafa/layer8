@@ -16,7 +16,7 @@ use laravel::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::graph::{Graph, Path, Problem, findings};
+use crate::graph::{Graph, Path, Problem, ProblemCode, Severity};
 use crate::models::{EntityKey, EntityType};
 
 const PAGE_SIZES: [u64; 3] = [25, 50, 100];
@@ -259,10 +259,36 @@ fn troubled(entity_type: EntityType, paths: &[Path], problems: &[Problem]) -> Ha
         return troubled;
     }
 
+    let mut by_host: HashMap<&str, Vec<(usize, &Problem)>> = HashMap::new();
+    let mut tunnels = Vec::new();
+    for (index, problem) in problems.iter().enumerate() {
+        if problem.severity == Severity::Info {
+            continue;
+        }
+        if let Some(host) = problem.host() {
+            by_host.entry(host).or_default().push((index, problem));
+        }
+        if problem.code == ProblemCode::TunnelDown {
+            tunnels.push((index, problem));
+        }
+    }
+
     let mut traced = HashSet::new();
     for path in paths {
-        if traced.insert(path.subdomain_id)
-            && findings(path, problems).any(|problem| problem.entity.entity_type != EntityType::Subdomain)
+        if !traced.insert(path.subdomain_id) {
+            continue;
+        }
+        let mut found: Vec<(usize, &Problem)> = by_host.get(path.host.as_str()).cloned().unwrap_or_default();
+        for &(index, problem) in &tunnels {
+            if problem.host() != Some(path.host.as_str()) && path.reached.contains(&problem.entity) {
+                found.push((index, problem));
+            }
+        }
+        found.sort_by_key(|(index, _)| *index);
+        if found
+            .into_iter()
+            .take(8)
+            .any(|(_, problem)| problem.entity.entity_type != EntityType::Subdomain)
         {
             troubled.insert(EntityType::Subdomain.key(path.subdomain_id));
         }
