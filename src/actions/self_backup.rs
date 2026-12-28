@@ -10,6 +10,7 @@ use laravel::{cache, db, lang, str};
 use regex::Regex;
 use tempfile::TempDir;
 
+use crate::actions::copy_backup::delete_backup_file;
 use crate::actions::{
     Aged, crypt_key, delete_copy, delete_files_at, expired, key_file, open_storage, plan_copy_of_layer8,
 };
@@ -727,19 +728,14 @@ async fn delete_expired(
         }
 
         if let Some(at) = copy_of(&backup, &copies)
-            && !delete_copy(copies.remove(at), &files, true).await?
+            && !delete_copy(copies.remove(at)).await?
         {
             continue;
         }
 
-        let mut paths: Vec<String> = files.iter().map(|path| stored(path, is_encrypted)).collect();
-        if is_encrypted {
-            paths.extend(files.iter().map(|path| key_file(path)));
-        }
-
         let mut is_deleted = true;
-        for path in &paths {
-            if let Err(failure) = storage.delete(path).await {
+        for path in &files {
+            if let Err(failure) = delete_backup_file(storage, path, is_encrypted, true).await {
                 tracing::warn!(path, failure, "an expired backup of Layer8 couldn't be deleted");
                 is_deleted = false;
             }

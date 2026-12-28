@@ -417,8 +417,20 @@ impl Storage {
         Ok(self.file_size(&self.plain_path(path)).await?.is_some())
     }
 
-    pub async fn has_file(&self, path: &str) -> Result<bool, String> {
-        Ok(self.file_size(&self.path(path)).await?.is_some())
+    pub async fn matches_size_and_key(&self, path: &str, size: u64) -> Result<bool, String> {
+        let target = self.path(path);
+        if self.file_size(&target).await? != Some(size) {
+            return Ok(false);
+        }
+        if !self.is_encrypted() {
+            return Ok(true);
+        }
+
+        match run(self.rclone(["cat", "--offset", "0", "--count", "1", &target])).await {
+            Ok(_) => Ok(true),
+            Err(failure) if is_undecryptable(&failure) => Ok(false),
+            Err(failure) => Err(failure),
+        }
     }
 
     /// The size of a file, and its checksums of every kind that the place knows, which is none where it's
@@ -872,6 +884,7 @@ fn is_undecryptable(failure: &str) -> bool {
     [
         "failed to authenticate decrypted block",
         "file is too short to be encrypted",
+        "file has truncated block header",
         "not an encrypted file",
     ]
     .iter()

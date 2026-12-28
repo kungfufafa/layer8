@@ -52,7 +52,7 @@ async fn back_up_database(
         task::select! {
             biased;
             _ = stopping.wait_for(|stopped| *stopped) => Ok(None),
-            backup = back_up_self(backup) => backup.map(Some),
+            backup = Box::pin(back_up_self(backup)) => backup.map(Some),
         }
     })
     .await?;

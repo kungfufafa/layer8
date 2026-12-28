@@ -6,7 +6,8 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use app::actions::{
-    Aged, back_up, copy_backup, copy_told, expired, fail_copy, send_alerts, start_due_backups, start_due_copies,
+    Aged, back_up, copy_backup, copy_told, delete_copy, expired, fail_copy, send_alerts, start_due_backups,
+    start_due_copies,
 };
 use app::graph::{Graph, ProblemCode};
 use app::models::{
@@ -168,9 +169,13 @@ impl World {
             ["about", "--json", _] => process::result()
                 .exit_code(1)
                 .error_output("ERROR : doesn't support about"),
-            ["deletefile", target] => files
-                .remove(&place(&config, target).0)
-                .map_or_else(missing, |_| process::result()),
+            ["deletefile", target] => {
+                let (at, _) = place(&config, target);
+                if self.refuses(&at) {
+                    return refused();
+                }
+                files.remove(&at).map_or_else(missing, |_| process::result())
+            }
             _ => panic!("unexpected: {}", process.command()),
         }
     }
@@ -1206,7 +1211,7 @@ async fn a_second_storage_in_the_folder_of_the_first_is_refused(app: Application
     app.travel(1.days());
     start_backup_now(&app, &admin, &plan).await;
     let backup = Backup::query().latest(Backup::id).first_or_fail().await?;
-    let copy = copy_of(&backup).await?;
+    let mut copy = copy_of(&backup).await?;
     assert_eq!(copy.status, CopyStatus::Waiting);
     assert_eq!(
         copy.failure.as_deref(),
@@ -1214,7 +1219,15 @@ async fn a_second_storage_in_the_folder_of_the_first_is_refused(app: Application
             "Penyimpanan itu memakai folder yang sama dengan Pertama, jadi salinannya akan menjadi backup itu sendiri. Pilih penyimpanan kedua di tempat lain."
         )
     );
-    assert!(world.at(FIRST).contains(&format!("{SHOP}-2026-12-24-100100.dump")));
+    let path = backup.files.0[0].path().to_owned();
+    assert!(world.at(FIRST).contains(&path));
+    assert!(!delete_copy(copy.clone()).await?);
+    update!(copy {
+        status: CopyStatus::Failed
+    })
+    .await?;
+    assert!(delete_copy(copy).await?);
+    assert!(world.at(FIRST).contains(&path));
 
     Ok(())
 }
@@ -1587,7 +1600,6 @@ async fn retention_of_layer8_deletes_only_the_copy_it_wrote(app: Application) ->
             first_key.encrypted()?.into_bytes(),
         ),
         (format!("{SECOND}{foreign_path}.bin"), b"theirs".to_vec()),
-        (format!("{SECOND}{foreign_path}.key"), b"foreign-key".to_vec()),
         (format!("{FIRST}{leftover_path}.bin"), [HEADER, b"layer8"].concat()),
         (
             format!("{FIRST}{leftover_path}.key"),
@@ -1610,12 +1622,18 @@ async fn retention_of_layer8_deletes_only_the_copy_it_wrote(app: Application) ->
         encryption_key_id: BackupDestination::find_or_fail(first.id).await?.encryption_key_id,
     })
     .await?;
-    let mut foreign_copy = BackupCopy::of_self_backup(&foreign, second.id).await?;
+    let mut foreign_copy = copy_backup(BackupCopy::of_self_backup(&foreign, second.id).await?).await?;
+    assert_eq!(foreign_copy.status, CopyStatus::Waiting);
+    assert!(!world.at(SECOND).contains(&format!("{foreign_path}.key")));
+    let foreign_key = second_key.encrypted()?.into_bytes();
+    world
+        .files
+        .lock()
+        .unwrap()
+        .insert(format!("{SECOND}{foreign_path}.key"), foreign_key.clone());
     update!(foreign_copy {
         status: CopyStatus::Failed,
         tries: 3,
-        encryption_key_id: second_key_id,
-        failure: "Sudah ada file lain",
     })
     .await?;
     let leftover = create!(SelfBackup {
@@ -1670,9 +1688,65 @@ async fn retention_of_layer8_deletes_only_the_copy_it_wrote(app: Application) ->
     assert!(SelfBackup::find(leftover.id).await?.is_none());
     let files = world.files.lock().unwrap();
     assert_eq!(files[&format!("{SECOND}{foreign_path}.bin")], b"theirs");
-    assert_eq!(files[&format!("{SECOND}{foreign_path}.key")], b"foreign-key");
+    assert_eq!(files[&format!("{SECOND}{foreign_path}.key")], foreign_key);
     assert!(!files.contains_key(&format!("{SECOND}{leftover_path}.bin")));
     assert!(!files.contains_key(&format!("{SECOND}{leftover_path}.key")));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn retention_retries_an_encrypted_copy_when_its_file_cannot_be_deleted(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let world = World::default();
+    let _processes = world.fake();
+    app.travel_to(at("2026-12-01T03:00:00Z"));
+    let first = storage(&app, &admin, "Pertama", "backups/first/").await?;
+    let second = storage(&app, &admin, "Kedua", "backups/second/").await?;
+    for storage in [&first, &second] {
+        app.post(format!("/backup-destinations/{}/encryption", storage.id))
+            .from("/backups")
+            .acting_as(&admin)
+            .await
+            .assert_redirect_back_without_errors();
+    }
+    create!(SelfBackupPlan {
+        backup_destination_id: first.id,
+        copy_destination_id: second.id,
+        frequency: Frequency::Daily,
+        hour: 2,
+        timezone: "Asia/Jakarta",
+        keep_days: 7,
+    })
+    .await?;
+    app.command("db:backup").await.assert_successful();
+    let backup = SelfBackup::query().first_or_fail().await?;
+    let copy = BackupCopy::query().first_or_fail().await?;
+    assert_eq!(copy.status, CopyStatus::Succeeded);
+    let path = backup.path.as_deref().unwrap();
+    let bin = format!("{path}.bin");
+    let key = format!("{path}.key");
+    assert!(world.files.lock().unwrap().remove(&format!("{FIRST}{bin}")).is_some());
+    world.refuse(&format!("{SECOND}{bin}"));
+
+    for day in 20..=23 {
+        app.travel_to(at(&format!("2026-12-{day}T03:00:00Z")));
+        app.command("db:backup").await.assert_successful();
+    }
+
+    assert!(SelfBackup::find(backup.id).await?.is_some());
+    assert!(BackupCopy::find(copy.id).await?.is_some());
+    assert!(world.at(SECOND).contains(&bin));
+    assert!(world.at(SECOND).contains(&key));
+
+    world.accept();
+    app.travel_to(at("2026-12-24T03:00:00Z"));
+    app.command("db:backup").await.assert_successful();
+
+    assert!(SelfBackup::find(backup.id).await?.is_none());
+    assert!(BackupCopy::find(copy.id).await?.is_none());
+    assert!(!world.at(SECOND).contains(&bin));
+    assert!(!world.at(SECOND).contains(&key));
 
     Ok(())
 }

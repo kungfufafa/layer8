@@ -601,7 +601,7 @@ async fn delete_expired(route: &Route) -> laravel::Result<()> {
         }
 
         if let Some(at) = copy_of(&backup, &copies)
-            && !delete_copy(copies.remove(at), &files, false).await?
+            && !delete_copy(copies.remove(at)).await?
         {
             continue;
         }
