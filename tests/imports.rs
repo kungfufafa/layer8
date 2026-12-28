@@ -2045,6 +2045,195 @@ fn independent_hits(graph: &Graph, names: &Names, kinds: &[EntityType], cell: &s
 }
 
 #[laravel::test]
+async fn long_marks_do_not_shift_other_columns_or_break_exports(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let first = create!(Provider {
+        name: "DNS",
+        category: "dns",
+        manage_url: "https://example.com",
+        ns_hint: "ns1.example.com"
+    })
+    .await?;
+    let second = create!(Provider {
+        name: "DNS",
+        category: "dns",
+        manage_url: format!("https://example.com/{}", "x".repeat(100)),
+        ns_hint: "ns2.example.com"
+    })
+    .await?;
+    let _long_hint = create!(Provider {
+        name: "DNS",
+        category: "dns",
+        ns_hint: "x".repeat(100)
+    })
+    .await?;
+    let domain = create!(Domain { name: "contoh.example" }).await?;
+    relate(&domain, RelationType::DnsHostedAt, &second).await?;
+
+    let graph = Graph::load().await?;
+    let names = graph.names();
+    assert!(names.is_numbered(EntityType::Provider.key(first.id)));
+    assert!(names.is_numbered(EntityType::Provider.key(second.id)));
+    let file = export(&app, &user, "domain").await;
+    let draft = read_file(&app, &user, "domain.csv", ("kind", "domain"), &file).await?;
+    assert_eq!(statuses(&preview(&app, &user, draft).await), ["2 same"]);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn links_to_qualified_servers_keep_their_names_through_a_chain(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let a = create!(ComputeNode {
+        name: "db",
+        category: app::models::ComputeCategory::Host,
+        site: "Jakarta"
+    })
+    .await?;
+    let b = create!(ComputeNode {
+        name: "db",
+        category: app::models::ComputeCategory::Host,
+        site: "Bandung"
+    })
+    .await?;
+    let worker = server_of(&app, &user, "worker", "active", Some(&a)).await?;
+    server_of(&app, &user, "worker", "active", Some(&b)).await?;
+    server_of(&app, &user, "child", "active", Some(&worker)).await?;
+
+    let file = export(&app, &user, "compute_node").await;
+    assert!(
+        file.contains("worker (Berjalan di db (Lokasi sendiri Jakarta))"),
+        "{file}"
+    );
+    let draft = read_file(&app, &user, "compute_node.csv", ("kind", "compute_node"), &file).await?;
+    assert_eq!(
+        statuses(&preview(&app, &user, draft).await),
+        ["2 same", "3 same", "4 same", "5 same", "6 same"]
+    );
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn multi_links_wait_for_all_targets_and_keep_ambiguity_suggestions(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    create!(ComputeNode {
+        name: "db",
+        category: app::models::ComputeCategory::Host,
+        site: "Jakarta"
+    })
+    .await?;
+    create!(ComputeNode {
+        name: "db",
+        category: app::models::ComputeCategory::Host,
+        site: "Bandung"
+    })
+    .await?;
+    let file = concat!(
+        "Nama,Berjalan di\n",
+        "worker,\"api\ncache\"\n",
+        "runner,api; cache\n",
+        "api,\n",
+        "cache,\n",
+        "ambiguous,db; cache\n",
+    );
+    let draft = read_file(&app, &user, "compute_node.csv", ("kind", "compute_node"), file).await?;
+    let rows = preview(&app, &user, draft).await;
+    assert_eq!(statuses(&rows), ["2 after", "4 after", "5 new", "6 new", "7 refused"]);
+    assert_eq!(rows[0]["result"]["line"], 6);
+    assert_eq!(rows[1]["result"]["line"], 6);
+    let message = rows[4]["result"]["reasons"][0]["message"].as_str().unwrap();
+    assert!(
+        message.contains("db (Lokasi sendiri Jakarta); db (Lokasi sendiri Bandung)"),
+        "{message}"
+    );
+
+    save(&app, &user, draft).await?;
+    let graph = Graph::load().await?;
+    for name in ["worker", "runner"] {
+        let node = ComputeNode::query()
+            .filter(ComputeNode::name.eq(name))
+            .first_or_fail()
+            .await?;
+        let targets: BTreeSet<_> = graph
+            .related(EntityType::ComputeNode.key(node.id), RelationType::RunsOn)
+            .map(|key| graph.label(key))
+            .collect();
+        assert_eq!(targets, BTreeSet::from(["api".to_owned(), "cache".to_owned()]));
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_multi_link_that_waits_refuses_a_replaced_target(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let original = server_of(&app, &user, "api", "active", None).await?;
+    let file = "Nama,Berjalan di\nworker,api; cache\ncache,\n";
+    let draft = read_file(&app, &user, "compute_node.csv", ("kind", "compute_node"), file).await?;
+    assert_eq!(statuses(&preview(&app, &user, draft).await), ["2 after", "3 new"]);
+    delete_entity(EntityType::ComputeNode.key(original.id), true).await?;
+    server_of(&app, &user, "api", "active", None).await?;
+
+    save(&app, &user, draft).await?;
+    assert_eq!(statuses(&preview(&app, &user, draft).await), ["2 refused", "3 saved"]);
+    assert!(
+        !ComputeNode::query()
+            .filter(ComputeNode::name.eq("worker"))
+            .exists()
+            .await?
+    );
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_needed_dependency_can_name_a_later_deployment(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    app_of(&app, &user, "api", "active", None).await?;
+    app_of(&app, &user, "checkout", "active", None).await?;
+    create!(app::models::Environment::factory() { name: "Production" }).await?;
+    let file = "Aplikasi;Environment;Bergantung pada\ncheckout;Production;api (Production) = wajib\napi;Production;\n";
+    let draft = read_file(&app, &user, "deployment.csv", ("kind", "deployment"), file).await?;
+    assert_eq!(statuses(&preview(&app, &user, draft).await), ["2 after", "3 new"]);
+    save(&app, &user, draft).await?;
+    let file = export(&app, &user, "deployment").await;
+    assert!(file.contains("api (Production) = wajib"), "{file}");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_mark_and_kind_keep_naming_a_server_after_its_sibling_is_deleted(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let edge = server_of(&app, &user, "edge", "active", None).await?;
+    let old = server_of(&app, &user, "edge", "decommissioned", None).await?;
+    create!(app::models::Hop {
+        name: "edge",
+        category: app::models::HopCategory::Proxy
+    })
+    .await?;
+
+    let graph = Graph::load().await?;
+    let name = graph.names().of(&graph, EntityType::ComputeNode.key(edge.id));
+    assert_eq!(name, "edge (Status Aktif) (server)");
+    delete_entity(EntityType::ComputeNode.key(old.id), true).await?;
+    let file = format!("Nama;Kategori;Dipasang di\nfw-edge;Firewall;{name}\n");
+    let draft = read_file(&app, &user, "policy.csv", ("kind", "policy"), &file).await?;
+    assert_eq!(statuses(&preview(&app, &user, draft).await), ["2 new"]);
+    save(&app, &user, draft).await?;
+    let graph = Graph::load().await?;
+    let targets: Vec<_> = graph
+        .attachments
+        .iter()
+        .map(|attachment| attachment.target_key())
+        .collect();
+    assert_eq!(targets, [EntityType::ComputeNode.key(edge.id)]);
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn the_resolver_links_only_when_one_item_fits(app: Application) -> laravel::Result<()> {
     let two = two_clients().await?;
     let user = User::factory().create().await?;
