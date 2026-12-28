@@ -102,6 +102,7 @@ enum Ended {
 struct Tally {
     /// The files to copy, by their paths below the folder that holds the source.
     planned: BTreeMap<String, Option<u64>>,
+    folders: Vec<StoragePath>,
     /// Those that were at the target before the try started.
     existed: BTreeSet<String>,
     left_out: Vec<LeftOut>,
@@ -223,11 +224,11 @@ pub async fn cancel_transfer(transfer: &mut StorageTransfer) -> laravel::Result<
     transfer.refresh().await
 }
 
-/// Starts a copy that failed or was stopped again, as the person who asks now, who has to be allowed to. Files
-/// that came along already are skipped.
+/// Starts a copy that failed or was stopped again. It keeps the rights of whoever first asked. Files that came
+/// along already are skipped.
 pub async fn retry_transfer(
     access: &Clearance,
-    user: &User,
+    _user: &User,
     transfer: &mut StorageTransfer,
 ) -> laravel::Result<Result<(), String>> {
     let find = async |id: Option<u64>| match id {
@@ -243,13 +244,15 @@ pub async fn retry_transfer(
     if !source.may_be_browsed_by(access) || !target.may_be_browsed_by(access) || !access.may_manage_storage(target.id) {
         return Ok(Err(lang::get!("You can't copy into this storage.")));
     }
+    if transfer.user_id.is_none() {
+        return Ok(Err(TransferFailure::AccessTaken.sentence(false)));
+    }
 
     let retried = StorageTransfer::query()
         .filter(StorageTransfer::id.eq(transfer.id))
         .filter(StorageTransfer::status.is_in([TransferStatus::Failed, TransferStatus::Cancelled]))
         .update()
         .status(TransferStatus::Waiting)
-        .user_id(user.id)
         .tries(0)
         .cancel_requested_at(None::<laravel::time::Timestamp>)
         .failure_code(None::<TransferFailure>)
@@ -486,7 +489,10 @@ async fn run(transfer: &StorageTransfer, tally: &mut Tally) -> laravel::Result<E
         .filter_map(|path| relative(path, &folder))
         .filter(|path| tally.planned.contains_key(path))
         .collect();
-    to.forget(&left_parts(&present, &folder, &tally.planned)).await;
+    to.forget(&left_parts(&present, &folder, transfer.id, None)).await;
+    if let Err(told) = make_folders(&mut to, &tally.folders).await? {
+        return Ok(Ended::Failed(TransferFailure::Unreachable, Some(told)));
+    }
 
     let list: Vec<String> = tally
         .planned
@@ -520,7 +526,8 @@ async fn run(transfer: &StorageTransfer, tally: &mut Tally) -> laravel::Result<E
         root: &target_root,
         folder: &folder,
     };
-    let copying = match pair.copy(source_side, target_side, &list, transfer.replaces) {
+    let suffix = partial_suffix(transfer.id, transfer.tries);
+    let copying = match pair.copy(source_side, target_side, &list, transfer.replaces, &suffix) {
         Ok(copying) => copying,
         Err(error) => return Ok(Ended::Failed(TransferFailure::Failed, Some(error.to_string()))),
     };
@@ -533,7 +540,8 @@ async fn run(transfer: &StorageTransfer, tally: &mut Tally) -> laravel::Result<E
     if !matches!(ended, Ended::Succeeded | Ended::Taken) {
         let in_flight: Vec<String> = tally.stats.transferring.iter().map(|file| file.name.clone()).collect();
         let around = to.around(&folder, &in_flight).await;
-        to.forget(&left_parts(&around, &folder, &tally.planned)).await;
+        to.forget(&left_parts(&around, &folder, transfer.id, Some(transfer.tries)))
+            .await;
     }
 
     Ok(ended)
@@ -707,6 +715,16 @@ fn plan(tally: &mut Tally, offered: &Offered, copied: &StoragePath, folder: &Sto
             reason: LeftOutReason::Name,
         });
     }
+    for path in &offered.folders {
+        let Some(relative) = relative(path, &above) else {
+            continue;
+        };
+        if let Some(landing) = folder.below(&relative)
+            && to.may_receive(&landing)
+        {
+            tally.folders.push(landing);
+        }
+    }
     for (path, size) in &offered.files {
         let Some(relative) = relative(path, &above) else {
             continue;
@@ -731,28 +749,64 @@ fn plan(tally: &mut Tally, offered: &Offered, copied: &StoragePath, folder: &Sto
     }
 }
 
-/// What `rclone` left of files that it didn't finish, which it names after them: `name.1a2b3c4d.partial`.
-fn left_parts(
-    present: &[StoragePath],
-    folder: &StoragePath,
-    planned: &BTreeMap<String, Option<u64>>,
-) -> Vec<StoragePath> {
+/// rclone refuses a `--partial-suffix` longer than 16...
+fn partial_suffix(transfer: u64, tries: i32) -> String {
+    format!(
+        ".{}{}",
+        base36(transfer, 13),
+        base36(u64::try_from(tries.max(0)).unwrap_or(0), 2)
+    )
+}
+
+fn left_parts(present: &[StoragePath], folder: &StoragePath, transfer: u64, tries: Option<i32>) -> Vec<StoragePath> {
     present
         .iter()
         .filter(|path| {
-            relative(path, folder).is_some_and(|relative| {
-                relative
-                    .strip_suffix(".partial")
-                    .and_then(|rest| rest.rsplit_once('.'))
-                    .is_some_and(|(file, mark)| {
-                        mark.len() == 8
-                            && mark.chars().all(|letter| letter.is_ascii_hexdigit())
-                            && planned.contains_key(file)
-                    })
+            relative(path, folder).is_some_and(|relative| match tries {
+                Some(tries) => relative.ends_with(&partial_suffix(transfer, tries)),
+                None => is_part_of(&relative, transfer),
             })
         })
         .cloned()
         .collect()
+}
+
+fn is_part_of(relative: &str, transfer: u64) -> bool {
+    let Some(tail) = relative.get(relative.len().saturating_sub(16)..) else {
+        return false;
+    };
+    let id = base36(transfer, 13);
+
+    tail.len() == 16
+        && tail.starts_with('.')
+        && tail[1..14] == id
+        && tail.as_bytes()[14..]
+            .iter()
+            .all(|byte| byte.is_ascii_digit() || byte.is_ascii_lowercase())
+}
+
+fn base36(mut value: u64, width: usize) -> String {
+    const DIGITS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+    let mut chars = vec![b'0'; width];
+    for slot in chars.iter_mut().rev() {
+        *slot = DIGITS[(value % 36) as usize];
+        value /= 36;
+    }
+
+    String::from_utf8(chars).unwrap_or_default()
+}
+
+async fn make_folders(to: &mut Files, folders: &[StoragePath]) -> laravel::Result<Result<(), String>> {
+    let mut folders = folders.to_vec();
+    folders.sort_by_key(|folder| folder.names().len());
+    folders.dedup();
+    for folder in folders {
+        if let Err(told) = to.make_folder(&folder).await? {
+            return Ok(Err(told));
+        }
+    }
+
+    Ok(Ok(()))
 }
 
 /// The path below a folder as `rclone` writes it, with slashes.

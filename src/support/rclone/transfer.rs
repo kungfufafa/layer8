@@ -111,7 +111,14 @@ impl Pair {
 
     /// Copies the files on the list, by their paths below the source folder, into the target folder. Files that
     /// are there already stay unless `replaces`.
-    pub fn copy(&self, source: Side, target: Side, files: &[String], replaces: bool) -> laravel::Result<Copying> {
+    pub fn copy(
+        &self,
+        source: Side,
+        target: Side,
+        files: &[String],
+        replaces: bool,
+        partial_suffix: &str,
+    ) -> laravel::Result<Copying> {
         let list = private_file(&format!("{}\n", files.join("\n")))?;
         let list_path = list.path().display().to_string();
         let (from, to) = (self.at(&self.from, &source), self.at(&self.to, &target));
@@ -127,6 +134,8 @@ impl Pair {
             "2s",
             "--stats-log-level",
             "NOTICE",
+            "--partial-suffix",
+            partial_suffix,
         ];
         if !replaces {
             arguments.push("--ignore-existing");

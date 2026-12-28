@@ -58,6 +58,7 @@ pub struct Searched {
 pub struct Offered {
     /// The files by their paths, with their sizes where the storage tells them.
     pub files: Vec<(StoragePath, Option<u64>)>,
+    pub folders: Vec<StoragePath>,
     /// Files whose names can't be a path, as the storage told them, such as one with a line break.
     pub unnamed: Vec<String>,
 }
@@ -309,6 +310,7 @@ impl Files {
         if !entry.is_folder {
             return Ok(Ok(Some(Offered {
                 files: vec![(path.clone(), entry.size())],
+                folders: Vec::new(),
                 unnamed: Vec::new(),
             })));
         }
@@ -319,12 +321,21 @@ impl Files {
         };
         let mut offered = Offered {
             files: Vec::new(),
+            folders: vec![path.clone()],
             unnamed: Vec::new(),
         };
-        for entry in inside
-            .into_iter()
-            .filter(|entry| !entry.is_folder && !entry.is_uploading())
-        {
+        for entry in inside {
+            if entry.is_folder {
+                if let Some(folder) = entry.at(path)
+                    && !self.is_hidden(&folder)
+                {
+                    offered.folders.push(folder);
+                }
+                continue;
+            }
+            if entry.is_uploading() {
+                continue;
+            }
             match entry.at(path) {
                 Some(file) if self.is_hidden(&file) => {}
                 Some(file) => offered.files.push((file, entry.size())),
@@ -438,6 +449,17 @@ impl Files {
         }
 
         around
+    }
+
+    pub async fn make_folder(&mut self, path: &StoragePath) -> laravel::Result<Result<(), String>> {
+        if path.is_root() || !self.may_receive(path) {
+            return Ok(Ok(()));
+        }
+
+        let made = self.storage.make_folder(path).await;
+        self.keep_login().await?;
+
+        Ok(made.map_err(|failure| self.told(failure)))
     }
 
     /// Deletes files for good, as far as that works. Nothing tells anyone of them.

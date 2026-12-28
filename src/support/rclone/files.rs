@@ -380,6 +380,12 @@ impl Storage {
         Ok(())
     }
 
+    pub async fn make_folder(&self, path: &StoragePath) -> Result<(), Failure> {
+        run(self.browse(["mkdir", "--", &self.at(path)]).forever()).await?;
+
+        Ok(())
+    }
+
     pub async fn delete_folder(&self, path: &StoragePath) -> Result<(), Failure> {
         run(self.browse(["purge", "--", &self.at(path)]).forever()).await?;
 

@@ -16,7 +16,7 @@ use crate::graph::{
 };
 use crate::models::{
     Change, ChangeAction, Clearance, Domain, EntityKey, EntityType, Lifecycle, Limits, Network, Person, Project,
-    Provider, RelationType, SubjectType, Team,
+    Provider, RelationType, Role, SubjectType, Team,
 };
 
 /// The problems whose words name other items too, and that only the whole inventory finds as they are.
@@ -318,7 +318,9 @@ impl Graph {
     /// change is about, by its name in this graph. What its diff points at that they don't see is told
     /// without naming it.
     pub fn told(&self, mut change: Change, gone: &HashMap<EntityKey, String>) -> Change {
-        let Some(limited) = &self.limited else { return change };
+        let Some(limited) = &self.limited else {
+            return self.told_copy(change);
+        };
         let item = change.entity().filter(|key| self.row(*key).is_some());
         let hidden = self.hidden_names(limited);
 
@@ -339,6 +341,24 @@ impl Graph {
                 field.after = self.told_value(&field.after, hidden);
             }
         }
+
+        change
+    }
+
+    fn told_copy(&self, mut change: Change) -> Change {
+        if change.action != ChangeAction::Copy {
+            return change;
+        }
+        if Clearance::current().is_ok_and(|access| access.role == Role::Admin) {
+            return change;
+        }
+        let name = change
+            .subject_id
+            .and_then(|id| self.backup_destinations.get(&id))
+            .map(|(name, _)| name.clone())
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| change.subject_name.clone());
+        change.summary = said(ChangeAction::Copy, &name);
 
         change
     }

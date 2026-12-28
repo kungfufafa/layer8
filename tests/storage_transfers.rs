@@ -7,11 +7,14 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use app::actions::look_after_transfers;
+use app::ai::agents::Assistant;
 use app::jobs::CopyFiles;
 use app::models::{
-    Access, BackupDestination, Change, ChangeAction, DestinationKind, Heartbeat, LeftOut, LeftOutReason, Process, Role,
-    StorageAbility, StoragePermission, StorageTransfer, SubjectType, TransferFailure, TransferStatus, User,
+    Access, AiConnection, AiProvider, BackupDestination, Change, ChangeAction, ConversationMessage, DestinationKind,
+    Heartbeat, LeftOut, LeftOutReason, Process, Role, StorageAbility, StoragePermission, StorageTransfer, SubjectType,
+    TransferFailure, TransferStatus, User,
 };
+use laravel::ai::Agent;
 use laravel::crypt;
 use laravel::db::Json;
 use laravel::model::{create, update};
@@ -139,6 +142,10 @@ fn rclone(folders: &BTreeMap<String, PathBuf>, settings: &Settings, process: &In
             Ok(()) => process::result(),
             Err(_) => missing(),
         },
+        ["mkdir", "--", target] => match fs::create_dir_all(local(target)) {
+            Ok(()) => process::result(),
+            Err(_) => missing(),
+        },
         [
             "copy",
             "--files-from-raw",
@@ -150,6 +157,8 @@ fn rclone(folders: &BTreeMap<String, PathBuf>, settings: &Settings, process: &In
             "2s",
             "--stats-log-level",
             "NOTICE",
+            "--partial-suffix",
+            _suffix,
             ref rest @ ..,
         ] => {
             let (keeps_existing, from, to) = match rest {
@@ -349,6 +358,66 @@ async fn shown(app: &Application, user: &User, storage: &BackupDestination) -> V
         .unwrap_or_default()
 }
 
+async fn assistant_changes(app: &Application, user: &User) -> laravel::Result<String> {
+    let connection = match AiConnection::query().first().await? {
+        Some(connection) => connection,
+        None => {
+            create!(AiConnection {
+                name: "AI kantor",
+                provider: AiProvider::Anthropic,
+                model: "claude-opus-5-6",
+                api_key: laravel::crypt::encrypt_string("right-key")?,
+            })
+            .await?
+        }
+    };
+    let _fake = Assistant::fake().script([
+        laravel::ai::Reply::call("list_changes", json!({})),
+        laravel::ai::Reply::text("Baik."),
+    ]);
+    let started = app
+        .post("/conversations")
+        .json(json!({ "text": "apa yang berubah?" }))
+        .acting_as(user)
+        .await;
+    let id = started.assert_ok().json()["id"].as_str().unwrap_or_default().to_owned();
+    app.post(format!("/conversations/{id}/messages"))
+        .acting_as(user)
+        .json(json!({
+            "text": "apa yang berubah?",
+            "ai_connection_id": connection.id,
+            "page": "Server",
+            "item": null,
+            "timezone": "Asia/Jakarta",
+        }))
+        .await
+        .assert_ok();
+
+    Ok(ConversationMessage::query()
+        .filter(ConversationMessage::conversation_id.eq(&id))
+        .filter(ConversationMessage::role.eq("tool"))
+        .get()
+        .await?
+        .into_iter()
+        .map(|answer| answer.payload)
+        .collect())
+}
+
+fn partial_of(transfer: u64, tries: i32) -> String {
+    fn base36(mut value: u64, width: usize) -> String {
+        const DIGITS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+        let mut chars = vec![b'0'; width];
+        for slot in chars.iter_mut().rev() {
+            *slot = DIGITS[(value % 36) as usize];
+            value /= 36;
+        }
+
+        String::from_utf8(chars).expect("base36")
+    }
+
+    format!(".{}{}", base36(transfer, 13), base36(tries as u64, 2))
+}
+
 fn left_out(transfer: &StorageTransfer) -> Vec<(&str, LeftOutReason)> {
     transfer
         .left_out
@@ -400,6 +469,109 @@ async fn a_folder_is_copied_into_another_storage(app: Application) -> laravel::R
         "arsip/laporan dari Kantor disalin ke masuk di Gudang."
     );
     assert_eq!(changes[0].changed_by, manager.name);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_copy_in_the_targets_history_keeps_its_source_private(app: Application) -> laravel::Result<()> {
+    let servers = Servers::new();
+    let (_rclone, _) = servers.fake();
+    let (office, depot) = (office().await?, depot().await?);
+    let admin = User::factory().create().await?;
+    let reader = given(Role::Viewer, &[(&depot, StorageAbility::View)]).await?;
+    let editor = given(Role::Editor, &[(&depot, StorageAbility::Manage)]).await?;
+
+    copy(&app, &admin, (&office, "arsip/laporan"), (&depot, "masuk"), false).await?;
+
+    for user in [&reader, &editor] {
+        for at in ["/changes", "/changes?kind=storage"] {
+            let page = app.get(at).acting_as(user).await;
+            let changes = page.assert_inertia().prop("changes").cloned().unwrap_or_default();
+            assert_eq!(changes["data"][0]["summary"], "Sebuah berkas disalin di Gudang.");
+            assert!(!page.text().contains("Kantor"));
+            assert!(!page.text().contains("laporan"));
+        }
+        let answer = assistant_changes(&app, user).await?;
+        assert!(answer.contains("Gudang"), "{answer}");
+        assert!(!answer.contains("Kantor"), "{answer}");
+        assert!(!answer.contains("laporan"), "{answer}");
+    }
+    for at in ["/changes", "/changes?kind=storage"] {
+        let page = app.get(at).acting_as(&admin).await;
+        assert!(page.text().contains("laporan dari Kantor"));
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_copy_preserves_unrelated_partials_at_the_target(app: Application) -> laravel::Result<()> {
+    let servers = Servers::new();
+    let parts = [
+        ("masuk/laporan/2026.pdf.0a1b2c3d.partial", "salinan lain"),
+        ("masuk/laporan/bulanan/januari.pdf.cafebabe.partial", "berkas asli"),
+    ];
+    servers.write("gudang", &parts);
+    let (_rclone, _) = servers.fake();
+    let (office, depot) = (office().await?, depot().await?);
+    let admin = User::factory().create().await?;
+
+    let transfer = copy(&app, &admin, (&office, "arsip/laporan"), (&depot, "masuk"), false).await?;
+
+    assert_eq!(transfer.status, TransferStatus::Succeeded);
+    for (path, contents) in parts {
+        assert_eq!(servers.read("gudang", path).as_deref(), Some(contents));
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_copy_keeps_empty_folders(app: Application) -> laravel::Result<()> {
+    let servers = Servers::new();
+    fs::create_dir_all(servers.office.path().join("arsip/kosong/dalam"))?;
+    let (_rclone, _) = servers.fake();
+    let (office, depot) = (office().await?, depot().await?);
+    let admin = User::factory().create().await?;
+
+    let transfer = copy(&app, &admin, (&office, "arsip/kosong"), (&depot, "masuk"), false).await?;
+
+    assert_eq!(transfer.status, TransferStatus::Succeeded);
+    assert_eq!((transfer.files_done, transfer.files_total), (0, Some(0)));
+    assert!(servers.depot.path().join("masuk/kosong/dalam").is_dir());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_copy_between_twin_storages_keeps_the_source(app: Application) -> laravel::Result<()> {
+    let servers = Servers::new();
+    fs::create_dir_all(servers.office.path().join("salin"))?;
+    let (_rclone, _) = servers.fake();
+    let office = office().await?;
+    let twin = storage("Kantor lagi", OFFICE, "arsip", Access::AllFiles).await?;
+    let admin = User::factory().create().await?;
+    let refused = "Salinan tidak bisa ditaruh di tempat asalnya atau di dalamnya";
+
+    ask(&app, &admin, (&office, "arsip/catatan.txt"), (&twin, "arsip"), true)
+        .await
+        .assert_invalid_messages(&[("target_folder", refused)]);
+    assert_eq!(
+        servers.read("fil", "arsip/catatan.txt").as_deref(),
+        Some("catatan rapat")
+    );
+
+    let beside = copy(&app, &admin, (&office, "arsip/catatan.txt"), (&twin, "salin"), true).await?;
+    assert_eq!(beside.status, TransferStatus::Succeeded);
+    assert_eq!(
+        servers.read("fil", "arsip/catatan.txt").as_deref(),
+        Some("catatan rapat")
+    );
+    assert_eq!(
+        servers.read("fil", "salin/catatan.txt").as_deref(),
+        Some("catatan rapat")
+    );
 
     Ok(())
 }
@@ -795,11 +967,13 @@ async fn a_copy_is_stopped_and_goes_on_where_it_stopped(app: Application) -> lar
         .await
         .assert_not_found();
 
+    let leftover = format!("masuk/laporan/2026.pdf.abcd1234{}", partial_of(transfer.id, 1));
     servers.write(
         "gudang",
         &[
             ("masuk/laporan/2026.pdf", "laporan tahunan"),
             ("masuk/laporan/bulanan/januari.pdf.1a2b3c4d.partial", "lapor"),
+            (&leftover, "sisa"),
         ],
     );
     app.post(format!("{at}/retry"))
@@ -819,9 +993,12 @@ async fn a_copy_is_stopped_and_goes_on_where_it_stopped(app: Application) -> lar
         Some("laporan januari")
     );
     assert_eq!(
-        servers.read("gudang", "masuk/laporan/bulanan/januari.pdf.1a2b3c4d.partial"),
-        None
+        servers
+            .read("gudang", "masuk/laporan/bulanan/januari.pdf.1a2b3c4d.partial")
+            .as_deref(),
+        Some("lapor")
     );
+    assert_eq!(servers.read("gudang", &leftover), None);
     let authors: Vec<String> = Change::query()
         .order_by(Change::id)
         .get()
@@ -830,6 +1007,47 @@ async fn a_copy_is_stopped_and_goes_on_where_it_stopped(app: Application) -> lar
         .map(|change| change.changed_by)
         .collect();
     assert_eq!(authors, [asker.name.clone(), asker.name.clone()]);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_admin_retries_with_the_original_askers_access(app: Application) -> laravel::Result<()> {
+    let servers = Servers::new();
+    let (_rclone, _) = servers.fake();
+    let (office, depot) = (office().await?, depot().await?);
+    let asker = given(
+        Role::Editor,
+        &[(&office, StorageAbility::View), (&depot, StorageAbility::Manage)],
+    )
+    .await?;
+    let admin = User::factory().create().await?;
+    let _queue = queue::fake();
+    ask(&app, &asker, (&office, "arsip"), (&depot, "masuk"), false)
+        .await
+        .assert_valid(&[]);
+    let transfer = latest().await?;
+    let at = format!("/storage-transfers/{}", transfer.id);
+    app.delete(&at).acting_as(&asker).await.assert_redirect();
+    app.post(format!("{at}/retry"))
+        .acting_as(&admin)
+        .await
+        .assert_valid(&[]);
+    let waiting = latest().await?;
+    assert_eq!(waiting.status, TransferStatus::Waiting);
+    app.job(CopyFiles { transfer: waiting }).await.assert_succeeded();
+
+    let ended = latest().await?;
+    assert_eq!(ended.status, TransferStatus::Succeeded);
+    assert_eq!(ended.user_id, Some(asker.id));
+    assert_eq!(shown(&app, &asker, &depot).await["transfers"][0]["id"], transfer.id);
+    assert_eq!(
+        servers.read("gudang", "masuk/arsip/catatan.txt").as_deref(),
+        Some("catatan rapat")
+    );
+    assert!(!servers.depot.path().join("masuk/arsip/layer8").exists());
+    let changes = Change::query().order_by(Change::id).get().await?;
+    assert_eq!(changes[1].changed_by, admin.name);
 
     Ok(())
 }
