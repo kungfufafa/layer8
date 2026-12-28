@@ -334,10 +334,22 @@ async fn old_alerts_for_a_thousand_sites_do_not_stop_new_alerts(app: Application
         created_at: old,
     })
     .await?;
+    let stale = create!(AlertSending {
+        notification_channel_id: channel.id,
+        payload: "stale",
+        subjects: vec!["certificate:1:1".to_owned()],
+        lasts: false,
+        state: SendingState::Sent,
+        next_try_at: old,
+        sent_at: old,
+        created_at: old,
+    })
+    .await?;
 
     assert_eq!(run(&app, 5, MINUTE, 502, true).await?, [DOWN]);
     assert_eq!(run(&app, 2, MINUTE, 200, true).await?, [UP]);
     assert!(AlertSending::find(sending.id).await?.is_some());
+    assert!(AlertSending::find(stale.id).await?.is_none());
     Ok(())
 }
 
