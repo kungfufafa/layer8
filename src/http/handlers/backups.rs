@@ -38,7 +38,11 @@ pub struct BackupInput {
 pub async fn index() -> laravel::Result<Page> {
     let graph = Graph::visible().await?;
     let access = Clearance::current()?;
-    let mut backups = Backup::query().latest(Backup::started_at).get().await?;
+    let mut backups = Backup::query()
+        .latest(Backup::started_at)
+        .latest(Backup::id)
+        .get()
+        .await?;
     for backup in &mut backups {
         if !access.may_view_storage(backup.backup_destination_id) {
             backup.hide_failures();
@@ -48,7 +52,13 @@ pub async fn index() -> laravel::Result<Page> {
     // Only admins restore, and a restore can name a server that someone else doesn't see...
     let is_admin = access.role == Role::Admin;
     let restores = match is_admin {
-        true => FileRestore::query().latest(FileRestore::started_at).get().await?,
+        true => {
+            FileRestore::query()
+                .latest(FileRestore::started_at)
+                .latest(FileRestore::id)
+                .get()
+                .await?
+        }
         false => Vec::new(),
     };
     let plans: Vec<Value> = graph
@@ -168,6 +178,7 @@ fn with_copy(backup: &impl serde::Serialize, copy: Option<&BackupCopy>) -> Value
 async fn self_backup(graph: &Graph) -> laravel::Result<Value> {
     let backups = SelfBackup::query()
         .latest(SelfBackup::started_at)
+        .latest(SelfBackup::id)
         .limit(SELF_SHOWN)
         .get()
         .await?;

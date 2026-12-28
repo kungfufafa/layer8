@@ -680,6 +680,7 @@ async fn delete_expired(
         .filter(SelfBackup::is_inherited.eq(false))
         .filter(SelfBackup::status.ne(BackupStatus::Running))
         .latest(SelfBackup::started_at)
+        .latest(SelfBackup::id)
         .get()
         .await?;
     let ids: Vec<u64> = own.iter().map(|backup| backup.id).collect();

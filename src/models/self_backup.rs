@@ -70,7 +70,7 @@ impl SelfBackupPlan {
 
 impl SelfBackup {
     pub async fn latest() -> laravel::Result<Option<Self>> {
-        Self::query().latest(Self::started_at).first().await
+        Self::query().latest(Self::started_at).latest(Self::id).first().await
     }
 
     /// The latest backup that is over.
@@ -78,6 +78,7 @@ impl SelfBackup {
         Self::query()
             .filter(Self::status.ne(BackupStatus::Running))
             .latest(Self::started_at)
+            .latest(Self::id)
             .first()
             .await
     }

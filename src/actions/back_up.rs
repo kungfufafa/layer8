@@ -555,6 +555,7 @@ async fn delete_expired(route: &Route) -> laravel::Result<()> {
         .filter(Backup::backup_destination_id.is_in(storages))
         .filter(Backup::status.ne(BackupStatus::Running))
         .latest(Backup::started_at)
+        .latest(Backup::id)
         .get()
         .await?
         .into_iter()

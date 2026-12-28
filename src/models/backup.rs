@@ -345,6 +345,7 @@ impl BackupPlan {
         Backup::query()
             .filter(Backup::backup_plan_id.eq(self.id))
             .latest(Backup::started_at)
+            .latest(Backup::id)
             .first()
             .await
     }
@@ -474,7 +475,7 @@ impl Backup {
     pub async fn latest_finished() -> laravel::Result<Vec<Self>> {
         db::query!(
             "SELECT * FROM (
-                 SELECT backups.*, row_number() OVER (PARTITION BY backup_plan_id ORDER BY started_at DESC) AS nth
+                 SELECT backups.*, row_number() OVER (PARTITION BY backup_plan_id ORDER BY started_at DESC, id DESC) AS nth
                  FROM backups WHERE status <> 'running'
              ) AS finished WHERE nth = 1"
         )
@@ -486,7 +487,7 @@ impl Backup {
     pub async fn latest_tested() -> laravel::Result<Vec<Self>> {
         db::query!(
             "SELECT * FROM (
-                 SELECT backups.*, row_number() OVER (PARTITION BY backup_plan_id ORDER BY tested_at DESC) AS nth
+                 SELECT backups.*, row_number() OVER (PARTITION BY backup_plan_id ORDER BY tested_at DESC, id DESC) AS nth
                  FROM backups WHERE tested_at IS NOT NULL
              ) AS tested WHERE nth = 1"
         )
