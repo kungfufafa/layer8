@@ -225,6 +225,12 @@ pub async fn alignment_of(one: &Place, other: &Place) -> Option<Alignment> {
     one.alignment(other, |one, other| shares_address(&addresses, one, other))
 }
 
+pub async fn known_same_host(one: &Place, other: &Place) -> bool {
+    let addresses = addresses_of(one, [other].into_iter()).await;
+
+    one.is_known_same_host(other, |one, other| shares_address(&addresses, one, other))
+}
+
 /// Whether two computers share an address, or `None` when one of them couldn't be looked up.
 fn shares_address(addresses: &BTreeMap<String, Option<BTreeSet<IpAddr>>>, one: &str, other: &str) -> Option<bool> {
     match (addresses.get(one), addresses.get(other)) {

@@ -9,11 +9,12 @@ use app::actions::{
 use app::graph::{Graph, ProblemCode};
 use app::models::{
     AlertSending, Backup, BackupCopy, BackupDestination, BackupKey, BackupPlace, BackupPlan, BackupStatus, Change,
-    ChangeAction, ComputeCategory, ComputeNode, CopyStatus, CryptKey, DataStore, KEPT_AT_LEAST, SelfBackup,
-    SendingState, ServerConnection, User,
+    ChangeAction, ComputeCategory, ComputeNode, CopyStatus, CryptKey, DataStore, DestinationKind, Frequency,
+    KEPT_AT_LEAST, SelfBackup, SelfBackupPlan, SendingState, ServerConnection, User,
 };
 use app::support::rclone::sections;
 use app::testing::{stored_sessions, with_stored_sessions};
+use laravel::crypt;
 use laravel::http::client::{self, HttpFake};
 use laravel::model::{create, update};
 use laravel::process::{self, FakeResult, Invocation, ProcessFake};
@@ -80,6 +81,15 @@ impl World {
         match arguments.iter().map(String::as_str).collect::<Vec<_>>()[..] {
             ["config", "dump"] => process::result().output(json!(sections(&read(&config))).to_string()),
             ["obscure", "-"] => process::result().output("hidden\n"),
+            ["copyto", from, to] => {
+                let (at, is_encrypted) = place(&config, to);
+                if self.refuses(&at) {
+                    return refused();
+                }
+                let contents = std::fs::read(from).expect("the dump can be read");
+                files.insert(at, sealed(&contents, is_encrypted));
+                process::result()
+            }
             ["rcat", target] => {
                 let (at, is_encrypted) = place(&config, target);
                 if self.refuses(&at) {
@@ -100,21 +110,31 @@ impl World {
                 files.insert(to, contents);
                 process::result()
             }
-            ["lsjson", "--stat", "--files-only", target] | ["lsjson", "--stat", "--hash", target] => {
+            ["lsjson", "--stat", "--files-only", target]
+            | ["lsjson", "--stat", "--hash", target]
+            | ["lsjson", "--stat", "--hash", "--files-only", target] => {
                 let (at, is_encrypted) = place(&config, target);
                 let Some(stored) = files.get(&at) else {
                     return process::result().output("null\n");
                 };
-                let contents = opened(stored, is_encrypted);
+                let size = match is_encrypted && stored.starts_with(HEADER) {
+                    true => opened(stored, true).len(),
+                    false => stored.len(),
+                };
                 let hashes = match is_encrypted {
                     true => json!({}),
-                    false => json!({ "md5": checksum(&contents) }),
+                    false => json!({ "md5": checksum(stored) }),
                 };
-                process::result().output(json!({ "Size": contents.len(), "Hashes": hashes }).to_string())
+                process::result().output(json!({ "Size": size, "Hashes": hashes }).to_string())
             }
             ["hashsum", "md5", "--download", target] => {
                 let (at, is_encrypted) = place(&config, target);
                 files.get(&at).map_or_else(missing, |stored| {
+                    if is_encrypted && !stored.starts_with(HEADER) {
+                        return process::result().exit_code(1).error_output(
+                            "ERROR : Failed to copy: failed to authenticate decrypted block - bad password?",
+                        );
+                    }
                     process::result().output(format!("{}  {target}\n", checksum(&opened(stored, is_encrypted))))
                 })
             }
@@ -1292,6 +1312,309 @@ async fn a_copy_of_layer8_to_the_first_storage_by_another_address_keeps_its_key(
         Some("Sudah ada kunci lain di tempat kunci salinannya, jadi tidak ada yang disalin atau diganti.")
     );
     assert_eq!(*world.files.lock().unwrap(), kept);
+
+    Ok(())
+}
+
+async fn stored_at(
+    name: &str,
+    kind: DestinationKind,
+    folder: &str,
+    config: &str,
+) -> laravel::Result<BackupDestination> {
+    create!(BackupDestination {
+        name,
+        kind,
+        config: crypt::encrypt_string(config)?,
+        folder,
+        checked_at: laravel::now().timestamp(),
+    })
+    .await
+}
+
+#[laravel::test]
+async fn two_storages_that_may_differ_can_keep_a_second_copy(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let world = World::default();
+    let _processes = world.fake();
+    let server = create!(ComputeNode {
+        name: "vps-1",
+        category: ComputeCategory::Host
+    })
+    .await?;
+    create!(ServerConnection {
+        compute_node_id: server.id,
+        host: "192.0.2.10",
+        port: 22,
+        username: "root",
+        host_key: "",
+    })
+    .await?;
+
+    let drive_a = stored_at(
+        "Drive-A",
+        DestinationKind::Drive,
+        "",
+        "[layer8]\ntype = drive\nclient_id = cid-a\n",
+    )
+    .await?;
+    let drive_b = stored_at(
+        "Drive-B",
+        DestinationKind::Drive,
+        "",
+        "[layer8]\ntype = drive\nclient_id = cid-b\n",
+    )
+    .await?;
+    let sftp_a = stored_at(
+        "SFTP-A",
+        DestinationKind::Sftp,
+        "/backups",
+        "[layer8]\ntype = sftp\nhost = 10.0.0.1\nport = 22\nuser = backup\nhost_keys = ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAaWInRmUC8VNAeWBlP7NsAoYLyWBR8zserverA\n",
+    )
+    .await?;
+    let sftp_b = stored_at(
+        "SFTP-B",
+        DestinationKind::Sftp,
+        "/backups",
+        "[layer8]\ntype = sftp\nhost = 10.0.0.2\nport = 22\nuser = backup\nhost_keys = ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQserverB\n",
+    )
+    .await?;
+    let drop_a = stored_at(
+        "Dropbox-A",
+        DestinationKind::Other,
+        "backups",
+        "[a]\ntype = dropbox\ntoken = {\"access_token\":\"tokA\"}\n",
+    )
+    .await?;
+    let drop_b = stored_at(
+        "Dropbox-B",
+        DestinationKind::Other,
+        "backups",
+        "[b]\ntype = dropbox\ntoken = {\"access_token\":\"tokB\"}\n",
+    )
+    .await?;
+
+    for (first, second) in [(drive_a.id, drive_b.id), (sftp_a.id, sftp_b.id), (drop_a.id, drop_b.id)] {
+        app.post("/backup-plans")
+            .json(json!({
+                "stores": [{ "compute_node_id": server.id, "engine": "postgres", "container": null, "kind": "postgresql" }],
+                "schedule": schedule(first, Some(second)),
+            }))
+            .from("/backups")
+            .acting_as(&admin)
+            .await
+            .assert_redirect_back_without_errors();
+        app.put("/self-backup-plan")
+            .json(json!({
+                "backup_destination_id": first, "copy_destination_id": second, "frequency": "daily",
+                "hour": 2, "timezone": "Asia/Jakarta", "keep_days": 7
+            }))
+            .from("/backups")
+            .acting_as(&admin)
+            .await
+            .assert_redirect_back_without_errors();
+        BackupPlan::query().delete().await?;
+        SelfBackupPlan::query().delete().await?;
+        SelfBackup::query().delete().await?;
+        BackupCopy::query().delete().await?;
+        Backup::query().delete().await?;
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn retention_leaves_a_file_the_copy_did_not_write(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let world = World::default();
+    let _processes = world.fake();
+    app.travel_to(at("2026-12-01T03:00:00Z"));
+    let theirs = format!("{SECOND}{SHOP}-2026-12-01-100000.dump");
+    world.files.lock().unwrap().insert(theirs.clone(), b"theirs".to_vec());
+    plan(&app, &admin).await?;
+    let first = Backup::query().first_or_fail().await?;
+    assert_eq!(copy_of(&first).await?.status, CopyStatus::Waiting);
+    assert_eq!(world.files.lock().unwrap()[&theirs], b"theirs");
+    app.travel(15.minutes());
+    start_due_copies().await?;
+    app.travel(1.hours());
+    start_due_copies().await?;
+    assert_eq!(copy_of(&first).await?.status, CopyStatus::Failed);
+    assert_eq!(world.files.lock().unwrap()[&theirs], b"theirs");
+
+    for moment in ["2026-12-20T03:00:00Z", "2026-12-21T03:00:00Z", "2026-12-22T03:00:00Z"] {
+        app.travel_to(at(moment));
+        start_due_backups().await?;
+    }
+
+    assert!(Backup::find(first.id).await?.is_none());
+    assert_eq!(world.files.lock().unwrap()[&theirs], b"theirs");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn retention_deletes_a_leftover_that_holds_the_backup(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let world = World::default();
+    let _processes = world.fake();
+    app.travel_to(at("2026-12-01T03:00:00Z"));
+    plan(&app, &admin).await?;
+    let first = Backup::query().first_or_fail().await?;
+    let mut copy = copy_of(&first).await?;
+    assert_eq!(copy.status, CopyStatus::Succeeded);
+    let copied = format!("{SECOND}{}", first.files.0[0].path());
+    assert!(world.files.lock().unwrap().contains_key(&copied));
+    update!(copy {
+        status: CopyStatus::Failed,
+        tries: 3,
+        failure: "Terhenti sebelum selesai.",
+    })
+    .await?;
+
+    for moment in ["2026-12-20T03:00:00Z", "2026-12-21T03:00:00Z", "2026-12-22T03:00:00Z"] {
+        app.travel_to(at(moment));
+        start_due_backups().await?;
+    }
+
+    assert!(Backup::find(first.id).await?.is_none());
+    assert!(!world.files.lock().unwrap().contains_key(&copied));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn retention_of_layer8_deletes_only_the_copy_it_wrote(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let world = World::default();
+    let _processes = world.fake();
+    app.travel_to(at("2026-12-01T03:00:00Z"));
+    let first = storage(&app, &admin, "Pertama", "backups/first/").await?;
+    let second = storage(&app, &admin, "Kedua", "backups/second/").await?;
+    for storage in [&first, &second] {
+        app.post(format!("/backup-destinations/{}/encryption", storage.id))
+            .from("/backups")
+            .acting_as(&admin)
+            .await
+            .assert_redirect_back_without_errors();
+    }
+    let first_key = BackupKey::find_or_fail(
+        BackupDestination::find_or_fail(first.id)
+            .await?
+            .encryption_key_id
+            .expect("the first storage encrypts"),
+    )
+    .await?
+    .decrypted()?;
+    let second_key_id = BackupDestination::find_or_fail(second.id).await?.encryption_key_id;
+    let second_key = BackupKey::find_or_fail(second_key_id.expect("the second storage encrypts"))
+        .await?
+        .decrypted()?;
+    create!(SelfBackupPlan {
+        backup_destination_id: first.id,
+        copy_destination_id: second.id,
+        frequency: Frequency::Daily,
+        hour: 2,
+        timezone: "Asia/Jakarta",
+        keep_days: 7,
+    })
+    .await?;
+
+    let foreign_path = "layer8/layer8-2026-12-01-100000-0123456789ab-k3x9q2.sql.gz";
+    let leftover_path = "layer8/layer8-2026-12-02-100000-0123456789ab-k3x9q2.sql.gz";
+    world.files.lock().unwrap().extend([
+        (format!("{FIRST}{foreign_path}.bin"), [HEADER, b"layer8"].concat()),
+        (
+            format!("{FIRST}{foreign_path}.key"),
+            first_key.encrypted()?.into_bytes(),
+        ),
+        (format!("{SECOND}{foreign_path}.bin"), b"theirs".to_vec()),
+        (format!("{SECOND}{foreign_path}.key"), b"foreign-key".to_vec()),
+        (format!("{FIRST}{leftover_path}.bin"), [HEADER, b"layer8"].concat()),
+        (
+            format!("{FIRST}{leftover_path}.key"),
+            first_key.encrypted()?.into_bytes(),
+        ),
+        (format!("{SECOND}{leftover_path}.bin"), [HEADER, b"layer8"].concat()),
+        (
+            format!("{SECOND}{leftover_path}.key"),
+            second_key.encrypted()?.into_bytes(),
+        ),
+    ]);
+
+    let foreign = create!(SelfBackup {
+        backup_destination_id: first.id,
+        status: BackupStatus::Succeeded,
+        path: foreign_path,
+        size: 6u64,
+        key_fingerprint: "0123456789ab",
+        started_at: at("2026-12-01T03:00:00Z"),
+        encryption_key_id: BackupDestination::find_or_fail(first.id).await?.encryption_key_id,
+    })
+    .await?;
+    let mut foreign_copy = BackupCopy::of_self_backup(&foreign, second.id).await?;
+    update!(foreign_copy {
+        status: CopyStatus::Failed,
+        tries: 3,
+        encryption_key_id: second_key_id,
+        failure: "Sudah ada file lain",
+    })
+    .await?;
+    let leftover = create!(SelfBackup {
+        backup_destination_id: first.id,
+        status: BackupStatus::Succeeded,
+        path: leftover_path,
+        size: 6u64,
+        key_fingerprint: "0123456789ab",
+        started_at: at("2026-12-02T03:00:00Z"),
+        encryption_key_id: BackupDestination::find_or_fail(first.id).await?.encryption_key_id,
+    })
+    .await?;
+    let mut leftover_copy = BackupCopy::of_self_backup(&leftover, second.id).await?;
+    update!(leftover_copy {
+        status: CopyStatus::Failed,
+        tries: 3,
+        encryption_key_id: second_key_id,
+        failure: "Terhenti sebelum selesai.",
+    })
+    .await?;
+
+    for day in 3..=6 {
+        let path = format!("layer8/layer8-2026-12-0{day}-100000-0123456789ab-k3x9q2.sql.gz");
+        world.files.lock().unwrap().extend([
+            (format!("{FIRST}{path}.bin"), [HEADER, b"layer8"].concat()),
+            (format!("{FIRST}{path}.key"), first_key.encrypted()?.into_bytes()),
+            (format!("{SECOND}{path}.bin"), [HEADER, b"layer8"].concat()),
+            (format!("{SECOND}{path}.key"), second_key.encrypted()?.into_bytes()),
+        ]);
+        let backup = create!(SelfBackup {
+            backup_destination_id: first.id,
+            status: BackupStatus::Succeeded,
+            path: path,
+            size: 6u64,
+            key_fingerprint: "0123456789ab",
+            started_at: at(&format!("2026-12-0{day}T03:00:00Z")),
+            encryption_key_id: BackupDestination::find_or_fail(first.id).await?.encryption_key_id,
+        })
+        .await?;
+        let mut copy = BackupCopy::of_self_backup(&backup, second.id).await?;
+        update!(copy {
+            status: CopyStatus::Succeeded,
+            encryption_key_id: second_key_id,
+        })
+        .await?;
+    }
+
+    app.travel_to(at("2026-12-22T03:00:00Z"));
+    app.command("db:backup").await.assert_successful();
+
+    assert!(SelfBackup::find(foreign.id).await?.is_none());
+    assert!(SelfBackup::find(leftover.id).await?.is_none());
+    let files = world.files.lock().unwrap();
+    assert_eq!(files[&format!("{SECOND}{foreign_path}.bin")], b"theirs");
+    assert_eq!(files[&format!("{SECOND}{foreign_path}.key")], b"foreign-key");
+    assert!(!files.contains_key(&format!("{SECOND}{leftover_path}.bin")));
+    assert!(!files.contains_key(&format!("{SECOND}{leftover_path}.key")));
 
     Ok(())
 }

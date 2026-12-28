@@ -6,7 +6,7 @@ use laravel::lang;
 use laravel::prelude::*;
 use laravel::time::Timestamp;
 
-use crate::actions::{alignment_of, crypt_key, open_storage, storage_of};
+use crate::actions::{alignment_of, crypt_key, known_same_host, open_storage, storage_of};
 use crate::jobs::CopyBackup;
 use crate::models::{
     Backup, BackupCopy, BackupDestination, BackupPlace, BackupPlan, BackupStatus, COPY_TRIES, CopyStatus, CryptKey,
@@ -183,14 +183,103 @@ pub async fn start_due_copies() -> laravel::Result<()> {
 
 /// Deletes the files of a copy, then the copy. Returns whether it's gone.
 pub async fn delete_copy(copy: BackupCopy, files: &[String], is_layer8: bool) -> laravel::Result<bool> {
-    let is_encrypted = copy.encryption_key_id.is_some();
-    let is_deleted = delete_files_at(copy.backup_destination_id, files, is_encrypted, is_layer8).await?;
+    let Some(original) = Original::of(&copy).await? else {
+        copy.delete().await?;
+        return Ok(true);
+    };
+    let keys = match (
+        crypt_key(original.key_id).await?,
+        crypt_key(copy.encryption_key_id).await?,
+    ) {
+        (Ok(source), Ok(target)) => (source, target),
+        (Err(failure), _) | (_, Err(failure)) => {
+            tracing::warn!(copy = copy.id, failure, "an expired copy couldn't be deleted");
+            return Ok(false);
+        }
+    };
+    let source = match open_storage(&original.destination, keys.0.as_ref()).await {
+        Ok(storage) => storage,
+        Err(failure) => {
+            tracing::warn!(copy = copy.id, failure, "an expired copy couldn't be deleted");
+            return Ok(false);
+        }
+    };
+    let mut destination = BackupDestination::find_or_fail(copy.backup_destination_id).await?;
+    let target = match open_storage(&destination, keys.1.as_ref()).await {
+        Ok(storage) => storage,
+        Err(failure) => {
+            tracing::warn!(copy = copy.id, failure, "an expired copy couldn't be deleted");
+            return Ok(false);
+        }
+    };
+
+    let mut is_deleted = true;
+    for path in files {
+        match target.has_file(path).await {
+            Ok(false) => {}
+            Ok(true) => match target.holds_same(&source, path).await {
+                Ok(true) => {
+                    if let Err(failure) = target.delete(&stored(path, target.is_encrypted())).await {
+                        tracing::warn!(path, failure, "an expired copy couldn't be deleted");
+                        is_deleted = false;
+                    }
+                }
+                Ok(false) => {}
+                Err(failure) => {
+                    tracing::warn!(path, failure, "an expired copy couldn't be deleted");
+                    is_deleted = false;
+                }
+            },
+            Err(failure) => {
+                tracing::warn!(path, failure, "an expired copy couldn't be deleted");
+                is_deleted = false;
+            }
+        }
+
+        if is_layer8
+            && let Some(key) = keys.1.as_ref()
+            && !delete_own_key(&target, path, key).await?
+        {
+            is_deleted = false;
+        }
+    }
+
+    destination.keep_config(&target).await?;
+    let mut first = original.destination;
+    first.keep_config(&source).await?;
 
     if is_deleted {
         copy.delete().await?;
     }
 
     Ok(is_deleted)
+}
+
+async fn delete_own_key(target: &Storage, path: &str, key: &CryptKey) -> laravel::Result<bool> {
+    let file = key_file(path);
+    match target.has_plain_file(&file).await {
+        Ok(false) => Ok(true),
+        Ok(true) => match target.read_plain(&file).await {
+            Ok(kept) if CryptKey::decrypt(kept.trim()).is_ok_and(|kept| kept == *key) => {
+                match target.delete(&file).await {
+                    Ok(()) => Ok(true),
+                    Err(failure) => {
+                        tracing::warn!(file, failure, "an expired copy couldn't be deleted");
+                        Ok(false)
+                    }
+                }
+            }
+            Ok(_) => Ok(true),
+            Err(failure) => {
+                tracing::warn!(file, failure, "an expired copy couldn't be deleted");
+                Ok(false)
+            }
+        },
+        Err(failure) => {
+            tracing::warn!(file, failure, "an expired copy couldn't be deleted");
+            Ok(false)
+        }
+    }
 }
 
 /// Deletes what a backup keeps at a storage, with the key files of Layer8's own. Returns whether it's gone.
@@ -479,7 +568,10 @@ pub async fn keep_files_alike(one: &BackupDestination, other: &BackupDestination
             .clone()
     };
 
-    alignment_of(&one, &other).await == Some(Alignment::Same) && one.reads_like(&other) && start(&one) == start(&other)
+    known_same_host(&one, &other).await
+        && alignment_of(&one, &other).await == Some(Alignment::Same)
+        && one.reads_like(&other)
+        && start(&one) == start(&other)
 }
 
 /// Records how a try ended, unless the copy was taken for another try meanwhile. A failed try is followed by

@@ -279,12 +279,12 @@ fn rclone(places: &[(String, PathBuf)], process: &Invocation) -> FakeResult {
         ["cat", target] => {
             read_at(places, &config, target).map_or_else(missing, |contents| process::result().output(contents))
         }
-        ["lsjson", "--stat", "--files-only", target] | ["lsjson", "--stat", "--hash", target] => {
-            read_at(places, &config, target).map_or_else(
-                || process::result().output("null\n"),
-                |contents| process::result().output(json!({ "Size": contents.len() }).to_string()),
-            )
-        }
+        ["lsjson", "--stat", "--files-only", target]
+        | ["lsjson", "--stat", "--hash", target]
+        | ["lsjson", "--stat", "--hash", "--files-only", target] => read_at(places, &config, target).map_or_else(
+            || process::result().output("null\n"),
+            |contents| process::result().output(json!({ "Size": contents.len() }).to_string()),
+        ),
         ["lsjson", "--files-only", target] => match fs::read_dir(local(target)) {
             Ok(entries) => {
                 let files: Vec<Value> = entries
@@ -409,8 +409,9 @@ async fn real_rclone_backs_up_copies_and_restores(app: Application) -> laravel::
         &["--auth-key", "testKey,testSecretKey123456"],
     )
     .await;
+    fs::create_dir(root.path().join("s3/bucket")).unwrap();
     let target = format!(
-        "[second]\ntype = s3\nprovider = Rclone\nendpoint = http://127.0.0.1:{port}\naccess_key_id = testKey\nsecret_access_key = testSecretKey123456\n"
+        "[second]\ntype = s3\nprovider = Other\nendpoint = http://127.0.0.1:{port}\naccess_key_id = testKey\nsecret_access_key = testSecretKey123456\nno_check_bucket = true\n"
     );
     let _turn = RESTORES.lock().await;
     let earlier_copies = previous_copies();

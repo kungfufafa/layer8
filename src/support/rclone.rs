@@ -275,7 +275,12 @@ impl Storage {
     /// Whether a file here holds what the file of the same name at another place does, by reading both whole,
     /// which also tells whether the key here opens it.
     pub async fn holds_same(&self, source: &Storage, path: &str) -> Result<bool, String> {
-        Ok(self.checksum(path).await? == source.checksum(path).await?)
+        let theirs = source.checksum(path).await?;
+        match self.checksum(path).await {
+            Ok(ours) => Ok(ours == theirs),
+            Err(failure) if is_undecryptable(&failure) => Ok(false),
+            Err(failure) => Err(failure),
+        }
     }
 
     /// Keeps what a command prints as `partial`, and returns what the command said besides. Nothing is left of it
@@ -456,11 +461,12 @@ impl Storage {
     }
 
     async fn stat_at(&self, target: &str) -> Result<(u64, BTreeMap<String, String>), String> {
-        let stat = run(self.rclone(["lsjson", "--stat", "--hash", target])).await?;
+        let stat = run(self.rclone(["lsjson", "--stat", "--hash", "--files-only", target])).await?;
 
-        serde_json::from_slice(stat.output_bytes())
+        serde_json::from_slice::<Option<Stat>>(stat.output_bytes())
+            .map_err(|error| error.to_string())?
             .map(|Stat { size, hashes }| (size, hashes))
-            .map_err(|error| error.to_string())
+            .ok_or_else(|| lang::get!("The backup isn't there anymore."))
     }
 
     /// The MD5 of what a file holds, read whole where it's kept.
@@ -862,6 +868,19 @@ pub fn is_missing(failure: &str) -> bool {
         .any(|reason| failure.contains(reason))
 }
 
+fn is_undecryptable(failure: &str) -> bool {
+    [
+        "failed to authenticate decrypted block",
+        "file is too short to be encrypted",
+        "not an encrypted file",
+    ]
+    .iter()
+    .any(|reason| failure.contains(reason))
+        || failure.contains(&lang::get!(
+            "Its key doesn't open this backup, or the file is cut short."
+        ))
+}
+
 /// Puts what a program complained about in words, followed by its own.
 pub fn explain(errors: &str) -> String {
     let line = errors.lines().rfind(|line| !line.trim().is_empty()).unwrap_or_default();
@@ -912,6 +931,8 @@ pub fn explain(errors: &str) -> String {
         lang::get!("This bucket doesn't exist.")
     } else if mentions(&["storageQuotaExceeded", "No space left", "QuotaExceeded"]) {
         lang::get!("There's no space left.")
+    } else if is_undecryptable(line) {
+        return lang::get!("Its key doesn't open this backup, or the file is cut short.");
     } else if detail.is_empty() {
         return lang::get!("It stopped without saying why.");
     } else {
