@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use laravel::model::{row, update};
 use laravel::prelude::*;
@@ -6,7 +6,7 @@ use laravel::time::Timestamp;
 use laravel::{cache, db, lang};
 use serde_json::{Map, Value};
 
-use crate::actions::{Subject, announce, drop_what_is_over, hand_out_due, heard_down, send_overdue};
+use crate::actions::{Subject, announce, drop_what_is_over, hand_out_due, send_overdue, ups_by_channel};
 use crate::graph::{AdminProblem, Graph, Interruption, Part, ProblemCode, Target, Windows, admin_problems};
 use crate::models::{
     Alert, AlertItem, AlertKind, Announcement, Monitor, MonitorStatus, NotificationChannel, Outage, Process,
@@ -88,19 +88,26 @@ async fn decide() -> laravel::Result<()> {
         .await?;
     recovered.retain(|outage| !is_muted(outage.monitor_id));
 
-    for group in group(&targets, recovered) {
-        let heard = heard_down(&channels, &group.ids()).await?;
-        announce(
-            &heard,
-            &graph,
-            group.alert(AlertKind::Up, &targets),
-            &group.about(Subject::Up),
-            async || {
-                update!(Outage::query().filter(Outage::id.is_in(group.ids())) { is_end_announced: true }).await?;
-                Ok(())
-            },
-        )
-        .await?;
+    for (channel, ids) in ups_by_channel(&channels, &recovered).await? {
+        let mine: Vec<Outage> = recovered
+            .iter()
+            .filter(|outage| ids.contains(&outage.id))
+            .cloned()
+            .collect();
+        for group in group(&targets, mine) {
+            announce(
+                std::slice::from_ref(&channel),
+                &graph,
+                group.alert(AlertKind::Up, &targets),
+                &group.about(Subject::Up),
+                async || Ok(()),
+            )
+            .await?;
+        }
+    }
+    if !recovered.is_empty() {
+        let ids: Vec<u64> = recovered.iter().map(|outage| outage.id).collect();
+        update!(Outage::query().filter(Outage::id.is_in(ids)) { is_end_announced: true }).await?;
     }
 
     let audible: Vec<Target> = targets
@@ -364,6 +371,7 @@ async fn warn_about_problems(
 /// Something wrong that lasts, in the same words for a message of its own and in a list.
 struct Condition {
     kind: ConditionKind,
+    code: Option<ProblemCode>,
     /// What it is remembered as told by, which changes when it starts over.
     subject: String,
     /// What it is about, such as `subscription:5`.
@@ -371,6 +379,32 @@ struct Condition {
     stage: String,
     name: String,
     detail: String,
+}
+
+pub(crate) async fn alerted_listed(graph: &Graph) -> laravel::Result<BTreeSet<(String, Option<ProblemCode>)>> {
+    let now = laravel::now().timestamp();
+    let mut alerted = BTreeSet::new();
+    for target in graph.targets() {
+        if target.monitor.is_paused {
+            continue;
+        }
+        let Some(entity) = target.entity else {
+            continue;
+        };
+        if target.monitor.status == MonitorStatus::Down {
+            alerted.insert((entity.to_string(), Some(ProblemCode::NotAnswering)));
+        }
+        if target.monitor.expiring_certificate(now).is_some() {
+            alerted.insert((entity.to_string(), Some(ProblemCode::CertificateExpiring)));
+        }
+    }
+    for condition in conditions(graph, &admin_problems(graph).await?, "UTC")? {
+        if let Some(code) = condition.code {
+            alerted.insert((condition.item, Some(code)));
+        }
+    }
+
+    Ok(alerted)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -415,6 +449,7 @@ impl Condition {
 
                 Self {
                     kind: ConditionKind::Process,
+                    code: None,
                     subject: format!("process:{command}"),
                     item: format!("process:{command}"),
                     stage: "stopped".to_owned(),
@@ -433,6 +468,7 @@ impl Condition {
                 } else {
                     ConditionKind::Unread
                 },
+                code: None,
                 subject: format!("linked_account:{id}"),
                 item: format!("linked_account:{id}"),
                 stage: stage_of(failure).to_owned(),
@@ -441,6 +477,7 @@ impl Condition {
             },
             Part::Server { id, name, failure } => Self {
                 kind: ConditionKind::Unread,
+                code: None,
                 subject: format!("server_connection:{id}"),
                 item: format!("server_connection:{id}"),
                 stage: stage_of(failure).to_owned(),
@@ -528,6 +565,7 @@ fn conditions(graph: &Graph, apart: &[AdminProblem], timezone: &str) -> laravel:
         if !conditions.iter().any(|known| known.is(&subject, stage)) {
             conditions.push(Condition {
                 kind,
+                code: Some(problem.code),
                 subject,
                 item: problem.entity.to_string(),
                 stage: stage.to_owned(),
@@ -542,6 +580,7 @@ fn conditions(graph: &Graph, apart: &[AdminProblem], timezone: &str) -> laravel:
 
         conditions.push(Condition {
             kind,
+            code: Some(problem.code),
             subject: problem.subject.clone(),
             item: problem.subject.clone(),
             stage,

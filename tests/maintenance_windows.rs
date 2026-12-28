@@ -1167,6 +1167,80 @@ async fn masalah_and_beranda_mark_what_a_window_over_a_server_project_client_or_
 }
 
 #[laravel::test]
+async fn every_alert_a_window_mutes_gets_a_mark_and_a_listed_problem_that_is_never_alerted_does_not(
+    app: Application,
+) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    app.travel_to(at("2026-12-24T03:00:00Z"));
+    let (toko, _) = two_sides().await?;
+    let shop = Subdomain::query()
+        .filter(Subdomain::hostname.eq(SHOP))
+        .first_or_fail()
+        .await?;
+    create!(Monitor {
+        subdomain_id: shop.id,
+        status: MonitorStatus::Down,
+        changed_at: laravel::now().timestamp(),
+        checked_at: laravel::now().timestamp(),
+        failure: "502 Bad Gateway",
+        certificate_expires_at: laravel::now().timestamp() + (5 * 24).hours(),
+    })
+    .await?;
+    let subscription = create!(Subscription {
+        service_kind: ServiceKind::Domain,
+        plan_name: "toko.example",
+        expires_on: "2027-01-05".parse::<Date>().expect("the date is valid"),
+    })
+    .await?;
+    relate(&subscription, RelationType::BelongsToProject, &toko.project).await?;
+    let store = store_whose_copy_failed(&toko).await?;
+    create!(ServerConnection {
+        compute_node_id: toko.server.id,
+        host: "127.0.0.1",
+        port: 2222u16,
+        username: "root",
+        failure: SyncFailure::Unauthorized,
+    })
+    .await?;
+    let storage = create!(BackupDestination {
+        name: "R2-mati",
+        kind: DestinationKind::S3,
+        config: "",
+        failure: Some("connection refused".to_owned()),
+        failing_since: Some(laravel::now().timestamp() - 5.hours()),
+        checked_at: Some(laravel::now().timestamp()),
+    })
+    .await?;
+    mute(
+        &app,
+        &admin,
+        json!({ "everything": true, "ends_at": "2026-12-24T05:00:00Z" }),
+    )
+    .await?;
+
+    let marks = [
+        json!({ "subject": format!("subdomain:{}", shop.id), "code": "not_answering", "until": "2026-12-24T05:00:00Z" }),
+        json!({ "subject": format!("subdomain:{}", shop.id), "code": "certificate_expiring", "until": "2026-12-24T05:00:00Z" }),
+        json!({ "subject": format!("subscription:{}", subscription.id), "code": "subscription_expiry", "until": "2026-12-24T05:00:00Z" }),
+        json!({ "subject": format!("data_store:{}", store.id), "code": "backup_copy_failed", "until": "2026-12-24T05:00:00Z" }),
+        json!({ "subject": format!("compute_node:{}", toko.server.id), "code": null, "until": "2026-12-24T05:00:00Z" }),
+        json!({ "subject": format!("backup_destination:{}", storage.id), "code": "storage_unreachable", "until": "2026-12-24T05:00:00Z" }),
+    ];
+    for path in ["/", "/problems"] {
+        let page = app.get(path).acting_as(&admin).await;
+        page.assert_see("subscription_auto_renew");
+        for mark in &marks {
+            page.assert_inertia().contains("muted", mark.clone());
+        }
+        page.assert_inertia().satisfies("muted", |marks: Vec<Value>| {
+            marks.iter().all(|mark| mark["code"] != "subscription_auto_renew")
+        });
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_window_ends_after_it_starts_in_the_future_and_within_thirty_days(app: Application) -> laravel::Result<()> {
     let admin = User::factory().create().await?;
     let (toko, _) = two_sides().await?;

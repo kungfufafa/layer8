@@ -149,20 +149,24 @@ pub async fn announce(
     .await
 }
 
-/// The channels to hear that these outages ended: those that last heard, or will hear, that their monitor is
-/// down. A channel that never heard that hears neither, and one that heard it before an outage it missed hears
-/// that the monitor is up again.
-pub async fn heard_down(
+pub async fn ups_by_channel(
     channels: &[NotificationChannel],
-    outage_ids: &[u64],
-) -> laravel::Result<Vec<NotificationChannel>> {
-    let ups: Vec<Subject> = outage_ids.iter().map(|id| Subject::Up(*id)).collect();
+    recovered: &[Outage],
+) -> laravel::Result<Vec<(NotificationChannel, BTreeSet<u64>)>> {
+    let ups: Vec<Subject> = recovered.iter().map(|outage| Subject::Up(outage.id)).collect();
     let facts = Facts::about(&ups).await?;
 
     Ok(channels
         .iter()
-        .filter(|channel| outage_ids.iter().any(|id| facts.is_up_news(channel.id, *id)))
-        .cloned()
+        .map(|channel| {
+            let ids = recovered
+                .iter()
+                .filter(|outage| facts.is_up_news(channel.id, outage.id) && !facts.already_up(channel.id, outage.id))
+                .map(|outage| outage.id)
+                .collect();
+            (channel.clone(), ids)
+        })
+        .filter(|(_, ids): &(NotificationChannel, BTreeSet<u64>)| !ids.is_empty())
         .collect())
 }
 
@@ -325,6 +329,7 @@ struct Facts {
     certificates: HashMap<u64, Option<i64>>,
     /// Every sending about the monitors whose outages ended, for what each channel last heard about them.
     heard: Vec<AlertSending>,
+    told_before_tracking: BTreeSet<u64>,
 }
 
 impl Facts {
@@ -356,6 +361,7 @@ impl Facts {
         };
         let watched: BTreeSet<u64> = outages.values().map(|outage| outage.monitor_id).collect();
         let mut latest = HashMap::new();
+        let mut told_before_tracking = BTreeSet::new();
         if !watched.is_empty() {
             for outage in Outage::query()
                 .filter(Outage::monitor_id.is_in(watched.clone()))
@@ -364,6 +370,9 @@ impl Facts {
             {
                 let newest = latest.entry(outage.monitor_id).or_insert(outage.id);
                 *newest = (*newest).max(outage.id);
+                if outage.is_announced && !outage.tracks_delivery {
+                    told_before_tracking.insert(outage.monitor_id);
+                }
             }
         }
         let certificates = match monitor_ids.is_empty() {
@@ -403,6 +412,7 @@ impl Facts {
             latest,
             certificates,
             heard,
+            told_before_tracking,
         })
     }
 
@@ -423,10 +433,6 @@ impl Facts {
             })
     }
 
-    /// Whether a channel is still to hear that an outage ended: it's the monitor's latest, and the last that the
-    /// channel heard, or will hear first, about the monitor is that it's down, also when a window kept this outage
-    /// from being told. Nothing remembers telling that an outage began only when it was told before sendings were
-    /// remembered, to every channel.
     fn is_up_news(&self, channel_id: u64, outage_id: u64) -> bool {
         let Some(outage) = self.outages.get(&outage_id) else {
             return false;
@@ -435,23 +441,38 @@ impl Facts {
             return false;
         }
 
-        let down = Subject::Down(outage_id).to_string();
-        if outage.is_announced
-            && !outage.tracks_delivery
-            && !self.heard.iter().any(|sending| sending.subjects.contains(&down))
-        {
-            return true;
-        }
+        last_word_is_down(channel_id, outage.monitor_id, &self.heard, &self.told_before_tracking)
+    }
 
-        let monitor = Subject::Monitor(outage.monitor_id).to_string();
-        self.heard
-            .iter()
-            .filter(|sending| sending.notification_channel_id == channel_id && sending.subjects.contains(&monitor))
-            .filter(|sending| {
-                sending.state == SendingState::Sent || (tells_down(sending) && WAITING.contains(&sending.state))
-            })
-            .max_by_key(|sending| sending.id)
-            .is_some_and(tells_down)
+    fn already_up(&self, channel_id: u64, outage_id: u64) -> bool {
+        let up = Subject::Up(outage_id).to_string();
+        self.heard.iter().any(|sending| {
+            sending.notification_channel_id == channel_id
+                && sending.subjects.contains(&up)
+                && (sending.state == SendingState::Sent || WAITING.contains(&sending.state))
+        })
+    }
+}
+
+/// A channel's last word about a monitor is down when the last sending it heard or will hear says down, or when
+/// nothing was recorded because it was told before sendings were remembered.
+fn last_word_is_down(
+    channel_id: u64,
+    monitor_id: u64,
+    heard: &[AlertSending],
+    told_before_tracking: &BTreeSet<u64>,
+) -> bool {
+    let monitor = Subject::Monitor(monitor_id).to_string();
+    match heard
+        .iter()
+        .filter(|sending| sending.notification_channel_id == channel_id && sending.subjects.contains(&monitor))
+        .filter(|sending| {
+            sending.state == SendingState::Sent || (tells_down(sending) && WAITING.contains(&sending.state))
+        })
+        .max_by_key(|sending| sending.id)
+    {
+        Some(sending) => tells_down(sending),
+        None => told_before_tracking.contains(&monitor_id),
     }
 }
 
@@ -807,7 +828,7 @@ async fn forget_old(now: Timestamp) -> laravel::Result<()> {
         .filter(AlertSending::created_at.lt(now - KEPT_HOURS.hours()))
         .get()
         .await?;
-    let kept = last_words_that_tell_down(&old).await?;
+    let kept = last_words_to_keep(&old).await?;
     let forgotten: Vec<u64> = old
         .iter()
         .map(|sending| sending.id)
@@ -824,32 +845,51 @@ async fn forget_old(now: Timestamp) -> laravel::Result<()> {
     Ok(())
 }
 
-/// Of these sendings, those that tell that a monitor is down and are the last that their channel heard about it.
-async fn last_words_that_tell_down(sendings: &[AlertSending]) -> laravel::Result<BTreeSet<u64>> {
-    let monitors: BTreeSet<u64> = sendings
-        .iter()
-        .filter(|sending| sending.state == SendingState::Sent && tells_down(sending))
-        .flat_map(|sending| sending.subjects.iter().filter_map(|text| Subject::parse(text)))
-        .filter_map(|subject| match subject {
-            Subject::Monitor(id) => Some(id),
-            _ => None,
-        })
-        .collect();
-    let mut heard = sendings_about(&monitors).await?;
-    heard.sort_by_key(|sending| sending.id);
+async fn last_words_to_keep(old: &[AlertSending]) -> laravel::Result<BTreeSet<u64>> {
+    let monitors: BTreeSet<u64> = old.iter().flat_map(monitors_of).collect();
+    let heard = sendings_about(&monitors).await?;
     let mut last = BTreeMap::new();
     for sending in heard.iter().filter(|sending| sending.state == SendingState::Sent) {
-        let down = tells_down(sending);
-        for text in sending.subjects.iter() {
-            if let Some(Subject::Monitor(id)) = Subject::parse(text)
-                && monitors.contains(&id)
-            {
-                last.insert((sending.notification_channel_id, id), (sending.id, down));
-            }
+        for id in monitors_of(sending) {
+            last.insert((sending.notification_channel_id, id), sending.id);
         }
     }
 
-    Ok(last.into_values().filter_map(|(id, down)| down.then_some(id)).collect())
+    let old_ids: BTreeSet<u64> = old.iter().map(|sending| sending.id).collect();
+    let by_id: HashMap<u64, &AlertSending> = heard.iter().map(|sending| (sending.id, sending)).collect();
+    let mut kept: BTreeSet<u64> = last
+        .values()
+        .copied()
+        .filter(|id| old_ids.contains(id) && by_id.get(id).is_some_and(|sending| tells_down(sending)))
+        .collect();
+
+    loop {
+        let mut added = false;
+        let named: Vec<(u64, u64)> = kept
+            .iter()
+            .filter_map(|id| by_id.get(id).copied())
+            .flat_map(|sending| monitors_of(sending).map(move |monitor| (sending.notification_channel_id, monitor)))
+            .collect();
+        for key in named {
+            if let Some(id) = last.get(&key)
+                && old_ids.contains(id)
+            {
+                added |= kept.insert(*id);
+            }
+        }
+        if !added {
+            break;
+        }
+    }
+
+    Ok(kept)
+}
+
+fn monitors_of(sending: &AlertSending) -> impl Iterator<Item = u64> + '_ {
+    sending.subjects.iter().filter_map(|text| match Subject::parse(text) {
+        Some(Subject::Monitor(id)) => Some(id),
+        _ => None,
+    })
 }
 
 /// Hands a channel's due sendings to the queue, noting when, so that the scheduler takes over if it waits.

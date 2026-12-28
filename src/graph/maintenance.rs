@@ -7,6 +7,7 @@ use std::collections::{BTreeSet, HashMap};
 use laravel::time::Timestamp;
 use serde::Serialize;
 
+use crate::actions::alerted_listed;
 use crate::graph::{AdminProblem, Graph, Interruption, Problem, ProblemCode};
 use crate::models::{Clearance, DataStore, EntityKey, EntityType, MaintenanceWindow, Role, Subdomain, User};
 
@@ -113,14 +114,20 @@ pub async fn muted_marks(
     }
 
     let whole = Graph::as_found().await?;
+    let alerted = alerted_listed(&whole).await?;
     let listed = problems
         .iter()
-        .filter(|problem| problem.code.is_alerted())
+        .filter(|problem| alerted.contains(&(problem.entity.to_string(), Some(problem.code))))
         .map(|problem| (problem.entity.to_string(), Some(problem.code), Some(problem.entity)))
-        .chain(apart.iter().map(|problem| {
-            let item = whole.item_of(&problem.subject);
-            (problem.subject.clone(), Some(problem.code), item)
-        }))
+        .chain(
+            apart
+                .iter()
+                .filter(|problem| alerted.contains(&(problem.subject.clone(), Some(problem.code))))
+                .map(|problem| {
+                    let item = whole.item_of(&problem.subject);
+                    (problem.subject.clone(), Some(problem.code), item)
+                }),
+        )
         .chain(interruptions.iter().map(|interruption| {
             let key = interruption.key();
             let item = whole.item_of(&key);
