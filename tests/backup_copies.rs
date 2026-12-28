@@ -1,6 +1,8 @@
 //! Second copies of backups at another storage, and storages that keep backups encrypted.
 
 use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use app::actions::{
@@ -31,6 +33,22 @@ const SHOP: &str = "vps-1/PostgreSQL-vps-1/shop/shop";
 
 const TELEGRAM: &str = "api.telegram.org/*";
 
+/// What the dump programs write, which is complete although nothing is in it.
+const DUMPS: [(&str, &str); 3] = [
+    (
+        "pg_dump *",
+        "--\n-- PostgreSQL database dump\n--\n\n--\n-- PostgreSQL database dump complete\n--\n",
+    ),
+    (
+        "mysqldump *",
+        "-- MySQL dump 10.13  Distrib 8.4.0, for Linux (x86_64)\n-- Dump completed on 2026-12-26\n",
+    ),
+    (
+        "mariadb-dump *",
+        "-- MariaDB dump 10.19-11.8.2-MariaDB, for Linux (x86_64)\n-- Dump completed on 2026-12-26\n",
+    ),
+];
+
 /// The files at every storage as `rclone` keeps them, by where they lie, and the places that refuse to keep any.
 #[derive(Clone, Default)]
 struct World {
@@ -42,10 +60,18 @@ impl World {
     fn fake(&self) -> ProcessFake {
         let (kept, piped) = (self.clone(), self.clone());
 
-        process::fake()
+        let fake = process::fake()
             .with("ssh *", FOUND)
             .with("sh *", move |process: &Invocation| piped.pipe(process))
             .with("rclone *", move |process: &Invocation| kept.rclone(process))
+            .with(
+                "mysqldump --version",
+                "mysqldump  Ver 8.4.0 for Linux on x86_64 (MySQL Community Server - GPL)",
+            );
+
+        DUMPS
+            .iter()
+            .fold(fake, |fake, (pattern, dump)| fake.with(pattern, writing(dump)))
             .prevent_stray_processes()
     }
 
@@ -192,6 +218,38 @@ impl World {
         process::result()
     }
 }
+
+/// A dump program that writes this into the file that it's told to, as `--file` and `--result-file` tell it.
+fn writing(dump: &'static str) -> impl Fn(&Invocation) -> FakeResult + Send + Sync + 'static {
+    move |process: &Invocation| {
+        let file = process
+            .arguments()
+            .iter()
+            .find_map(|given| {
+                let given = given.to_str()?;
+                given
+                    .strip_prefix("--file=")
+                    .or_else(|| given.strip_prefix("--result-file="))
+            })
+            .expect("the program is told where to write");
+        assert_closed_to_others(Path::new(file).parent().expect("the file is in a folder"));
+        fs::write(file, dump).expect("the program writes its dump");
+
+        process::result()
+    }
+}
+
+/// Other users of the server can't open a folder that holds a copy of the database.
+#[cfg(unix)]
+fn assert_closed_to_others(folder: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mode = fs::metadata(folder).expect("the folder is there").permissions().mode();
+    assert_eq!(mode & 0o077, 0, "{} has the mode {mode:o}", folder.display());
+}
+
+#[cfg(not(unix))]
+fn assert_closed_to_others(_: &Path) {}
 
 fn arguments(process: &Invocation) -> Vec<String> {
     process
