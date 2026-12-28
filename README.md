@@ -11,14 +11,15 @@ Layer8 mencatat semua infrastruktur Anda di satu tempat: domain, DNS, server, ap
 - **Cloudflare:** selain DNS, yang ikut terbaca adalah tunnel, Workers, Pages, R2, D1, KV, dan Queues. Semuanya masuk ke peta: subdomain mana lewat CDN, tunnel mana menuju server dan aplikasi yang mana, dan Worker mana memakai data apa. Tunnel yang putus muncul di Masalah.
 - **Server dari dalam:** spesifikasi, aplikasi, database, dan reverse proxy (Nginx, Apache, Caddy, Traefik, atau HAProxy) dibaca lewat SSH.
 - **Dari router sampai aplikasi:** port forwarding dibaca dari MikroTik, OPNsense, atau pfSense, jadi jalur dari IP publik ke server di jaringan lokal tersambung sendiri. Aturan firewall-nya ikut tercatat, jadi kelihatan apa saja yang dibolehkan masuk dari internet.
-- **Status:** semua subdomain dicek tiap menit, juga server dan database yang bisa dijangkau. Kabar mati, nyala lagi, dan SSL hampir habis dikirim ke Telegram, juga domain dan langganan yang hampir habis, backup yang gagal atau terlambat, tunnel yang terputus seluruhnya atau sebagian, dan akun atau server yang tidak bisa dibaca. Tiap masalah dikabarkan sekali, dan dikabarkan lagi kalau muncul lagi sesudah beres. Isi pesannya bisa diubah.
-- **Data yang mulai basi:** Beranda, Masalah, dan Telegram memberi tahu kalau Layer8 berhenti memperbarui datanya. Token yang ditolak dan sertifikat atau kunci server yang berganti dikabarkan langsung, sedangkan akun atau server yang tidak menjawab dikabarkan setelah 3 jam.
+- **Status:** semua subdomain dicek tiap menit, juga server dan database yang bisa dijangkau. Kabar mati, nyala lagi, dan SSL hampir habis dikirim ke Telegram, webhook, atau email, juga domain dan langganan yang hampir habis, backup yang gagal atau terlambat, penyimpanan yang hampir penuh atau tidak bisa dihubungi, tunnel yang terputus seluruhnya atau sebagian, dan akun atau server yang tidak bisa dibaca. Tiap masalah dikabarkan sekali, dan dikabarkan lagi kalau muncul lagi sesudah beres. Saluran yang gagal dicoba lagi tanpa mengulang kabar di saluran lain. Isi pesan Telegram bisa diubah, dan isi webhook-nya ada di [docs/notifikasi.md](docs/notifikasi.md).
+- **Data yang mulai basi:** Beranda, Masalah, dan notifikasi memberi tahu kalau Layer8 berhenti memperbarui datanya. Token yang ditolak dan sertifikat atau kunci server yang berganti dikabarkan langsung, sedangkan akun atau server yang tidak menjawab dikabarkan setelah 3 jam.
 - **Email:** rute email tiap domain, dari tempat mengatur DNS sampai ke kotak suratnya, dibaca tiap jam dari DNS publik. Kelihatan kalau email mampir dulu di tempat lain, atau SPF, DKIM, dan DMARC-nya bermasalah. Email yang lambat bisa dilacak tertahan di server mana.
 - **Rapikan DNS:** semua record tiap domain dijelaskan kegunaannya. Yang bentrok, misalnya sisa email cPanel padahal kotak suratnya sudah di Google Workspace, dan yang sudah tidak dipakai bisa dibereskan sekali klik di penyedia DNS-nya. Setiap perubahan bisa dikembalikan.
 - **Backup database:** PostgreSQL, MySQL, dan MariaDB disalin terjadwal ke Google Drive, OneDrive, S3, R2, SFTP, FTP, atau tempat lain yang didukung rclone. Hasilnya dicoba dipulihkan supaya ketahuan kalau rusak. Tiap penyimpanan dicek tiap jam, termasuk sisa ruangnya. Cara menghubungkannya ada di [docs/penyimpanan.md](docs/penyimpanan.md).
 - **Tanya AI:** ngobrol dengan AI dari halaman mana saja. Jawabannya dicari di inventaris, atau langsung ke sumbernya: registry domain dan IP, DNS publik, situsnya, dan akun provider serta server yang terhubung. Langkah mencarinya bisa dilihat. AI juga bisa menyiapkan perubahan atau data baru, yang baru disimpan setelah Anda setujui. Admin mengatur API key dan modelnya dari panel yang sama, dengan mengklik nama model di bawah kotak pesan.
 - **Evaluasi AI:** Claude, Gemini, atau layanan lain yang cocok dengan OpenAI membaca seluruh inventaris, lalu menunjukkan data yang salah, basi, atau belum terhubung, dan saran untuk susunannya. Usulan perbaikannya baru disimpan setelah Anda menekan **Terapkan**.
-- **Masalah dan biaya:** daftar hal yang perlu dibereskan, perpanjangan yang dekat, dan biaya bulanan per proyek. Yang berisiko ikut ketahuan sendiri: database yang terbuka ke internet, backup di mesin yang sama dengan datanya, dan aplikasi penting yang bergantung pada satu firewall, proxy, atau mesin.
+- **Masalah dan biaya:** daftar hal yang perlu dibereskan, perpanjangan yang dekat, dan biaya bulanan per proyek. Perpanjangannya bisa dibaca dari kalender sendiri lewat alamat rahasia, seperti di [docs/notifikasi.md](docs/notifikasi.md#kalender-perpanjangan). Yang berisiko ikut ketahuan sendiri: database yang terbuka ke internet, backup di mesin yang sama dengan datanya, dan aplikasi penting yang bergantung pada satu firewall, proxy, atau mesin.
+- **API untuk skrip:** skrip, Ansible, dan Terraform membaca inventaris, masalah, topologi, dan perpanjangan lewat `/api/v1` dengan token milik sendiri. Token hanya bisa membaca dan tidak pernah melihat lebih dari pemiliknya. Caranya ada di [docs/api.md](docs/api.md).
 - **Pengguna dan hak akses:** tiap orang jadi admin, editor, atau hanya melihat, dan boleh menyalakan [login dua langkah](#pengguna-dan-hak-akses).
 
 ## Yang bisa dihubungkan
@@ -61,7 +62,7 @@ Yang perlu diketahui:
 - [Node.js](https://nodejs.org) 24
 - Salah satu database: PostgreSQL 17 ke atas, MySQL 8.4 ke atas, MariaDB 11.8 ke atas, atau SQLite yang tidak perlu dipasang
 - `ssh`, untuk membaca server dan mem-backup database
-- [rclone](https://rclone.org/install/), hanya untuk backup. Kalau belum ada, admin bisa memasangnya dari halaman **Backup**, atau dengan `rclone:install`. Untuk rclone yang tidak ada di `PATH`, isi `RCLONE_PATH`.
+- [rclone](https://rclone.org/install/), untuk backup, untuk memulihkan backup yang terenkripsi, dan untuk halaman **Penyimpanan**. Kalau belum ada, admin bisa memasangnya dari halaman **Penyimpanan**, atau dengan `rclone:install`. Untuk rclone yang tidak ada di `PATH`, isi `RCLONE_PATH`. File yang diunggah ke penyimpanan paling besar 1 GB, kecuali diubah dengan `STORAGE_UPLOAD_LIMIT_MB`.
 
 ## Memasang di komputer sendiri
 
@@ -213,6 +214,32 @@ location / {
 }
 ```
 
+### Pengaturan lain
+
+Semuanya boleh dibiarkan kosong. Dengan Docker, isi di `.env` lalu jalankan `docker compose up -d`. Dengan systemd, isi di `/opt/layer8/.env` lalu nyalakan ulang ketiga unit-nya.
+
+| Variabel | Gunanya | Kalau kosong |
+| --- | --- | --- |
+| `CORS_ALLOWED_ORIGINS` | Situs lain yang boleh membaca API di `/api/v1` dari browser, dipisah koma dan ditulis persis, seperti `https://app.example.com,https://tools.example.com`. `*` ditolak dan Layer8 tidak mau menyala. Halaman Layer8 sendiri tidak pernah bisa dibaca situs lain | Tidak ada situs lain yang boleh |
+| `LOG_CHANNEL` | `stdout` menulis log ke stdout, terpisah dari pesan proses untuk orang, seperti tugas yang dijalankan scheduler, yang tetap di stderr. Bersama `LOG_FORMAT=json`, stdout hanya berisi baris JSON | `stderr`, bercampur dengan pesan proses |
+| `LOG_FORMAT` | `json` menulis log web, queue, scheduler, dan setiap perintah sebagai satu objek JSON per baris, untuk pengumpul log seperti Loki atau Elasticsearch. Pakai bersama `LOG_CHANNEL=stdout`. Token, password, dan isi permintaan tidak ikut ditulis, di bentuk apa pun | `text`, satu baris yang mudah dibaca |
+| `METRICS_TOKEN` | Membuka `/metrics` untuk Prometheus, yang mengirimnya sebagai `Authorization: Bearer`. Buat dengan `openssl rand -hex 32`. Isinya angka tentang Layer8 sendiri, tanpa nama klien atau item: masalah per tingkat, cadangan yang berjalan dan hasil cadangan terakhir tiap rencana, umur cadangan berhasil yang paling lama, penyimpanan per keadaan, job yang menunggu dan yang gagal, proses yang berhenti dan tanda hidup terakhirnya, dan jawaban web per kelas status selain `/up` | `/metrics` menjawab 404 |
+| `SERVER_SHUTDOWN_TIMEOUT` | Detik yang diberikan ke permintaan dan unduhan yang masih berjalan saat web dihentikan. Yang belum selesai lalu diputus. Biarkan di bawah 30, karena Compose dan unit systemd hanya menunggu 30 detik | 20 |
+
+Prometheus membaca `/metrics` seperti ini, dengan token yang sama di berkas `credentials_file`. Jumlah masalah dihitung ulang paling sering sekali semenit.
+
+```yaml
+scrape_configs:
+    - job_name: layer8
+      scheme: https
+      static_configs:
+          - targets: [layer8.example.com]
+      authorization:
+          credentials_file: /etc/prometheus/layer8-token
+```
+
+Untuk peringatan proses yang mati, pakai `layer8_process_stopped == 1`. Scheduler, worker, dan web selalu punya deret ini, juga yang belum pernah menyala, dan isinya 1 saat halaman Masalah menyebut proses itu berhenti. `layer8_process_last_beat_age_seconds` tidak punya deret untuk proses yang belum pernah memberi tanda hidup, jadi peringatan atas umurnya tidak akan berbunyi untuk proses itu.
+
 ### Memperbarui
 
 Cadangkan database dulu, seperti di [bawah](#yang-perlu-disimpan). Tabel disiapkan sendiri sebelum versi baru melayani.
@@ -233,7 +260,9 @@ sudo cp -r public lang /opt/layer8/ && sudo cp -r resources/views /opt/layer8/re
 sudo systemctl restart layer8-web layer8-queue layer8-scheduler
 ```
 
-Backup yang sedang berjalan diberi waktu 10 menit untuk selesai. Yang lebih lama dihentikan dan tercatat gagal, lalu jalan lagi di jadwal berikutnya.
+Saat dihentikan, web tidak menerima permintaan baru dan menyelesaikan yang sedang berjalan, scheduler tidak memulai tugas baru, dan queue tidak mengambil pekerjaan baru. Backup yang sedang berjalan diberi waktu 10 menit untuk selesai. Yang lebih lama dihentikan dan tercatat gagal begitu queue menyala lagi, lalu jalan lagi di jadwal berikutnya. `db:backup` yang dihentikan dengan Ctrl+C, SIGTERM, atau karena sesi SSH-nya tertutup langsung tercatat gagal, kecuali saat menyalin ke penyimpanan kedua: backup-nya tetap berhasil dan queue mencoba salinannya lagi.
+
+Pembaruan bisa mengubah cara kerja backup. Yang perlu diketahui ada di [docs/penyimpanan.md](docs/penyimpanan.md#pembaruan-dari-versi-sebelumnya), misalnya bahwa penghapusan otomatis kini selalu menyisakan tiga backup terbaru yang berhasil.
 
 ### Yang perlu disimpan
 
@@ -277,6 +306,7 @@ Sesudah menyala, Layer8 menyesuaikan tabelnya kalau versinya lebih baru dari cad
 | `cargo fmt` | Merapikan kode Rust |
 | `npm run types:check` | Memeriksa tipe TypeScript |
 | `npm run check:fix` | Memeriksa dan merapikan kode frontend |
+| `npm test` | Menjalankan tes frontend dengan Vitest. Berkasnya `*.test.ts` atau `*.test.tsx`, di sebelah kode yang dites |
 
 Layer8 dibuat dengan [Laravel for Rust](https://laravel.com/rust/docs), [Inertia](https://inertiajs.com), React, dan Tailwind CSS. Susunan folder dan aturan penulisan kodenya ada di [AGENTS.md](AGENTS.md).
 

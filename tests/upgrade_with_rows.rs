@@ -1,19 +1,19 @@
-//! Somebody who runs Layer8 as it was before the swarm, at fbbf5d94, with something in every table, upgrades
-//! and loses nothing. The migrations of that commit build its schema. Every other migration is newer, and the
-//! test picks it up by itself from `database/migrations`.
+//! Somebody who runs Layer8 as it was at fbbf5d94, the oldest version that this test upgrades from, with something
+//! in every table, upgrades and loses nothing. The migrations of that commit build its schema. Every other
+//! migration is newer, and the test picks it up by itself from `database/migrations`.
 //!
-//! A later track has something to do here in four cases. A migration that means to change a value of an old
-//! column names it in `CHANGED` with why. A new column or table that a migration fills from old rows gets an
-//! assertion of its own about what it holds, as `assert_makers_found` has for the makers of old links. A page
-//! that leaves Layer8, such as a download or a login elsewhere, goes in `NOT_PAGES`. And a page whose parameter
-//! is the id of a new table needs its row: every page is visited by itself with the id 1 for each parameter, but
-//! only the old tables are filled, so the track adds that row right after the upgrade, before the pages are
-//! visited. A track is the first 13 characters of a migration's name, such as `2026_12_26_15`, and its migrations
-//! run in their own order but in any order with those of other tracks.
+//! A change needs something here in four cases. A migration that means to change a value of an old column names it
+//! in `CHANGED` with why. A new column or table that a migration fills from old rows gets an assertion of its own
+//! about what it holds, as `assert_makers_found` has for the makers of old links. A route that isn't a page for
+//! people, such as a download, a login elsewhere, or what Prometheus reads, goes in `NOT_PAGES`. And a page whose
+//! parameter is the id of a new table needs its row: every page is visited by itself with the id 1 for each
+//! parameter, but only the old tables are filled, so that row is added right after the upgrade, before the pages
+//! are visited. Migrations whose names share their first 13 characters, such as `2026_12_26_15`, form a group that
+//! runs in its own order, but in any order with other groups, because pull requests can be merged in any order.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use app::models::{Role, User};
+use app::models::{ApiToken, Role, User};
 use laravel::ai::Message;
 use laravel::crypt;
 use laravel::db::{self, AssertSqlSafe, Connection, Driver, Values, col, values};
@@ -80,13 +80,17 @@ const CHANGED: [(&str, &str, &str); 2] = [
 ];
 
 /// Routes that show no page to somebody signed in: the setup that is gone once there is an account, and the ones
-/// that hand over to another service or send a file.
-const NOT_PAGES: [&str; 8] = [
+/// that hand over to another service, send a file, or tell an upload which names are taken.
+const NOT_PAGES: [&str; 12] = [
     "/setup",
+    "/calendar.ics",
     "/{fallback}",
     "/api/{fallback}",
     "/_workflow/resume",
+    "/metrics",
     "/backup-destinations/{backup_destination}/authorization",
+    "/backup-destinations/{backup_destination}/files",
+    "/backup-destinations/{backup_destination}/names",
     "/auth/google/callback",
     "/auth/microsoft/callback",
     "/backups/{backup}/files/{file}",
@@ -1824,6 +1828,42 @@ async fn assert_destinations_narrow() -> laravel::Result<()> {
     Ok(())
 }
 
+/// fbbf5d94 only knew Telegram, so its channels stay Telegram channels with nothing else to read.
+async fn assert_channels_on_telegram() -> laravel::Result<()> {
+    let kinds: Vec<String> = db::table("notification_channels").pluck("kind").await?;
+    assert!(
+        !kinds.is_empty() && kinds.iter().all(|kind| kind == "telegram"),
+        "{kinds:?}"
+    );
+    let settings = db::table("notification_channels")
+        .filter(col("settings").is_not_null())
+        .count()
+        .await?;
+    assert_eq!(settings, 0);
+
+    Ok(())
+}
+
+/// The storages, plans, and backups from before stay unencrypted and without a second copy until an admin
+/// chooses one.
+async fn assert_nothing_encrypted_or_copied() -> laravel::Result<()> {
+    for (table, column) in [
+        ("backup_destinations", "encryption_key_id"),
+        ("backups", "encryption_key_id"),
+        ("backup_plans", "copy_destination_id"),
+        ("self_backup_plans", "copy_destination_id"),
+        ("self_backups", "encryption_key_id"),
+    ] {
+        let set: Vec<u64> = db::table(table).filter(col(column).is_not_null()).pluck("id").await?;
+        assert!(set.is_empty(), "{table}.{column} is set for {set:?}");
+    }
+    for table in ["backup_keys", "backup_copies"] {
+        assert_eq!(db::table(table).count().await?, 0, "{table}");
+    }
+
+    Ok(())
+}
+
 async fn assert_secrets_open(installed: &Installed) -> laravel::Result<()> {
     for (table, id, column, value) in &installed.secrets {
         let stored: String = db::table(*table)
@@ -1862,8 +1902,13 @@ fn filled(route: &str, conversation: &str) -> String {
         .join("/")
 }
 
-/// What each page answers someone: its status and what it shows.
-async fn answers(app: &Application, user: &User, conversation: &str) -> BTreeMap<String, (StatusCode, String)> {
+/// What each page answers someone: its status and what it shows. `/api/v1` answers a token of theirs instead of
+/// their login, the inventory on one page, and Terraform asks for one item.
+async fn answers(
+    app: &Application,
+    user: &User,
+    conversation: &str,
+) -> laravel::Result<BTreeMap<String, (StatusCode, String)>> {
     let mut answers = BTreeMap::new();
     for route in app
         .routes()
@@ -1871,12 +1916,25 @@ async fn answers(app: &Application, user: &User, conversation: &str) -> BTreeMap
         .filter(|route| route.methods.iter().any(|method| method == "GET"))
         .filter(|route| !NOT_PAGES.contains(&route.uri.as_str()))
     {
-        let uri = filled(&route.uri, conversation);
-        let response = app.get(&uri).acting_as(user).await;
+        let mut uri = filled(&route.uri, conversation);
+        if uri == "/api/v1/terraform" {
+            uri.push_str("?kind=client&id=1");
+        }
+        if uri == "/api/v1/inventory" {
+            uri.push_str("?per_page=1000");
+        }
+        let response = if uri.starts_with("/api/v1/") {
+            let (token, value) = ApiToken::issue(user, "upgrade", None, None).await?;
+            let response = app.get(&uri).token(&value).await;
+            token.delete().await?;
+            response
+        } else {
+            app.get(&uri).acting_as(user).await
+        };
         answers.insert(uri, (response.status(), response.text()));
     }
 
-    answers
+    Ok(answers)
 }
 
 /// Each page answers each role without an error, and refuses the admin none. Each of them still finds what they
@@ -1905,7 +1963,7 @@ async fn assert_pages_answer(
 
     for id in installed.users {
         let user = User::find_or_fail(id).await?;
-        let answers = answers(app, &user, installed.conversation).await;
+        let answers = answers(app, &user, installed.conversation).await?;
         for (uri, (status, _)) in &answers {
             let answered = status.is_success() || status.is_redirection();
             assert!(
@@ -1960,9 +2018,7 @@ async fn assert_signing_in(app: &Application, installed: &Installed) -> laravel:
 }
 
 #[laravel::test(app = app_of_its_own)]
-async fn an_installation_from_before_the_swarm_upgrades_without_losing_anything(
-    app: Application,
-) -> laravel::Result<()> {
+async fn an_old_installation_upgrades_without_losing_anything(app: Application) -> laravel::Result<()> {
     assert_before_unchanged();
     install_before(&app).await?;
     let installed = fill(Sealed::new().await?).await?;
@@ -1986,6 +2042,8 @@ async fn an_installation_from_before_the_swarm_upgrades_without_losing_anything(
     assert_makers_found(&installed).await?;
     assert_scopes_found(&installed).await?;
     assert_destinations_narrow().await?;
+    assert_channels_on_telegram().await?;
+    assert_nothing_encrypted_or_copied().await?;
     assert_secrets_open(&installed).await?;
     assert_history_times(&installed).await?;
     let shown = assert_pages_answer(&app, &installed).await?;
@@ -1997,19 +2055,19 @@ async fn an_installation_from_before_the_swarm_upgrades_without_losing_anything(
     app.command("migrate --force").await.assert_successful();
     assert_same(&everything().await?, &answered);
     let admin = User::find_or_fail(installed.users[0]).await?;
-    assert_eq!(answers(&app, &admin, installed.conversation).await, shown);
+    assert_eq!(answers(&app, &admin, installed.conversation).await?, shown);
 
-    // A track's migrations can run after those of a later one, as when its pull request is merged later. Each
-    // track, from the last one to the first, runs by itself on the same rows, so the framework has to run the
-    // ones with older names too...
+    // A group of migrations can run after newer ones, when its pull request is merged later. Each group, from
+    // the last one to the first, runs by itself on the same rows, so the framework has to run the ones with
+    // older names too...
     install_before(&app).await?;
     let installed = fill(installed.sealed).await?;
     let newer = newer();
-    let mut tracks: Vec<&str> = newer.iter().map(|name| &name[..13]).collect();
-    tracks.dedup();
+    let mut groups: Vec<&str> = newer.iter().map(|name| &name[..13]).collect();
+    groups.dedup();
     let mut waiting = newer.clone();
-    for track in tracks.into_iter().rev() {
-        waiting.retain(|name| !name.starts_with(track));
+    for group in groups.into_iter().rev() {
+        waiting.retain(|name| !name.starts_with(group));
         pretend_ran(&waiting).await?;
         app.command("migrate --force").await.assert_successful();
         forget(&waiting).await?;
@@ -2038,6 +2096,73 @@ async fn an_installation_from_before_the_swarm_upgrades_without_losing_anything(
         .await;
     app.assert_database_has("policy_attachments", json!({ "id": 900, "target_id": 1002 }))
         .await;
+
+    Ok(())
+}
+
+fn app_from_before_keys_and_copies() -> Application {
+    app::testing::on_own_database("before_keys_and_copies", env!("CARGO_TARGET_TMPDIR"))
+}
+
+/// Layer8's own backups came before encryption and second copies. Those that it made then stay where they are,
+/// unencrypted, without a copy, and the schedule copies nowhere until an admin chooses a second storage.
+#[laravel::test(app = app_from_before_keys_and_copies)]
+async fn layer8s_own_backups_from_before_stay_plain_and_uncopied(app: Application) -> laravel::Result<()> {
+    let keys_and_copies: Vec<String> = newer()
+        .into_iter()
+        .filter(|name| name.starts_with("2026_12_27_11"))
+        .collect();
+    assert_eq!(keys_and_copies.len(), 3, "{keys_and_copies:?}");
+    app.command("migrate:fresh --force --schema-only")
+        .await
+        .assert_successful();
+    db::default_connection()?
+        .schema()
+        .create("migrations", |table| {
+            table.increments("id");
+            table.string("migration");
+            table.integer("batch");
+        })
+        .await?;
+    pretend_ran(&keys_and_copies).await?;
+    app.command("migrate --force").await.assert_successful();
+    forget(&keys_and_copies).await?;
+
+    let storage = add(
+        "backup_destinations",
+        values! {
+            name: "Drive kantor", kind: "drive", config: crypt::encrypt_string("[layer8]\ntype = drive\n")?,
+            folder: "layer8", access: "backups_only", checked_at: at("2026-12-26T01:00:00Z"),
+        },
+    )
+    .await?;
+    add(
+        "self_backup_plans",
+        values! { backup_destination_id: storage, frequency: "daily", hour: 2, timezone: "Asia/Jakarta", keep_days: 14 },
+    )
+    .await?;
+    let backup = add(
+        "self_backups",
+        values! {
+            backup_destination_id: storage, status: "succeeded", path: "layer8/layer8-20261226T190000Z-1a2b3c4d5e6f-k3x9q2.sql.gz",
+            size: 2048, key_fingerprint: "1a2b3c4d5e6f", started_at: at("2026-12-26T19:00:00Z"),
+            finished_at: at("2026-12-26T19:01:00Z"),
+        },
+    )
+    .await?;
+
+    app.command("migrate --force").await.assert_successful();
+    let plans: Vec<(u64, Option<u64>)> = db::table("self_backup_plans")
+        .select(["backup_destination_id", "copy_destination_id"])
+        .get()
+        .await?;
+    assert_eq!(plans, [(storage, None)]);
+    let backups: Vec<(u64, u64, Option<u64>)> = db::table("self_backups")
+        .select(["id", "backup_destination_id", "encryption_key_id"])
+        .get()
+        .await?;
+    assert_eq!(backups, [(backup, storage, None)]);
+    assert_nothing_encrypted_or_copied().await?;
 
     Ok(())
 }

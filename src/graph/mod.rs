@@ -18,6 +18,7 @@ mod monitoring;
 mod paths;
 mod problems;
 mod projects;
+mod renewals;
 mod resilience;
 mod said;
 mod suggestions;
@@ -35,15 +36,15 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::models::{
-    App, Backup, BackupPlan, BackupStatus, Certificate, Change, Check, Child, Client, ComputeNode, DataResource,
-    DataStore, Deployment, DnsRecord, Domain, EntityKey, EntityType, Environment, ExternalService, FieldMeta,
-    FieldState, GraphKind, GraphSetting, Heartbeat, Hop, HopListener, HopRule, IgnoredDifference, Ip, Lifecycle,
-    LinkedAccount, MailCheck, Monitor, Network, Person, Policy, PolicyAttachment, Project, Provider, Relation,
-    RelationType, ServerConnection, Subdomain, Subscription, Team, Workload, ZoneCheck, for_each_entity,
+    App, Backup, BackupCopy, BackupPlan, BackupStatus, Certificate, Change, Check, Child, Client, ComputeNode,
+    DataResource, DataStore, Deployment, DnsRecord, Domain, EntityKey, EntityType, Environment, ExternalService,
+    FieldMeta, FieldState, GraphKind, GraphSetting, Heartbeat, Hop, HopListener, HopRule, IgnoredDifference, Ip,
+    Lifecycle, LinkedAccount, MailCheck, Monitor, Network, Person, Policy, PolicyAttachment, Project, Provider,
+    Relation, RelationType, ServerConnection, Subdomain, Subscription, Team, Workload, ZoneCheck, for_each_entity,
 };
 
 pub use access::{Scope, ensure_within_access, out_of_reach, unseen, way_told, with_graph_as_found};
-pub use billing::{Coverage, DomainCare, ExpiryBucket, ProjectCost, SubscriptionBilling};
+pub use billing::{Coverage, DomainCare, ExpiryBucket, ProjectCost, SubscriptionBilling, split_list};
 pub use certificates::CertificateExpiry;
 pub use differences::{
     Comparison, Confirmation, Difference, DifferenceKind, DifferenceOrigin, Fix, Report, Reports, RuleTarget,
@@ -59,6 +60,7 @@ pub use problems::{
     AdminProblem, Problem, ProblemCode, SelfBackupState, Severity, Values, admin_problems, storage_problems, way_up,
 };
 pub use projects::EffectiveProjects;
+pub use renewals::Renewals;
 pub use said::{Said, Source, Words};
 pub use suggestions::{CheckedDraft, CheckedSuggestion, Draft, DraftValue, FieldKind, Link, amount, link_of};
 pub use trace::Trace;
@@ -114,6 +116,8 @@ macro_rules! graph {
             pub finished_backups: Vec<Backup>,
             /// The latest backup of every plan that was tried out.
             pub tested_backups: Vec<Backup>,
+            /// The latest second copy of every plan that is over.
+            pub finished_copies: Vec<BackupCopy>,
             pub monitors: Vec<Monitor>,
             pub mail_checks: Vec<MailCheck>,
             pub zone_checks: Vec<ZoneCheck>,
@@ -195,6 +199,7 @@ macro_rules! graph {
                         .await?,
                     finished_backups: Backup::latest_finished().await?,
                     tested_backups: Backup::latest_tested().await?,
+                    finished_copies: BackupCopy::latest_finished().await?,
                     monitors: Monitor::query().order_by(Monitor::id).get().await?,
                     mail_checks: MailCheck::query().get().await?,
                     zone_checks: ZoneCheck::query().get().await?,

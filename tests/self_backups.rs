@@ -6,7 +6,7 @@ use std::path::Path;
 use app::actions::{begin_self_backup, send_alerts, start_due_self_backup};
 use app::graph::{Graph, ProblemCode, SelfBackupState};
 use app::models::{
-    Access, BackupDestination, BackupStatus, DestinationKind, Frequency, Heartbeat, Process, SelfBackup,
+    Access, BackupDestination, BackupPlace, BackupStatus, DestinationKind, Frequency, Heartbeat, Process, SelfBackup,
     SelfBackupPlan, User,
 };
 use app::support::credentials;
@@ -14,7 +14,9 @@ use app::support::own_database::{Database, Dump, Engine};
 use flate2::Compression;
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
+use laravel::cache;
 use laravel::config::database::ConnectionConfig;
+use laravel::console::Signal;
 use laravel::crypt::{self, Cipher, Encrypter};
 use laravel::db::{self, AssertSqlSafe};
 use laravel::http::client::{self, HttpFake};
@@ -451,6 +453,13 @@ async fn a_schedule_starts_the_first_backup_with_the_fingerprint_of_the_key(app:
         "{path}"
     );
     assert_eq!(backup.size, Some(120));
+    let remembered: Vec<_> = BackupPlace::query()
+        .get()
+        .await?
+        .into_iter()
+        .map(|place| (place.backup_destination_id, place.path))
+        .collect();
+    assert_eq!(remembered, [(storage.id, "layer8".to_owned())]);
 
     app.delete("/self-backup-plan")
         .acting_as(&admin)
@@ -474,7 +483,7 @@ async fn a_backup_now_needs_a_schedule_and_waits_for_the_running_one(app: Applic
         .assert_invalid(&["backup"]);
 
     plan(&storage).await?;
-    SelfBackup::start(storage.id, "0123456789ab").await?;
+    SelfBackup::start(&storage, "0123456789ab").await?;
     app.post("/self-backups")
         .acting_as(&admin)
         .await
@@ -491,7 +500,7 @@ async fn a_backup_that_was_killed_blocks_nothing_once_it_ran_too_long(app: Appli
     plan(&storage).await?;
     let _programs = working_programs();
     app.travel_to(at("2026-12-24T03:00:00Z"));
-    let killed = SelfBackup::start(storage.id, "0123456789ab").await?;
+    let killed = SelfBackup::start(&storage, "0123456789ab").await?;
 
     app.travel_to(at("2026-12-24T14:00:00Z"));
     app.command("db:backup")
@@ -523,6 +532,97 @@ async fn a_backup_that_was_killed_blocks_nothing_once_it_ran_too_long(app: Appli
         .count()
         .await?;
     assert_eq!(succeeded, 3);
+
+    Ok(())
+}
+
+fn app_of_its_own() -> Application {
+    app::testing::on_own_database("backup_stopped", env!("CARGO_TARGET_TMPDIR"))
+}
+
+/// Ctrl+C, SIGTERM, and the SIGHUP of a closed SSH session.
+#[cfg(unix)]
+const STOPS: [Signal; 3] = [Signal::Interrupt, Signal::Terminate, Signal::Hangup];
+#[cfg(not(unix))]
+const STOPS: [Signal; 1] = [Signal::Interrupt];
+
+/// On a database of its own, because the stop drops a query of the backup halfway, which ends the transaction
+/// that the other tests run in.
+#[laravel::test(app = app_of_its_own)]
+async fn a_backup_stopped_on_the_command_line_ends_and_blocks_nothing(app: Application) -> laravel::Result<()> {
+    app.command("migrate:fresh --force").await.assert_successful();
+    let storage = storage("Lokal").await?;
+    plan(&storage).await?;
+    let _programs = working_programs();
+
+    for signal in STOPS {
+        app.command("db:backup")
+            .sends_signal(signal)
+            .await
+            .assert_exit_code(130)
+            .assert_error_output_contains("Backup gagal: Terhenti sebelum selesai.");
+    }
+
+    let stopped = SelfBackup::query().get().await?;
+    assert_eq!(stopped.len(), STOPS.len());
+    assert!(
+        stopped
+            .iter()
+            .all(|backup| backup.status == BackupStatus::Failed && backup.finished_at.is_some())
+    );
+    app.command("db:backup").await.assert_successful();
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_backup_that_meets_another_one_starting_says_to_try_again_soon(app: Application) -> laravel::Result<()> {
+    let storage = storage("Lokal").await?;
+    plan(&storage).await?;
+    let _programs = working_programs();
+    let starting = cache::lock("self-backup", 1.minutes())?;
+    assert!(starting.acquire().await?);
+
+    app.command("db:backup")
+        .await
+        .assert_exit_code(1)
+        .assert_error_output_contains("Backup Layer8 lain sedang dimulai. Coba lagi semenit lagi.")
+        .assert_error_output_missing("sedang berjalan sejak");
+    assert_eq!(SelfBackup::query().count().await?, 0);
+
+    starting.release().await?;
+    app.command("db:backup").await.assert_successful();
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_backup_that_fails_once_its_file_has_its_name_is_deleted_with_the_file(
+    app: Application,
+) -> laravel::Result<()> {
+    let storage = storage("Lokal").await?;
+    plan(&storage).await?;
+    app.travel_to(at("2026-12-01T19:00:00Z"));
+    let unread = dump_programs()
+        .with(
+            "rclone lsjson --stat *",
+            process::result().exit_code(1).error_output("the storage went away"),
+        )
+        .with("rclone *", "")
+        .prevent_stray_processes();
+
+    app.command("db:backup").await.assert_exit_code(1);
+    drop(unread);
+    let failed = SelfBackup::query().first_or_fail().await?;
+    assert_eq!(failed.status, BackupStatus::Failed);
+    let path = failed.path.clone().expect("the backup knows the name of its file");
+
+    app.travel_to(at("2026-12-26T03:00:00Z"));
+    let programs = working_programs();
+    app.command("db:backup").await.assert_successful();
+
+    programs.assert_ran(&format!("rclone deletefile Lokal:{path}"));
+    assert!(SelfBackup::find(failed.id).await?.is_none());
 
     Ok(())
 }
@@ -779,7 +879,7 @@ async fn a_backup_needs_a_storage(app: Application) -> laravel::Result<()> {
     app.command("db:backup")
         .await
         .assert_exit_code(1)
-        .assert_error_output_contains("Belum ada penyimpanan");
+        .assert_error_output_contains("Belum ada penyimpanan. Tambahkan dulu di halaman Penyimpanan.");
 
     storage("Lokal").await?;
     storage("R2").await?;

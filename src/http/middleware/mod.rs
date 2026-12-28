@@ -1,7 +1,9 @@
 mod access;
 mod handle_inertia_requests;
+mod requests;
 mod roles;
 mod setup;
+mod tokens;
 
 use std::collections::HashMap;
 
@@ -16,8 +18,10 @@ use crate::support::secrets;
 
 pub use access::{authorize_access, authorize_storage};
 pub use handle_inertia_requests::HandleInertiaRequests;
+pub use requests::{answers_by_class, count_requests};
 pub use roles::authorize_role;
 pub use setup::require_setup;
+pub use tokens::{ApiTokens, read_with_token};
 
 /// Lets the change history tell who made a change.
 #[middleware]

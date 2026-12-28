@@ -4,6 +4,7 @@ use app::actions::{confirm_two_factor, make_reset_link, start_two_factor};
 use app::mail::PasswordResetLink;
 use app::models::{PasswordReset, User};
 use app::support::totp;
+use app::testing::{stored_sessions, with_stored_sessions};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use laravel::testing::TestResponse;
@@ -11,21 +12,27 @@ use laravel::testing::prelude::*;
 use laravel::{crypt, mail};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-/// The path that a link opens, which the page puts the new password to. A page escapes its slashes.
-fn path_in(text: &str) -> String {
-    let link = regex::Regex::new(r"reset-password(?:/|\\/|&#x2F;|&#47;)([A-Za-z0-9_-]{43})").expect("a valid pattern");
-    let token = link.captures(text).expect("the link is shown")[1].to_owned();
+/// The token of the link in a text. A page escapes some of the characters around it.
+fn token_in(text: &str) -> String {
+    let link = regex::Regex::new(
+        r"reset-password(?:\?|\\u003[fF]|&#x3[fF];|&#63;)token(?:=|\\u003[dD]|&#x3[dD];|&#61;)([A-Za-z0-9_-]{43})",
+    )
+    .expect("a valid pattern");
 
-    format!("/reset-password/{token}")
+    link.captures(text).expect("the link is shown")[1].to_owned()
 }
 
 async fn link_for(user: &User) -> laravel::Result<String> {
-    Ok(path_in(&make_reset_link(user).await?.url))
+    Ok(token_in(&make_reset_link(user).await?.url))
 }
 
-async fn choose(app: &Application, path: &str, password: &str) -> TestResponse {
-    app.put(path)
-        .json(json!({ "password": password, "password_confirmation": password }))
+async fn open(app: &Application, token: &str) -> TestResponse {
+    app.get(format!("/reset-password?token={token}")).await
+}
+
+async fn choose(app: &Application, token: &str, password: &str) -> TestResponse {
+    app.put("/reset-password")
+        .json(json!({ "token": token, "password": password, "password_confirmation": password }))
         .await
 }
 
@@ -45,7 +52,7 @@ async fn turn_on_two_factor(user: &User) -> laravel::Result<Vec<String>> {
     confirm_two_factor(&pending, &totp::code(&secret, step)?).await
 }
 
-#[laravel::test]
+#[laravel::test(app = with_stored_sessions)]
 async fn an_admin_makes_a_link_that_lets_someone_choose_a_new_password(app: Application) -> laravel::Result<()> {
     let admin = User::factory().create().await?;
     let sari = User::factory().viewer().create().await?;
@@ -54,25 +61,23 @@ async fn an_admin_makes_a_link_that_lets_someone_choose_a_new_password(app: Appl
         .post(format!("/users/{}/password-reset", sari.id))
         .acting_as(&admin)
         .await;
-    made.assert_valid(&[]);
+    made.assert_ok()
+        .assert_header_contains("cache-control", "no-store")
+        .assert_json_path("user_id", sari.id)
+        .assert_json_path("is_emailed", false)
+        .assert_json_path("minutes", 30);
+    let token = token_in(&made.text());
+    assert!(stored_sessions().await?.iter().all(|stored| !stored.contains(&token)));
     let page = app.get("/users").acting_as(&admin).with_cookies_from(&made).await;
-    page.assert_inertia()
-        .flash("reset_link.user_id", sari.id)
-        .flash("reset_link.is_emailed", false)
-        .flash("reset_link.minutes", 30);
-    let path = path_in(&page.text());
-    app.get("/users")
-        .acting_as(&admin)
-        .await
-        .assert_inertia()
-        .missing_flash("reset_link");
+    assert!(!page.text().contains(&token));
 
-    app.get(&path)
+    open(&app, &token)
         .await
         .assert_inertia()
         .component("PasswordReset/Edit")
-        .equals("email", sari.email.as_str());
-    choose(&app, &path, "kata sandi baru")
+        .equals("email", sari.email.as_str())
+        .equals("token", token.as_str());
+    choose(&app, &token, "kata sandi baru")
         .await
         .assert_redirect_to("/login")
         .assert_session_has("status", "Password sudah diganti. Masuk dengan password baru.");
@@ -87,13 +92,12 @@ async fn an_admin_makes_a_link_that_lets_someone_choose_a_new_password(app: Appl
 async fn only_a_hash_of_the_link_is_kept(_app: Application) -> laravel::Result<()> {
     let sari = User::factory().viewer().create().await?;
 
-    let path = link_for(&sari).await?;
-    let token = path.trim_start_matches("/reset-password/");
+    let token = link_for(&sari).await?;
 
     let reset = PasswordReset::query().first_or_fail().await?;
     assert_eq!(reset.user_id, sari.id);
     assert_eq!(reset.token_hash.len(), 64);
-    assert!(!reset.token_hash.contains(token));
+    assert!(!reset.token_hash.contains(&token));
 
     Ok(())
 }
@@ -109,15 +113,16 @@ async fn a_wrong_a_used_and_an_expired_link_look_the_same(app: Application) -> l
         .assert_redirect_to("/login");
     let expired = link_for(&budi).await?;
     app.travel(31.minutes());
-    let wrong = format!("/reset-password/{}", "A".repeat(43));
+    let wrong = "A".repeat(43);
 
-    for path in [&used, &expired, &wrong] {
-        app.get(path)
+    for token in [&used, &expired, &wrong, &String::new()] {
+        open(&app, token)
             .await
             .assert_inertia()
             .component("PasswordReset/Edit")
-            .equals("email", json!(null));
-        choose(&app, path, "lagi kata sandi baru")
+            .equals("email", json!(null))
+            .equals("token", json!(null));
+        choose(&app, token, "lagi kata sandi baru")
             .await
             .assert_invalid_messages(&[(
                 "password",
@@ -150,11 +155,11 @@ async fn a_newer_link_replaces_the_older_one(app: Application) -> laravel::Resul
 #[laravel::test]
 async fn one_link_brought_twice_at_once_resets_once(app: Application) -> laravel::Result<()> {
     let sari = User::factory().viewer().create().await?;
-    let path = link_for(&sari).await?;
+    let token = link_for(&sari).await?;
 
     let (first, second) = tokio::join!(
-        choose(&app, &path, "kata sandi pertama"),
-        choose(&app, &path, "kata sandi kedua"),
+        choose(&app, &token, "kata sandi pertama"),
+        choose(&app, &token, "kata sandi kedua"),
     );
 
     let worked = [&first, &second]
@@ -224,7 +229,7 @@ async fn a_reset_ends_a_login_that_still_waits_for_its_code(app: Application) ->
 #[laravel::test]
 async fn a_link_stops_working_once_its_owner_changes_the_password(app: Application) -> laravel::Result<()> {
     let sari = User::factory().viewer().create().await?;
-    let path = link_for(&sari).await?;
+    let token = link_for(&sari).await?;
 
     app.put("/password")
         .acting_as(&sari)
@@ -236,7 +241,7 @@ async fn a_link_stops_working_once_its_owner_changes_the_password(app: Applicati
         .await
         .assert_valid(&[]);
 
-    app.get(&path).await.assert_inertia().equals("email", json!(null));
+    open(&app, &token).await.assert_inertia().equals("email", json!(null));
 
     Ok(())
 }
@@ -244,16 +249,16 @@ async fn a_link_stops_working_once_its_owner_changes_the_password(app: Applicati
 #[laravel::test]
 async fn opening_and_using_links_is_slowed_down(app: Application) -> laravel::Result<()> {
     User::factory().create().await?;
-    let wrong = format!("/reset-password/{}", "A".repeat(43));
+    let wrong = "A".repeat(43);
 
     for _ in 0..5 {
-        app.get(&wrong).await.assert_ok();
+        open(&app, &wrong).await.assert_ok();
         choose(&app, &wrong, "kata sandi baru")
             .await
             .assert_invalid(&["password"]);
     }
 
-    app.get(&wrong).await.assert_status(429);
+    open(&app, &wrong).await.assert_status(429);
     choose(&app, &wrong, "kata sandi baru").await.assert_status(429);
 
     Ok(())
@@ -273,12 +278,15 @@ async fn the_link_is_emailed_when_layer8_can_send_email(app: Application) -> lar
         .post(format!("/users/{}/password-reset", sari.id))
         .acting_as(&admin)
         .await;
-    let page = app.get("/users").acting_as(&admin).with_cookies_from(&made).await;
-    page.assert_inertia().flash("reset_link.is_emailed", true);
+    made.assert_json_path("is_emailed", true);
 
-    let path = path_in(&page.text());
+    let token = token_in(&made.text());
     mail.assert_queued_where::<PasswordResetLink>(|queued| {
-        queued.has_to(&sari.email) && queued.mailable().url.ends_with(&path)
+        queued.has_to(&sari.email)
+            && queued
+                .mailable()
+                .url
+                .ends_with(&format!("/reset-password?token={token}"))
     });
 
     Ok(())
@@ -315,10 +323,9 @@ async fn the_link_is_still_shown_when_the_email_fails(app: Application) -> larav
         .post(format!("/users/{}/password-reset", sari.id))
         .acting_as(&admin)
         .await;
-    let page = app.get("/users").acting_as(&admin).with_cookies_from(&made).await;
-    page.assert_inertia().flash("reset_link.is_emailed", false);
+    made.assert_json_path("is_emailed", false);
 
-    choose(&app, &path_in(&page.text()), "kata sandi baru")
+    choose(&app, &token_in(&made.text()), "kata sandi baru")
         .await
         .assert_redirect_to("/login");
 
@@ -333,9 +340,9 @@ async fn the_console_prints_a_link_for_an_admin_who_is_locked_out(app: Applicati
         .command(&format!("user:reset-password {}", admin.email.to_uppercase()))
         .await;
     printed.assert_successful();
-    let path = path_in(printed.output());
+    let token = token_in(printed.output());
 
-    choose(&app, &path, "kata sandi baru")
+    choose(&app, &token, "kata sandi baru")
         .await
         .assert_redirect_to("/login");
     log_in(&app, &admin, "kata sandi baru").await.assert_redirect_to("/");
@@ -409,14 +416,14 @@ async fn the_link_is_emailed_through_an_smtp_server(_app: Application) -> larave
     let server = tokio::spawn(serve_smtp(listener));
     let sari = User::factory().viewer().create().await?;
 
-    let path = link_for(&sari).await?;
+    let token = link_for(&sari).await?;
     let heard = server.await.expect("the server ran")?;
 
     let credentials = BASE64.encode("\0layer8\0rahasia");
     assert!(heard.contains(&format!("AUTH PLAIN {credentials}")), "{heard:#?}");
     assert!(heard.contains(&format!("RCPT TO:<{}>", sari.email)), "{heard:#?}");
     let data = heard.join("\n").replace("=\n", "").replace("=3D", "=");
-    assert!(data.contains(&path), "{data}");
+    assert!(data.contains(&format!("reset-password?token={token}")), "{data}");
     assert_eq!(heard.last().map(String::as_str), Some("QUIT"));
 
     Ok(())

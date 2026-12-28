@@ -157,6 +157,10 @@ const sizeUnits = ['KB', 'MB', 'GB', 'TB', 'PB'];
 
 /** Writes a size in bytes the way that providers sell it. */
 export function formatSize(bytes: number) {
+    if (bytes < 1024) {
+        return `${bytes} B`;
+    }
+
     let size = bytes / 1024;
     let unit = 0;
 

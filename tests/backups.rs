@@ -4,8 +4,8 @@ use std::sync::{Arc, Mutex};
 use app::actions::start_due_backups;
 use app::graph::{Graph, ProblemCode};
 use app::models::{
-    Backup, BackupDestination, BackupPlan, BackupStatus, ComputeCategory, ComputeNode, DataResource, DataStore,
-    DnsRecord, ServerConnection, Subdomain, User,
+    Backup, BackupDestination, BackupPlace, BackupPlan, BackupStatus, ComputeCategory, ComputeNode, DataResource,
+    DataStore, DnsRecord, ServerConnection, Subdomain, User,
 };
 use app::sources::Specs;
 use laravel::auth::social::{self, Provider};
@@ -62,7 +62,7 @@ fn rclone(files: &Files, process: &Invocation) -> FakeResult {
             process::result()
         }
         ["lsjson", "--stat", target] => process::result().output(json!({ "Size": files[target].len() }).to_string()),
-        ["delete", _, "--include", "*.partial", "--min-age", "1d"] => process::result(),
+        ["delete", _, "--include", "*.partial{,.bin}", "--min-age", "1d"] => process::result(),
         ["about", "--json", _] => process::result()
             .exit_code(1)
             .error_output("ERROR : doesn't support about"),
@@ -213,9 +213,11 @@ async fn a_destination_must_work_and_keeps_its_secrets(app: Application) -> lara
     assert!(destination.decrypted()?.contains("provider = Cloudflare"));
     assert!(files.lock().unwrap().is_empty());
 
-    let page = app.get("/backups").acting_as(&user).await;
-    page.assert_ok();
-    assert!(!page.text().contains("very-secret"));
+    for page in ["/backups", "/backup-destinations"] {
+        let page = app.get(page).acting_as(&user).await;
+        page.assert_ok();
+        assert!(!page.text().contains("very-secret"));
+    }
 
     // A new name doesn't need the secret again, but another address does...
     let mut change = bucket();
@@ -361,12 +363,19 @@ async fn databases_are_backed_up_and_the_backup_is_tried_out(app: Application) -
         .await
         .assert_not_found();
 
-    // The files stay when it's no longer backed up...
+    // The files stay when it's no longer backed up, and so does where they are...
     app.delete(format!("/backup-plans/{}", plan.id))
         .acting_as(&user)
         .await
         .assert_redirect();
     assert_eq!(files.lock().unwrap().len(), 2);
+    let remembered: Vec<_> = BackupPlace::query()
+        .get()
+        .await?
+        .into_iter()
+        .map(|place| (place.backup_destination_id, place.path))
+        .collect();
+    assert_eq!(remembered, [(plan.backup_destination_id, "vps-1".to_owned())]);
     assert_eq!(DataStore::find_or_fail(store.id).await?.backup_target, None);
 
     Ok(())
@@ -455,7 +464,7 @@ async fn backups_follow_their_schedule(app: Application) -> laravel::Result<()> 
 }
 
 #[laravel::test]
-async fn old_backups_are_deleted_once_there_is_a_new_one(app: Application) -> laravel::Result<()> {
+async fn old_backups_are_deleted_once_three_newer_ones_succeeded(app: Application) -> laravel::Result<()> {
     let user = User::factory().create().await?;
     let files = Files::default();
     app.travel_to(at("2026-12-01T03:00:00Z"));
@@ -475,18 +484,24 @@ async fn old_backups_are_deleted_once_there_is_a_new_one(app: Application) -> la
         assert_eq!(files.lock().unwrap().len(), 2);
     }
 
-    app.travel(2.hours());
     let processes = servers_and_files(&files);
+    for moment in ["2026-12-20T05:00:00Z", "2026-12-21T03:00:00Z"] {
+        app.travel_to(at(moment));
+        start_due_backups().await?;
+        assert!(Backup::find(first.id).await?.is_some(), "at {moment}");
+    }
+
+    app.travel_to(at("2026-12-22T03:00:00Z"));
     start_due_backups().await?;
     assert!(Backup::find(first.id).await?.is_none());
     // Only the file of a check skips the trash of a Drive or a OneDrive, never a backup...
     assert!(!processes.ran().iter().any(|process| {
         process.env("RCLONE_DRIVE_USE_TRASH").is_some() || process.env("RCLONE_ONEDRIVE_HARD_DELETE").is_some()
     }));
-    assert_eq!(Backup::query().count().await?, 2);
+    assert_eq!(Backup::query().count().await?, 4);
     let files = files.lock().unwrap();
-    assert_eq!(files.len(), 2);
-    assert!(files.keys().all(|path| path.contains("2026-12-20")));
+    assert_eq!(files.len(), 6);
+    assert!(files.keys().all(|path| !path.contains("2026-12-01")));
 
     Ok(())
 }
@@ -506,7 +521,7 @@ async fn google_drive_is_ready_after_logging_in(app: Application) -> laravel::Re
             .acting_as(&user)
             .with_cookies_from(&started)
             .await
-            .assert_redirect_to("/backups");
+            .assert_redirect_to("/backup-destinations");
     }
     let mut destination = BackupDestination::query().first_or_fail().await?;
     assert_eq!(destination.checked_at, None);
@@ -520,7 +535,7 @@ async fn google_drive_is_ready_after_logging_in(app: Application) -> laravel::Re
         .acting_as(&user)
         .with_cookies_from(&again)
         .await
-        .assert_redirect_to("/backups");
+        .assert_redirect_to("/backup-destinations");
     destination.refresh().await?;
     assert!(destination.checked_at.is_some());
     assert!(destination.decrypted()?.contains("\ntoken = {\"access_token\":"));

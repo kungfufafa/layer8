@@ -24,6 +24,8 @@ pub enum Source {
     /// Why a backup failed, or trying out its restore, which only whoever was given its storage reads. A
     /// part says what it holds of that backup.
     Failure { backup: u64, of_restore: bool },
+    /// Why the second copy of a backup failed, which only whoever was given the storage of the copy reads.
+    CopyFailure(u64),
 }
 
 impl Source {
@@ -31,7 +33,7 @@ impl Source {
         match self {
             Self::Label(key) => std::slice::from_ref(key),
             Self::Items(keys) => keys,
-            Self::Nobody | Self::Reading | Self::Account | Self::Failure { .. } => &[],
+            Self::Nobody | Self::Reading | Self::Account | Self::Failure { .. } | Self::CopyFailure(_) => &[],
         }
     }
 }
@@ -136,6 +138,13 @@ impl Said {
         Self {
             value: reason.into(),
             from: Source::Failure { backup, of_restore },
+        }
+    }
+
+    pub fn copy_failure(copy: u64, reason: &str) -> Self {
+        Self {
+            value: reason.into(),
+            from: Source::CopyFailure(copy),
         }
     }
 

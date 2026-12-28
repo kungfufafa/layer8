@@ -1,0 +1,1305 @@
+//! Second copies of backups at another storage, and storages that keep backups encrypted.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+use app::actions::{Aged, back_up, copy_told, expired, fail_copy, send_alerts, start_due_backups, start_due_copies};
+use app::graph::{Graph, ProblemCode};
+use app::models::{
+    AlertSending, Backup, BackupCopy, BackupDestination, BackupKey, BackupPlace, BackupPlan, BackupStatus, Change,
+    ChangeAction, ComputeCategory, ComputeNode, CopyStatus, DataStore, KEPT_AT_LEAST, SelfBackup, SendingState,
+    ServerConnection, User,
+};
+use app::support::rclone::sections;
+use app::testing::{stored_sessions, with_stored_sessions};
+use laravel::http::client::{self, HttpFake};
+use laravel::model::{create, update};
+use laravel::process::{self, FakeResult, Invocation, ProcessFake};
+use laravel::testing::prelude::*;
+use laravel::time::Timestamp;
+use serde_json::Value;
+
+const FOUND: &str = "store\tpostgres\t17.2\ndatabase\t1000\tshop\n";
+
+/// How `rclone crypt` starts what it encrypts. The fake keeps the rest readable, which the real one doesn't.
+const HEADER: &[u8] = b"RCLONE\0\0";
+
+const SHOP: &str = "vps-1/PostgreSQL-vps-1/shop/shop";
+
+const TELEGRAM: &str = "api.telegram.org/*";
+
+/// The files at every storage as `rclone` keeps them, by where they lie, and the places that refuse to keep any.
+#[derive(Clone, Default)]
+struct World {
+    files: Arc<Mutex<BTreeMap<String, Vec<u8>>>>,
+    refusing: Arc<Mutex<Vec<String>>>,
+}
+
+impl World {
+    fn fake(&self) -> ProcessFake {
+        let (kept, piped) = (self.clone(), self.clone());
+
+        process::fake()
+            .with("ssh *", FOUND)
+            .with("sh *", move |process: &Invocation| piped.pipe(process))
+            .with("rclone *", move |process: &Invocation| kept.rclone(process))
+            .prevent_stray_processes()
+    }
+
+    fn refuse(&self, root: &str) {
+        self.refusing.lock().unwrap().push(root.to_owned());
+    }
+
+    fn accept(&self) {
+        self.refusing.lock().unwrap().clear();
+    }
+
+    fn refuses(&self, at: &str) -> bool {
+        self.refusing.lock().unwrap().iter().any(|root| at.starts_with(root))
+    }
+
+    /// The files under a folder, by their names there.
+    fn at(&self, root: &str) -> Vec<String> {
+        let files = self.files.lock().unwrap();
+
+        files
+            .keys()
+            .filter_map(|path| path.strip_prefix(root))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    fn rclone(&self, process: &Invocation) -> FakeResult {
+        let arguments = arguments(process);
+        let config = config_of(process);
+        let mut files = self.files.lock().unwrap();
+        let missing = || process::result().exit_code(1).error_output("ERROR : object not found");
+
+        match arguments.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+            ["config", "dump"] => process::result().output(json!(sections(&read(&config))).to_string()),
+            ["obscure", "-"] => process::result().output("hidden\n"),
+            ["rcat", target] => {
+                let (at, is_encrypted) = place(&config, target);
+                if self.refuses(&at) {
+                    return refused();
+                }
+                files.insert(at, sealed(process.input().unwrap_or_default(), is_encrypted));
+                process::result()
+            }
+            ["cat", target] | ["cat", "--offset", "0", "--count", _, target] => {
+                let (at, is_encrypted) = place(&config, target);
+                files
+                    .get(&at)
+                    .map_or_else(missing, |stored| process::result().output(opened(stored, is_encrypted)))
+            }
+            ["moveto", from, to] => {
+                let (from, to) = (place(&config, from).0, place(&config, to).0);
+                let contents = files.remove(&from).expect("there's something to move");
+                files.insert(to, contents);
+                process::result()
+            }
+            ["lsjson", "--stat", target] | ["lsjson", "--stat", "--hash", target] => {
+                let (at, is_encrypted) = place(&config, target);
+                let Some(stored) = files.get(&at) else {
+                    return missing();
+                };
+                let contents = opened(stored, is_encrypted);
+                let hashes = match is_encrypted {
+                    true => json!({}),
+                    false => {
+                        json!({ "md5": format!("{:x}", contents.iter().map(|byte| u64::from(*byte)).sum::<u64>()) })
+                    }
+                };
+                process::result().output(json!({ "Size": contents.len(), "Hashes": hashes }).to_string())
+            }
+            ["delete", _, "--include", "*.partial{,.bin}", "--min-age", "1d"] => process::result(),
+            ["about", "--json", _] => process::result()
+                .exit_code(1)
+                .error_output("ERROR : doesn't support about"),
+            ["deletefile", target] => files
+                .remove(&place(&config, target).0)
+                .map_or_else(missing, |_| process::result()),
+            _ => panic!("unexpected: {}", process.command()),
+        }
+    }
+
+    /// Keeps a dump or a copy, or tries a restore.
+    fn pipe(&self, process: &Invocation) -> FakeResult {
+        let arguments = arguments(process);
+        let [_, script, _, _, target, notes, command @ ..] = &arguments[..] else {
+            panic!("unexpected: {}", process.command());
+        };
+        std::fs::write(format!("{notes}/status"), "0\n").expect("the notes can be written");
+        let (at, is_encrypted) = place(&config_of(process), target);
+        let mut files = self.files.lock().unwrap();
+
+        if !script.contains(" rcat ") {
+            return match files.get(&at).map(|stored| opened(stored, is_encrypted)) {
+                Some(contents) if contents == b"dump" => process::result().output("2\n"),
+                _ => process::result().exit_code(1).error_output("the file is damaged"),
+            };
+        }
+
+        let contents = match command {
+            [ssh, ..] if ssh == "ssh" => b"dump".to_vec(),
+            [env, source_config, _, cat, source] if env == "env" && cat == "cat" => {
+                let source_config = source_config.strip_prefix("RCLONE_CONFIG=").expect("its settings");
+                let (from, was_encrypted) = place(source_config, source);
+                match files.get(&from) {
+                    Some(stored) => opened(stored, was_encrypted),
+                    None => return process::result().exit_code(1).error_output("ERROR : object not found"),
+                }
+            }
+            _ => panic!("unexpected: {}", process.command()),
+        };
+
+        if self.refuses(&at) {
+            return refused();
+        }
+        files.insert(at, sealed(&contents, is_encrypted));
+
+        process::result()
+    }
+}
+
+fn arguments(process: &Invocation) -> Vec<String> {
+    process
+        .arguments()
+        .iter()
+        .map(|argument| argument.to_string_lossy().into_owned())
+        .collect()
+}
+
+fn config_of(process: &Invocation) -> String {
+    process
+        .env("RCLONE_CONFIG")
+        .map(|config| config.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+fn read(config: &str) -> String {
+    std::fs::read_to_string(config).expect("the settings can be read")
+}
+
+/// Where `rclone` keeps a path with these settings, and whether it encrypts it there.
+fn place(config: &str, target: &str) -> (String, bool) {
+    let (name, path) = target.split_once(':').expect("a place in the settings");
+
+    match sections(&read(config)).get(name) {
+        Some(settings) if settings.get("type").map(String::as_str) == Some("crypt") => {
+            let remote = &settings["remote"];
+            let separator = if remote.ends_with([':', '/']) { "" } else { "/" };
+            (format!("{remote}{separator}{path}.bin"), true)
+        }
+        _ => (target.to_owned(), false),
+    }
+}
+
+fn sealed(contents: &[u8], is_encrypted: bool) -> Vec<u8> {
+    match is_encrypted {
+        true => [HEADER, contents].concat(),
+        false => contents.to_vec(),
+    }
+}
+
+fn opened(stored: &[u8], is_encrypted: bool) -> Vec<u8> {
+    match is_encrypted {
+        true => stored.strip_prefix(HEADER).expect("it was encrypted").to_vec(),
+        false => stored.to_vec(),
+    }
+}
+
+fn refused() -> FakeResult {
+    process::result().exit_code(1).error_output("ERROR : 403 Forbidden")
+}
+
+const FIRST: &str = "layer8:backups/first/";
+const SECOND: &str = "layer8:backups/second/";
+
+async fn storage(app: &Application, admin: &User, name: &str, folder: &str) -> laravel::Result<BackupDestination> {
+    app.post("/backup-destinations")
+        .json(
+            json!({ "name": name, "kind": "s3", "endpoint": "https://account.r2.cloudflarestorage.com",
+            "folder": folder, "access_key_id": "key-id", "secret_access_key": "very-secret" }),
+        )
+        .from("/backups")
+        .acting_as(admin)
+        .await
+        .assert_redirect_back_without_errors();
+
+    BackupDestination::query()
+        .filter(BackupDestination::name.eq(name))
+        .first_or_fail()
+        .await
+}
+
+fn schedule(first: u64, second: Option<u64>) -> Value {
+    json!({ "backup_destination_id": first, "copy_destination_id": second, "frequency": "daily", "hour": 2,
+        "timezone": "Asia/Jakarta", "keep_days": 7, "tests_restores": false })
+}
+
+/// Backs up the database of a server to the first storage, and copies it to the second, for the first time.
+async fn plan(app: &Application, admin: &User) -> laravel::Result<(BackupPlan, BackupDestination, BackupDestination)> {
+    let server = create!(ComputeNode {
+        name: "vps-1",
+        category: ComputeCategory::Host
+    })
+    .await?;
+    create!(ServerConnection {
+        compute_node_id: server.id,
+        host: "192.0.2.10",
+        port: 22,
+        username: "root",
+        host_key: "",
+    })
+    .await?;
+    let first = storage(app, admin, "Pertama", "backups/first/").await?;
+    let second = storage(app, admin, "Kedua", "backups/second/").await?;
+
+    app.post("/backup-plans")
+        .json(json!({
+            "stores": [{ "compute_node_id": server.id, "engine": "postgres", "container": null, "kind": "postgresql" }],
+            "schedule": schedule(first.id, Some(second.id)),
+        }))
+        .from("/backups")
+        .acting_as(admin)
+        .await
+        .assert_redirect_back_without_errors();
+
+    Ok((BackupPlan::query().first_or_fail().await?, first, second))
+}
+
+async fn problems(plan: &BackupPlan) -> laravel::Result<Vec<ProblemCode>> {
+    let graph = Graph::load().await?;
+    let name = &graph
+        .find::<DataStore>(plan.data_store_id)
+        .expect("the data store exists")
+        .name;
+
+    Ok(graph
+        .problems(&graph.paths())
+        .into_iter()
+        .filter(|problem| problem.label == *name)
+        .map(|problem| problem.code)
+        .collect())
+}
+
+async fn copy_of(backup: &Backup) -> laravel::Result<BackupCopy> {
+    BackupCopy::query()
+        .filter(BackupCopy::backup_id.eq(backup.id))
+        .first_or_fail()
+        .await
+}
+
+fn at(moment: &str) -> Timestamp {
+    moment.parse().expect("the moment is valid")
+}
+
+#[laravel::test]
+async fn a_backup_is_copied_to_the_second_storage_and_tried_out_from_either(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let world = World::default();
+    let _processes = world.fake();
+    app.travel_to(at("2026-12-23T03:00:00Z"));
+    let (plan, _, second) = plan(&app, &admin).await?;
+
+    let backup = Backup::query().first_or_fail().await?;
+    assert_eq!(backup.status, BackupStatus::Succeeded);
+    let copy = copy_of(&backup).await?;
+    assert_eq!(copy.status, CopyStatus::Succeeded);
+    assert_eq!((copy.tries, copy.backup_destination_id), (1, second.id));
+    let name = format!("{SHOP}-2026-12-23-100000.dump");
+    assert_eq!(world.at(FIRST), [name.as_str()]);
+    assert_eq!(world.at(SECOND), [name.as_str()]);
+    // Where the copy went stays known after its backup, plan, or server are gone...
+    let remembered: Vec<String> = BackupPlace::query()
+        .filter(BackupPlace::backup_destination_id.eq(second.id))
+        .pluck(BackupPlace::path)
+        .await?;
+    let server = backup.files.0[0].path.split('/').next().unwrap_or_default();
+    assert_eq!(remembered, [server]);
+
+    app.get("/backups")
+        .acting_as(&admin)
+        .await
+        .assert_inertia()
+        .equals("plans.0.copy_destination_id", second.id)
+        .equals("plans.0.backups.0.copy.status", "succeeded");
+
+    // The first storage lost the file, and the second still has it...
+    world.files.lock().unwrap().remove(&format!("{FIRST}{name}"));
+    app.post(format!("/backups/{}/test", backup.id))
+        .from("/backups")
+        .acting_as(&admin)
+        .await
+        .assert_redirect_back_without_errors();
+    let tested = Backup::find_or_fail(backup.id).await?;
+    assert!(tested.test_failure.is_some());
+    app.post(format!("/backups/{}/test", backup.id))
+        .json(json!({ "side": "copy" }))
+        .from("/backups")
+        .acting_as(&admin)
+        .await
+        .assert_redirect_back_without_errors();
+    let tested = Backup::find_or_fail(backup.id).await?;
+    assert!(tested.tested_at.is_some() && tested.test_failure.is_none());
+    let download = app
+        .get(format!("/backups/{}/files/0?side=copy", backup.id))
+        .acting_as(&admin)
+        .await;
+    download.assert_ok();
+    assert_eq!(download.text(), "dump");
+    assert!(!problems(&plan).await?.contains(&ProblemCode::BackupCopyFailed));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_plan_copies_only_to_another_storage_that_stays_while_it_does(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let world = World::default();
+    let _processes = world.fake();
+    let (plan, first, second) = plan(&app, &admin).await?;
+
+    app.put(format!("/backup-plans/{}", plan.id))
+        .json(schedule(first.id, Some(first.id)))
+        .acting_as(&admin)
+        .await
+        .assert_invalid(&["copy_destination_id"]);
+    app.delete(format!("/backup-destinations/{}", second.id))
+        .acting_as(&admin)
+        .await
+        .assert_invalid(&["destination"]);
+
+    app.put(format!("/backup-plans/{}", plan.id))
+        .json(schedule(first.id, None))
+        .from("/backups")
+        .acting_as(&admin)
+        .await
+        .assert_redirect_back_without_errors();
+    assert_eq!(BackupPlan::find_or_fail(plan.id).await?.copy_destination_id, None);
+    app.delete(format!("/backup-destinations/{}", second.id))
+        .from("/backups")
+        .acting_as(&admin)
+        .await
+        .assert_redirect_back_without_errors();
+
+    Ok(())
+}
+
+/// The backups of Layer8 kept at a storage go with it, and so do their copies at another one, which nothing
+/// would try again or tell about anymore.
+#[laravel::test]
+async fn a_storage_that_goes_takes_the_copies_of_layer8_kept_there(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let world = World::default();
+    let _processes = world.fake();
+    let second = storage(&app, &admin, "Kedua", "kedua").await?;
+    let mut copies = Vec::new();
+    for name in ["Lama", "Baru"] {
+        let first = storage(&app, &admin, name, &name.to_lowercase()).await?;
+        let backup = create!(SelfBackup {
+            backup_destination_id: first.id,
+            status: BackupStatus::Succeeded,
+            key_fingerprint: "1a2b3c4d5e6f",
+            started_at: laravel::now().timestamp(),
+        })
+        .await?;
+        copies.push((first, BackupCopy::of_self_backup(&backup, second.id).await?));
+    }
+    let [(old, gone), (_, kept)] = &copies[..] else {
+        unreachable!("two storages keep a backup each");
+    };
+
+    app.delete(format!("/backup-destinations/{}", old.id))
+        .from("/backups")
+        .acting_as(&admin)
+        .await
+        .assert_redirect_back_without_errors();
+
+    assert!(BackupCopy::find(gone.id).await?.is_none());
+    assert!(BackupCopy::find(kept.id).await?.is_some());
+
+    Ok(())
+}
+
+const THIRD: &str = "layer8:backups/third/";
+
+/// The second copy is there for the day that the first storage dies. Removing that storage keeps the backups
+/// whose copy arrived, now at the second storage with the key of their copy: listed, restorable, and deleted by
+/// the rule of that side. Only the backup without a copy is forgotten, and the page counts both beforehand.
+#[laravel::test]
+async fn removing_a_dead_first_storage_keeps_the_backups_that_were_copied(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let world = World::default();
+    let _processes = world.fake();
+    app.travel_to(at("2026-12-01T03:00:00Z"));
+    let (plan, first, second) = plan(&app, &admin).await?;
+    app.post(format!("/backup-destinations/{}/encryption", second.id))
+        .from("/backups")
+        .acting_as(&admin)
+        .await
+        .assert_redirect_back_without_errors();
+    let key = BackupDestination::find_or_fail(second.id).await?.encryption_key_id;
+    for _ in 0..2 {
+        start_backup_now(&app, &admin, &plan).await;
+    }
+    world.refuse(SECOND);
+    start_backup_now(&app, &admin, &plan).await;
+    world.accept();
+    let uncopied = Backup::query().latest(Backup::id).first_or_fail().await?;
+    assert_eq!(copy_of(&uncopied).await?.status, CopyStatus::Waiting);
+    app.get("/backup-destinations")
+        .acting_as(&admin)
+        .await
+        .assert_inertia()
+        .equals(&format!("removals.{}", first.id), json!({ "kept": 3, "forgotten": 1 }))
+        .missing(&format!("removals.{}", second.id));
+
+    world.refuse(FIRST);
+    let third = storage(&app, &admin, "Ketiga", "backups/third/").await?;
+    app.put(format!("/backup-plans/{}", plan.id))
+        .json(schedule(third.id, Some(second.id)))
+        .from("/backups")
+        .acting_as(&admin)
+        .await
+        .assert_redirect_back_without_errors();
+    app.delete(format!("/backup-destinations/{}", first.id))
+        .from("/backups")
+        .acting_as(&admin)
+        .await
+        .assert_redirect_back_without_errors();
+
+    let kept = Backup::query().order_by(Backup::id).get().await?;
+    assert_eq!(kept.len(), 3);
+    assert!(kept.iter().all(|backup| backup.backup_destination_id == second.id));
+    let keys: Vec<Option<u64>> = kept.iter().map(|backup| backup.encryption_key_id).collect();
+    assert_eq!(keys, [None, key, key]);
+    assert!(Backup::find(uncopied.id).await?.is_none());
+    assert_eq!(BackupCopy::query().count().await?, 0);
+    app.get("/backups")
+        .acting_as(&admin)
+        .await
+        .assert_inertia()
+        .has_count("plans.0.backups", 3)
+        .equals("plans.0.backups.0.backup_destination_id", second.id);
+    for backup in &kept {
+        app.post(format!("/backups/{}/test", backup.id))
+            .from("/backups")
+            .acting_as(&admin)
+            .await
+            .assert_redirect_back_without_errors();
+        let tested = Backup::find_or_fail(backup.id).await?;
+        assert!(tested.test_failure.is_none(), "{:?}", tested.test_failure);
+        let download = app
+            .get(format!("/backups/{}/files/0", backup.id))
+            .acting_as(&admin)
+            .await;
+        assert_eq!(download.text(), "dump");
+    }
+
+    // Three newer copies at the second storage, and the kept ones are old enough to go there...
+    for moment in ["2026-12-20T03:00:00Z", "2026-12-21T03:00:00Z", "2026-12-22T03:00:00Z"] {
+        app.travel_to(at(moment));
+        start_due_backups().await?;
+    }
+    assert!(
+        Backup::query()
+            .filter(Backup::id.is_in(kept.iter().map(|backup| backup.id).collect::<Vec<_>>()))
+            .get()
+            .await?
+            .is_empty()
+    );
+    let at_second = world.at(SECOND);
+    assert_eq!(at_second.len(), 3, "{at_second:?}");
+    assert!(at_second.iter().all(|name| name.contains("2026-12-2")), "{at_second:?}");
+    assert_eq!(world.at(THIRD).len(), 3);
+
+    Ok(())
+}
+
+/// The same for Layer8's own backups.
+#[laravel::test]
+async fn removing_a_dead_first_storage_keeps_layer8s_backups_that_were_copied(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let world = World::default();
+    let _processes = world.fake();
+    let first = storage(&app, &admin, "Pertama", "backups/first/").await?;
+    let second = storage(&app, &admin, "Kedua", "backups/second/").await?;
+    app.post(format!("/backup-destinations/{}/encryption", second.id))
+        .from("/backups")
+        .acting_as(&admin)
+        .await
+        .assert_redirect_back_without_errors();
+    let key = BackupDestination::find_or_fail(second.id).await?.encryption_key_id;
+    let mut backups = Vec::new();
+    for status in [CopyStatus::Succeeded, CopyStatus::Failed] {
+        let backup = create!(SelfBackup {
+            backup_destination_id: first.id,
+            status: BackupStatus::Succeeded,
+            key_fingerprint: "1a2b3c4d5e6f",
+            started_at: laravel::now().timestamp(),
+        })
+        .await?;
+        let mut copy = BackupCopy::of_self_backup(&backup, second.id).await?;
+        update!(copy {
+            status: status,
+            encryption_key_id: key,
+        })
+        .await?;
+        backups.push(backup);
+    }
+    app.get("/backup-destinations")
+        .acting_as(&admin)
+        .await
+        .assert_inertia()
+        .equals(&format!("removals.{}", first.id), json!({ "kept": 1, "forgotten": 1 }));
+
+    app.delete(format!("/backup-destinations/{}", first.id))
+        .from("/backups")
+        .acting_as(&admin)
+        .await
+        .assert_redirect_back_without_errors();
+
+    let copied = SelfBackup::find_or_fail(backups[0].id).await?;
+    assert_eq!(copied.backup_destination_id, second.id);
+    assert_eq!(copied.encryption_key_id, key);
+    assert!(SelfBackup::find(backups[1].id).await?.is_none());
+    assert_eq!(BackupCopy::query().count().await?, 0);
+    app.get("/backups")
+        .acting_as(&admin)
+        .await
+        .assert_inertia()
+        .has_count("self_backup.backups", 1)
+        .equals("self_backup.backups.0.backup_destination_id", second.id);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_copy_that_keeps_failing_is_tried_again_then_a_problem_of_its_own(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let world = World::default();
+    let _processes = world.fake();
+    app.travel_to(at("2026-12-23T03:00:00Z"));
+    let (plan, ..) = plan(&app, &admin).await?;
+    add_channel(&app, &admin).await;
+    // The first backup was copied before the second storage broke...
+    world.refuse(SECOND);
+    start_backup_now(&app, &admin, &plan).await;
+
+    let backup = Backup::query().latest(Backup::id).first_or_fail().await?;
+    assert_eq!(backup.status, BackupStatus::Succeeded);
+    let copy = copy_of(&backup).await?;
+    assert_eq!((copy.status, copy.tries), (CopyStatus::Waiting, 1));
+    assert!(copy.failure.as_deref().is_some_and(|failure| failure.contains("403")));
+    assert_eq!(copy.retry_at, Some(at("2026-12-23T03:16:00Z")));
+    assert!(!problems(&plan).await?.contains(&ProblemCode::BackupCopyFailed));
+
+    app.travel_to(at("2026-12-23T03:15:59Z"));
+    start_due_copies().await?;
+    assert_eq!(copy_of(&backup).await?.tries, 1);
+    app.travel_to(at("2026-12-23T03:16:00Z"));
+    start_due_copies().await?;
+    let copy = copy_of(&backup).await?;
+    assert_eq!((copy.status, copy.tries), (CopyStatus::Waiting, 2));
+    assert_eq!(copy.retry_at, Some(at("2026-12-23T04:16:00Z")));
+    assert!(told(&app).await?.iter().all(|text| !text.contains("Salinan kedua")));
+
+    app.travel_to(at("2026-12-23T04:16:00Z"));
+    start_due_copies().await?;
+    let copy = copy_of(&backup).await?;
+    assert_eq!((copy.status, copy.tries), (CopyStatus::Failed, 3));
+    let found = problems(&plan).await?;
+    assert!(found.contains(&ProblemCode::BackupCopyFailed), "{found:?}");
+    assert!(!found.contains(&ProblemCode::BackupFailed), "{found:?}");
+    let told = told(&app).await?;
+    let copy_told: Vec<&String> = told.iter().filter(|text| text.contains("Salinan kedua")).collect();
+    assert_eq!(copy_told.len(), 1, "{told:?}");
+    assert!(copy_told[0].contains("Salinan kedua backup terakhir gagal: ") && copy_told[0].contains("403"));
+    app.get("/backups")
+        .acting_as(&admin)
+        .await
+        .assert_inertia()
+        .equals("plans.0.backups.0.copy.status", "failed");
+
+    world.accept();
+    start_backup_now(&app, &admin, &plan).await;
+    assert!(!problems(&plan).await?.contains(&ProblemCode::BackupCopyFailed));
+
+    Ok(())
+}
+
+/// A failed copy is told for as long as no copy arrived, also to a chat that was away for hours, and dropped
+/// unsent once a copy arrives.
+#[laravel::test]
+async fn a_failed_copy_is_told_while_no_copy_arrived(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let world = World::default();
+    let _processes = world.fake();
+    app.travel_to(at("2026-12-23T03:00:00Z"));
+    let (plan, ..) = plan(&app, &admin).await?;
+    add_channel(&app, &admin).await;
+    let fail_every_try = async || -> laravel::Result<()> {
+        world.refuse(SECOND);
+        start_backup_now(&app, &admin, &plan).await;
+        for _ in 0..2 {
+            app.travel(1.hours());
+            start_due_copies().await?;
+        }
+        assert!(problems(&plan).await?.contains(&ProblemCode::BackupCopyFailed));
+
+        Ok(())
+    };
+    let away_for = async |hours: i64| -> laravel::Result<()> {
+        let _http = client::fake().with(
+            TELEGRAM,
+            client::response()
+                .status(502)
+                .json(json!({ "ok": false, "error_code": 502, "description": "Bad Gateway" })),
+        );
+        for _ in 0..hours {
+            send_alerts().await?;
+            app.travel(1.hours());
+        }
+
+        Ok(())
+    };
+    let copy_told = |told: &[String]| told.iter().filter(|text| text.contains("Salinan kedua")).count();
+
+    fail_every_try().await?;
+    away_for(2).await?;
+    world.accept();
+    start_backup_now(&app, &admin, &plan).await;
+    assert!(!problems(&plan).await?.contains(&ProblemCode::BackupCopyFailed));
+    away_for(1).await?;
+    let after_a_copy = told(&app).await?;
+    assert_eq!(copy_told(&after_a_copy), 0, "{after_a_copy:?}");
+
+    fail_every_try().await?;
+    away_for(6).await?;
+    let after_hours = told(&app).await?;
+    assert_eq!(copy_told(&after_hours), 1, "{after_hours:?}");
+    let states: Vec<SendingState> = AlertSending::query()
+        .order_by(AlertSending::id)
+        .get()
+        .await?
+        .iter()
+        .map(|sending| sending.state)
+        .collect();
+    assert!(states.contains(&SendingState::Dropped), "{states:?}");
+    assert!(!states.contains(&SendingState::Failed), "{states:?}");
+
+    Ok(())
+}
+
+async fn add_channel(app: &Application, admin: &User) {
+    let _http = client::fake().with(
+        TELEGRAM,
+        json!({ "ok": true, "result": { "id": -100200, "title": "Infra", "type": "supergroup" } }),
+    );
+    app.post("/notification-channels")
+        .json(
+            json!({ "name": "Grup infra", "token": "123456:very-secret", "chat_id": "-100200", "is_silent": false,
+            "timezone": "Asia/Jakarta", "down_message": "MATI {nama}", "up_message": "NYALA {nama}",
+            "certificate_message": "SSL {nama}", "problem_message": "MASALAH {nama} | {alasan}\n{daftar}\n{link}" }),
+        )
+        .from("/notification-channels")
+        .acting_as(admin)
+        .await
+        .assert_redirect_back_without_errors();
+}
+
+/// What the alerts that are due now tell the channel.
+async fn told(app: &Application) -> laravel::Result<Vec<String>> {
+    let http: HttpFake = client::fake().with(TELEGRAM, json!({ "ok": true, "result": {} }));
+    send_alerts().await?;
+    app.travel(1.minutes());
+
+    Ok(http
+        .sent()
+        .iter()
+        .filter(|request| request.url().ends_with("/sendMessage"))
+        .map(|request| request.data()["text"].as_str().unwrap_or_default().to_owned())
+        .collect())
+}
+
+async fn start_backup_now(app: &Application, admin: &User, plan: &BackupPlan) {
+    app.travel(1.minutes());
+    app.post("/backups")
+        .json(json!({ "backup_plan_id": plan.id }))
+        .from("/backups")
+        .acting_as(admin)
+        .await
+        .assert_redirect_back_without_errors();
+}
+
+/// `db:backup` says how the copy went, also when the queue got to it first, and never that it failed without
+/// saying why.
+#[laravel::test]
+async fn the_outcome_of_a_copy_is_told_with_its_reason(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let world = World::default();
+    let _processes = world.fake();
+    app.travel_to(at("2026-12-23T03:00:00Z"));
+    plan(&app, &admin).await?;
+    let mut copy = copy_of(&Backup::query().first_or_fail().await?).await?;
+    assert_eq!(
+        copy_told(&copy, "Kedua"),
+        Ok("Salinannya juga disimpan di Kedua.".to_owned())
+    );
+
+    for status in [CopyStatus::Waiting, CopyStatus::Running] {
+        update!(copy {
+            status: status,
+            failure: None,
+        })
+        .await?;
+        assert_eq!(
+            copy_told(&copy, "Kedua"),
+            Ok("Antrean sedang menyalin backup ke Kedua.".to_owned())
+        );
+    }
+    for (status, told) in [
+        (
+            CopyStatus::Waiting,
+            "Salinan ke Kedua gagal dan nanti dicoba lagi: 403 Forbidden",
+        ),
+        (CopyStatus::Failed, "Salinan ke Kedua gagal: 403 Forbidden"),
+    ] {
+        update!(copy {
+            status: status,
+            failure: "403 Forbidden",
+        })
+        .await?;
+        assert_eq!(copy_told(&copy, "Kedua"), Err(told.to_owned()));
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_copy_whose_worker_died_does_not_stay_running(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let world = World::default();
+    let _processes = world.fake();
+    app.travel_to(at("2026-12-23T03:00:00Z"));
+    let (plan, ..) = plan(&app, &admin).await?;
+    world.refuse(SECOND);
+    start_backup_now(&app, &admin, &plan).await;
+    let backup = Backup::query().latest(Backup::id).first_or_fail().await?;
+
+    // A worker took the second try and was killed, and the queue gave up on its job...
+    let mut copy = copy_of(&backup).await?;
+    update!(copy {
+        status: CopyStatus::Running,
+        tries: 2,
+        started_at: laravel::now().timestamp()
+    })
+    .await?;
+    fail_copy(copy.clone(), &laravel::Error::msg("the worker was killed")).await?;
+    let copy = copy_of(&backup).await?;
+    assert_eq!((copy.status, copy.tries), (CopyStatus::Waiting, 2));
+    assert_eq!(copy.failure.as_deref(), Some("Terhenti sebelum selesai."));
+
+    // ...and the third try lost its job altogether.
+    let mut copy = copy;
+    update!(copy {
+        status: CopyStatus::Running,
+        tries: 3,
+        started_at: laravel::now().timestamp()
+    })
+    .await?;
+    app.travel(11.hours());
+    start_due_copies().await?;
+    assert_eq!(copy_of(&backup).await?.status, CopyStatus::Running);
+    app.travel(2.hours());
+    start_due_copies().await?;
+    let copy = copy_of(&backup).await?;
+    assert_eq!((copy.status, copy.tries), (CopyStatus::Failed, 3));
+    assert!(problems(&plan).await?.contains(&ProblemCode::BackupCopyFailed));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn old_backups_go_from_both_storages_but_the_newest_good_ones_stay(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let world = World::default();
+    let _processes = world.fake();
+    app.travel_to(at("2026-12-01T03:00:00Z"));
+    plan(&app, &admin).await?;
+    let first = Backup::query().first_or_fail().await?;
+    let first_copy = copy_of(&first).await?;
+
+    for (moment, is_kept) in [
+        ("2026-12-20T03:00:00Z", true),
+        ("2026-12-21T03:00:00Z", true),
+        ("2026-12-22T03:00:00Z", false),
+    ] {
+        app.travel_to(at(moment));
+        start_due_backups().await?;
+        assert_eq!(Backup::find(first.id).await?.is_some(), is_kept, "{moment}");
+    }
+
+    assert!(BackupCopy::find(first_copy.id).await?.is_none());
+    for root in [FIRST, SECOND] {
+        let kept = world.at(root);
+        assert_eq!(kept.len(), 3, "{root}");
+        assert!(kept.iter().all(|name| !name.contains("2026-12-01")), "{root}: {kept:?}");
+    }
+
+    // A copy on its way keeps its backup, which is only deleted once the copy is over...
+    world.refuse(SECOND);
+    app.travel_to(at("2026-12-23T03:00:00Z"));
+    start_due_backups().await?;
+    let waiting = Backup::query().latest(Backup::id).first_or_fail().await?;
+    assert_eq!(copy_of(&waiting).await?.status, CopyStatus::Waiting);
+    let mut old = waiting.clone();
+    update!(old {
+        started_at: at("2026-12-01T03:00:00Z")
+    })
+    .await?;
+    world.accept();
+    app.travel_to(at("2026-12-24T03:00:00Z"));
+    start_due_backups().await?;
+    assert!(Backup::find(waiting.id).await?.is_some());
+
+    Ok(())
+}
+
+#[test]
+fn retention_follows_its_rule_in_every_order() {
+    let states: Vec<(bool, bool, Option<CopyStatus>)> = [false, true]
+        .into_iter()
+        .flat_map(|is_old| [false, true].map(|has_succeeded| (is_old, has_succeeded)))
+        .flat_map(|(is_old, has_succeeded)| {
+            [
+                None,
+                Some(CopyStatus::Waiting),
+                Some(CopyStatus::Running),
+                Some(CopyStatus::Succeeded),
+                Some(CopyStatus::Failed),
+            ]
+            .map(|copy| (is_old, has_succeeded, copy))
+        })
+        .collect();
+    let mut seed: u64 = 8;
+    let mut next = |bound: usize| {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (seed >> 33) as usize % bound
+    };
+
+    let mut orders: Vec<Vec<usize>> = (0..states.len())
+        .flat_map(|one| (0..states.len()).map(move |other| vec![one, other]))
+        .collect();
+    orders.extend((0..3000).map(|_| (0..2 + next(7)).map(|_| next(states.len())).collect()));
+
+    for order in orders {
+        let newest_first: Vec<Aged> = order
+            .iter()
+            .enumerate()
+            .map(|(id, state)| {
+                let (is_old, has_succeeded, copy) = states[*state];
+                Aged {
+                    id: id as u64,
+                    is_old,
+                    has_succeeded,
+                    copy,
+                }
+            })
+            .collect();
+
+        // A backup goes once it's old, its copy is over, and newer than it are enough that succeeded, and
+        // enough whose copies succeeded, unless it's neither...
+        let worked_out: Vec<u64> = newest_first
+            .iter()
+            .enumerate()
+            .filter(|(at, aged)| {
+                let newer = &newest_first[..*at];
+                let good_newer = newer.iter().filter(|other| other.has_succeeded).count();
+                let copied_newer = newer
+                    .iter()
+                    .filter(|other| other.copy == Some(CopyStatus::Succeeded))
+                    .count();
+                let is_on_its_way = matches!(aged.copy, Some(CopyStatus::Waiting | CopyStatus::Running));
+
+                aged.is_old
+                    && !is_on_its_way
+                    && (!aged.has_succeeded || good_newer >= KEPT_AT_LEAST)
+                    && (aged.copy != Some(CopyStatus::Succeeded) || copied_newer >= KEPT_AT_LEAST)
+            })
+            .map(|(_, aged)| aged.id)
+            .collect();
+
+        assert_eq!(expired(&newest_first), worked_out, "{newest_first:?}");
+    }
+}
+
+#[laravel::test]
+async fn backups_from_before_during_and_after_encryption_all_restore(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let world = World::default();
+    let _processes = world.fake();
+    app.travel_to(at("2026-12-20T03:00:00Z"));
+    let (plan, first, _) = plan(&app, &admin).await?;
+    app.put(format!("/backup-plans/{}", plan.id))
+        .json(schedule(first.id, None))
+        .from("/backups")
+        .acting_as(&admin)
+        .await
+        .assert_redirect_back_without_errors();
+    let before = Backup::query().first_or_fail().await?;
+
+    // One starts while it's plain, and ends once encryption is on...
+    app.travel_to(at("2026-12-21T03:00:00Z"));
+    let during = Backup::start(&plan).await?;
+    app.post(format!("/backup-destinations/{}/encryption", first.id))
+        .from("/backups")
+        .acting_as(&admin)
+        .await
+        .assert_redirect_back_without_errors();
+    back_up(during.clone()).await?;
+    let key = BackupDestination::find_or_fail(first.id).await?.encryption_key_id;
+    assert!(key.is_some());
+
+    app.travel_to(at("2026-12-22T03:00:00Z"));
+    start_due_backups().await?;
+    app.post(format!("/backup-destinations/{}/encryption", first.id))
+        .from("/backups")
+        .acting_as(&admin)
+        .await
+        .assert_redirect_back_without_errors();
+    app.travel_to(at("2026-12-23T03:00:00Z"));
+    start_due_backups().await?;
+    app.delete(format!("/backup-destinations/{}/encryption", first.id))
+        .from("/backups")
+        .acting_as(&admin)
+        .await
+        .assert_redirect_back_without_errors();
+    app.travel_to(at("2026-12-24T03:00:00Z"));
+    start_due_backups().await?;
+
+    let backups = Backup::query().order_by(Backup::id).get().await?;
+    assert_eq!(backups.len(), 5);
+    assert_eq!((backups[0].id, backups[1].id), (before.id, during.id));
+    assert_eq!(BackupDestination::find_or_fail(first.id).await?.encryption_key_id, None);
+    let keys: Vec<Option<u64>> = backups.iter().map(|backup| backup.encryption_key_id).collect();
+    assert_eq!(keys[0], None);
+    assert_eq!(keys[1], None);
+    assert_eq!(keys[2], key);
+    assert!(keys[3].is_some() && keys[3] != key);
+    assert_eq!(keys[4], None);
+
+    let kept = world.at(FIRST);
+    assert_eq!(
+        kept.iter().filter(|name| name.ends_with(".dump.bin")).count(),
+        2,
+        "{kept:?}"
+    );
+    let files = world.files.lock().unwrap().clone();
+    assert!(
+        files
+            .iter()
+            .filter(|(path, _)| path.ends_with(".bin"))
+            .all(|(_, stored)| stored.starts_with(HEADER))
+    );
+
+    for backup in &backups {
+        app.post(format!("/backups/{}/test", backup.id))
+            .from("/backups")
+            .acting_as(&admin)
+            .await
+            .assert_redirect_back_without_errors();
+        let tested = Backup::find_or_fail(backup.id).await?;
+        assert!(tested.test_failure.is_none(), "{:?}", tested.test_failure);
+        let download = app
+            .get(format!("/backups/{}/files/0", backup.id))
+            .acting_as(&admin)
+            .await;
+        assert_eq!(download.text(), "dump");
+    }
+
+    // A key stays when no backup that Layer8 knows needs it, since a file that it forgot may...
+    assert_eq!(BackupKey::query().count().await?, 2);
+    Backup::find_or_fail(backups[2].id).await?.delete().await?;
+    app.post(format!("/backup-destinations/{}/encryption", first.id))
+        .from("/backups")
+        .acting_as(&admin)
+        .await
+        .assert_redirect_back_without_errors();
+    assert_eq!(BackupKey::query().count().await?, 3);
+
+    let changes: Vec<String> = Change::query()
+        .filter(Change::action.eq(ChangeAction::Update))
+        .order_by(Change::id)
+        .get()
+        .await?
+        .into_iter()
+        .map(|change| change.summary)
+        .filter(|summary| summary.contains("Backup baru"))
+        .collect();
+    assert_eq!(
+        changes,
+        [
+            "Backup baru di Pertama dienkripsi.",
+            "Backup baru di Pertama dienkripsi dengan kunci baru.",
+            "Backup baru di Pertama tidak dienkripsi lagi.",
+            "Backup baru di Pertama dienkripsi.",
+        ]
+    );
+
+    Ok(())
+}
+
+/// Layer8 can't know every file that a key opens, so it never deletes one: not when the plan whose backups
+/// needed it stops, nor when its storage is removed. An admin sees the keys of a removed storage under its name.
+#[laravel::test]
+async fn keys_stay_after_their_backups_and_their_storage_are_gone(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let editor = User::factory().editor().create().await?;
+    let world = World::default();
+    let _processes = world.fake();
+    app.travel_to(at("2026-12-01T03:00:00Z"));
+    let (plan, first, _) = plan(&app, &admin).await?;
+    let encrypt = || {
+        app.post(format!("/backup-destinations/{}/encryption", first.id))
+            .from("/backups")
+            .acting_as(&admin)
+    };
+    encrypt().await.assert_redirect_back_without_errors();
+    start_backup_now(&app, &admin, &plan).await;
+    encrypt().await.assert_redirect_back_without_errors();
+    let passwords: Vec<String> = BackupKey::query()
+        .get()
+        .await?
+        .iter()
+        .map(|key| Ok(key.decrypted()?.password))
+        .collect::<laravel::Result<_>>()?;
+    assert_eq!(passwords.len(), 2);
+
+    app.delete(format!("/backup-plans/{}", plan.id))
+        .from("/backups")
+        .acting_as(&admin)
+        .await
+        .assert_redirect_back_without_errors();
+    assert_eq!(Backup::query().count().await?, 0);
+    assert_eq!(BackupKey::query().count().await?, 2);
+    app.get("/backups")
+        .acting_as(&admin)
+        .await
+        .assert_inertia()
+        .equals(&format!("keys.counts.{}", first.id), 2)
+        .equals("keys.removed", json!([]));
+    app.post(format!("/backup-destinations/{}/key-disclosure", first.id))
+        .json(json!({ "current_password": "password" }))
+        .acting_as(&admin)
+        .await
+        .assert_ok()
+        .assert_json_count_at("0.keys", 2);
+
+    app.delete(format!("/backup-destinations/{}", first.id))
+        .from("/backups")
+        .acting_as(&admin)
+        .await
+        .assert_redirect_back_without_errors();
+    let names: Vec<Option<String>> = BackupKey::query().pluck(BackupKey::storage_name).await?;
+    assert_eq!(names, [Some("Pertama".to_owned()), Some("Pertama".to_owned())]);
+    app.get("/backups")
+        .acting_as(&admin)
+        .await
+        .assert_inertia()
+        .missing(&format!("keys.counts.{}", first.id))
+        .equals("keys.removed", json!(["Pertama"]));
+
+    let removed = "/removed-storage-keys";
+    app.post(removed)
+        .json(json!({ "current_password": "password" }))
+        .acting_as(&editor)
+        .await
+        .assert_forbidden();
+    app.post(removed)
+        .json(json!({ "current_password": "salah" }))
+        .acting_as(&admin)
+        .await
+        .assert_invalid(&["current_password"]);
+    let shown = app
+        .post(removed)
+        .json(json!({ "current_password": "password" }))
+        .acting_as(&admin)
+        .await;
+    shown
+        .assert_ok()
+        .assert_header_contains("cache-control", "no-store")
+        .assert_json_count(1)
+        .assert_json_path("0.storage_name", "Pertama")
+        .assert_json_count_at("0.keys", 2)
+        .assert_json_path_where("0.keys.0.settings", |settings: String| {
+            settings.contains("type = crypt") && settings.contains("password = hidden")
+        });
+    for password in &passwords {
+        assert!(shown.text().contains(password.as_str()));
+    }
+    let settings: Vec<String> = serde_json::from_str::<Value>(&shown.text())?[0]["keys"]
+        .as_array()
+        .expect("the keys")
+        .iter()
+        .map(|key| key["settings"].as_str().unwrap_or_default().to_owned())
+        .collect();
+    assert!(
+        settings
+            .iter()
+            .all(|settings| passwords.iter().all(|password| !settings.contains(password.as_str())))
+    );
+    let change = Change::query()
+        .filter(Change::action.eq(ChangeAction::Grant))
+        .latest(Change::id)
+        .first_or_fail()
+        .await?;
+    assert_eq!(change.summary, "Kunci enkripsi Pertama ditampilkan.");
+    assert_eq!(change.changed_by, admin.name);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_encrypted_copy_restores_without_another_step(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let world = World::default();
+    let _processes = world.fake();
+    app.travel_to(at("2026-12-20T03:00:00Z"));
+    let (plan, _, second) = plan(&app, &admin).await?;
+    app.post(format!("/backup-destinations/{}/encryption", second.id))
+        .from("/backups")
+        .acting_as(&admin)
+        .await
+        .assert_redirect_back_without_errors();
+
+    start_backup_now(&app, &admin, &plan).await;
+    let backup = Backup::query().latest(Backup::id).first_or_fail().await?;
+    let copy = copy_of(&backup).await?;
+    assert_eq!(copy.status, CopyStatus::Succeeded);
+    assert!(copy.encryption_key_id.is_some());
+    assert_eq!(backup.encryption_key_id, None);
+    let name = format!("{SHOP}-2026-12-20-100100.dump");
+    assert!(
+        world.at(SECOND).contains(&format!("{name}.bin")),
+        "{:?}",
+        world.at(SECOND)
+    );
+
+    world.files.lock().unwrap().remove(&format!("{FIRST}{name}"));
+    app.post(format!("/backups/{}/test", backup.id))
+        .json(json!({ "side": "copy" }))
+        .from("/backups")
+        .acting_as(&admin)
+        .await
+        .assert_redirect_back_without_errors();
+    assert!(Backup::find_or_fail(backup.id).await?.test_failure.is_none());
+    let download = app
+        .get(format!("/backups/{}/files/0?side=copy", backup.id))
+        .acting_as(&admin)
+        .await;
+    assert_eq!(download.text(), "dump");
+
+    // A try from the copy that fails says that it read the copy...
+    world.files.lock().unwrap().remove(&format!("{SECOND}{name}.bin"));
+    app.post(format!("/backups/{}/test", backup.id))
+        .json(json!({ "side": "copy" }))
+        .from("/backups")
+        .acting_as(&admin)
+        .await
+        .assert_redirect_back_without_errors();
+    let failure = Backup::find_or_fail(backup.id).await?.test_failure.unwrap_or_default();
+    assert!(failure.starts_with("Dari salinan kedua: "), "{failure}");
+
+    Ok(())
+}
+
+#[laravel::test(app = with_stored_sessions)]
+async fn only_admins_switch_encryption_and_see_keys_after_their_password(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let editor = User::factory().editor().create().await?;
+    let viewer = User::factory().viewer().create().await?;
+    let world = World::default();
+    let _processes = world.fake();
+    let storage = storage(&app, &admin, "Pertama", "backups/first/").await?;
+    let encryption = format!("/backup-destinations/{}/encryption", storage.id);
+    let disclosure = format!("/backup-destinations/{}/key-disclosure", storage.id);
+
+    for user in [&editor, &viewer] {
+        app.post(&encryption).acting_as(user).await.assert_forbidden();
+        app.delete(&encryption).acting_as(user).await.assert_forbidden();
+        app.post(&disclosure)
+            .json(json!({ "current_password": "password" }))
+            .acting_as(user)
+            .await
+            .assert_forbidden();
+    }
+    assert_eq!(BackupKey::query().count().await?, 0);
+
+    app.post(&encryption)
+        .from("/backups")
+        .acting_as(&admin)
+        .await
+        .assert_redirect_back_without_errors();
+    let key = BackupKey::query().first_or_fail().await?;
+    let password = key.decrypted()?.password;
+    assert!(!key.secret.contains(&password));
+    let page = app.get("/backups").acting_as(&admin).await;
+    assert!(!page.text().contains(&password));
+    page.assert_inertia().equals("destinations.0.encryption_key_id", key.id);
+
+    app.post(&disclosure)
+        .json(json!({ "current_password": "salah" }))
+        .acting_as(&admin)
+        .await
+        .assert_invalid(&["current_password"]);
+    assert!(
+        !Change::query()
+            .filter(Change::action.eq(ChangeAction::Grant))
+            .exists()
+            .await?
+    );
+
+    // The keys are in the answer alone, not in the session that rests in the database until the next request...
+    let disclosed = app
+        .post(&disclosure)
+        .json(json!({ "current_password": "password" }))
+        .from("/backups")
+        .acting_as(&admin)
+        .await;
+    disclosed
+        .assert_ok()
+        .assert_header_contains("cache-control", "no-store")
+        .assert_json_path("0.storage_name", "Pertama")
+        .assert_json_path("0.keys.0.password", password.as_str())
+        .assert_json_path("0.keys.0.is_current", true)
+        .assert_json_missing_path("0.keys.1");
+    let stored = stored_sessions().await?;
+    assert!(!stored.is_empty());
+    assert!(stored.iter().all(|session| !session.contains(&password)));
+    let page = app
+        .get("/backups")
+        .acting_as(&admin)
+        .with_cookies_from(&disclosed)
+        .await;
+    assert!(!page.text().contains(&password));
+
+    let shown = Change::query()
+        .filter(Change::action.eq(ChangeAction::Grant))
+        .first_or_fail()
+        .await?;
+    assert_eq!(shown.summary, "Kunci enkripsi Pertama ditampilkan.");
+    assert_eq!(shown.changed_by, admin.name);
+    assert!(!shown.summary.contains(&password));
+    let switched = Change::query()
+        .filter(Change::action.eq(ChangeAction::Update))
+        .latest(Change::id)
+        .first_or_fail()
+        .await?;
+    assert_eq!(switched.summary, "Backup baru di Pertama dienkripsi.");
+    assert_eq!(switched.changed_by, admin.name);
+
+    Ok(())
+}

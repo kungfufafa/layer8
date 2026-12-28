@@ -325,7 +325,7 @@ pub fn explain_problem(code: ProblemCode) -> Option<&'static str> {
         }
         StorageUnreachable => {
             "Every check of this place for backups failed for hours, so backups there fail too. reason tells why. An \
-             admin fixes the login or the place on /backups, and checks it again there."
+             admin fixes the login or the place on /backup-destinations, and checks it again there."
         }
         StorageNearlyFull => {
             "This place for backups uses most of its space, as it told at its latest check. Free some space there, \

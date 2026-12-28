@@ -72,7 +72,7 @@ fn link(path: &str) -> String {
 }
 
 /// Something is told once while it lasts, again when it comes back after it was solved, and tried
-/// again after Telegram didn't take it.
+/// again a minute after Telegram didn't take it.
 async fn is_told_once_while_it_lasts(
     app: &Application,
     go_wrong: impl AsyncFn() -> laravel::Result<()>,
@@ -89,9 +89,9 @@ async fn is_told_once_while_it_lasts(
         );
         send_alerts().await?;
         assert!(NotificationChannel::query().first_or_fail().await?.failure.is_some());
-        assert_eq!(Announcement::query().count().await?, 0);
     }
 
+    assert!(told(app).await?.is_empty());
     assert_eq!(told(app).await?, [message]);
     assert!(told(app).await?.is_empty());
 
@@ -835,7 +835,7 @@ async fn a_storage_is_told_about_once_it_stays_unreachable(app: Application) -> 
         },
         &format!(
             "MASALAH NAS kantor | Tidak bisa dihubungi sejak 24/12/2026 09.00: connection refused\n\n{}",
-            link("/backups")
+            link(&format!("/backup-destinations/{}", storage.id))
         ),
     )
     .await
