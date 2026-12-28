@@ -362,6 +362,33 @@ async fn a_replacement_channel_does_not_hear_a_recovery_for_the_previous_channel
     Ok(())
 }
 
+#[laravel::test]
+async fn a_channel_that_replaces_another_during_a_window_hears_no_recovery(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let channel = add_telegram(&app, &admin).await?;
+    let (toko, _) = two_sides().await?;
+    app.travel_to(at("2026-12-24T03:00:00Z"));
+    run(&app, 1, MINUTE, 200, true).await?;
+    assert_eq!(run(&app, 5, MINUTE, 502, true).await?, [DOWN]);
+    mute(
+        &app,
+        &admin,
+        json!({ "compute_node_id": toko.server.id, "ends_at": "2026-12-24T05:00:00Z" }),
+    )
+    .await?;
+    app.delete(format!("/notification-channels/{}", channel.id))
+        .acting_as(&admin)
+        .await
+        .assert_redirect();
+    add_telegram(&app, &admin).await?;
+    assert!(run(&app, 3, MINUTE, 200, true).await?.is_empty());
+    app.travel_to(at("2026-12-24T05:00:00Z"));
+    assert!(run(&app, 3, MINUTE, 200, true).await?.is_empty());
+    assert_eq!(run(&app, 5, MINUTE, 502, true).await?, [DOWN]);
+    assert_eq!(run(&app, 3, MINUTE, 200, true).await?, [UP]);
+    Ok(())
+}
+
 /// A site told down comes back, falls again, and comes back in windows that last longer than sendings are kept.
 /// Its channel's last word was that it's down, so it's told up once they're over.
 #[laravel::test]
@@ -1065,8 +1092,10 @@ async fn masalah_and_beranda_mark_what_a_window_over_a_server_project_client_or_
 ) -> laravel::Result<()> {
     let admin = User::factory().create().await?;
     app.travel_to(at("2026-12-24T03:00:00Z"));
-    let (toko, _) = two_sides().await?;
+    let (toko, lain) = two_sides().await?;
     let store = store_whose_copy_failed(&toko).await?;
+    let toko_viewer = limited_to(&toko.client, Role::Viewer).await?;
+    let lain_viewer = limited_to(&lain.client, Role::Viewer).await?;
     let copy_failed = |until: &str| json!({ "subject": format!("data_store:{}", store.id), "code": "backup_copy_failed", "until": until });
     let marked_on_both_pages = async |mark: Value| {
         for page in ["/problems", "/"] {
@@ -1075,6 +1104,16 @@ async fn masalah_and_beranda_mark_what_a_window_over_a_server_project_client_or_
                 .await
                 .assert_inertia()
                 .contains("muted", mark.clone());
+            app.get(page)
+                .acting_as(&toko_viewer)
+                .await
+                .assert_inertia()
+                .contains("muted", mark.clone());
+            let hidden = app.get(page).acting_as(&lain_viewer).await;
+            hidden.assert_dont_see("Toko Maju");
+            hidden.assert_dont_see("db-toko");
+            hidden.assert_dont_see("vps-toko-maju");
+            hidden.assert_inertia().has_count("muted", 0);
         }
     };
 

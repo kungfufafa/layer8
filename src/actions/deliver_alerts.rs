@@ -172,7 +172,9 @@ pub async fn hand_out_due() -> laravel::Result<()> {
     let now = laravel::now().timestamp();
     drop_what_is_over().await?;
     give_up_on_the_dead(now).await?;
-    forget_old(now).await?;
+    if let Err(error) = forget_old(now).await {
+        tracing::warn!(%error, "could not remove old alert sendings");
+    }
 
     for (channel, dispatched) in due_by_channel(now).await? {
         if dispatched.iter().any(Option::is_none) {
@@ -381,15 +383,7 @@ impl Facts {
                 _ => None,
             })
             .collect();
-        let heard = match ended.is_empty() {
-            true => Vec::new(),
-            false => {
-                AlertSending::query()
-                    .filter(any_subject(ended.into_iter().map(Subject::Monitor)))
-                    .get()
-                    .await?
-            }
-        };
+        let heard = sendings_about(&ended).await?;
         let told = match subjects
             .iter()
             .any(|subject| matches!(subject, Subject::Problem { .. }))
@@ -442,7 +436,10 @@ impl Facts {
         }
 
         let down = Subject::Down(outage_id).to_string();
-        if outage.is_announced && !self.heard.iter().any(|sending| sending.subjects.contains(&down)) {
+        if outage.is_announced
+            && !outage.tracks_delivery
+            && !self.heard.iter().any(|sending| sending.subjects.contains(&down))
+        {
             return true;
         }
 
@@ -466,12 +463,21 @@ fn tells_down(sending: &AlertSending) -> bool {
         .any(|text| matches!(Subject::parse(text), Some(Subject::Down(_))))
 }
 
-/// Sendings that say any of these.
-fn any_subject(subjects: impl Iterator<Item = Subject>) -> db::Condition {
-    subjects
-        .map(|subject| AlertSending::subjects.json_contains(subject.to_string()))
-        .reduce(|all, one| all | one)
-        .unwrap_or_else(|| AlertSending::id.eq(0))
+async fn sendings_about(monitors: &BTreeSet<u64>) -> laravel::Result<Vec<AlertSending>> {
+    let mut sendings = BTreeMap::new();
+    let ids: Vec<_> = monitors.iter().copied().collect();
+    for batch in ids.chunks(200) {
+        let condition = batch
+            .iter()
+            .map(|id| AlertSending::subjects.json_contains(Subject::Monitor(*id).to_string()))
+            .reduce(|all, one| all | one)
+            .expect("a chunk is never empty");
+        for sending in AlertSending::query().filter(condition).get().await? {
+            sendings.insert(sending.id, sending);
+        }
+    }
+
+    Ok(sendings.into_values().collect())
 }
 
 /// Until when a window holds back each of these sendings: as long as everything that it is about is muted.
@@ -808,9 +814,9 @@ async fn forget_old(now: Timestamp) -> laravel::Result<()> {
         .filter(|id| !kept.contains(id))
         .collect();
 
-    if !forgotten.is_empty() {
+    for ids in forgotten.chunks(500) {
         AlertSending::query()
-            .filter(AlertSending::id.is_in(forgotten))
+            .filter(AlertSending::id.is_in(ids.to_vec()))
             .delete()
             .await?;
     }
@@ -829,34 +835,21 @@ async fn last_words_that_tell_down(sendings: &[AlertSending]) -> laravel::Result
             _ => None,
         })
         .collect();
-    if monitors.is_empty() {
-        return Ok(BTreeSet::new());
-    }
-
-    let heard = AlertSending::query()
-        .filter(AlertSending::state.eq(SendingState::Sent))
-        .filter(any_subject(monitors.iter().copied().map(Subject::Monitor)))
-        .get()
-        .await?;
-    let mut last: BTreeMap<(u64, u64), &AlertSending> = BTreeMap::new();
-    for sending in &heard {
-        for monitor in &monitors {
-            if sending.subjects.contains(&Subject::Monitor(*monitor).to_string()) {
-                let known = last
-                    .entry((sending.notification_channel_id, *monitor))
-                    .or_insert(sending);
-                if sending.id > known.id {
-                    *known = sending;
-                }
+    let mut heard = sendings_about(&monitors).await?;
+    heard.sort_by_key(|sending| sending.id);
+    let mut last = BTreeMap::new();
+    for sending in heard.iter().filter(|sending| sending.state == SendingState::Sent) {
+        let down = tells_down(sending);
+        for text in sending.subjects.iter() {
+            if let Some(Subject::Monitor(id)) = Subject::parse(text)
+                && monitors.contains(&id)
+            {
+                last.insert((sending.notification_channel_id, id), (sending.id, down));
             }
         }
     }
 
-    Ok(last
-        .into_values()
-        .filter(|sending| tells_down(sending))
-        .map(|sending| sending.id)
-        .collect())
+    Ok(last.into_values().filter_map(|(id, down)| down.then_some(id)).collect())
 }
 
 /// Hands a channel's due sendings to the queue, noting when, so that the scheduler takes over if it waits.

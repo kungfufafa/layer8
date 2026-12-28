@@ -324,6 +324,8 @@ async fn a_site_down_before_the_upgrade_is_told_up_after_it(app: Application) ->
     run(&app, 5, MINUTE, 502, false).await?;
     assert_eq!(Outage::query().count().await?, 1);
     AlertSending::query().filter(AlertSending::id.gt(0)).delete().await?;
+    let mut legacy = Outage::query().first_or_fail().await?;
+    update!(legacy { tracks_delivery: false }).await?;
 
     let heard = run(&app, 3, MINUTE, 200, true).await?;
 

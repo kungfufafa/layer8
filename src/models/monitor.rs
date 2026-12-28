@@ -70,6 +70,9 @@ pub struct Outage {
     #[default]
     pub is_announced: bool,
     #[default]
+    #[serde(skip)]
+    pub tracks_delivery: bool,
+    #[default]
     pub is_end_announced: bool,
     /// Whether it began in a maintenance window.
     #[default]
