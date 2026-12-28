@@ -606,12 +606,14 @@ async fn layer8_comes_back_from_an_encrypted_storage_and_from_its_copy(app: Appl
         name: "Lokal",
         kind: DestinationKind::Other,
         config: crypt::encrypt_string(CONFIG)?,
+        folder: first.path().display().to_string().replace('\\', "/"),
     })
     .await?;
     let kedua = create!(BackupDestination {
         name: "Kedua",
         kind: DestinationKind::Other,
         config: crypt::encrypt_string("[kedua]\ntype = local\n")?,
+        folder: second.path().display().to_string().replace('\\', "/"),
     })
     .await?;
     let key = BackupKey::keep(&lokal, &CryptKey::random()?).await?;
