@@ -96,7 +96,7 @@ export default function Create({ drafts, order }: Props) {
                                     hint={
                                         isZone
                                             ? 'File maksimal 5 MB dan 1.000 record.'
-                                            : 'CSV dengan pemisah koma atau titik koma. File maksimal 5 MB dan 1.000 baris. Judul kolomnya sama dengan nama isian di form, seperti di file yang diunduh dari Layer8.'
+                                            : 'CSV dengan pemisah koma atau titik koma. File maksimal 5 MB dan 1.000 baris. Judul kolomnya sama dengan nama isian di form, seperti di file yang diunduh dari Layer8. Tautan memakai nama item. Beberapa tautan dalam satu sel ditulis satu per baris.'
                                     }
                                     error={
                                         errors.file ??

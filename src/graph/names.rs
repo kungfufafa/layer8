@@ -1,10 +1,8 @@
-//! What a spreadsheet calls each item. A name says by itself which item it means: its label, and where items
-//! of a kind share a label, what tells them apart in the words of their form, such as where they belong, a
-//! port, or their status. Only items that nothing tells apart get a number, in the order in which they were
-//! added, which a deletion or another installation changes, so an import takes a number only where it changes
-//! nothing.
+//! What a spreadsheet calls each item. A cell is linked only when every reading of it names the same
+//! item: the literal label, a qualified name, a numbered name, a kind, and the same across the kinds
+//! the column allows.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use laravel::lang;
 use serde_json::Value;
@@ -12,8 +10,7 @@ use serde_json::Value;
 use crate::graph::{Column, Graph, cell_text};
 use crate::models::{EntityKey, EntityType};
 
-/// The fields of a form that say where an item belongs. A name gives them first, without the words of their
-/// column.
+/// The fields of a form that say where an item belongs.
 pub const PLACES: [&str; 6] = [
     "links.belongs_to_project",
     "client_id",
@@ -23,15 +20,35 @@ pub const PLACES: [&str; 6] = [
     "ip_id",
 ];
 
-/// The longest that one thing a name says besides the label may be.
 const LONGEST_MARK: usize = 80;
+const COMING: u64 = 1 << 63;
+
+/// An item that a row of the file will add, so that a link can see it before that row is saved.
+#[derive(Clone, Debug)]
+pub struct Coming {
+    pub line: usize,
+    pub kind: EntityType,
+    pub label: String,
+    pub marks: Vec<String>,
+}
 
 /// The name of each item as a spreadsheet writes it, and the items that a name may mean.
+#[derive(Clone)]
 pub struct Names {
     written: HashMap<EntityKey, String>,
-    /// The written names that only a number tells apart, in lowercase.
-    numbered: HashMap<(EntityType, String), EntityKey>,
-    by_label: HashMap<(EntityType, String), Vec<EntityKey>>,
+    numbered: HashSet<EntityKey>,
+    items: Vec<Named>,
+    place_words: Vec<String>,
+}
+
+#[derive(Clone)]
+struct Named {
+    key: EntityKey,
+    label: String,
+    marks: Vec<String>,
+    kind: String,
+    written: String,
+    numbered: bool,
 }
 
 /// What a name means.
@@ -46,116 +63,222 @@ pub enum Found {
 impl Graph {
     /// Each item by its label, and where items of a kind share one, what tells them apart.
     pub fn names(&self) -> Names {
-        let mut by_label: HashMap<(EntityType, String), Vec<EntityKey>> = HashMap::new();
-        let mut labels = HashMap::new();
-        for key in self.keys() {
-            let label = self.label(key);
-            by_label
-                .entry((key.entity_type, label.to_lowercase()))
-                .or_default()
-                .push(key);
-            labels.insert(key, label);
-        }
-
-        let mut written = HashMap::new();
-        let mut numbered = HashMap::new();
-        for keys in by_label.values() {
-            if let [key] = keys.as_slice() {
-                written.insert(*key, labels[key].clone());
-                continue;
-            }
-            for (key, said, number) in self.told_apart(keys) {
-                let mut name = labels[&key].clone();
-                if !said.is_empty() {
-                    name = format!("{name} ({})", said.join(", "));
-                }
-                if let Some(number) = number {
-                    name = format!("{name} #{number}");
-                    numbered.insert((key.entity_type, name.to_lowercase()), key);
-                }
-                written.insert(key, name);
-            }
-        }
-
-        Names {
-            written,
-            numbered,
-            by_label,
-        }
-    }
-
-    /// What each of these items that share a label says besides it: the first things in which they differ,
-    /// until each one is told apart, and a number for those that nothing tells apart.
-    fn told_apart(&self, keys: &[EntityKey]) -> Vec<(EntityKey, Vec<String>, Option<usize>)> {
-        let marks: Vec<Vec<Option<String>>> = keys.iter().map(|key| self.marks(*key)).collect();
-        let mut said: Vec<Vec<String>> = vec![Vec::new(); keys.len()];
-        let alike = |said: &[Vec<String>]| -> Vec<Vec<usize>> {
-            let mut groups: HashMap<Vec<String>, Vec<usize>> = HashMap::new();
-            for (index, said) in said.iter().enumerate() {
-                let lowercase = said.iter().map(|mark| mark.to_lowercase()).collect();
-                groups.entry(lowercase).or_default().push(index);
-            }
-            groups.into_values().filter(|group| group.len() > 1).collect()
+        let mut names = Names {
+            written: HashMap::new(),
+            numbered: HashSet::new(),
+            items: Vec::new(),
+            place_words: place_words(),
         };
+        names.rebuild(self, &[]);
+        names
+    }
+}
 
-        let columns = (0..marks.first().map_or(0, Vec::len))
-            .map(|column| marks.iter().map(|marks| marks[column].clone()).collect::<Vec<_>>());
+impl Names {
+    fn rebuild(&mut self, graph: &Graph, coming: &[Coming]) {
+        let mut items = Vec::new();
+        for key in graph.keys() {
+            items.push(Named {
+                key,
+                label: graph.label(key),
+                marks: Vec::new(),
+                kind: key.entity_type.label().to_lowercase(),
+                written: String::new(),
+                numbered: false,
+            });
+        }
+        for pending in coming {
+            items.push(Named {
+                key: coming_key(pending.kind, pending.line),
+                label: pending.label.clone(),
+                marks: pending.marks.clone(),
+                kind: pending.kind.label().to_lowercase(),
+                written: String::new(),
+                numbered: false,
+            });
+        }
 
-        for column in columns {
-            let groups = alike(&said);
-            if groups.is_empty() {
+        for _ in 0..8 {
+            let before = self.written.clone();
+            self.written.clear();
+            for kind in EntityType::all() {
+                self.name_kind(graph, coming, &mut items, kind);
+            }
+            if self.written == before && !before.is_empty() {
                 break;
             }
-            for group in groups {
-                let values: Option<Vec<&String>> = group.iter().map(|index| column[*index].as_ref()).collect();
-                let differ = values.is_some_and(|values| {
-                    values
-                        .iter()
-                        .map(|value| value.to_lowercase())
-                        .collect::<BTreeSet<_>>()
-                        .len()
-                        > 1
-                });
-                if differ {
-                    for index in group {
-                        said[index].extend(column[index].clone());
-                    }
+        }
+
+        self.tell_kinds_apart(&mut items);
+        self.number_alike(&mut items);
+        self.numbered = items.iter().filter(|item| item.numbered).map(|item| item.key).collect();
+        self.items = items;
+    }
+
+    fn name_kind(&mut self, graph: &Graph, coming: &[Coming], items: &mut [Named], kind: EntityType) {
+        let mut by_label: HashMap<String, Vec<usize>> = HashMap::new();
+        for (index, item) in items.iter().enumerate() {
+            if item.key.entity_type == kind {
+                by_label.entry(item.label.to_lowercase()).or_default().push(index);
+            }
+        }
+
+        for group in by_label.into_values() {
+            let marks: Vec<Vec<String>> = group
+                .iter()
+                .map(|index| marks_of(graph, coming, &self.written, &items[*index]))
+                .collect();
+            if group.len() == 1 {
+                let index = group[0];
+                items[index].marks = marks[0].clone();
+                items[index].written = items[index].label.clone();
+                self.written.insert(items[index].key, items[index].written.clone());
+                continue;
+            }
+            let told = told_apart(&marks);
+            for (offset, index) in group.into_iter().enumerate() {
+                items[index].marks = marks[offset].clone();
+                let mut name = items[index].label.clone();
+                if !told[offset].is_empty() {
+                    name = format!("{name} ({})", told[offset].join(", "));
+                }
+                items[index].written = name.clone();
+                self.written.insert(items[index].key, name);
+            }
+        }
+    }
+
+    fn tell_kinds_apart(&mut self, items: &mut [Named]) {
+        let mut by_label: HashMap<String, Vec<usize>> = HashMap::new();
+        for (index, item) in items.iter().enumerate() {
+            by_label.entry(item.label.to_lowercase()).or_default().push(index);
+        }
+        for group in by_label.into_values() {
+            let kinds: BTreeSet<_> = group.iter().map(|index| items[*index].key.entity_type).collect();
+            if kinds.len() < 2 {
+                continue;
+            }
+            for index in group {
+                let kind = items[index].key.entity_type.label();
+                items[index].written = format!("{} ({kind})", items[index].written);
+                self.written.insert(items[index].key, items[index].written.clone());
+            }
+        }
+    }
+
+    fn number_alike(&mut self, items: &mut [Named]) {
+        let mut by_written: HashMap<(EntityType, String), Vec<usize>> = HashMap::new();
+        for (index, item) in items.iter().enumerate() {
+            by_written
+                .entry((item.key.entity_type, item.written.to_lowercase()))
+                .or_default()
+                .push(index);
+        }
+        for group in by_written.into_values() {
+            if group.len() < 2 {
+                continue;
+            }
+            let mut ordered = group;
+            ordered.sort_by_key(|index| items[*index].key.id);
+            for (number, index) in ordered.into_iter().enumerate() {
+                items[index].written = format!("{} #{}", items[index].written, number + 1);
+                items[index].numbered = true;
+                self.written.insert(items[index].key, items[index].written.clone());
+            }
+        }
+    }
+
+    pub fn of(&self, graph: &Graph, key: EntityKey) -> String {
+        self.written.get(&key).cloned().unwrap_or_else(|| graph.label(key))
+    }
+
+    /// Whether only a number tells this item apart from others with its label.
+    pub fn is_numbered(&self, key: EntityKey) -> bool {
+        self.numbered.contains(&key)
+    }
+
+    pub fn coming_line(key: EntityKey) -> Option<usize> {
+        (key.id >= COMING).then(|| (key.id - COMING) as usize)
+    }
+
+    /// Names that also hold the items this file will add.
+    pub fn with_coming(&self, graph: &Graph, coming: &[Coming]) -> Names {
+        let mut names = self.clone();
+        names.rebuild(graph, coming);
+        names
+    }
+
+    /// Every item of these kinds that any reading of the cell can mean.
+    pub fn find(&self, _graph: &Graph, entity_types: &[EntityType], name: &str) -> Found {
+        let needle = name.trim().to_lowercase();
+        if needle.is_empty() {
+            return Found::Items(Vec::new());
+        }
+
+        let mut hits = Vec::new();
+        let mut only_numbered = true;
+        for item in &self.items {
+            if !entity_types.contains(&item.key.entity_type) {
+                continue;
+            }
+            let (fits, numbered) = fits(item, &needle, &self.place_words);
+            if fits {
+                hits.push(item.key);
+                if !numbered {
+                    only_numbered = false;
                 }
             }
         }
+        hits.sort();
+        hits.dedup();
 
-        let mut numbers = vec![None; keys.len()];
-        for group in alike(&said) {
-            for (number, index) in group.into_iter().enumerate() {
-                numbers[index] = Some(number + 1);
-            }
+        if hits.len() == 1 && only_numbered {
+            return Found::Numbered(Some(hits[0]));
+        }
+        if !hits.is_empty() {
+            return Found::Items(hits);
         }
 
-        keys.iter()
-            .zip(said)
-            .zip(numbers)
-            .map(|((key, said), number)| (*key, said, number))
-            .collect()
+        match without_number(&needle) {
+            Some(_) => Found::Numbered(None),
+            None => Found::Items(Vec::new()),
+        }
     }
+}
 
-    /// Everything that a name may say of an item besides its label, in the order in which a name says it:
-    /// where it belongs, the fields that make it what it is, its status, and the rest of its form. `None`
-    /// for what is too long to be said in a name.
-    fn marks(&self, key: EntityKey) -> Vec<Option<String>> {
+fn coming_key(kind: EntityType, line: usize) -> EntityKey {
+    kind.key(COMING + line as u64)
+}
+
+fn marks_of(graph: &Graph, coming: &[Coming], written: &HashMap<EntityKey, String>, item: &Named) -> Vec<String> {
+    if let Some(line) = Names::coming_line(item.key) {
+        return coming
+            .iter()
+            .find(|pending| pending.line == line && pending.kind == item.key.entity_type)
+            .map(|pending| pending.marks.clone())
+            .unwrap_or_default();
+    }
+    graph.marks(written, item.key)
+}
+
+impl Graph {
+    fn marks(&self, written: &HashMap<EntityKey, String>, key: EntityKey) -> Vec<String> {
         let form = self.form_of(key);
 
         name_columns(key.entity_type)
             .iter()
-            .map(|column| {
-                let text = match self.cell_naming(column, &form, &|key| self.label(key)) {
-                    Value::Array(items) => items.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "),
+            .filter_map(|column| {
+                let text = match self.cell_naming(column, &form, &|linked| {
+                    written.get(&linked).cloned().unwrap_or_else(|| self.label(linked))
+                }) {
+                    Value::Array(parts) => parts.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "),
                     value => cell_text(column, &value),
                 };
                 let words = lang::get!(column.label);
-                let mark = match (text.is_empty(), PLACES.contains(&column.field)) {
-                    (true, _) => lang::get!(":column empty", column = words),
-                    (false, true) => text,
-                    (false, false) => format!("{words} {text}"),
+                let mark = if text.is_empty() {
+                    lang::get!(":column empty", column = words)
+                } else {
+                    format!("{words} {text}")
                 };
                 (mark.chars().count() <= LONGEST_MARK && !mark.contains('\n')).then_some(mark)
             })
@@ -163,7 +286,6 @@ impl Graph {
     }
 }
 
-/// The columns of a kind in the order in which a name tells its items apart.
 fn name_columns(kind: EntityType) -> Vec<Column> {
     let rank = |column: &Column| match column.field {
         field if PLACES.contains(&field) => 0,
@@ -181,66 +303,136 @@ fn name_columns(kind: EntityType) -> Vec<Column> {
     columns
 }
 
-impl Names {
-    pub fn of(&self, graph: &Graph, key: EntityKey) -> String {
-        self.written.get(&key).cloned().unwrap_or_else(|| graph.label(key))
-    }
+fn told_apart(marks: &[Vec<String>]) -> Vec<Vec<String>> {
+    let mut said: Vec<Vec<String>> = vec![Vec::new(); marks.len()];
+    let alike = |said: &[Vec<String>]| -> Vec<Vec<usize>> {
+        let mut groups: HashMap<Vec<String>, Vec<usize>> = HashMap::new();
+        for (index, said) in said.iter().enumerate() {
+            let lowercase = said.iter().map(|mark| mark.to_lowercase()).collect();
+            groups.entry(lowercase).or_default().push(index);
+        }
+        groups.into_values().filter(|group| group.len() > 1).collect()
+    };
 
-    /// Whether only a number tells this item apart from others with its label.
-    pub fn is_numbered(&self, key: EntityKey) -> bool {
-        self.numbered.values().any(|numbered| *numbered == key)
-    }
+    let columns = (0..marks.first().map_or(0, Vec::len))
+        .map(|column| marks.iter().map(|marks| marks[column].clone()).collect::<Vec<_>>());
 
-    /// The items of these kinds that a name means: those with it as their label, or else those with its label
-    /// of which all that it says besides is true.
-    pub fn find(&self, graph: &Graph, entity_types: &[EntityType], name: &str) -> Found {
-        let name = name.trim().to_lowercase();
-        let labelled = |label: &str| -> Vec<EntityKey> {
-            entity_types
+    for column in columns {
+        let groups = alike(&said);
+        if groups.is_empty() {
+            break;
+        }
+        for group in groups {
+            let differ = group
                 .iter()
-                .flat_map(|entity_type| {
-                    self.by_label
-                        .get(&(*entity_type, label.to_owned()))
-                        .into_iter()
-                        .flatten()
-                        .copied()
-                })
-                .collect()
-        };
-        if let Some(key) = entity_types
-            .iter()
-            .find_map(|entity_type| self.numbered.get(&(*entity_type, name.clone())))
-        {
-            return Found::Numbered(Some(*key));
-        }
-        let found = labelled(&name);
-        if !found.is_empty() {
-            return Found::Items(found);
-        }
-
-        let mut told: Vec<EntityKey> = Vec::new();
-        for (label, said) in said_apart(&name) {
-            for key in labelled(label) {
-                let marks: Vec<String> = graph
-                    .marks(key)
-                    .into_iter()
-                    .flatten()
-                    .map(|mark| mark.to_lowercase())
-                    .collect();
-                if says(said, &marks) && !told.contains(&key) {
-                    told.push(key);
+                .map(|index| column[*index].to_lowercase())
+                .collect::<BTreeSet<_>>()
+                .len()
+                > 1;
+            if differ {
+                for index in group {
+                    said[index].push(column[index].clone());
                 }
             }
         }
-        if !told.is_empty() {
-            return Found::Items(told);
-        }
+    }
 
-        match without_number(&name) {
-            Some(base) if self.find(graph, entity_types, base) != Found::Items(Vec::new()) => Found::Numbered(None),
-            _ => Found::Items(Vec::new()),
+    said
+}
+
+fn fits(item: &Named, needle: &str, place_words: &[String]) -> (bool, bool) {
+    let label = item.label.to_lowercase();
+    let written = item.written.to_lowercase();
+    let numbered_written = item.numbered;
+
+    if needle == label {
+        return (true, false);
+    }
+    if needle == written {
+        return (true, numbered_written);
+    }
+    if needle == format!("{label} ({})", item.kind) {
+        return (true, false);
+    }
+    if item.numbered
+        && let Some(base) = without_number(&written)
+        && (needle == base || needle == format!("{base} ({})", item.kind))
+    {
+        return (true, false);
+    }
+
+    if qualified_fits(item, needle, place_words, &label) {
+        return (true, false);
+    }
+
+    (false, false)
+}
+
+fn qualified_fits(item: &Named, needle: &str, place_words: &[String], label: &str) -> bool {
+    for (head, said) in said_apart(needle) {
+        let head_fits = head == label
+            || head == item.written.to_lowercase()
+            || (item.numbered && without_number(&item.written.to_lowercase()).is_some_and(|base| head == base));
+        if !head_fits {
+            continue;
+        }
+        if said == item.kind {
+            return true;
+        }
+        if says_marks(said, &item.marks, place_words) {
+            return true;
+        }
+        if let Some((marks, kind)) = said.rsplit_once(" (")
+            && kind.trim_end_matches(')') == item.kind
+            && says_marks(marks, &item.marks, place_words)
+        {
+            return true;
         }
     }
+    false
+}
+
+fn says_marks(said: &str, marks: &[String], place_words: &[String]) -> bool {
+    let forms: Vec<Vec<String>> = marks.iter().map(|mark| mark_forms(mark, place_words)).collect();
+    says(said, &forms, 0)
+}
+
+fn says(said: &str, marks: &[Vec<String>], from: usize) -> bool {
+    if said.is_empty() {
+        return false;
+    }
+    marks.iter().enumerate().skip(from).any(|(index, forms)| {
+        forms.iter().any(|form| {
+            said.strip_prefix(form.as_str()).is_some_and(|rest| {
+                rest.is_empty() || rest.strip_prefix(", ").is_some_and(|rest| says(rest, marks, index + 1))
+            })
+        })
+    })
+}
+
+fn mark_forms(mark: &str, place_words: &[String]) -> Vec<String> {
+    let mark = mark.to_lowercase();
+    let mut forms = vec![mark.clone()];
+    for word in place_words {
+        if let Some(rest) = mark.strip_prefix(word).and_then(|rest| rest.strip_prefix(' '))
+            && !rest.is_empty()
+        {
+            forms.push(rest.to_owned());
+        }
+    }
+    forms
+}
+
+fn place_words() -> Vec<String> {
+    let mut words = BTreeSet::new();
+    for kind in EntityType::all() {
+        for column in kind.form_columns() {
+            if PLACES.contains(&column.field) {
+                words.insert(lang::get!(column.label).to_lowercase());
+            }
+        }
+    }
+    words.into_iter().collect()
 }
 
 /// The labels that a name may begin with, in lowercase: the name itself, without its number, and without
@@ -257,7 +449,6 @@ pub fn labels_in(name: &str) -> Vec<String> {
     labels
 }
 
-/// Each way to read a name as a label with what it says besides in parentheses.
 fn said_apart(name: &str) -> impl Iterator<Item = (&str, &str)> {
     let inner = name.strip_suffix(')');
 
@@ -267,20 +458,6 @@ fn said_apart(name: &str) -> impl Iterator<Item = (&str, &str)> {
     })
 }
 
-/// Whether what a name says besides its label is some of these marks, in their order.
-fn says(said: &str, marks: &[String]) -> bool {
-    !said.is_empty()
-        && marks.iter().enumerate().any(|(index, mark)| {
-            said.strip_prefix(mark.as_str()).is_some_and(|rest| {
-                rest.is_empty()
-                    || rest
-                        .strip_prefix(", ")
-                        .is_some_and(|rest| says(rest, &marks[index + 1..]))
-            })
-        })
-}
-
-/// A name without the number at its end, if it has one.
 fn without_number(name: &str) -> Option<&str> {
     let (base, number) = name.rsplit_once(" #")?;
 

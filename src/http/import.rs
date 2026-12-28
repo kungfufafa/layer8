@@ -20,7 +20,7 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::graph::{
-    Cell, Column, Found, Graph, LINK_EXTRA, Names, PLACES, cell_text, fill, key_of, labels_in, value_in,
+    Cell, Column, Coming, Found, Graph, LINK_EXTRA, Names, PLACES, cell_text, fill, key_of, labels_in, value_in,
 };
 use crate::http::handlers;
 use crate::http::inventory::Editing;
@@ -101,7 +101,14 @@ pub async fn save(
         }
         if waiting.len() == due.len() {
             for index in waiting {
-                let read = read_row(&view, sheet, &sheet.rows[index], About::Found(&BTreeSet::new()));
+                let first: Vec<Read> = sheet
+                    .rows
+                    .iter()
+                    .map(|row| read_row(&view, sheet, row, About::Found(&BTreeSet::new())))
+                    .collect();
+                let mut seen = view.clone();
+                seen.names = names_of_file(&view, sheet, &first);
+                let read = read_row(&seen, sheet, &sheet.rows[index], About::Found(&BTreeSet::new()));
                 let result = sheet.rows[index].result.take().map(|previous| RowResult {
                     outcome: Outcome::Refused { reasons: read.reasons },
                     adds: Vec::new(),
@@ -145,7 +152,14 @@ async fn save_row(
         Outcome::New | Outcome::After { is_new: true, .. } => About::New,
         _ => About::Found(&BTreeSet::new()),
     };
-    let read = read_row(view, sheet, row, about);
+    let mut seen = view.clone();
+    let first: Vec<Read> = sheet
+        .rows
+        .iter()
+        .map(|row| read_row(view, sheet, row, About::Found(&BTreeSet::new())))
+        .collect();
+    seen.names = names_of_file(view, sheet, &first);
+    let read = read_row(&seen, sheet, row, about);
     let result = |outcome: Outcome| RowResult {
         outcome,
         ..previous.clone()
@@ -259,6 +273,13 @@ struct File {
 
 impl File {
     fn read(view: &View, sheet: &Sheet) -> Self {
+        let first = Self::read_with(view, sheet);
+        let mut seen = view.clone();
+        seen.names = names_of_file(view, sheet, &first.reads);
+        Self::read_with(&seen, sheet)
+    }
+
+    fn read_with(view: &View, sheet: &Sheet) -> Self {
         let mut claimed = BTreeSet::new();
         let mut reads = Vec::new();
         let mut first_about = HashMap::new();
@@ -422,6 +443,7 @@ async fn try_row(
 
 /// The inventory as the person of the import sees it, whole and in part, with the names they may point at,
 /// and the items of the file's kind by what tells them apart.
+#[derive(Clone)]
 struct View {
     whole: Arc<Graph>,
     graph: Graph,
@@ -477,6 +499,74 @@ enum About<'a> {
     /// A new one, because the check found the row new: saving it adds an item, as an empty form does, also
     /// when an earlier row of the file added one like it.
     New,
+}
+
+fn names_of_file(view: &View, sheet: &Sheet, reads: &[Read]) -> Names {
+    view.names.with_coming(&view.graph, &coming_of(view, sheet, reads))
+}
+
+fn coming_of(view: &View, sheet: &Sheet, reads: &[Read]) -> Vec<Coming> {
+    let mut coming = Vec::new();
+    for (row, read) in sheet.rows.iter().zip(reads) {
+        let outcome = row.result.as_ref().map(|result| &result.outcome);
+        let adds = read.item.is_none()
+            && (read.reasons.is_empty() || read.is_waiting)
+            && !matches!(
+                outcome,
+                Some(Outcome::Refused { .. } | Outcome::Skipped { .. } | Outcome::Same)
+            );
+        if !adds {
+            continue;
+        }
+        let Some(label) = view.graph.label_of_form(sheet.kind, &read.form).or_else(|| {
+            sheet.kind.identity().iter().find_map(|field| {
+                sheet.columns.iter().zip(&row.cells).find_map(|(column, cell)| {
+                    (column.field.as_deref() == Some(*field) && !cell.trim().is_empty()).then(|| cell.trim().to_owned())
+                })
+            })
+        }) else {
+            continue;
+        };
+        coming.push(Coming {
+            line: row.line,
+            kind: sheet.kind,
+            label,
+            marks: coming_marks(sheet, row),
+        });
+    }
+    coming
+}
+
+fn coming_marks(sheet: &Sheet, row: &SheetRow) -> Vec<String> {
+    let columns = sheet.kind.form_columns();
+    let rank = |column: &Column| match column.field {
+        field if PLACES.contains(&field) => 0,
+        field if sheet.kind.identity().contains(&field) => 1,
+        "lifecycle" => 2,
+        _ => 3,
+    };
+    let mut ordered = columns;
+    ordered.sort_by_key(rank);
+    ordered
+        .into_iter()
+        .filter(|column| !matches!(column.field, "notes" | "tags"))
+        .filter_map(|column| {
+            let cell = sheet
+                .columns
+                .iter()
+                .zip(&row.cells)
+                .find(|(sheet_column, _)| sheet_column.field.as_deref() == Some(column.field))
+                .map(|(_, cell)| cell.trim())
+                .unwrap_or("");
+            let words = lang::get!(column.label);
+            let mark = if cell.is_empty() {
+                lang::get!(":column empty", column = words)
+            } else {
+                format!("{words} {cell}")
+            };
+            (mark.chars().count() <= 80 && !mark.contains('\n')).then_some(mark)
+        })
+        .collect()
 }
 
 fn read_row(view: &View, sheet: &Sheet, row: &SheetRow, about: About<'_>) -> Read {
@@ -586,17 +676,21 @@ fn read_row(view: &View, sheet: &Sheet, row: &SheetRow, about: About<'_>) -> Rea
         }
     };
 
-    let current = item.map(|item| graph.form_of(item));
-    for (column, header, cell) in numbered {
-        let is_unchanged = current
-            .as_ref()
-            .is_some_and(|current| same_text(column, &cell_text(column, &graph.cell(names, column, current)), cell));
-        if !is_unchanged {
+    if !numbered.is_empty() {
+        let unchanged = item.is_some_and(|item| {
+            let form = graph.form_of(item);
+            cells
+                .iter()
+                .all(|(column, cell, _)| same_text(column, &cell_text(column, &graph.cell(names, column, &form)), cell))
+        });
+        if !unchanged {
             is_waiting = false;
-            reasons.push(Reason {
-                column: Some(header),
-                message: numbered_refusal(cell),
-            });
+            for (_, header, cell) in &numbered {
+                reasons.push(Reason {
+                    column: Some(header.clone()),
+                    message: numbered_refusal(cell),
+                });
+            }
         }
     }
 
@@ -748,30 +842,140 @@ fn value_of(graph: &Graph, names: &Names, column: &Column, cell: &str) -> Result
             return Ok((json!(key.id), is_numbered));
         }
         Cell::Items(entity_types) => {
-            let parts = cell.split(['\n', ';']).map(str::trim).filter(|part| !part.is_empty());
-            let targets = parts
-                .map(|text| target(graph, names, entity_types, text))
-                .collect::<Result<Vec<_>, _>>()?;
-            let is_numbered = targets.iter().any(|(_, is_numbered)| *is_numbered);
-            let targets: Vec<Value> = targets.into_iter().map(|(target, _)| target).collect();
-            return Ok((json!(targets), is_numbered));
+            return items_of(graph, names, entity_types, cell);
         }
     };
 
     Ok((value, false))
 }
 
+struct FittedList {
+    values: Vec<Value>,
+    numbered: bool,
+    keys: BTreeSet<EntityKey>,
+}
+
+fn items_of(graph: &Graph, names: &Names, entity_types: &[EntityType], cell: &str) -> Result<(Value, bool), Unread> {
+    let mut fitted: Vec<FittedList> = Vec::new();
+    let mut last = None;
+    for parts in list_readings(cell) {
+        match parts
+            .iter()
+            .map(|text| target(graph, names, entity_types, text))
+            .collect::<Result<Vec<_>, _>>()
+        {
+            Ok(targets) => {
+                let numbered = targets.iter().any(|(_, numbered)| *numbered);
+                let keys = targets
+                    .iter()
+                    .filter_map(|(target, _)| {
+                        Some(EntityKey {
+                            entity_type: serde_json::from_value(target["entity_type"].clone()).ok()?,
+                            id: target["id"].as_u64()?,
+                        })
+                    })
+                    .collect();
+                let values = targets.into_iter().map(|(target, _)| target).collect();
+                fitted.push(FittedList { values, numbered, keys });
+            }
+            Err(error) => last = Some(error),
+        }
+    }
+
+    let mut distinct: Vec<BTreeSet<EntityKey>> = fitted.iter().map(|fit| fit.keys.clone()).collect();
+    distinct.sort();
+    distinct.dedup();
+    match distinct.as_slice() {
+        [keys] => {
+            let fit = fitted
+                .into_iter()
+                .find(|fit| fit.keys == *keys)
+                .expect("a reading that fitted");
+            Ok((json!(fit.values), fit.numbered))
+        }
+        [] => Err(last.unwrap_or_else(|| Unread::Wrong(lang::get!("This row can't be saved.")))),
+        _ => {
+            let mut keys: Vec<EntityKey> = fitted.iter().flat_map(|fit| fit.keys.iter().copied()).collect();
+            keys.sort();
+            keys.dedup();
+            let written = keys
+                .iter()
+                .map(|key| names.of(graph, *key))
+                .collect::<Vec<_>>()
+                .join("; ");
+            Err(Unread::Wrong(lang::get!(
+                "Several items are called :name. Write one of these instead: :names.",
+                name = cell,
+                names = written
+            )))
+        }
+    }
+}
+
+fn list_readings(cell: &str) -> Vec<Vec<String>> {
+    let whole = vec![cell.trim().to_owned()];
+    let split = |seps: &[char]| -> Vec<String> {
+        cell.split(seps)
+            .map(str::trim)
+            .filter(|part| !part.is_empty())
+            .map(str::to_owned)
+            .collect()
+    };
+    let mut readings = vec![whole, split(&['\n']), split(&[';']), split(&['\n', ';'])];
+    readings.retain(|parts| !parts.is_empty());
+    readings.sort();
+    readings.dedup();
+    readings
+}
+
 /// A link with what it carries besides its name, as the export writes it, and whether a number names it.
 fn target(graph: &Graph, names: &Names, entity_types: &[EntityType], text: &str) -> Result<(Value, bool), Unread> {
-    let (name, extra) = match text.rsplit_once(LINK_EXTRA.trim()) {
-        Some((name, extra)) if names.find(graph, entity_types, text) == Found::Items(Vec::new()) => {
-            (name.trim(), Some(extra.trim()))
-        }
-        _ => (text, None),
-    };
-    let (key, is_numbered) = named(graph, names, entity_types, name)?;
-    let mut target = json!({ "entity_type": key.entity_type, "id": key.id });
+    let mut fitted: Vec<(EntityKey, bool, Option<&str>)> = Vec::new();
+    if let Ok((key, is_numbered)) = named(graph, names, entity_types, text) {
+        fitted.push((key, is_numbered, None));
+    }
+    if let Some((name, extra)) = text.split_once(LINK_EXTRA)
+        && let Ok((key, is_numbered)) = named(graph, names, entity_types, name.trim())
+    {
+        fitted.push((key, is_numbered, Some(extra.trim())));
+    }
 
+    let mut keys: Vec<EntityKey> = fitted.iter().map(|(key, _, _)| *key).collect();
+    keys.sort();
+    keys.dedup();
+    match keys.as_slice() {
+        [key] => {
+            let (_, is_numbered, extra) = fitted
+                .iter()
+                .find(|(found, _, extra)| found == key && extra.is_some())
+                .or_else(|| fitted.iter().find(|(found, _, _)| found == key))
+                .copied()
+                .expect("the item that fitted");
+            let extra = if named(graph, names, entity_types, text).is_ok() {
+                None
+            } else {
+                extra
+            };
+            link_value(*key, is_numbered, extra)
+        }
+        [] => named(graph, names, entity_types, text).and_then(|(key, numbered)| link_value(key, numbered, None)),
+        several => {
+            let written = several
+                .iter()
+                .map(|key| names.of(graph, *key))
+                .collect::<Vec<_>>()
+                .join("; ");
+            Err(Unread::Wrong(lang::get!(
+                "Several items are called :name. Write one of these instead: :names.",
+                name = text,
+                names = written
+            )))
+        }
+    }
+}
+
+fn link_value(key: EntityKey, is_numbered: bool, extra: Option<&str>) -> Result<(Value, bool), Unread> {
+    let mut target = json!({ "entity_type": key.entity_type, "id": key.id });
     match extra {
         None => {}
         Some(extra) if extra.eq_ignore_ascii_case(&lang::get!("needed")) => target["strength"] = json!("hard"),
@@ -804,6 +1008,15 @@ fn named(graph: &Graph, names: &Names, entity_types: &[EntityType], name: &str) 
     };
 
     match found.as_slice() {
+        [key] if Names::coming_line(*key).is_some() => Err(Unread::Missing {
+            message: lang::get!(
+                "No :kinds is called :name.",
+                kinds = kinds_text(entity_types),
+                name = name
+            ),
+            name: name.to_owned(),
+            kinds: entity_types.to_vec(),
+        }),
         [key] => Ok((*key, false)),
         [] => Err(Unread::Missing {
             message: lang::get!(

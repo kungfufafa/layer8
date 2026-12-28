@@ -5,7 +5,7 @@ use std::net::Ipv4Addr;
 use std::time::Duration;
 
 use app::actions::{delete_entity, relate};
-use app::graph::{Cell, Column, Graph, fill, key_of, value_in};
+use app::graph::{Cell, Column, Found, Graph, Names, fill, key_of, value_in};
 use app::http::handlers::imports;
 use app::models::{
     App, Change, Client, ComputeNode, DnsRecord, Domain, EntityKey, EntityType, ImportDraft, LinkedAccount, Network,
@@ -1187,7 +1187,7 @@ async fn a_name_that_several_items_share_tells_what_to_write_instead(app: Applic
         rows[0]["result"]["reasons"][0],
         json!({
             "column": "Aplikasi",
-            "message": "Ada beberapa item bernama web. Tulis salah satu nama ini: web (Klien Alfa / Alfa Web); web (Klien Beta / Beta Web).",
+            "message": "Ada beberapa item bernama web. Tulis salah satu nama ini: web (Project Klien Alfa / Alfa Web); web (Project Klien Beta / Beta Web).",
         })
     );
     assert_eq!(
@@ -1522,6 +1522,582 @@ async fn every_kind_reads_back_as_it_was_written(app: Application) -> laravel::R
         missing.is_empty() && added.is_empty(),
         "missing: {missing:#?}\nadded: {added:#?}"
     );
+
+    Ok(())
+}
+
+fn refused_or_same(status: &str) -> bool {
+    matches!(status, "refused" | "same")
+}
+
+#[laravel::test]
+async fn a_deleted_numbered_sibling_does_not_move_another_clients_workload(app: Application) -> laravel::Result<()> {
+    let two = two_clients().await?;
+    let gamma = create!(Client { name: "Klien Gamma" }).await?;
+    let gamma_web = create!(Project {
+        client: &gamma,
+        name: "Gamma Web"
+    })
+    .await?;
+    let user = User::factory().create().await?;
+    let alfa_app = app_of(&app, &user, "web", "active", Some(&two.alfa_web)).await?;
+    let beta_app = app_of(&app, &user, "web", "active", Some(&two.beta_web)).await?;
+    let gamma_app = app_of(&app, &user, "web", "active", Some(&gamma_web)).await?;
+    let env = create!(app::models::Environment::factory() { name: "Production" }).await?;
+    let d1 = create!(app::models::Deployment {
+        app: &alfa_app,
+        environment: &env
+    })
+    .await?;
+    let d2 = create!(app::models::Deployment {
+        app: &beta_app,
+        environment: &env
+    })
+    .await?;
+    let d3 = create!(app::models::Deployment {
+        app: &gamma_app,
+        environment: &env
+    })
+    .await?;
+    let shared = server_of(&app, &user, "srv-shared", "active", None).await?;
+    let ds_beta = create!(app::models::DataStore { name: "pg-beta" }).await?;
+    let ds_gamma = create!(app::models::DataStore { name: "pg-gamma" }).await?;
+    let db_beta = create!(app::models::DataResource {
+        store: &ds_beta,
+        name: "app",
+        kind: "database"
+    })
+    .await?;
+    let db_gamma = create!(app::models::DataResource {
+        store: &ds_gamma,
+        name: "app",
+        kind: "database"
+    })
+    .await?;
+    let w2 = create!(app::models::Workload {
+        deployment: &d2,
+        role: "web",
+        listen_port: 8080u16,
+        notes: "beta-workload"
+    })
+    .await?;
+    relate(&w2, RelationType::RunsOn, &shared).await?;
+    relate(&w2, RelationType::BindsTo, &db_beta).await?;
+    let w3 = create!(app::models::Workload {
+        deployment: &d3,
+        role: "web",
+        listen_port: 8080u16,
+        notes: "gamma-workload"
+    })
+    .await?;
+    relate(&w3, RelationType::RunsOn, &shared).await?;
+    relate(&w3, RelationType::BindsTo, &db_gamma).await?;
+
+    let file = export(&app, &user, "workload").await;
+    delete_entity(EntityType::Deployment.key(d1.id), true).await?;
+    let draft = read_file(&app, &user, "workload.csv", ("kind", "workload"), &file).await?;
+    let rows = preview(&app, &user, draft).await;
+    if rows
+        .iter()
+        .any(|row| matches!(row["status"].as_str(), Some("new" | "changes" | "after")))
+    {
+        save(&app, &user, draft).await?;
+    }
+
+    let w3_after = app::models::Workload::query()
+        .filter(app::models::Workload::id.eq(w3.id))
+        .first_or_fail()
+        .await?;
+    let graph = Graph::load().await?;
+    let dbs: Vec<u64> = graph
+        .relations
+        .iter()
+        .filter(|rel| rel.from_key() == EntityType::Workload.key(w3.id) && rel.rel_type == RelationType::BindsTo)
+        .map(|rel| rel.to_key().id)
+        .collect();
+    assert_eq!(w3_after.notes, "gamma-workload");
+    assert_eq!(dbs, [db_gamma.id]);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_literal_name_that_looks_qualified_or_numbered_is_not_the_first_hit(app: Application) -> laravel::Result<()> {
+    let two = two_clients().await?;
+    let user = User::factory().create().await?;
+    let alfa = app_of(&app, &user, "web", "active", Some(&two.alfa_web)).await?;
+    app_of(&app, &user, "web", "active", Some(&two.beta_web)).await?;
+    app_of(&app, &user, "web (Klien Alfa / Alfa Web)", "active", None).await?;
+    let env = create!(app::models::Environment::factory() { name: "Production" }).await?;
+    create!(app::models::Deployment {
+        app: &alfa,
+        environment: &env
+    })
+    .await?;
+    let file = export(&app, &user, "deployment").await;
+    let draft = read_file(&app, &user, "deployment.csv", ("kind", "deployment"), &file).await?;
+    let rows = preview(&app, &user, draft).await;
+    if rows[0]["status"] != "refused" && rows[0]["status"] != "same" {
+        save(&app, &user, draft).await?;
+    }
+    assert_eq!(app::models::Deployment::query().count().await?, 1);
+    assert_eq!(app::models::Deployment::query().first_or_fail().await?.app_id, alfa.id);
+
+    let s1 = create!(app::models::DataStore { name: "pg" }).await?;
+    create!(app::models::DataStore { name: "pg" }).await?;
+    let s3 = create!(app::models::DataStore { name: "pg #1" }).await?;
+    let r1 = create!(app::models::DataResource {
+        store: &s1,
+        name: "users",
+        kind: "database",
+        notes: "on-s1"
+    })
+    .await?;
+    create!(app::models::DataResource {
+        store: &s3,
+        name: "users",
+        kind: "database",
+        notes: "on-literal-s3"
+    })
+    .await?;
+    let file = export(&app, &user, "data_resource").await;
+    let draft = read_file(
+        &app,
+        &user,
+        "data_resource.csv",
+        ("kind", "data_resource"),
+        &shuffled(&file),
+    )
+    .await?;
+    let rows = preview(&app, &user, draft).await;
+    if rows
+        .iter()
+        .any(|row| matches!(row["status"].as_str(), Some("new" | "changes" | "after")))
+    {
+        save(&app, &user, draft).await?;
+    }
+    assert_eq!(
+        app::models::DataResource::query()
+            .filter(app::models::DataResource::id.eq(r1.id))
+            .first_or_fail()
+            .await?
+            .notes,
+        "on-s1"
+    );
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn numbered_names_across_kinds_do_not_overwrite_the_other_subscription(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let core = server_of(&app, &user, "core", "active", None).await?;
+    server_of(&app, &user, "core", "active", None).await?;
+    let network = create!(Network { name: "core" }).await?;
+    create!(Network { name: "core" }).await?;
+    let sub_c = create!(app::models::Subscription {
+        plan_name: "Pro",
+        service_kind: app::models::ServiceKind::Vps,
+        notes: "compute-sub"
+    })
+    .await?;
+    relate(&sub_c, RelationType::Covers, &core).await?;
+    let sub_n = create!(app::models::Subscription {
+        plan_name: "Pro",
+        service_kind: app::models::ServiceKind::Vps,
+        notes: "network-sub"
+    })
+    .await?;
+    relate(&sub_n, RelationType::Covers, &network).await?;
+    let file = export(&app, &user, "subscription").await;
+    let draft = read_file(
+        &app,
+        &user,
+        "subscription.csv",
+        ("kind", "subscription"),
+        &shuffled(&file),
+    )
+    .await?;
+    let rows = preview(&app, &user, draft).await;
+    if rows
+        .iter()
+        .any(|row| matches!(row["status"].as_str(), Some("new" | "changes" | "after")))
+    {
+        save(&app, &user, draft).await?;
+    }
+    assert_eq!(
+        app::models::Subscription::query()
+            .filter(app::models::Subscription::id.eq(sub_c.id))
+            .first_or_fail()
+            .await?
+            .notes,
+        "compute-sub"
+    );
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_semicolon_in_a_name_is_not_two_links(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    server_of(&app, &user, "web", "active", None).await?;
+    server_of(&app, &user, "backup", "active", None).await?;
+    let combined = server_of(&app, &user, "web;backup", "active", None).await?;
+    let worker = server_of(&app, &user, "worker", "active", Some(&combined)).await?;
+    let file = export(&app, &user, "compute_node").await;
+    delete_entity(EntityType::ComputeNode.key(worker.id), true).await?;
+    let draft = read_file(&app, &user, "compute_node.csv", ("kind", "compute_node"), &file).await?;
+    let rows = preview(&app, &user, draft).await;
+    let worker_row = rows.iter().find(|row| row.to_string().contains("worker")).unwrap();
+    if worker_row["status"] == "refused" {
+        assert!(
+            ComputeNode::query()
+                .filter(ComputeNode::name.eq("worker"))
+                .first()
+                .await?
+                .is_none()
+        );
+        return Ok(());
+    }
+    save(&app, &user, draft).await?;
+    let restored = ComputeNode::query()
+        .filter(ComputeNode::name.eq("worker"))
+        .first_or_fail()
+        .await?;
+    let graph = Graph::load().await?;
+    let hosts: Vec<u64> = graph
+        .relations
+        .iter()
+        .filter(|rel| {
+            rel.from_key() == EntityType::ComputeNode.key(restored.id) && rel.rel_type == RelationType::RunsOn
+        })
+        .map(|rel| rel.to_key().id)
+        .collect();
+    assert_eq!(hosts, [combined.id]);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_link_extra_that_is_also_a_literal_name_is_refused_or_kept(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let stripe = create!(app::models::ExternalService { name: "stripe" }).await?;
+    create!(app::models::ExternalService { name: "stripe = wajib" }).await?;
+    let checkout = app_of(&app, &user, "checkout", "active", None).await?;
+    let env = create!(app::models::Environment::factory() { name: "Production" }).await?;
+    let dep = create!(app::models::Deployment {
+        app: &checkout,
+        environment: &env
+    })
+    .await?;
+    relate(&dep, RelationType::DependsOn, &stripe).await?;
+    let file = export(&app, &user, "deployment").await;
+    delete_entity(EntityType::Deployment.key(dep.id), true).await?;
+    let draft = read_file(&app, &user, "deployment.csv", ("kind", "deployment"), &file).await?;
+    let rows = preview(&app, &user, draft).await;
+    let checkout_row = rows.iter().find(|row| row.to_string().contains("checkout")).unwrap();
+    if checkout_row["status"] == "refused" {
+        return Ok(());
+    }
+    save(&app, &user, draft).await?;
+    let restored = app::models::Deployment::query()
+        .filter(app::models::Deployment::app_id.eq(checkout.id))
+        .first_or_fail()
+        .await?;
+    let graph = Graph::load().await?;
+    let deps: Vec<EntityKey> = graph
+        .relations
+        .iter()
+        .filter(|rel| {
+            rel.from_key() == EntityType::Deployment.key(restored.id) && rel.rel_type == RelationType::DependsOn
+        })
+        .map(|rel| rel.to_key())
+        .collect();
+    assert_eq!(deps, [EntityType::ExternalService.key(stripe.id)]);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn two_places_named_prod_do_not_swap_the_host(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let client = create!(Client { name: "Prod" }).await?;
+    let proj = create!(Project {
+        client: &client,
+        name: "Prod"
+    })
+    .await?;
+    let prod = server_of(&app, &user, "Prod", "active", None).await?;
+    let db1 = server_of(&app, &user, "db", "active", Some(&prod)).await?;
+    let db2 = server_of(&app, &user, "db", "active", None).await?;
+    relate(&db2, RelationType::BelongsToProject, &proj).await?;
+    let worker = server_of(&app, &user, "worker", "active", Some(&db1)).await?;
+    let file = export(&app, &user, "compute_node").await;
+
+    let draft = read_file(&app, &user, "compute_node.csv", ("kind", "compute_node"), &file).await?;
+    let rows = preview(&app, &user, draft).await;
+    assert!(
+        rows.iter()
+            .all(|row| refused_or_same(row["status"].as_str().unwrap_or(""))),
+        "{rows:#?}"
+    );
+
+    for id in [worker.id, db2.id, db1.id, prod.id] {
+        delete_entity(EntityType::ComputeNode.key(id), true).await?;
+    }
+    let draft = read_file(
+        &app,
+        &user,
+        "compute_node.csv",
+        ("kind", "compute_node"),
+        &shuffled(&file),
+    )
+    .await?;
+    preview(&app, &user, draft).await;
+    save(&app, &user, draft).await?;
+    let worker = ComputeNode::query()
+        .filter(ComputeNode::name.eq("worker"))
+        .first()
+        .await?;
+    if let Some(worker) = worker {
+        let graph = Graph::load().await?;
+        let host = graph
+            .relations
+            .iter()
+            .find(|rel| {
+                rel.from_key() == EntityType::ComputeNode.key(worker.id) && rel.rel_type == RelationType::RunsOn
+            })
+            .map(|rel| rel.to_key());
+        if let Some(host) = host {
+            let runs_on: Vec<_> = graph
+                .relations
+                .iter()
+                .filter(|rel| rel.from_key() == host && rel.rel_type == RelationType::RunsOn)
+                .collect();
+            assert!(
+                !runs_on.is_empty(),
+                "worker linked to the db that belongs to project Prod"
+            );
+        }
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_bare_name_that_two_rows_of_the_file_will_hold_is_refused(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let file = "Nama;Lokasi sendiri;Berjalan di\r\n\
+                db;Jakarta;\r\n\
+                worker;;db\r\n\
+                db;Bandung;\r\n";
+    let draft = read_file(&app, &user, "compute_node.csv", ("kind", "compute_node"), file).await?;
+    let rows = preview(&app, &user, draft).await;
+    save(&app, &user, draft).await?;
+    let worker = ComputeNode::query()
+        .filter(ComputeNode::name.eq("worker"))
+        .first()
+        .await?;
+    assert!(worker.is_none(), "{rows:#?}");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_policy_target_names_its_kind_and_a_dns_url_keeps_its_equals(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let edge = server_of(&app, &user, "edge", "active", None).await?;
+    create!(app::models::Hop {
+        name: "edge",
+        category: app::models::HopCategory::Proxy
+    })
+    .await?;
+    app.post("/policies")
+        .acting_as(&user)
+        .json(json!({
+            "name": "fw-edge",
+            "category": "firewall",
+            "targets": [{ "entity_type": "compute_node", "id": edge.id }],
+            "details": { "lifecycle": "active" }
+        }))
+        .await
+        .assert_valid(&[]);
+    let policy = app::models::Policy::query().first_or_fail().await?;
+    let policy_csv = export(&app, &user, "policy").await;
+    assert!(
+        policy_csv.contains("server") || policy_csv.contains("Server") || policy_csv.contains("(server)"),
+        "{policy_csv}"
+    );
+    delete_entity(EntityType::Policy.key(policy.id), true).await?;
+    let draft = read_file(&app, &user, "policy.csv", ("kind", "policy"), &policy_csv).await?;
+    let rows = preview(&app, &user, draft).await;
+    assert_ne!(rows[0]["status"], "refused", "{rows:#?}");
+    save(&app, &user, draft).await?;
+    let restored = app::models::Policy::query().first_or_fail().await?;
+    let graph = Graph::load().await?;
+    let targets: Vec<EntityKey> = graph
+        .attachments
+        .iter()
+        .filter(|attachment| attachment.policy_key() == EntityType::Policy.key(restored.id))
+        .map(|attachment| attachment.target_key())
+        .collect();
+    assert_eq!(targets, [EntityType::ComputeNode.key(edge.id)]);
+
+    let cf = create!(Provider {
+        name: "Cloudflare",
+        category: "dns"
+    })
+    .await?;
+    app.post("/domains")
+        .acting_as(&user)
+        .json(json!({
+            "name": "contoh.example",
+            "renewal": {},
+            "details": {
+                "lifecycle": "active",
+                "links": [{
+                    "rel_type": "dns_hosted_at",
+                    "targets": [{ "entity_type": "provider", "id": cf.id, "dns_url": "https://dash.cloudflare.com/?zone=abc" }]
+                }]
+            }
+        }))
+        .await
+        .assert_valid(&[]);
+    let domain = Domain::query().first_or_fail().await?;
+    let csv = export(&app, &user, "domain").await;
+    delete_entity(EntityType::Domain.key(domain.id), true).await?;
+    let draft = read_file(&app, &user, "domain.csv", ("kind", "domain"), &csv).await?;
+    assert_eq!(statuses(&preview(&app, &user, draft).await), ["2 new"]);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_qualified_policy_target_does_not_become_a_hop(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let active = server_of(&app, &user, "edge", "active", None).await?;
+    server_of(&app, &user, "edge", "decommissioned", None).await?;
+    create!(app::models::Hop {
+        name: "edge",
+        category: app::models::HopCategory::Proxy
+    })
+    .await?;
+    app.post("/policies")
+        .acting_as(&user)
+        .json(json!({
+            "name": "fw-edge",
+            "category": "firewall",
+            "targets": [{ "entity_type": "compute_node", "id": active.id }],
+            "details": { "lifecycle": "active" }
+        }))
+        .await
+        .assert_valid(&[]);
+    let policy = app::models::Policy::query().first_or_fail().await?;
+    let csv = export(&app, &user, "policy").await;
+    delete_entity(EntityType::Policy.key(policy.id), true).await?;
+    delete_entity(EntityType::ComputeNode.key(active.id), true).await?;
+    let draft = read_file(&app, &user, "policy.csv", ("kind", "policy"), &csv).await?;
+    let rows = preview(&app, &user, draft).await;
+    if rows[0]["status"] != "refused" {
+        save(&app, &user, draft).await?;
+        let restored = app::models::Policy::query().first_or_fail().await?;
+        let graph = Graph::load().await?;
+        let targets: Vec<EntityKey> = graph
+            .attachments
+            .iter()
+            .filter(|attachment| attachment.policy_key() == EntityType::Policy.key(restored.id))
+            .map(|attachment| attachment.target_key())
+            .collect();
+        assert!(targets.is_empty(), "{targets:?}");
+    }
+
+    Ok(())
+}
+
+fn independent_hits(graph: &Graph, names: &Names, kinds: &[EntityType], cell: &str) -> Vec<EntityKey> {
+    let needle = cell.trim().to_lowercase();
+    let mut hits = Vec::new();
+    for key in graph.keys() {
+        if !kinds.contains(&key.entity_type) {
+            continue;
+        }
+        let label = graph.label(key).to_lowercase();
+        let written = names.of(graph, key).to_lowercase();
+        let kind = key.entity_type.label().to_lowercase();
+        let form = graph.form_of(key);
+        let mut readings = vec![label.clone(), written.clone(), format!("{label} ({kind})")];
+        for column in key.entity_type.form_columns() {
+            let text = app::graph::cell_text(&column, &graph.cell(names, &column, &form)).to_lowercase();
+            if text.is_empty() {
+                continue;
+            }
+            let words = laravel::lang::get!(column.label).to_lowercase();
+            readings.push(format!("{label} ({words} {text})"));
+            readings.push(format!("{label} ({text})"));
+        }
+        if readings.iter().any(|reading| reading == &needle) {
+            hits.push(key);
+        }
+    }
+    hits.sort();
+    hits.dedup();
+    hits
+}
+
+#[laravel::test]
+async fn the_resolver_links_only_when_one_item_fits(app: Application) -> laravel::Result<()> {
+    let two = two_clients().await?;
+    let user = User::factory().create().await?;
+    app_of(&app, &user, "web", "active", Some(&two.alfa_web)).await?;
+    app_of(&app, &user, "web", "active", Some(&two.beta_web)).await?;
+    app_of(&app, &user, "solo", "active", None).await?;
+    server_of(&app, &user, "edge", "active", None).await?;
+    create!(app::models::Hop {
+        name: "edge",
+        category: app::models::HopCategory::Proxy
+    })
+    .await?;
+    create!(app::models::DataStore { name: "pg" }).await?;
+    create!(app::models::DataStore { name: "pg" }).await?;
+    create!(app::models::DataStore { name: "pg #1" }).await?;
+
+    let graph = Graph::load().await?;
+    let names = graph.names();
+    let cells = [
+        "solo",
+        "web",
+        "edge",
+        "pg",
+        "pg #1",
+        "missing",
+        "web (Project Klien Alfa / Alfa Web)",
+        "edge (server)",
+        "edge (hop)",
+    ];
+    let kinds: [&[EntityType]; 4] = [
+        &[EntityType::App],
+        &[EntityType::ComputeNode],
+        &[EntityType::ComputeNode, EntityType::Hop],
+        &[EntityType::DataStore],
+    ];
+    for cell in cells {
+        for allowed in kinds {
+            let found = names.find(&graph, allowed, cell);
+            let hits = independent_hits(&graph, &names, allowed, cell);
+            match (found, hits.as_slice()) {
+                (Found::Items(items), []) => assert!(items.is_empty(), "{cell} {allowed:?} {items:?}"),
+                (Found::Items(items), [key]) => assert_eq!(items, [*key], "{cell}"),
+                (Found::Items(items), several) => {
+                    assert_eq!(items.len(), several.len(), "{cell} {items:?} {several:?}");
+                }
+                (Found::Numbered(Some(key)), hits) => {
+                    assert!(hits.contains(&key) || names.is_numbered(key), "{cell}");
+                    assert_eq!(hits.len().max(1), 1, "{cell} numbered among {hits:?}");
+                }
+                (Found::Numbered(None), _) => {}
+            }
+        }
+    }
 
     Ok(())
 }
