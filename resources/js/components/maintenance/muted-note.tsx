@@ -3,9 +3,9 @@ import { IconBellOff } from '@tabler/icons-react';
 
 import { formatMoment } from '@/lib/maintenance';
 
-/** Until when alerts about something wait for a maintenance window, from the `muted` prop of the page. */
-export function MutedNote({ subject }: { subject: string }) {
-    const until = usePage().props.muted?.[subject];
+/** Until when alerts about something, or about one of its problems, wait for a maintenance window, from the `muted` prop of the page. */
+export function MutedNote({ subject, code = null }: { subject: string; code?: string | null }) {
+    const until = usePage().props.muted?.find((mark) => mark.subject === subject && mark.code === code)?.until;
 
     return (
         until && (

@@ -4,11 +4,11 @@
 use app::actions::{check_monitors, relate, send_alerts};
 use app::graph::{Graph, Windows};
 use app::models::{
-    AlertSending, BackupDestination, BackupPlan, Change, Client, ComputeCategory, ComputeNode, DataStore, Deployment,
-    DestinationKind, DnsRecord, Domain, Engine, EntityKey, Frequency, Hop, HopCategory, HopListener, HopRule, Ip,
-    LinkedAccount, MaintenanceWindow, Monitor, MonitorStatus, NotificationChannel, Outage, Project, Relation,
-    RelationType, Role, SendingState, ServerConnection, ServiceKind, Source, Subdomain, SubjectType, Subscription,
-    SyncFailure, User, Workload,
+    AlertSending, Backup, BackupCopy, BackupDestination, BackupPlan, BackupStatus, Change, Client, ComputeCategory,
+    ComputeNode, CopyStatus, DataStore, Deployment, DestinationKind, DnsRecord, Domain, Engine, EntityKey, Frequency,
+    Hop, HopCategory, HopListener, HopRule, Ip, LinkedAccount, MaintenanceWindow, Monitor, MonitorStatus,
+    NotificationChannel, Outage, Project, Relation, RelationType, Role, SendingState, ServerConnection, ServiceKind,
+    Source, Subdomain, SubjectType, Subscription, SyncFailure, User, Workload,
 };
 use laravel::http::client::{self, HttpFake};
 use laravel::model::{create, update};
@@ -309,6 +309,56 @@ async fn a_site_down_before_a_window_and_still_down_after_it_is_not_told_again(
 
     assert_eq!(run(&app, 3, HOUR, 502, true).await?, Vec::<String>::new());
 
+    Ok(())
+}
+
+#[laravel::test]
+async fn old_alerts_for_a_thousand_sites_do_not_stop_new_alerts(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let channel = add_telegram(&app, &admin).await?;
+    two_sides().await?;
+    app.travel_to(at("2026-12-24T03:00:00Z"));
+    run(&app, 1, MINUTE, 200, true).await?;
+    let old = laravel::now().timestamp() - 1080.hours();
+    let subjects: Vec<String> = (1001..=2100)
+        .flat_map(|id| [format!("down:{id}"), format!("monitor:{id}")])
+        .collect();
+    let sending = create!(AlertSending {
+        notification_channel_id: channel.id,
+        payload: "old",
+        subjects,
+        lasts: true,
+        state: SendingState::Sent,
+        next_try_at: old,
+        sent_at: old,
+        created_at: old,
+    })
+    .await?;
+
+    assert_eq!(run(&app, 5, MINUTE, 502, true).await?, [DOWN]);
+    assert_eq!(run(&app, 2, MINUTE, 200, true).await?, [UP]);
+    assert!(AlertSending::find(sending.id).await?.is_some());
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_replacement_channel_does_not_hear_a_recovery_for_the_previous_channel(
+    app: Application,
+) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let channel = add_telegram(&app, &admin).await?;
+    two_sides().await?;
+    app.travel_to(at("2026-12-24T03:00:00Z"));
+    run(&app, 1, MINUTE, 200, true).await?;
+    assert_eq!(run(&app, 5, MINUTE, 502, true).await?, [DOWN]);
+    app.delete(format!("/notification-channels/{}", channel.id))
+        .acting_as(&admin)
+        .await
+        .assert_redirect();
+    add_telegram(&app, &admin).await?;
+    assert!(run(&app, 3, MINUTE, 200, true).await?.is_empty());
+    assert_eq!(run(&app, 5, MINUTE, 502, true).await?, [DOWN]);
+    assert_eq!(run(&app, 3, MINUTE, 200, true).await?, [UP]);
     Ok(())
 }
 
@@ -913,24 +963,30 @@ async fn masalah_and_beranda_say_until_when_a_problem_is_muted(app: Application)
         json!({ "everything": true, "starts_at": "2026-12-24T04:30:00Z", "ends_at": "2026-12-24T06:00:00Z" }),
     )
     .await?;
-    let key = format!("muted.subscription:{}/subscription_expiry", subscription.id);
+    let expiry = json!({
+        "subject": format!("subscription:{}", subscription.id),
+        "code": "subscription_expiry",
+        "until": "2026-12-24T06:00:00Z",
+    });
+    let only_alerted = |marks: Vec<Value>| {
+        marks.iter().all(|mark| {
+            mark["subject"] != format!("domain:{}", never_alerted.id) && mark["code"] != "subscription_auto_renew"
+        })
+    };
 
     let problems = app.get("/problems").acting_as(&admin).await;
     problems.assert_see("subscription_auto_renew");
     problems.assert_see("domain_registrar_unknown");
     problems
         .assert_inertia()
-        .equals(&key, "2026-12-24T06:00:00Z")
-        .missing(&format!(
-            "muted.subscription:{}/subscription_auto_renew",
-            subscription.id
-        ))
-        .missing(&format!("muted.domain:{}/domain_registrar_unknown", never_alerted.id));
+        .contains("muted", expiry.clone())
+        .satisfies("muted", only_alerted);
     app.get("/")
         .acting_as(&admin)
         .await
         .assert_inertia()
-        .equals(&key, "2026-12-24T06:00:00Z")
+        .contains("muted", expiry)
+        .satisfies("muted", only_alerted)
         .has_count("open_windows", 1)
         .equals("open_windows.0.ends_at", "2026-12-24T05:00:00Z");
 
@@ -939,7 +995,122 @@ async fn masalah_and_beranda_say_until_when_a_problem_is_muted(app: Application)
         .acting_as(&admin)
         .await
         .assert_inertia()
-        .missing(&key);
+        .has_count("muted", 0);
+
+    Ok(())
+}
+
+/// A store of Toko Maju on its server, whose second copy failed, which Layer8 alerts about.
+async fn store_whose_copy_failed(toko: &Side) -> laravel::Result<DataStore> {
+    let store = create!(DataStore {
+        name: "db-toko",
+        kind: "postgresql"
+    })
+    .await?;
+    relate(&store, RelationType::BelongsToProject, &toko.project).await?;
+    relate(&store, RelationType::RunsOn, &toko.server).await?;
+    let [first, second] = [
+        create!(BackupDestination {
+            name: "R2",
+            kind: DestinationKind::S3,
+            config: ""
+        })
+        .await?,
+        create!(BackupDestination {
+            name: "B2",
+            kind: DestinationKind::S3,
+            config: ""
+        })
+        .await?,
+    ];
+    let plan = create!(BackupPlan {
+        data_store_id: store.id,
+        compute_node_id: toko.server.id,
+        backup_destination_id: first.id,
+        copy_destination_id: second.id,
+        engine: Engine::Postgres,
+        frequency: Frequency::Daily,
+        hour: 2,
+        timezone: "Asia/Jakarta",
+        keep_days: 7,
+    })
+    .await?;
+    let now = laravel::now().timestamp();
+    let backup = create!(Backup {
+        backup_plan_id: plan.id,
+        backup_destination_id: first.id,
+        status: BackupStatus::Succeeded,
+        started_at: now,
+        finished_at: now,
+    })
+    .await?;
+    create!(BackupCopy {
+        backup_id: backup.id,
+        backup_plan_id: plan.id,
+        backup_destination_id: second.id,
+        status: CopyStatus::Failed,
+        tries: 3,
+        failure: Some("the storage refused the key".to_owned()),
+        finished_at: now,
+        created_at: now,
+    })
+    .await?;
+
+    Ok(store)
+}
+
+#[laravel::test]
+async fn masalah_and_beranda_mark_what_a_window_over_a_server_project_client_or_everything_mutes(
+    app: Application,
+) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    app.travel_to(at("2026-12-24T03:00:00Z"));
+    let (toko, _) = two_sides().await?;
+    let store = store_whose_copy_failed(&toko).await?;
+    let copy_failed = |until: &str| json!({ "subject": format!("data_store:{}", store.id), "code": "backup_copy_failed", "until": until });
+    let marked_on_both_pages = async |mark: Value| {
+        for page in ["/problems", "/"] {
+            app.get(page)
+                .acting_as(&admin)
+                .await
+                .assert_inertia()
+                .contains("muted", mark.clone());
+        }
+    };
+
+    for target in [
+        json!({ "compute_node_id": toko.server.id }),
+        json!({ "project_id": toko.project.id }),
+        json!({ "client_id": toko.client.id }),
+        json!({ "everything": true }),
+    ] {
+        MaintenanceWindow::query()
+            .filter(MaintenanceWindow::id.gt(0))
+            .delete()
+            .await?;
+        let mut fields = target;
+        fields["ends_at"] = json!("2026-12-24T05:00:00Z");
+        mute(&app, &admin, fields).await?;
+        marked_on_both_pages(copy_failed("2026-12-24T05:00:00Z")).await;
+    }
+
+    MaintenanceWindow::query()
+        .filter(MaintenanceWindow::id.gt(0))
+        .delete()
+        .await?;
+    mute(
+        &app,
+        &admin,
+        json!({ "compute_node_id": toko.server.id, "ends_at": "2026-12-24T05:00:00Z" }),
+    )
+    .await?;
+    mute(
+        &app,
+        &admin,
+        json!({ "client_id": toko.client.id, "ends_at": "2026-12-24T07:00:00Z" }),
+    )
+    .await?;
+    marked_on_both_pages(copy_failed("2026-12-24T07:00:00Z")).await;
 
     Ok(())
 }

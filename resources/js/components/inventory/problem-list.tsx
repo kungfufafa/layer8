@@ -62,7 +62,7 @@ export function AdminProblems({ problems }: { problems: AdminProblem[] }) {
                         <div className="min-w-0 flex-1">
                             <p className="wrap-anywhere">{title}</p>
                             <p className="text-xs whitespace-pre-line wrap-anywhere text-muted-foreground">{hint}</p>
-                            <MutedNote subject={problem.subject} />
+                            <MutedNote subject={problem.subject} code={problem.code} />
                         </div>
                         <Button
                             variant="outline"

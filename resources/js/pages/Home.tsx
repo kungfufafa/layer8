@@ -361,7 +361,7 @@ function Attention({ problems, apart, rest }: AttentionProps) {
                                     <div className="min-w-0 flex-1">
                                         <p className="wrap-anywhere">{title}</p>
                                         <p className="text-xs wrap-anywhere text-muted-foreground">{hint}</p>
-                                        <MutedNote subject={`${keyOf(problem.entity)}/${problem.code}`} />
+                                        <MutedNote subject={keyOf(problem.entity)} code={problem.code} />
                                     </div>
                                     <ProblemAction problem={problem} />
                                 </li>

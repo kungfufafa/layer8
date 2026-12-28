@@ -2,13 +2,12 @@
 //! Layer8 would speak, so that a server that moves to another client during a window follows its new client from
 //! then on, and a window never mutes what its author may not change.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap};
 
 use laravel::time::Timestamp;
 use serde::Serialize;
-use serde_json::json;
 
-use crate::graph::{AdminProblem, Graph, Interruption, Problem};
+use crate::graph::{AdminProblem, Graph, Interruption, Problem, ProblemCode};
 use crate::models::{Clearance, DataStore, EntityKey, EntityType, MaintenanceWindow, Role, Subdomain, User};
 
 /// Maintenance windows, each with whoever answers for it: the person who made it or changed it last, with the
@@ -89,37 +88,50 @@ impl Windows {
     }
 }
 
-/// Until when what a page lists is muted, by the key that the page knows it by, for what Layer8 alerts about. A
-/// problem of an item goes by the item and its code, such as `subscription:3/subscription_expiry`, since the item
-/// may have problems that are never alerted beside it. Coverage is read in the whole inventory, so that what
-/// someone sees on a server that they don't see is marked too, without naming the server.
+/// Until when something that a page lists stays muted, for what Layer8 alerts about.
+#[derive(Debug, Serialize)]
+pub struct MutedMark {
+    /// What the page lists it by, such as `subscription:3`, `backup_destination:2`, or `process:worker`.
+    pub subject: String,
+    /// The problem, since an item may have problems that are never alerted beside one that is.
+    pub code: Option<ProblemCode>,
+    pub until: Timestamp,
+}
+
+/// The marks of what a page lists that a window mutes now. A problem of an item goes by the item itself, and
+/// what isn't one by what alerts remember it by. Coverage is read in the whole inventory, so that what someone
+/// sees on a server that they don't see is marked too, without naming the server.
 pub async fn muted_marks(
     problems: &[Problem],
     apart: &[AdminProblem],
     interruptions: &[Interruption<'_>],
-) -> laravel::Result<BTreeMap<String, Timestamp>> {
+) -> laravel::Result<Vec<MutedMark>> {
     let now = laravel::now().timestamp();
     let windows = Windows::ending_after(now).await?;
     if !windows.iter().any(|window| window.is_open_at(now)) {
-        return Ok(BTreeMap::new());
+        return Ok(Vec::new());
     }
 
     let whole = Graph::as_found().await?;
-    let keys = problems
+    let listed = problems
         .iter()
         .filter(|problem| problem.code.is_alerted())
-        .map(|problem| {
-            let code = json!(problem.code);
-            format!("{}/{}", problem.entity, code.as_str().unwrap_or_default())
-        })
-        .chain(apart.iter().map(|problem| problem.subject.clone()))
-        .chain(interruptions.iter().map(Interruption::key));
+        .map(|problem| (problem.entity.to_string(), Some(problem.code), Some(problem.entity)))
+        .chain(apart.iter().map(|problem| {
+            let item = whole.item_of(&problem.subject);
+            (problem.subject.clone(), Some(problem.code), item)
+        }))
+        .chain(interruptions.iter().map(|interruption| {
+            let key = interruption.key();
+            let item = whole.item_of(&key);
+            (key, None, item)
+        }));
 
-    Ok(keys
-        .filter_map(|key| {
-            let until = whole.muted_until(&windows, whole.item_of(&key), now)?;
+    Ok(listed
+        .filter_map(|(subject, code, item)| {
+            let until = whole.muted_until(&windows, item, now)?;
 
-            Some((key, until))
+            Some(MutedMark { subject, code, until })
         })
         .collect())
 }
