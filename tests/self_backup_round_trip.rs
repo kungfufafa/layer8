@@ -1,5 +1,4 @@
-//! Backs Layer8's own database up and restores it for real, with the programs of its engine. Only the
-//! storage is a folder that stands in for `rclone`.
+//! Backs Layer8's own database up and restores it with the programs of its engine.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -65,6 +64,10 @@ fn held_database() -> Application {
 
 fn encrypted_database() -> Application {
     database_named("layer8_round_trip_encrypted")
+}
+
+fn rclone_database() -> Application {
+    database_named("layer8_round_trip_rclone")
 }
 
 fn missing_database() -> Application {
@@ -346,6 +349,74 @@ async fn rows() -> laravel::Result<Value> {
         "storages": BackupDestination::query().order_by(BackupDestination::id).get().await?,
         "history": Change::query().order_by(Change::id).get().await?,
     }))
+}
+
+#[laravel::test(app = rclone_database)]
+#[ignore = "CI runs this with the rclone from the production image"]
+async fn real_rclone_backs_up_copies_and_restores(app: Application) -> laravel::Result<()> {
+    use app::support::rclone::Storage;
+
+    app.command("migrate:fresh --force").await.assert_successful();
+    let root = TempDir::new()?;
+    let folder = |name: &str| root.path().join(name).display().to_string().replace('\\', "/");
+    let local = Storage::open(CONFIG, &folder("local"))?;
+    let archive = "server/one.tar.gz";
+    let receive = |text: &str| {
+        local.receive(
+            vec!["printf".into(), "%s".into(), text.into()],
+            archive,
+            |_, error| error.to_owned(),
+        )
+    };
+    assert_eq!(receive("original").await.unwrap().size, 8);
+    assert!(receive("replacement").await.is_err());
+    assert_eq!(local.read(archive, 0).await.unwrap(), b"original");
+
+    let _turn = RESTORES.lock().await;
+    let earlier_copies = previous_copies();
+    User::factory().create().await?;
+    let first = create!(BackupDestination {
+        name: "Pertama",
+        kind: DestinationKind::Other,
+        config: crypt::encrypt_string(CONFIG)?,
+        folder: folder("first"),
+    })
+    .await?;
+    let mut second = create!(BackupDestination {
+        name: "Kedua",
+        kind: DestinationKind::Other,
+        config: crypt::encrypt_string(CONFIG)?,
+        folder: folder("second"),
+    })
+    .await?;
+    let key = BackupKey::keep(&second, &CryptKey::random()?).await?;
+    update!(second { encryption_key_id: key.id }).await?;
+    create!(SelfBackupPlan {
+        backup_destination_id: first.id,
+        copy_destination_id: second.id,
+        frequency: Frequency::Daily,
+        hour: 2,
+        timezone: "Asia/Jakarta",
+        keep_days: 7,
+    })
+    .await?;
+    let kept = rows().await?;
+    app.command("db:backup").await.assert_successful();
+    let copy = BackupCopy::query().first_or_fail().await?;
+    assert_eq!(copy.status, CopyStatus::Succeeded, "{:?}", copy.failure);
+    let path = SelfBackup::latest().await?.unwrap().path.unwrap();
+    let name = path.strip_prefix("layer8/").unwrap();
+    for (storage, suffix) in [("Pertama", ""), ("Kedua", ".bin")] {
+        User::factory().create().await?;
+        app.command(&format!("db:restore {name}{suffix} --storage={storage} --force"))
+            .await
+            .assert_successful();
+        assert_eq!(rows().await?, kept, "{storage}");
+    }
+    for copy in previous_copies().difference(&earlier_copies) {
+        fs::remove_file(copy)?;
+    }
+    Ok(())
 }
 
 #[laravel::test(app = own_database)]

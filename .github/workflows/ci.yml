@@ -124,6 +124,17 @@ jobs:
             - name: Test
               run: cargo test
 
+            - name: Back up, copy and restore with the rclone shipped in Layer8
+              if: matrix.database == 'SQLite'
+              run: |
+                  image=$(awk '$1 == "FROM" && $4 == "rclone" {print $2}' Dockerfile)
+                  container=$(docker create "$image")
+                  trap 'docker rm "$container"' EXIT
+                  docker cp "$container:/usr/local/bin/rclone" "$RUNNER_TEMP/rclone"
+                  export PATH="$RUNNER_TEMP:$PATH"
+                  rclone version
+                  cargo test --test self_backup_round_trip real_rclone_backs_up_copies_and_restores -- --ignored --exact
+
             - name: Ansible reads /api/v1/ansible as Layer8 wrote it, and runs nothing that people typed
               if: matrix.database == 'SQLite'
               env:
