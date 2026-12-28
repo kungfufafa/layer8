@@ -1,18 +1,19 @@
 //! Copies between storages. `rclone` is faked with a folder of this computer for each server, and its copy copies
 //! the listed files between them and tells of each one as `rclone` does.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use app::actions::look_after_transfers;
 use app::ai::agents::Assistant;
+use app::graph::Graph;
 use app::jobs::CopyFiles;
 use app::models::{
-    Access, AiConnection, AiProvider, BackupDestination, Change, ChangeAction, ConversationMessage, DestinationKind,
-    Heartbeat, LeftOut, LeftOutReason, Process, Role, StorageAbility, StoragePermission, StorageTransfer, SubjectType,
-    TransferFailure, TransferStatus, User,
+    Access, AiConnection, AiProvider, BackupDestination, Change, ChangeAction, Clearance, ConversationMessage,
+    DestinationKind, Heartbeat, LeftOut, LeftOutReason, Process, Role, StorageAbility, StoragePermission,
+    StorageTransfer, SubjectType, TransferFailure, TransferStatus, User,
 };
 use laravel::ai::Agent;
 use laravel::crypt;
@@ -131,11 +132,21 @@ fn rclone(folders: &BTreeMap<String, PathBuf>, settings: &Settings, process: &In
             None => missing(),
         },
         ["lsjson", "--stat", "--no-mimetype", "--", target] => {
-            let target = local(target);
+            let path = local(target);
 
-            match target.exists() {
-                true => process::result().output(told(target.parent().expect("in a folder"), &target).to_string()),
-                false => process::result().exit_code(3),
+            match (path.exists(), path.is_dir()) {
+                (true, true) => process::result().output(
+                    json!({
+                        "Path": "",
+                        "Name": "",
+                        "Size": -1,
+                        "ModTime": "2026-12-27T10:00:00+07:00",
+                        "IsDir": true,
+                    })
+                    .to_string(),
+                ),
+                (true, false) => process::result().output(told(path.parent().expect("in a folder"), &path).to_string()),
+                (false, _) => process::result().exit_code(3),
             }
         }
         ["deletefile", "--", target] => match fs::remove_file(local(target)) {
@@ -267,9 +278,19 @@ fn told(folder: &Path, path: &Path) -> Value {
 }
 
 async fn storage(name: &str, config: &str, folder: &str, access: Access) -> laravel::Result<BackupDestination> {
+    storage_kind(name, DestinationKind::Sftp, config, folder, access).await
+}
+
+async fn storage_kind(
+    name: &str,
+    kind: DestinationKind,
+    config: &str,
+    folder: &str,
+    access: Access,
+) -> laravel::Result<BackupDestination> {
     create!(BackupDestination {
         name,
-        kind: DestinationKind::Sftp,
+        kind,
         config: crypt::encrypt_string(config)?,
         folder,
         access,
@@ -611,7 +632,7 @@ async fn a_copy_between_twin_storages_keeps_the_source(app: Application) -> lara
     let rooted = storage("Kantor akar", OFFICE, "/arsip", Access::AllFiles).await?;
     ask(&app, &admin, (&office, "arsip/catatan.txt"), (&rooted, "arsip"), true)
         .await
-        .assert_invalid_messages(&[("target_folder", refused)]);
+        .assert_valid(&[]);
     assert_eq!(
         servers.read("fil", "arsip/catatan.txt").as_deref(),
         Some("catatan rapat")
@@ -774,7 +795,7 @@ async fn nobody_copies_into_backups_and_others_copy_none_out(app: Application) -
     .assert_invalid_messages(&[("target_folder", "sudah tidak ada")]);
     ask(&app, &manager, (&depot, "layer8"), (&depot, "simpan"), false)
         .await
-        .assert_invalid_messages(&[("target_folder", "Salinan tidak bisa ditaruh di sana")]);
+        .assert_invalid_messages(&[("target_folder", "sudah tidak ada")]);
     ask(&app, &manager, (&office, "arsip/layer8"), (&depot, "masuk"), false)
         .await
         .assert_invalid_messages(&[("source_path", "Ini sudah tidak ada")]);
@@ -1419,6 +1440,270 @@ async fn a_worker_for_copies_is_missed_only_once_it_ran(app: Application) -> lar
         .await?;
     assert_eq!(Process::stopped(&Heartbeat::query().get().await?), [Process::Copier]);
     assert_eq!(shown(&app, &admin, &depot).await["waits_for_worker"], true);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_empty_folder_is_found_and_can_be_copied(app: Application) -> laravel::Result<()> {
+    let servers = Servers::new();
+    fs::create_dir_all(servers.office.path().join("arsip/kosong"))?;
+    fs::create_dir_all(servers.depot.path().join("kosong"))?;
+    let (_rclone, _) = servers.fake();
+    let (office, depot) = (office().await?, depot().await?);
+    let admin = User::factory().create().await?;
+
+    let into_empty = copy(&app, &admin, (&office, "arsip/catatan.txt"), (&depot, "kosong"), false).await?;
+    assert_eq!(into_empty.status, TransferStatus::Succeeded);
+    assert_eq!(
+        servers.read("gudang", "kosong/catatan.txt").as_deref(),
+        Some("catatan rapat")
+    );
+
+    let empty = copy(&app, &admin, (&office, "arsip/kosong"), (&depot, "masuk"), false).await?;
+    assert_eq!(empty.status, TransferStatus::Succeeded);
+    assert!(servers.depot.path().join("masuk/kosong").is_dir());
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn ordinary_copies_between_storages_that_may_share_a_host_are_allowed(app: Application) -> laravel::Result<()> {
+    let servers = Servers::new();
+    servers.write("gudang", &[("bucket/masuk/.keep", "x")]);
+    let (_rclone, _) = servers.fake();
+    let sftp = storage_kind(
+        "SFTP Lokal",
+        DestinationKind::Sftp,
+        "[fil]\ntype = sftp\nhost = 127.0.0.1\nport = 2222\nuser = alice\n",
+        "arsip",
+        Access::AllFiles,
+    )
+    .await?;
+    let s3 = storage_kind(
+        "S3 Lokal",
+        DestinationKind::S3,
+        "[gudang]\ntype = s3\nprovider = Other\nendpoint = http://127.0.0.1:9000\naccess_key_id = a\nsecret_access_key = b\n",
+        "bucket/masuk",
+        Access::AllFiles,
+    )
+    .await?;
+    let other = storage(
+        "Server B",
+        "[gudang]\ntype = sftp\nhost = depot.example\nuser = bob\n",
+        "simpan",
+        Access::AllFiles,
+    )
+    .await?;
+    let drive_from = storage_kind(
+        "Drive A",
+        DestinationKind::Drive,
+        "[fil]\ntype = drive\ntoken = {\"access_token\":\"a\"}\n",
+        "",
+        Access::AllFiles,
+    )
+    .await?;
+    let drive_to = storage_kind(
+        "Drive B",
+        DestinationKind::Drive,
+        "[gudang]\ntype = drive\ntoken = {\"access_token\":\"b\"}\n",
+        "",
+        Access::AllFiles,
+    )
+    .await?;
+    let admin = User::factory().create().await?;
+
+    let to_s3 = copy(&app, &admin, (&sftp, "arsip/catatan.txt"), (&s3, ""), false).await?;
+    assert_eq!(to_s3.status, TransferStatus::Succeeded);
+    let to_other = copy(&app, &admin, (&sftp, "arsip/catatan.txt"), (&other, "simpan"), false).await?;
+    assert_eq!(to_other.status, TransferStatus::Succeeded);
+    let between_drives = copy(&app, &admin, (&drive_from, "arsip"), (&drive_to, ""), false).await?;
+    assert_eq!(between_drives.status, TransferStatus::Succeeded);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_hidden_folder_is_answered_like_a_missing_one(app: Application) -> laravel::Result<()> {
+    let servers = Servers::new();
+    servers.write(
+        "fil",
+        &[
+            ("arsip/catatan.txt", "umum"),
+            ("arsip/rahasia-klien/layer8/layer8-2026.sqlite.gz", "cadangan rahasia"),
+            (NAMED_LIKE_A_BACKUP, "cadangan terlupakan"),
+        ],
+    );
+    let (_rclone, _) = servers.fake();
+    let office = storage("Kantor", OFFICE, "arsip/rahasia-klien", Access::AllFiles).await?;
+    let depot = depot().await?;
+    let asker = given(
+        Role::Editor,
+        &[(&office, StorageAbility::View), (&depot, StorageAbility::Manage)],
+    )
+    .await?;
+
+    app.get(format!(
+        "/backup-destinations/{}/size?path=arsip/rahasia-klien",
+        office.id
+    ))
+    .acting_as(&asker)
+    .await
+    .assert_not_found();
+    app.get(format!("/backup-destinations/{}/size?path=arsip/tidak-ada", office.id))
+        .acting_as(&asker)
+        .await
+        .assert_not_found();
+    ask(&app, &asker, (&office, "arsip/rahasia-klien"), (&depot, "masuk"), false)
+        .await
+        .assert_invalid_messages(&[("source_path", "Ini sudah tidak ada")]);
+    app.get(format!(
+        "/backup-destinations/{}/size?path=arsip/catatan/layer8",
+        office.id
+    ))
+    .acting_as(&asker)
+    .await
+    .assert_not_found();
+
+    let transfer = copy(&app, &asker, (&office, "arsip"), (&depot, "masuk"), false).await?;
+    assert_eq!(transfer.status, TransferStatus::Succeeded);
+    assert!(!servers.depot.path().join("masuk/arsip/rahasia-klien").exists());
+    assert!(!servers.depot.path().join("masuk/arsip/catatan/layer8").exists());
+    assert_eq!(
+        servers.read("gudang", "masuk/arsip/catatan.txt").as_deref(),
+        Some("umum")
+    );
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_file_copy_into_the_root_leaves_unrelated_folders_alone(app: Application) -> laravel::Result<()> {
+    let servers = Servers::new();
+    servers.write("gudang", &[("folder-lain/a.txt", "lain")]);
+    let (rclone, _) = servers.fake();
+    let (office, depot) = (office().await?, depot().await?);
+    let admin = User::factory().create().await?;
+
+    let transfer = copy(&app, &admin, (&office, "arsip/catatan.txt"), (&depot, ""), false).await?;
+    assert_eq!(transfer.status, TransferStatus::Succeeded);
+    rclone.assert_not_ran("rclone lsjson -R --no-mimetype -- gudang:*");
+    assert_eq!(servers.read("gudang", "catatan.txt").as_deref(), Some("catatan rapat"));
+    assert_eq!(servers.read("gudang", "folder-lain/a.txt").as_deref(), Some("lain"));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn copying_a_tree_of_files_lets_rclone_create_their_parent_folders(app: Application) -> laravel::Result<()> {
+    let servers = Servers::new();
+    for i in 0..10 {
+        servers.write("fil", &[(&format!("arsip/pohon/cabang-{i}/dalam/berkas.txt"), "isi")]);
+    }
+    let (rclone, _) = servers.fake();
+    let (office, depot) = (office().await?, depot().await?);
+    let admin = User::factory().create().await?;
+
+    let transfer = copy(&app, &admin, (&office, "arsip/pohon"), (&depot, "masuk"), false).await?;
+    assert_eq!(transfer.status, TransferStatus::Succeeded);
+    assert_eq!(transfer.files_done, 10);
+    rclone.assert_not_ran("rclone mkdir *");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn leftover_cleanup_keeps_files_that_rclone_did_not_write(app: Application) -> laravel::Result<()> {
+    let servers = Servers::new();
+    let (_rclone, _) = servers.fake();
+    let (office, depot) = (office().await?, depot().await?);
+    let admin = User::factory().create().await?;
+    let _queue = queue::fake();
+    ask(&app, &admin, (&office, "arsip/laporan"), (&depot, "masuk"), false)
+        .await
+        .assert_valid(&[]);
+    let transfer = latest().await?;
+    let suffix = partial_of(transfer.id, 1);
+    let sibling = format!("masuk/lain/2026.pdf.abcd1234{suffix}");
+    let bare = format!("masuk/laporan/2026.pdf{suffix}");
+    let unrelated = format!("masuk/laporan/dokumen.abcd1234{suffix}");
+    let backed_up = format!("masuk/laporan/layer8/2026.pdf.abcd1234{suffix}");
+    let own = format!("masuk/laporan/2026.pdf.abcd1234{suffix}");
+    let copied = format!("masuk/laporan/bulanan/januari.pdf.abcd1234{suffix}");
+    servers.write(
+        "fil",
+        &[(&format!("arsip/{}", &copied["masuk/".len()..]), "berkas asli")],
+    );
+    servers.write(
+        "gudang",
+        &[
+            (&sibling, "folder lain"),
+            (&bare, "tanpa tanda"),
+            (&unrelated, "nama lain"),
+            (&backed_up, "cadangan"),
+            (&own, "sisa sendiri"),
+            (&copied, "sudah ada"),
+        ],
+    );
+
+    app.job(CopyFiles { transfer }).await.assert_succeeded();
+
+    assert_eq!(servers.read("gudang", &sibling).as_deref(), Some("folder lain"));
+    assert_eq!(servers.read("gudang", &bare).as_deref(), Some("tanpa tanda"));
+    assert_eq!(servers.read("gudang", &unrelated).as_deref(), Some("nama lain"));
+    assert_eq!(servers.read("gudang", &backed_up).as_deref(), Some("cadangan"));
+    assert_eq!(servers.read("gudang", &copied).as_deref(), Some("sudah ada"));
+    assert_eq!(servers.read("gudang", &own), None);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn copy_history_and_retry_follow_the_person_who_asks(app: Application) -> laravel::Result<()> {
+    let servers = Servers::new();
+    let (_rclone, _) = servers.fake();
+    let (office, mut depot) = (office().await?, depot().await?);
+    let admin = User::factory().create().await?;
+    let editor = given(Role::Editor, &[(&depot, StorageAbility::Manage)]).await?;
+    copy(&app, &admin, (&office, "arsip/laporan"), (&depot, "masuk"), false).await?;
+
+    let change = Change::query()
+        .filter(Change::action.eq(ChangeAction::Copy))
+        .first()
+        .await?
+        .unwrap();
+    let admin_clearance = Clearance::of(&admin).await?;
+    let graph = Graph::load_for(&admin_clearance).await?;
+    let told = graph.told(change, &HashMap::new(), &admin_clearance);
+    assert!(told.summary.contains("laporan dari Kantor"), "{}", told.summary);
+
+    update!(depot { name: "Gudang Baru" }).await?;
+    let page = app.get("/changes?kind=storage").acting_as(&editor).await;
+    let changes = page.assert_inertia().prop("changes").cloned().unwrap_or_default();
+    assert_eq!(changes["data"][0]["summary"], "Sebuah berkas disalin di Gudang Baru.");
+    assert_eq!(changes["data"][0]["subject_name"], "Gudang Baru");
+
+    let mut demoted = given(
+        Role::Editor,
+        &[(&office, StorageAbility::View), (&depot, StorageAbility::Manage)],
+    )
+    .await?;
+    let _queue = queue::fake();
+    ask(&app, &demoted, (&office, "arsip/catatan.txt"), (&depot, "masuk"), false)
+        .await
+        .assert_valid(&[]);
+    let transfer = latest().await?;
+    app.delete(format!("/storage-transfers/{}", transfer.id))
+        .acting_as(&demoted)
+        .await
+        .assert_redirect();
+    update!(demoted { role: Role::Viewer }).await?;
+    let seen = shown(&app, &demoted, &depot).await;
+    assert_eq!(seen["transfers"][0]["may_retry"], false);
+    app.post(format!("/storage-transfers/{}/retry", transfer.id))
+        .acting_as(&demoted)
+        .await
+        .assert_forbidden();
 
     Ok(())
 }

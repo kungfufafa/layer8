@@ -75,6 +75,7 @@ pub struct ShownTransfer {
     pub left_out: Vec<ShownLeftOut>,
     pub left_out_count: u64,
     pub is_stopping: bool,
+    pub may_retry: bool,
     pub created_at: Timestamp,
     pub finished_at: Option<Timestamp>,
 }
@@ -381,15 +382,19 @@ pub async fn transfers_seen(access: &Clearance, user: &User, storage: u64) -> la
         .into_iter()
         .filter(|transfer| transfer.is_seen_by(access, user.id))
         .collect();
-    let names: BTreeMap<u64, String> = BackupDestination::query()
+    let storages: BTreeMap<u64, BackupDestination> = BackupDestination::query()
         .get()
         .await?
         .into_iter()
-        .map(|storage| (storage.id, storage.name))
+        .map(|storage| (storage.id, storage))
         .collect();
     let name_of = |id: Option<u64>, kept: &str| {
-        id.and_then(|id| names.get(&id).cloned())
+        id.and_then(|id| storages.get(&id).map(|storage| storage.name.clone()))
             .unwrap_or_else(|| kept.to_owned())
+    };
+    let may_browse = |id: Option<u64>| {
+        id.and_then(|id| storages.get(&id))
+            .is_some_and(|storage| storage.may_be_browsed_by(access))
     };
     let is_admin = access.role == Role::Admin;
 
@@ -425,6 +430,13 @@ pub async fn transfers_seen(access: &Clearance, user: &User, storage: u64) -> la
                     .collect(),
                 left_out_count: transfer.left_out_count,
                 is_stopping: transfer.is_busy() && transfer.cancel_requested_at.is_some(),
+                may_retry: transfer.may_be_retried()
+                    && transfer.user_id.is_some()
+                    && may_browse(transfer.source_destination_id)
+                    && may_browse(transfer.target_destination_id)
+                    && transfer
+                        .target_destination_id
+                        .is_some_and(|id| access.may_manage_storage(id)),
                 created_at: transfer.created_at,
                 finished_at: transfer.finished_at,
             })
@@ -482,7 +494,8 @@ async fn run(transfer: &StorageTransfer, tally: &mut Tally) -> laravel::Result<E
     if lands_on_itself(&from, &path, &to, &result).await? {
         return Ok(Ended::Failed(TransferFailure::Failed, None));
     }
-    let standing = match alive(transfer, to.present(&folder)).await?? {
+    let to_list = if transfer.is_folder { &result } else { &folder };
+    let standing = match alive(transfer, to.present(to_list, transfer.is_folder)).await? {
         Ok(standing) => standing,
         Err(told) => return Ok(Ended::Failed(TransferFailure::Unreachable, Some(told))),
     };
@@ -492,8 +505,16 @@ async fn run(transfer: &StorageTransfer, tally: &mut Tally) -> laravel::Result<E
         .filter_map(|path| relative(path, &folder))
         .filter(|path| tally.planned.contains_key(path))
         .collect();
-    to.forget(&left_parts(&standing, &folder, transfer.id, None)).await;
-    if let Err(told) = make_folders(&mut to, &tally.folders).await? {
+    to.forget(&left_parts(
+        &standing,
+        &folder,
+        &tally.planned,
+        &to,
+        transfer.id,
+        1..=TRANSFER_TRIES,
+    ))
+    .await;
+    if let Err(told) = make_folders(&mut to, &tally.folders, &tally.planned, &folder).await? {
         return Ok(Ended::Failed(TransferFailure::Unreachable, Some(told)));
     }
 
@@ -541,10 +562,17 @@ async fn run(transfer: &StorageTransfer, tally: &mut Tally) -> laravel::Result<E
     keep_settings(&mut to, &target_config).await?;
 
     if !matches!(ended, Ended::Succeeded | Ended::Taken)
-        && let Ok(Ok(standing)) = to.present(&folder).await
+        && let Ok(standing) = to.present(to_list, transfer.is_folder).await
     {
-        to.forget(&left_parts(&standing, &folder, transfer.id, Some(transfer.tries)))
-            .await;
+        to.forget(&left_parts(
+            &standing,
+            &folder,
+            &tally.planned,
+            &to,
+            transfer.id,
+            transfer.tries..=transfer.tries,
+        ))
+        .await;
     }
 
     Ok(ended)
@@ -761,31 +789,32 @@ fn partial_suffix(transfer: u64, tries: i32) -> String {
     )
 }
 
-fn left_parts(present: &[StoragePath], folder: &StoragePath, transfer: u64, tries: Option<i32>) -> Vec<StoragePath> {
+fn left_parts(
+    present: &[StoragePath],
+    folder: &StoragePath,
+    planned: &BTreeMap<String, Option<u64>>,
+    to: &Files,
+    transfer_id: u64,
+    tries: std::ops::RangeInclusive<i32>,
+) -> Vec<StoragePath> {
+    let suffixes: Vec<_> = tries
+        .map(|try_number| partial_suffix(transfer_id, try_number))
+        .collect();
+
     present
         .iter()
-        .filter(|path| {
-            relative(path, folder).is_some_and(|relative| match tries {
-                Some(tries) => relative.ends_with(&partial_suffix(transfer, tries)),
-                None => is_part_of(&relative, transfer),
-            })
+        .filter_map(|path| {
+            let relative = relative(path, folder)?;
+            let stem = suffixes.iter().find_map(|suffix| relative.strip_suffix(suffix))?;
+            let (file, mark) = stem.rsplit_once('.')?;
+            (mark.len() == 8
+                && mark.bytes().all(|byte| byte.is_ascii_hexdigit())
+                && planned.contains_key(file)
+                && !planned.contains_key(&relative)
+                && to.may_receive(path))
+            .then(|| path.clone())
         })
-        .cloned()
         .collect()
-}
-
-fn is_part_of(relative: &str, transfer: u64) -> bool {
-    let Some(tail) = relative.get(relative.len().saturating_sub(16)..) else {
-        return false;
-    };
-    let id = base36(transfer, 13);
-
-    tail.len() == 16
-        && tail.starts_with('.')
-        && tail[1..14] == id
-        && tail.as_bytes()[14..]
-            .iter()
-            .all(|byte| byte.is_ascii_digit() || byte.is_ascii_lowercase())
 }
 
 fn base36(mut value: u64, width: usize) -> String {
@@ -799,12 +828,26 @@ fn base36(mut value: u64, width: usize) -> String {
     String::from_utf8(chars).unwrap_or_default()
 }
 
-async fn make_folders(to: &mut Files, folders: &[StoragePath]) -> laravel::Result<Result<(), String>> {
-    let mut folders = folders.to_vec();
-    folders.sort_by_key(|folder| folder.names().len());
-    folders.dedup();
-    for folder in folders {
-        if let Err(told) = to.make_folder(&folder).await? {
+async fn make_folders(
+    to: &mut Files,
+    folders: &[StoragePath],
+    planned: &BTreeMap<String, Option<u64>>,
+    folder: &StoragePath,
+) -> laravel::Result<Result<(), String>> {
+    let mut covered = BTreeSet::new();
+    for path in planned
+        .keys()
+        .filter_map(|path| folder.below(path))
+        .chain(folders.iter().cloned())
+    {
+        covered.extend(path.folders_in(folder));
+    }
+    for folder in folders
+        .iter()
+        .filter(|path| !covered.contains(*path))
+        .collect::<BTreeSet<_>>()
+    {
+        if let Err(told) = to.make_folder(folder).await? {
             return Ok(Err(told));
         }
     }
@@ -818,8 +861,6 @@ fn relative(path: &StoragePath, folder: &StoragePath) -> Option<String> {
         .then(|| path.names()[folder.names().len()..].join("/"))
 }
 
-/// Whether a copy would land on or inside what it copies, or what it copies lies inside where it lands, also where
-/// two storages reach one place. Where that can't be told, the copy is refused.
 async fn lands_on_itself(from: &Files, path: &StoragePath, to: &Files, result: &StoragePath) -> laravel::Result<bool> {
     let overlap = |one: &[String], other: &[String]| one.starts_with(other) || other.starts_with(one);
 
@@ -828,8 +869,17 @@ async fn lands_on_itself(from: &Files, path: &StoragePath, to: &Files, result: &
     }
 
     let (place, other) = (from.place()?, to.place()?);
+    if place.has_unnamed_root() && other.has_unnamed_root() {
+        let root_settings = |files: &Files| -> laravel::Result<_> {
+            let (config, _) = files.reach()?;
+
+            Ok(rclone::remote_name(&config).and_then(|name| rclone::sections(&config).remove(&name)))
+        };
+        if root_settings(from)? != root_settings(to)? {
+            return Ok(false);
+        }
+    }
     match alignment_of(&place, &other).await {
-        None => Ok(false),
         Some(Alignment::Same) if place.reads_like(&other) => {
             let full = |place: &Place, path: &StoragePath| -> Vec<String> {
                 let start = place.through.as_ref().map_or(&place.names, |through| &through.names);
@@ -843,7 +893,7 @@ async fn lands_on_itself(from: &Files, path: &StoragePath, to: &Files, result: &
 
             Ok(overlap(&full(&place, path), &full(&other, result)))
         }
-        Some(_) => Ok(true),
+        _ => Ok(false),
     }
 }
 

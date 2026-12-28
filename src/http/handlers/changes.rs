@@ -48,8 +48,9 @@ pub async fn index(
     Query(filters): Query<ChangeFilters>,
 ) -> laravel::Result<Page> {
     let may_edit = user.role != Role::Viewer;
+    let access = Clearance::current()?;
     let graph = Graph::visible().await?;
-    let seen = graph.history(&Clearance::current()?).await?;
+    let seen = graph.history(&access).await?;
     let changes = history(&filters, seen.rows())?
         .paginate(PER_PAGE)
         .await?
@@ -57,6 +58,7 @@ pub async fn index(
             graph.told(
                 if may_edit { change.opened_for_editors() } else { change },
                 seen.names(),
+                &access,
             )
         })
         .with_query_string();

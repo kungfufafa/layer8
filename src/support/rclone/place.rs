@@ -93,6 +93,26 @@ impl Place {
         }
     }
 
+    pub fn has_unnamed_root(&self) -> bool {
+        matches!(&self.host, Host::Account(account) if account.ends_with(':')) && self.base == Base::Root
+    }
+
+    pub fn shares_host(&self, other: &Place, same_address: impl Fn(&str, &str) -> bool) -> bool {
+        match (&self.host, &other.host) {
+            (Host::Computer(one), Host::Computer(two)) => {
+                one == two
+                    || self
+                        .keys
+                        .as_ref()
+                        .zip(other.keys.as_ref())
+                        .is_some_and(|(mine, theirs)| !mine.is_disjoint(theirs))
+                    || same_address(one, two)
+            }
+            (Host::Account(one), Host::Account(two)) => one == two,
+            _ => false,
+        }
+    }
+
     /// How this place lies to another one, or `None` when they're apart for certain. `same_address` tells whether
     /// the addresses of two names overlap, or `None` when it can't tell.
     pub fn alignment(&self, other: &Place, same_address: impl Fn(&str, &str) -> Option<bool>) -> Option<Alignment> {

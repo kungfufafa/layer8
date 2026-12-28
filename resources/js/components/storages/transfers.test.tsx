@@ -46,6 +46,7 @@ const copy = (changes: Partial<Transfer>): Transfer => ({
     left_out: [],
     left_out_count: 0,
     is_stopping: false,
+    may_retry: false,
     created_at: '2026-12-27T02:00:00Z',
     finished_at: '2026-12-27T02:01:00Z',
     ...changes,
@@ -100,5 +101,19 @@ describe('TransferList', () => {
         expect(screen.getByText('52 file tidak ikut tersalin')).toBeTruthy();
         expect(screen.getByText('laporan/a/b.txt')).toBeTruthy();
         expect(screen.getByText('dan 50 lainnya')).toBeTruthy();
+    });
+
+    it('offers retry only when the server allows it', () => {
+        render(
+            <TransferList
+                transfers={[copy({ status: 'failed', may_retry: true }), copy({ id: 2, status: 'cancelled' })]}
+                waits_for_worker={false}
+            />,
+        );
+        const [first, second] = screen.getAllByRole('listitem');
+
+        fireEvent.click(within(first).getByRole('button', { name: 'Coba lagi' }));
+        expect(visit).toHaveBeenCalledWith('/storage-transfers/1/retry', expect.objectContaining({ method: 'post' }));
+        expect(within(second).queryByRole('button', { name: 'Coba lagi' })).toBeNull();
     });
 });

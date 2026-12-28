@@ -348,7 +348,7 @@ pub async fn list_changes(
 
     Ok(changes
         .into_iter()
-        .map(|change| graph.told(change, seen.names()))
+        .map(|change| graph.told(change, seen.names(), &assistant.access))
         .map(|change| {
             json!({ "at": assistant.time(change.changed_at), "by": change.changed_by, "what": change.summary })
         })

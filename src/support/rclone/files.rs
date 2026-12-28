@@ -220,10 +220,16 @@ impl Storage {
             return Ok(None);
         };
 
-        // At S3 a folder is only the start of other names, so whatever isn't a file is told as a folder without
-        // a name, also when nothing is there...
+        // SFTP's empty folders and S3's missing prefixes can both return a nameless directory...
         if entry.is_folder && entry.name.is_empty() {
-            let is_there = self.entries(path).await?.is_some_and(|inside| !inside.is_empty());
+            let is_there = match path.name() {
+                None => true,
+                Some(_) if self.entries(path).await?.is_some_and(|inside| !inside.is_empty()) => true,
+                Some(name) => self
+                    .entries(&path.parent())
+                    .await?
+                    .is_some_and(|entries| entries.iter().any(|entry| entry.name == name && entry.is_folder)),
+            };
             let name = path.name().unwrap_or_default().to_owned();
 
             return Ok(is_there.then(|| FileEntry {

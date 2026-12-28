@@ -92,7 +92,7 @@ function TransferRow({ transfer }: { transfer: Transfer }) {
                         Hentikan
                     </Button>
                 )}
-                {(status === 'failed' || status === 'cancelled') && (
+                {transfer.may_retry && (
                     <Button
                         variant="outline"
                         size="sm"

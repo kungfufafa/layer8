@@ -317,9 +317,9 @@ impl Graph {
     /// every client, so they never reach someone with limits: what happened is told again from what the
     /// change is about, by its name in this graph. What its diff points at that they don't see is told
     /// without naming it.
-    pub fn told(&self, mut change: Change, gone: &HashMap<EntityKey, String>) -> Change {
+    pub fn told(&self, mut change: Change, gone: &HashMap<EntityKey, String>, access: &Clearance) -> Change {
         let Some(limited) = &self.limited else {
-            return self.told_copy(change);
+            return self.told_copy(change, access);
         };
         let item = change.entity().filter(|key| self.row(*key).is_some());
         let hidden = self.hidden_names(limited);
@@ -345,11 +345,11 @@ impl Graph {
         change
     }
 
-    fn told_copy(&self, mut change: Change) -> Change {
+    fn told_copy(&self, mut change: Change, access: &Clearance) -> Change {
         if change.action != ChangeAction::Copy {
             return change;
         }
-        if Clearance::current().is_ok_and(|access| access.role == Role::Admin) {
+        if access.role == Role::Admin {
             return change;
         }
         let name = change
@@ -359,6 +359,7 @@ impl Graph {
             .filter(|name| !name.is_empty())
             .unwrap_or_else(|| change.subject_name.clone());
         change.summary = said(ChangeAction::Copy, &name);
+        change.subject_name = name;
 
         change
     }

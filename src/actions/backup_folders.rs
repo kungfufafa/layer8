@@ -221,8 +221,13 @@ async fn server_folders(id: u64) -> laravel::Result<Vec<String>> {
 /// How two places lie to each other, with the addresses of their computers looked up where their names differ.
 pub async fn alignment_of(one: &Place, other: &Place) -> Option<Alignment> {
     let addresses = addresses_of(one, [other].into_iter()).await;
+    let shares = |one: &str, other: &str| shares_address(&addresses, one, other);
 
-    one.alignment(other, |one, other| shares_address(&addresses, one, other))
+    if !one.shares_host(other, |one, other| shares(one, other) == Some(true)) {
+        return None;
+    }
+
+    one.alignment(other, shares)
 }
 
 /// Whether two computers share an address, or `None` when one of them couldn't be looked up.
