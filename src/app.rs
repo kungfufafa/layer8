@@ -1,3 +1,5 @@
+use std::sync::{Arc, Mutex};
+
 use laravel::cookie::EncryptCookies;
 use laravel::foundation::{ApplicationBuilder, Host};
 use laravel::http::client::Client;
@@ -14,6 +16,7 @@ use crate::http::middleware::{
 };
 use crate::models::{Process, User};
 use crate::routes;
+use crate::support::logging;
 use crate::support::smtp::SmtpTransport;
 
 /// The machine itself and private networks, where a reverse proxy or a container calls from.
@@ -29,7 +32,18 @@ const PROXIES: [&str; 6] = [
 laravel::db::migrations!(fn migrations = "database/migrations");
 
 pub fn configure() -> ApplicationBuilder {
+    let log_channels = Arc::new(Mutex::new(Vec::new()));
+    let saved_channels = Arc::clone(&log_channels);
+
     Application::configure()
+        .with_config(move |config, _| {
+            *saved_channels.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                logging::take_channels(&mut config.logging.channels);
+        })
+        .with_logging(move |layers, config| {
+            let channels = std::mem::take(&mut *log_channels.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
+            logging::install(layers, config, channels);
+        })
         .with_migrations(migrations())
         .with_schema(laravel::db::schema!("database/schema"))
         .with_services(|app| {

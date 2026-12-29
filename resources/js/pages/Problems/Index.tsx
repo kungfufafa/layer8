@@ -1,6 +1,7 @@
 import { IconAlertTriangle, IconCategory, IconCircleCheck, IconLink } from '@tabler/icons-react';
 import { useMemo, useState } from 'react';
 
+import { OperationalLinks } from '@/components/inventory/operational-links';
 import { ProblemAction } from '@/components/inventory/problem-action';
 import { EntityChip } from '@/components/inventory/entity-chip';
 import { AdminProblems, SeverityIcon } from '@/components/inventory/problem-list';
@@ -90,6 +91,12 @@ export default function Index({ problems, interruptions, admin_problems }: Props
                                 <p className="wrap-anywhere">{title}</p>
                                 <p className="text-xs text-muted-foreground">{hint}</p>
                                 <MutedNote subject={keyOf(problem.entity)} code={problem.code} />
+                                <OperationalLinks
+                                    runbookUrl={problem.runbook_url}
+                                    incidentUrl={problem.incident_url}
+                                    compact
+                                    className="mt-1"
+                                />
                             </div>
                             <ProblemAction problem={problem} className="ml-auto" />
                         </div>

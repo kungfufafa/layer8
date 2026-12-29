@@ -11,7 +11,9 @@
             "title": "Portal (Production, /srv/portal) web: hanya satu instance",
             "text": "Aplikasi tier 1 ikut mati kalau instance ini mati.",
             "since": null,
-            "runbook": "https://github.com/kungfufafa/layer8/blob/main/docs/masalah.md#spof_instance"
+            "runbook": "https://github.com/kungfufafa/layer8/blob/main/docs/masalah.md#spof_instance",
+            "runbook_url": "https://wiki.example.com/runbook/portal-web",
+            "incident_url": "https://insiden.example.com/portal-web"
         },
         {
             "code": "tier1_single_pic",
@@ -24,7 +26,9 @@
             "title": "Portal (Production, /srv/portal): PIC-nya hanya PIC utama",
             "text": "Aplikasi tier 1 sebaiknya punya PIC cadangan.",
             "since": null,
-            "runbook": "https://github.com/kungfufafa/layer8/blob/main/docs/masalah.md#tier1_single_pic"
+            "runbook": "https://github.com/kungfufafa/layer8/blob/main/docs/masalah.md#tier1_single_pic",
+            "runbook_url": null,
+            "incident_url": null
         },
         {
             "code": "paid_without_subscription",
@@ -37,7 +41,9 @@
             "title": "arsip: belum ada langganannya",
             "text": "Tambahkan langganannya, atau tandai tidak berlaku kalau memang gratis.",
             "since": null,
-            "runbook": "https://github.com/kungfufafa/layer8/blob/main/docs/masalah.md#paid_without_subscription"
+            "runbook": "https://github.com/kungfufafa/layer8/blob/main/docs/masalah.md#paid_without_subscription",
+            "runbook_url": null,
+            "incident_url": null
         },
         {
             "code": "paid_without_subscription",
@@ -50,7 +56,9 @@
             "title": "contoh.id: belum ada langganannya",
             "text": "Tambahkan langganannya, atau tandai tidak berlaku kalau memang gratis.",
             "since": null,
-            "runbook": "https://github.com/kungfufafa/layer8/blob/main/docs/masalah.md#paid_without_subscription"
+            "runbook": "https://github.com/kungfufafa/layer8/blob/main/docs/masalah.md#paid_without_subscription",
+            "runbook_url": "https://wiki.example.com/runbook/contoh-id",
+            "incident_url": "https://insiden.example.com/contoh-id"
         },
         {
             "code": "paid_without_subscription",
@@ -63,7 +71,9 @@
             "title": "db-1: belum ada langganannya",
             "text": "Tambahkan langganannya, atau tandai tidak berlaku kalau memang gratis.",
             "since": null,
-            "runbook": "https://github.com/kungfufafa/layer8/blob/main/docs/masalah.md#paid_without_subscription"
+            "runbook": "https://github.com/kungfufafa/layer8/blob/main/docs/masalah.md#paid_without_subscription",
+            "runbook_url": null,
+            "incident_url": null
         },
         {
             "code": "spof_host",
@@ -76,7 +86,9 @@
             "title": "Portal (Production, /srv/portal) web: bergantung pada satu server",
             "text": "Aplikasi tier 1 ikut mati kalau web-1 mati.",
             "since": null,
-            "runbook": "https://github.com/kungfufafa/layer8/blob/main/docs/masalah.md#spof_host"
+            "runbook": "https://github.com/kungfufafa/layer8/blob/main/docs/masalah.md#spof_host",
+            "runbook_url": "https://wiki.example.com/runbook/portal-web",
+            "incident_url": "https://insiden.example.com/portal-web"
         },
         {
             "code": "compute_type_unknown",
@@ -89,7 +101,9 @@
             "title": "arsip: jenis host belum diketahui",
             "text": "VPS, VM, atau fisik?",
             "since": null,
-            "runbook": "https://github.com/kungfufafa/layer8/blob/main/docs/masalah.md#compute_type_unknown"
+            "runbook": "https://github.com/kungfufafa/layer8/blob/main/docs/masalah.md#compute_type_unknown",
+            "runbook_url": null,
+            "incident_url": null
         },
         {
             "code": "compute_type_unknown",
@@ -102,7 +116,9 @@
             "title": "db-1: jenis host belum diketahui",
             "text": "VPS, VM, atau fisik?",
             "since": null,
-            "runbook": "https://github.com/kungfufafa/layer8/blob/main/docs/masalah.md#compute_type_unknown"
+            "runbook": "https://github.com/kungfufafa/layer8/blob/main/docs/masalah.md#compute_type_unknown",
+            "runbook_url": null,
+            "incident_url": null
         },
         {
             "code": "compute_placement_unknown",
@@ -115,7 +131,9 @@
             "title": "arsip: lokasinya belum diketahui",
             "text": "Isi lokasi sendiri, provider, atau region-nya.",
             "since": null,
-            "runbook": "https://github.com/kungfufafa/layer8/blob/main/docs/masalah.md#compute_placement_unknown"
+            "runbook": "https://github.com/kungfufafa/layer8/blob/main/docs/masalah.md#compute_placement_unknown",
+            "runbook_url": null,
+            "incident_url": null
         },
         {
             "code": "compute_placement_unknown",
@@ -128,7 +146,9 @@
             "title": "db-1: lokasinya belum diketahui",
             "text": "Isi lokasi sendiri, provider, atau region-nya.",
             "since": null,
-            "runbook": "https://github.com/kungfufafa/layer8/blob/main/docs/masalah.md#compute_placement_unknown"
+            "runbook": "https://github.com/kungfufafa/layer8/blob/main/docs/masalah.md#compute_placement_unknown",
+            "runbook_url": null,
+            "incident_url": null
         },
         {
             "code": "project_missing",
@@ -141,7 +161,9 @@
             "title": "arsip: belum masuk project",
             "text": "Pilih project-nya.",
             "since": null,
-            "runbook": "https://github.com/kungfufafa/layer8/blob/main/docs/masalah.md#project_missing"
+            "runbook": "https://github.com/kungfufafa/layer8/blob/main/docs/masalah.md#project_missing",
+            "runbook_url": null,
+            "incident_url": null
         },
         {
             "code": "project_missing",
@@ -154,7 +176,9 @@
             "title": "db-1: belum masuk project",
             "text": "Pilih project-nya.",
             "since": null,
-            "runbook": "https://github.com/kungfufafa/layer8/blob/main/docs/masalah.md#project_missing"
+            "runbook": "https://github.com/kungfufafa/layer8/blob/main/docs/masalah.md#project_missing",
+            "runbook_url": null,
+            "incident_url": null
         }
     ],
     "interruptions": [
@@ -168,7 +192,9 @@
             },
             "source": null,
             "failure": "unauthorized",
-            "since": "2027-01-10T08:00:00Z"
+            "since": "2027-01-10T08:00:00Z",
+            "runbook_url": null,
+            "incident_url": null
         }
     ]
 }

@@ -3,6 +3,7 @@ import { IconExternalLink, IconLink } from '@tabler/icons-react';
 import type { ReactNode } from 'react';
 
 import { Facts, Row } from '@/components/inventory/facts';
+import { isHttpUrl, OperationalLinks } from '@/components/inventory/operational-links';
 import { MonitorMenu } from '@/components/monitors/monitor-menu';
 import { MonitorStatus } from '@/components/monitors/monitor-status';
 import { ResponseChart } from '@/components/monitors/response-chart';
@@ -52,7 +53,21 @@ interface Props {
 
 /** How something has been doing. */
 export function MonitorPanel({ monitor, now, onClose }: Props) {
-    const { name, entity, place, status, changed_at, checked_at, failure, response_ms, hours, days, outages } = monitor;
+    const {
+        name,
+        entity,
+        place,
+        runbook_url,
+        incident_url,
+        status,
+        changed_at,
+        checked_at,
+        failure,
+        response_ms,
+        hours,
+        days,
+        outages,
+    } = monitor;
     const { certificate_expires_at: expiry } = monitor;
     const Icon = entity ? entities[entity.entity_type].icon : IconLink;
     const state = stateOf(monitor);
@@ -121,6 +136,32 @@ export function MonitorPanel({ monitor, now, onClose }: Props) {
                         )}
                     </Row>
                     {place && place !== name && <Row label="Ada di">{place}</Row>}
+                    {isHttpUrl(runbook_url) && (
+                        <Row label="Runbook">
+                            <a
+                                href={runbook_url}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="inline-flex max-w-full min-w-0 items-center gap-1 text-primary hover:underline"
+                            >
+                                <span className="truncate">{runbook_url.replace(/^https?:\/\//, '')}</span>
+                                <IconExternalLink className="size-3.5 shrink-0" />
+                            </a>
+                        </Row>
+                    )}
+                    {isHttpUrl(incident_url) && (
+                        <Row label="Insiden">
+                            <a
+                                href={incident_url}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="inline-flex max-w-full min-w-0 items-center gap-1 text-primary hover:underline"
+                            >
+                                <span className="truncate">{incident_url.replace(/^https?:\/\//, '')}</span>
+                                <IconExternalLink className="size-3.5 shrink-0" />
+                            </a>
+                        </Row>
+                    )}
                     {checked_at && <Row label="Terakhir dicek">{formatDateTime(checked_at)}</Row>}
                 </Facts>
                 <Section title="Uptime">
@@ -131,6 +172,7 @@ export function MonitorPanel({ monitor, now, onClose }: Props) {
                     <ResponseChart periods={hours} />
                 </Section>
                 <Section title="Riwayat mati">
+                    <OperationalLinks runbookUrl={runbook_url} incidentUrl={incident_url} />
                     {outages.length > 0 ? (
                         <ul className="divide-y">
                             {outages.map(({ id, reason, started_at, ended_at, is_planned }) => (

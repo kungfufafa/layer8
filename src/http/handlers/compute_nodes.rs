@@ -6,6 +6,7 @@ use serde_json::json;
 use crate::actions::Details;
 use crate::http::inventory::{self, DeleteOptions, Table};
 use crate::models::{ComputeCategory, ComputeNode, EntityType, Environment, HostType, Ownership, Provider};
+use crate::rules::HttpLink;
 
 #[laravel::input(fills = ComputeNode)]
 #[validate(authenticated)]
@@ -28,6 +29,10 @@ pub struct ComputeNodeInput {
     #[validate(max_length(255))]
     site: Option<String>,
     ownership: Option<Ownership>,
+    #[validate(max_length(2000), HttpLink, label = "runbook link")]
+    runbook_url: Option<String>,
+    #[validate(max_length(2000), HttpLink, label = "incident link")]
+    incident_url: Option<String>,
     #[fill(skip)]
     #[validate(ip, label = "public IP")]
     recorded_public_ip: Option<String>,

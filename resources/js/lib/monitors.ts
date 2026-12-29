@@ -147,6 +147,8 @@ const variables: Variable[] = [
     { name: 'server', label: 'Servernya', kinds: ['down', 'up', 'certificate'] },
     { name: 'jam', label: 'Sejak kapan matinya', kinds: ['down', 'up'] },
     { name: 'lama', label: 'Berapa lama matinya', kinds: ['up'] },
+    { name: 'runbook', label: 'Link runbook item' },
+    { name: 'insiden', label: 'Link insiden item' },
     { name: 'link', label: 'Link ke halaman untuk membereskannya' },
 ];
 
@@ -164,6 +166,8 @@ function valuesOf(kind: AlertKind): Record<string, string> {
             server: '',
             jam: '',
             lama: '',
+            runbook: 'https://wiki.example.com/runbook/domain',
+            insiden: 'https://insiden.example.com/domain',
             link: `${origin}/renewals`,
         };
     }
@@ -177,6 +181,8 @@ function valuesOf(kind: AlertKind): Record<string, string> {
         server: 'server-1',
         jam: isCertificate ? '' : '24/12/2026 14.02',
         lama: kind === 'up' ? '12 menit' : '',
+        runbook: 'https://wiki.example.com/runbook/app',
+        insiden: 'https://insiden.example.com/app',
         link: `${origin}/monitors`,
     };
 }

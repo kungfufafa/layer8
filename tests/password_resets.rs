@@ -77,6 +77,10 @@ async fn an_admin_makes_a_link_that_lets_someone_choose_a_new_password(app: Appl
         .component("PasswordReset/Edit")
         .equals("email", sari.email.as_str())
         .equals("token", token.as_str());
+    assert!(
+        stored_sessions().await?.iter().all(|stored| !stored.contains(&token)),
+        "opening a reset link must not store the token in _previous.url"
+    );
     choose(&app, &token, "kata sandi baru")
         .await
         .assert_redirect_to("/login")
@@ -209,7 +213,8 @@ async fn encoded_and_uppercase_secret_query_names_never_rest_in_sessions(app: Ap
         .assert_redirect();
 
     let oauth_upper = "oauth_uppercase_code_98765";
-    app.get(format!("/auth/google/callback?CODE={oauth_upper}&state=abc"))
+    let oauth_state = "oauth_state_667788";
+    app.get(format!("/auth/google/callback?CODE={oauth_upper}&state={oauth_state}"))
         .await
         .assert_redirect();
 
@@ -234,7 +239,9 @@ async fn encoded_and_uppercase_secret_query_names_never_rest_in_sessions(app: Ap
 
     let mixed_secret = "l8_strip_me_777";
     let guest_mixed = app
-        .get(format!("/domains?q=toko&token={mixed_secret}&sort=newest"))
+        .get(format!(
+            "/domains?q=toko&token={mixed_secret}&key=key_value&signature=signed_value&sort=newest"
+        ))
         .await;
     guest_mixed.assert_redirect_to("/login");
     let logged_in_mixed = app
@@ -254,6 +261,7 @@ async fn encoded_and_uppercase_secret_query_names_never_rest_in_sessions(app: Ap
         reset_token.as_str(),
         renewals_secret,
         oauth_upper,
+        oauth_state,
         oauth_logged_in,
         mixed_secret,
     ] {

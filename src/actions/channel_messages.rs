@@ -142,6 +142,7 @@ pub fn words(alert: &Alert, timezone: &str) -> String {
         alert.reason.clone(),
         [since, place].join(" ").trim().to_owned(),
         alert.list(),
+        alert.operational_links_text(),
         laravel::url::to(&alert.link).to_string(),
     ]
     .into_iter()

@@ -28,6 +28,10 @@ fn logged() -> Application {
 #[ignore = "no_line_that_a_request_logs_holds_its_secrets runs it with a logger of its own"]
 async fn send_requests_that_carry_secrets(app: Application) -> laravel::Result<()> {
     let logs = app.init_logging().expect("the logger is the first of this process");
+    // Background tasks (such as database pool connections) emit tracing events outside Application::scope.
+    std::thread::spawn(|| tracing::info!("background log outside application context"))
+        .join()
+        .expect("logging outside application context does not panic");
     let _http = client::fake().with("api.telegram.org/*", json!({ "ok": true, "result": [] }));
     let admin = User::factory().create().await?;
     let sari = User::factory().viewer().create().await?;
@@ -61,6 +65,8 @@ async fn send_requests_that_carry_secrets(app: Application) -> laravel::Result<(
         .acting_as(&admin)
         .await;
     app.get(format!("/nowhere?token={token}")).await.assert_not_found();
+    app.get(format!("/reset-password/{token}")).await.assert_not_found();
+    app.get(format!("/nowhere/{token}")).await.assert_not_found();
     let calendar = app.post("/calendar-feed").acting_as(&sari).await.json()["url"]
         .as_str()
         .and_then(|url| url.split_once("token="))
@@ -131,6 +137,8 @@ fn no_line_that_a_request_logs_holds_its_secrets() {
             "POST /login 302",
             "GET /auth/google/callback 302",
             "GET /nowhere 404",
+            "GET /reset-password/[redacted] 404",
+            "GET /nowhere/[redacted] 404",
             "POST /calendar-feed 200",
             "GET /calendar.ics 200",
             "GET /calendar.ics 404",

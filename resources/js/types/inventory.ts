@@ -257,6 +257,8 @@ export interface Problem {
     /** Only true because of something of another client, which isn't named. */
     has_hidden_cause?: boolean;
     is_unchangeable?: boolean;
+    runbook_url?: string | null;
+    incident_url?: string | null;
 }
 
 /** What is wrong with something that isn't an item of the inventory: Layer8's own backups, or a place for backups. Only admins get these. */

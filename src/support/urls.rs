@@ -36,6 +36,34 @@ pub fn clean(text: &str) -> Option<String> {
     Some(format!("{}{path}{query}", url.origin().ascii_serialization()))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkError {
+    Invalid,
+    HasCredentials,
+}
+
+/// Validates an operational link such as a runbook or incident URL: only `http://` or `https://`
+/// with a host, and never with embedded username or password.
+pub fn parse_http_link(text: &str) -> Result<String, LinkError> {
+    let trimmed = text.trim();
+    let url = Url::parse(trimmed).map_err(|_| LinkError::Invalid)?;
+
+    if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none_or(str::is_empty) {
+        return Err(LinkError::Invalid);
+    }
+
+    let authority = trimmed
+        .split_once("://")
+        .map(|(_, rest)| rest.split(['/', '?', '#']).next().unwrap_or_default())
+        .unwrap_or_default();
+
+    if !url.username().is_empty() || url.password().is_some() || authority.contains('@') {
+        return Err(LinkError::HasCredentials);
+    }
+
+    Ok(trimmed.to_owned())
+}
+
 /// Turns what someone wants to have checked into a web address, or a host with a port. Returns `None`
 /// when it's neither.
 pub fn reachable(text: &str) -> Option<String> {

@@ -40,6 +40,10 @@ pub struct AlertItem {
     /// The clients that it's for, by name.
     #[serde(default)]
     pub clients: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runbook_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incident_url: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
@@ -148,22 +152,65 @@ impl Alert {
             None => String::new(),
         };
         let link = laravel::url::to(&self.link);
-        let text = VARIABLES.replace_all(template, |found: &Captures| {
-            let value = match &found[1] {
-                "nama" => self.name.clone(),
-                "alasan" => self.reason.clone(),
-                "daftar" => self.list(),
-                "server" => self.place.clone().unwrap_or_default(),
-                "jam" => since.clone(),
-                "lama" => self.duration(),
-                "link" => link.to_string(),
-                _ => return found[0].to_owned(),
-            };
+        let runbooks = self.runbooks();
+        let incidents = self.incidents();
+        let mut text = VARIABLES
+            .replace_all(template, |found: &Captures| {
+                let value = match &found[1] {
+                    "nama" => self.name.clone(),
+                    "alasan" => self.reason.clone(),
+                    "daftar" => self.list(),
+                    "server" => self.place.clone().unwrap_or_default(),
+                    "jam" => since.clone(),
+                    "lama" => self.duration(),
+                    "link" => link.to_string(),
+                    "runbook" => runbooks.clone(),
+                    "insiden" => incidents.clone(),
+                    _ => return found[0].to_owned(),
+                };
 
-            if is_html { escape(&value) } else { value }
-        });
+                if is_html { escape(&value) } else { value }
+            })
+            .into_owned();
+
+        let mut extra = Vec::new();
+        if !template.contains("{runbook}") && !runbooks.is_empty() {
+            extra.push(labeled_links(&lang::get!("Runbook"), &runbooks));
+        }
+        if !template.contains("{insiden}") && !incidents.is_empty() {
+            extra.push(labeled_links(&lang::get!("Incident"), &incidents));
+        }
+        if !extra.is_empty() {
+            let block = extra.join("\n");
+            let block = if is_html { escape(&block) } else { block };
+            text.push_str("\n\n");
+            text.push_str(&block);
+        }
 
         Ok(GAPS.replace_all(text.trim(), "\n\n").into_owned())
+    }
+
+    pub fn runbooks(&self) -> String {
+        collect_links(&self.items, |item| item.runbook_url.as_deref())
+    }
+
+    pub fn incidents(&self) -> String {
+        collect_links(&self.items, |item| item.incident_url.as_deref())
+    }
+
+    pub fn operational_links_text(&self) -> String {
+        let mut lines = Vec::new();
+        let runbooks = self.runbooks();
+        let incidents = self.incidents();
+
+        if !runbooks.is_empty() {
+            lines.push(labeled_links(&lang::get!("Runbook"), &runbooks));
+        }
+        if !incidents.is_empty() {
+            lines.push(labeled_links(&lang::get!("Incident"), &incidents));
+        }
+
+        lines.join("\n")
     }
 
     /// The items one per line when there are several, because one of them is what the name and the reason say.
@@ -201,6 +248,8 @@ impl AlertItem {
             name: name.into(),
             detail: detail.into(),
             clients: Vec::new(),
+            runbook_url: None,
+            incident_url: None,
         }
     }
 
@@ -241,4 +290,45 @@ fn describe_duration(minutes: i64) -> String {
 
 fn escape(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+fn collect_links(items: &[AlertItem], pick: impl Fn(&AlertItem) -> Option<&str>) -> String {
+    let mut pairs: Vec<(&str, &str)> = Vec::new();
+    for item in items {
+        let Some(url) = pick(item).map(str::trim).filter(|url| !url.is_empty()) else {
+            continue;
+        };
+        if !pairs
+            .iter()
+            .any(|(name, existing)| *name == item.name && *existing == url)
+        {
+            pairs.push((&item.name, url));
+        }
+    }
+
+    let mut unique: Vec<&str> = Vec::new();
+    for &(_, url) in &pairs {
+        if !unique.contains(&url) {
+            unique.push(url);
+        }
+    }
+
+    match unique.as_slice() {
+        [] => String::new(),
+        [only] => (*only).to_owned(),
+        _ => pairs
+            .into_iter()
+            .take(LISTED)
+            .map(|(name, url)| format!("• {name}: {url}"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    }
+}
+
+fn labeled_links(label: &str, links: &str) -> String {
+    if links.contains('\n') {
+        format!("{label}:\n{links}")
+    } else {
+        format!("{label}: {links}")
+    }
 }

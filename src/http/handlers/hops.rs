@@ -5,6 +5,7 @@ use laravel::prelude::*;
 use crate::actions::Details;
 use crate::http::inventory::{self, DeleteOptions, Table};
 use crate::models::{EntityType, Hop, HopCategory, TlsMode};
+use crate::rules::HttpLink;
 
 #[laravel::input(fills = Hop)]
 #[validate(authenticated)]
@@ -20,6 +21,10 @@ pub struct HopInput {
     config_location: Option<String>,
     #[validate(max_length(255))]
     managed_by: Option<String>,
+    #[validate(max_length(2000), HttpLink, label = "runbook link")]
+    runbook_url: Option<String>,
+    #[validate(max_length(2000), HttpLink, label = "incident link")]
+    incident_url: Option<String>,
     #[fill(skip)]
     details: Details,
 }

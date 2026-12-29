@@ -19,6 +19,7 @@ import { EntityChip, EntityChips } from '@/components/inventory/entity-chip';
 import { Row } from '@/components/inventory/facts';
 import { ItemFacts } from '@/components/inventory/item-facts';
 import { MarkChecked } from '@/components/inventory/mark-checked';
+import { isHttpUrl } from '@/components/inventory/operational-links';
 import { PathSteps } from '@/components/inventory/path-steps';
 import { ProblemList } from '@/components/inventory/problem-list';
 import { SpecFacts } from '@/components/inventory/server-facts';
@@ -287,6 +288,12 @@ export function ItemPanel({ type, item, problems, onEdit, onDelete, onClose }: P
                 >
                     <IconHistory /> Riwayat
                 </Button>
+                {isHttpUrl(item.values.runbook_url) && (
+                    <ExternalLink href={item.values.runbook_url}>Runbook</ExternalLink>
+                )}
+                {isHttpUrl(item.values.incident_url) && (
+                    <ExternalLink href={item.values.incident_url}>Insiden</ExternalLink>
+                )}
                 {type === 'subdomain' && mayEdit && (
                     <Button
                         variant="outline"

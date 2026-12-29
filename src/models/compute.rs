@@ -52,6 +52,8 @@ pub struct ComputeNode {
     pub location: Option<String>,
     pub site: Option<String>,
     pub ownership: Option<Ownership>,
+    pub runbook_url: Option<String>,
+    pub incident_url: Option<String>,
     #[default]
     pub lifecycle: Lifecycle,
     #[default]

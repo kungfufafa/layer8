@@ -6,6 +6,7 @@ use laravel::validation::{Rule, Rules};
 use crate::actions::Details;
 use crate::http::inventory::{self, DeleteOptions, Table};
 use crate::models::{Deployment, EntityType, Workload};
+use crate::rules::HttpLink;
 
 #[laravel::input(fills = Workload)]
 #[validate(authenticated, rules = Self::rules)]
@@ -29,6 +30,10 @@ pub struct WorkloadInput {
     min_instances: Option<u32>,
     #[validate(max_value(100_000), label = "highest instance count")]
     max_instances: Option<u32>,
+    #[validate(max_length(2000), HttpLink, label = "runbook link")]
+    runbook_url: Option<String>,
+    #[validate(max_length(2000), HttpLink, label = "incident link")]
+    incident_url: Option<String>,
     #[fill(skip)]
     details: Details,
 }

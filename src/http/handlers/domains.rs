@@ -6,7 +6,7 @@ use laravel::validation::{DatabaseRules, Rule, Rules};
 use crate::actions::{Details, Renewal, renew_domain};
 use crate::http::inventory::{self, DeleteOptions, Table};
 use crate::models::{Domain, EntityType, RelationType};
-use crate::rules::{HostName, RegistrableDomain};
+use crate::rules::{HostName, HttpLink, RegistrableDomain};
 
 #[laravel::input(fills = Domain)]
 #[validate(authenticated, rules = Self::rules)]
@@ -20,6 +20,10 @@ pub struct DomainInput {
     nameservers: Option<String>,
     #[validate(max_length(255))]
     owner: Option<String>,
+    #[validate(max_length(2000), HttpLink, label = "runbook link")]
+    runbook_url: Option<String>,
+    #[validate(max_length(2000), HttpLink, label = "incident link")]
+    incident_url: Option<String>,
     #[fill(skip)]
     renewal: Renewal,
     #[fill(skip)]

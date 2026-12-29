@@ -890,24 +890,46 @@ async fn dispatch(channel: NotificationChannel, now: Timestamp) -> laravel::Resu
     Ok(())
 }
 
-/// Names the clients of what an alert is about, from the whole inventory, because channels hear everything.
+/// Names the clients and operational links of what an alert is about, from the whole inventory,
+/// because channels hear everything.
 fn with_clients(mut alert: Alert, graph: &Graph) -> Alert {
     for item in &mut alert.items {
-        let mut parts = item.subject.split(':');
-        let (Some(name), Some(id)) = (parts.next(), parts.next().and_then(|id| id.parse().ok())) else {
-            continue;
-        };
-        let Some(entity_type) = EntityType::all().find(|entity_type| entity_type.name() == name) else {
+        let Some(key) = subject_entity(graph, &item.subject) else {
             continue;
         };
 
-        item.clients = graph
-            .clients_of(entity_type.key(id))
-            .into_iter()
-            .filter_map(|id| graph.find::<Client>(id))
-            .map(|client| client.name.clone())
-            .collect();
+        if item.subject == key.to_string() {
+            item.clients = graph
+                .clients_of(key)
+                .into_iter()
+                .filter_map(|id| graph.find::<Client>(id))
+                .map(|client| client.name.clone())
+                .collect();
+        }
+
+        let links = graph.operational_links(key);
+        item.runbook_url = links.runbook_url;
+        item.incident_url = links.incident_url;
     }
 
     alert
+}
+
+fn subject_entity(graph: &Graph, subject: &str) -> Option<crate::models::EntityKey> {
+    let mut parts = subject.split(':');
+    let (name, id) = (parts.next()?, parts.next()?.parse().ok()?);
+
+    if let Some(entity_type) = EntityType::all().find(|entity_type| entity_type.name() == name) {
+        return Some(entity_type.key(id));
+    }
+
+    match name {
+        "monitor" => graph
+            .monitors
+            .iter()
+            .find(|monitor| monitor.id == id)
+            .and_then(|monitor| graph.watched_by(monitor)),
+        "server_connection" => Some(EntityType::ComputeNode.key(id)),
+        _ => None,
+    }
 }

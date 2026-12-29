@@ -15,7 +15,16 @@ fn secret_query_name(name: &str) -> bool {
     secrets::is_secret_name(name)
         || matches!(
             base,
-            "token" | "api_key" | "secret_access_key" | "client_secret" | "secret" | "code" | "recovery_code"
+            "token"
+                | "api_key"
+                | "secret_access_key"
+                | "client_secret"
+                | "secret"
+                | "code"
+                | "recovery_code"
+                | "state"
+                | "key"
+                | "signature"
         )
 }
 

@@ -1,6 +1,7 @@
 import { Link } from '@inertiajs/react';
 import { IconAlertOctagon, IconAlertTriangle, IconInfoCircle } from '@tabler/icons-react';
 
+import { OperationalLinks } from '@/components/inventory/operational-links';
 import { ProblemAction } from '@/components/inventory/problem-action';
 import { MutedNote } from '@/components/maintenance/muted-note';
 import { Button } from '@/components/ui/button';
@@ -37,6 +38,12 @@ export function ProblemList({ problems }: { problems: Problem[] }) {
                         <div className="min-w-0">
                             <p className="wrap-break-word">{title}</p>
                             <p className="text-xs text-muted-foreground">{hint}</p>
+                            <OperationalLinks
+                                runbookUrl={problem.runbook_url}
+                                incidentUrl={problem.incident_url}
+                                compact
+                                className="mt-1"
+                            />
                             <ProblemAction problem={problem} className="mt-1" />
                         </div>
                     </li>

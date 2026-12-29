@@ -70,6 +70,10 @@ pub struct Problem {
     /// The person reading it sees the item but may not change it, nor mark it as checked.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub is_unchangeable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runbook_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub incident_url: Option<String>,
 }
 
 impl Problem {
@@ -236,6 +240,9 @@ impl Graph {
         problems.extend(findings.problems);
         for problem in &mut problems {
             problem.is_unchangeable = !self.may_change(problem.entity);
+            let links = self.operational_links(problem.entity);
+            problem.runbook_url = links.runbook_url;
+            problem.incident_url = links.incident_url;
         }
         problems.sort_by(|a, b| (a.severity, a.code, &a.label).cmp(&(b.severity, b.code, &b.label)));
 
@@ -340,6 +347,8 @@ impl Findings<'_> {
             others: Vec::new(),
             has_hidden_cause: false,
             is_unchangeable: false,
+            runbook_url: None,
+            incident_url: None,
         });
 
         Finding(self.problems.last_mut())

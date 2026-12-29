@@ -16,6 +16,8 @@ pub struct App {
     pub service_version: Option<String>,
     pub tier: Option<u8>,
     pub framework_kind: Option<String>,
+    pub runbook_url: Option<String>,
+    pub incident_url: Option<String>,
     #[default]
     pub lifecycle: Lifecycle,
     #[default]
@@ -84,6 +86,8 @@ pub struct Workload {
     /// The fewest instances that autoscaling leaves running.
     pub min_instances: Option<u32>,
     pub max_instances: Option<u32>,
+    pub runbook_url: Option<String>,
+    pub incident_url: Option<String>,
     #[default]
     pub lifecycle: Lifecycle,
     #[default]

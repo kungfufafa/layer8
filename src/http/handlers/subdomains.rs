@@ -6,7 +6,7 @@ use laravel::validation::{DatabaseRules, Rule, Rules};
 use crate::actions::{Details, parent_domain};
 use crate::http::inventory::{self, DeleteOptions, Table};
 use crate::models::{EntityType, RelationType, Subdomain};
-use crate::rules::{HostName, UnderRegistrableDomain};
+use crate::rules::{HostName, HttpLink, UnderRegistrableDomain};
 
 #[laravel::input(fills = Subdomain)]
 #[validate(authenticated, rules = Self::rules)]
@@ -21,6 +21,10 @@ pub struct SubdomainInput {
         label = "subdomain"
     )]
     hostname: String,
+    #[validate(max_length(2000), HttpLink, label = "runbook link")]
+    runbook_url: Option<String>,
+    #[validate(max_length(2000), HttpLink, label = "incident link")]
+    incident_url: Option<String>,
     #[fill(skip)]
     details: Details,
 }

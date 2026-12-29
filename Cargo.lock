@@ -3022,6 +3022,8 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tracing",
+ "tracing-appender",
+ "tracing-subscriber",
  "url",
  "x509-cert 0.3.2",
 ]
