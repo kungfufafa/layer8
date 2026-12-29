@@ -25,6 +25,10 @@ pub async fn index() -> laravel::Result<Page> {
     inventory::page(EntityType::App).await
 }
 
+pub(crate) async fn create_from(input: &AppInput) -> laravel::Result<App> {
+    inventory::save_new_entity(&input.details, async { create!(App { ..input }).await }).await
+}
+
 pub async fn store(Valid(input): Valid<AppInput>) -> laravel::Result<Redirect> {
     inventory::created(&input.details, async { create!(App { ..&input }).await }).await
 }

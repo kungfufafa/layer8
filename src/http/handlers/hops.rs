@@ -28,15 +28,20 @@ pub async fn index() -> laravel::Result<Page> {
     inventory::page(EntityType::Hop).await
 }
 
-pub async fn store(Valid(input): Valid<HopInput>) -> laravel::Result<Redirect> {
-    inventory::created(&input.details, async {
-        create!(Hop {
-            kind: input.kind.as_deref().unwrap_or_default(),
-            ..&input
-        })
-        .await
+async fn insert(input: &HopInput) -> laravel::Result<Hop> {
+    create!(Hop {
+        kind: input.kind.as_deref().unwrap_or_default(),
+        ..input
     })
     .await
+}
+
+pub(crate) async fn create_from(input: &HopInput) -> laravel::Result<Hop> {
+    inventory::save_new_entity(&input.details, insert(input)).await
+}
+
+pub async fn store(Valid(input): Valid<HopInput>) -> laravel::Result<Redirect> {
+    inventory::created(&input.details, insert(&input)).await
 }
 
 pub async fn update(mut hop: Hop, Valid(input): Valid<HopInput>) -> laravel::Result<Redirect> {

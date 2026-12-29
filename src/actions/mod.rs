@@ -13,6 +13,7 @@ mod connect_server;
 mod copy_backup;
 mod copy_files;
 mod create_first_user;
+mod create_path;
 mod delete_entity;
 mod deliver_alerts;
 mod describe;
@@ -66,6 +67,7 @@ pub use copy_files::{
     end_transfers_of, fail_transfer, look_after_transfers, retry_transfer, transfers_seen,
 };
 pub use create_first_user::create_first_user;
+pub use create_path::{CreatedPath, PathWizardInput, create_path, duplicate_draft};
 pub use delete_entity::{delete_entities, delete_entity};
 pub use deliver_alerts::{
     ATTEMPTS, Subject, announce, deliver_due, drop_what_is_over, hand_out_due, held_until, record_success,

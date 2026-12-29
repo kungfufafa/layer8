@@ -40,6 +40,10 @@ pub async fn index() -> laravel::Result<Page> {
     inventory::page(EntityType::DnsRecord).await
 }
 
+pub(crate) async fn create_from(input: &DnsRecordInput) -> laravel::Result<DnsRecord> {
+    inventory::save_new_entity(&input.details, async { create!(DnsRecord { ..input }).await }).await
+}
+
 pub async fn store(Valid(input): Valid<DnsRecordInput>) -> laravel::Result<Redirect> {
     let mut published = None;
 

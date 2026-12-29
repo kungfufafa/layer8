@@ -8,13 +8,10 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use laravel::axum::body::Body;
 use laravel::db;
-use laravel::http::Method;
-use laravel::http::header::CONTENT_TYPE;
 use laravel::prelude::*;
 use laravel::session::Session;
-use laravel::validation::{InvalidInput, ValidatesRequest, invalid};
+use laravel::validation::{InvalidInput, invalid};
 use laravel::{inertia, lang, task};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -24,7 +21,7 @@ use crate::graph::{
     name_mark, value_in,
 };
 use crate::http::handlers;
-use crate::http::inventory::Editing;
+use crate::http::inventory;
 use crate::http::middleware::{check_input, ensure_changeable, refuse_secrets};
 use crate::models::{
     App, CellChange, Certificate, Clearance, Client, ComputeNode, DataResource, DataStore, Deployment, DnsRecord,
@@ -1422,7 +1419,7 @@ fn save_with_form<'a>(
                         act: Act,
                     ) -> Saving<'a> {
                         Box::pin(async move {
-                            let input = validated(session, form, item).await?;
+                            let input = inventory::validate_input(session, form, item).await?;
                             if act == Act::Validate {
                                 return Ok(());
                             }
@@ -1470,24 +1467,4 @@ fn save_with_form<'a>(
         Team: teams,
         Person: people,
     }
-}
-
-/// The input of a form, read and checked as a request to its route would be: in this session, and with
-/// the item that it edits for the rules that ask.
-async fn validated<T>(session: &Session, form: &Map<String, Value>, item: Option<EntityKey>) -> laravel::Result<T>
-where
-    T: serde::de::DeserializeOwned + ValidatesRequest + Send,
-{
-    let mut built = laravel::axum::http::Request::builder()
-        .method(Method::POST)
-        .header(CONTENT_TYPE, "application/json")
-        .body(Body::from(Value::Object(form.clone()).to_string()))?;
-    built.extensions_mut().insert(session.clone());
-    if let Some(item) = item {
-        built.extensions_mut().insert(Editing(item));
-    }
-    let mut row = Request::from_http(built);
-    row.load_input().await?;
-
-    Ok(row.validate::<T>().await?)
 }
