@@ -45,6 +45,7 @@ export default function Setup() {
                         autoComplete="name"
                         value={data.name}
                         aria-invalid={Boolean(errors.name)}
+                        aria-describedby={errors.name ? 'name-error' : undefined}
                         onChange={(event) => setData('name', event.target.value)}
                     />
                 </FormField>
@@ -55,6 +56,7 @@ export default function Setup() {
                         autoComplete="username"
                         value={data.email}
                         aria-invalid={Boolean(errors.email)}
+                        aria-describedby={errors.email ? 'email-error' : undefined}
                         onChange={(event) => setData('email', event.target.value)}
                     />
                 </FormField>
@@ -64,6 +66,7 @@ export default function Setup() {
                         autoComplete="new-password"
                         value={data.password}
                         aria-invalid={Boolean(errors.password)}
+                        aria-describedby={errors.password ? 'password-error' : undefined}
                         onChange={(event) => setData('password', event.target.value)}
                     />
                 </FormField>
@@ -73,6 +76,7 @@ export default function Setup() {
                         autoComplete="new-password"
                         value={data.password_confirmation}
                         aria-invalid={Boolean(errors.password_confirmation)}
+                        aria-describedby={errors.password_confirmation ? 'password_confirmation-error' : undefined}
                         onChange={(event) => setData('password_confirmation', event.target.value)}
                     />
                 </FormField>

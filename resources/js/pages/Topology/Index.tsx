@@ -116,7 +116,16 @@ function Topology({ scope, hidden, onHiddenChange }: Props) {
                 )}
                 {isEmpty && (
                     <Empty>
-                        <p>Tidak ada subdomain di project ini.</p>
+                        <p>
+                            {!scope
+                                ? 'Belum ada subdomain.'
+                                : scope.entity_type === 'client'
+                                  ? 'Tidak ada subdomain untuk klien ini.'
+                                  : 'Tidak ada subdomain di project ini.'}
+                        </p>
+                        <Link href="/subdomains" className="text-primary hover:underline">
+                            Buka daftar subdomain
+                        </Link>
                     </Empty>
                 )}
                 {!drawing && (

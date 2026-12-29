@@ -115,7 +115,23 @@ async fn setup_rejects_a_password_that_was_not_confirmed(app: Application) {
             ("password_confirmation", "beda"),
         ])
         .await
-        .assert_redirect_back_with_errors(&["password"]);
+        .assert_redirect_back_with_errors(&["password_confirmation"]);
+
+    app.assert_database_count("users", 0).await;
+}
+
+#[laravel::test]
+async fn setup_requires_password_confirmation(app: Application) {
+    app.post("/setup")
+        .from("/setup")
+        .form([
+            ("name", "Rani"),
+            ("email", "rani@example.com"),
+            ("password", "kata sandi aman"),
+            ("password_confirmation", ""),
+        ])
+        .await
+        .assert_redirect_back_with_errors(&["password_confirmation"]);
 
     app.assert_database_count("users", 0).await;
 }
