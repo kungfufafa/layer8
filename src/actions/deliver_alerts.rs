@@ -12,10 +12,10 @@ use laravel::time::Timestamp;
 use laravel::{crypt, db, lang, task};
 
 use crate::actions::{send_email, send_one};
-use crate::graph::Graph;
+use crate::graph::{Graph, Windows};
 use crate::jobs::DeliverAlerts;
 use crate::models::{
-    Alert, AlertSending, Announcement, ChannelKind, Client, Destination, EntityType, Heartbeat, Monitor,
+    Alert, AlertSending, Announcement, ChannelKind, Client, Destination, EntityKey, EntityType, Heartbeat, Monitor,
     NotificationChannel, Outage, Process, SendingState,
 };
 use crate::support::tokens::random_token;
@@ -62,6 +62,9 @@ pub enum Subject {
     /// The monitor that a down or up is about, which is true of nothing by itself, so that what a channel last
     /// heard about a monitor can be found.
     Monitor(u64),
+    /// An item that the alert names, such as `data_store:5`, which is true of nothing by itself, so that a window
+    /// knows what it covers.
+    Item(String),
 }
 
 impl fmt::Display for Subject {
@@ -74,6 +77,7 @@ impl fmt::Display for Subject {
             }
             Self::Problem { subject, stage } => write!(formatter, "problem:{stage}:{subject}"),
             Self::Monitor(id) => write!(formatter, "monitor:{id}"),
+            Self::Item(key) => write!(formatter, "item:{key}"),
         }
     }
 }
@@ -86,6 +90,7 @@ impl Subject {
             "down" => Some(Self::Down(rest.parse().ok()?)),
             "up" => Some(Self::Up(rest.parse().ok()?)),
             "monitor" => Some(Self::Monitor(rest.parse().ok()?)),
+            "item" => Some(Self::Item(rest.to_owned())),
             "certificate" => {
                 let (monitor_id, expires_at) = rest.split_once(':')?;
 
@@ -116,15 +121,21 @@ pub async fn announce(
     about: &[Subject],
     told: impl AsyncFnOnce() -> laravel::Result<()>,
 ) -> laravel::Result<()> {
+    let items = alert.items.iter().map(|item| Subject::Item(item.subject.clone()));
+    let subjects: Vec<String> = about
+        .iter()
+        .cloned()
+        .chain(items)
+        .map(|subject| subject.to_string())
+        .collect();
     let payload = crypt::encrypt_string(&serde_json::to_string(&with_clients(alert, graph))?)?;
-    let subjects: Vec<String> = about.iter().map(Subject::to_string).collect();
     let now = laravel::now().timestamp();
     let rows = channels.iter().map(|channel| {
         row!(AlertSending {
             notification_channel_id: channel.id,
             payload: &payload,
             subjects: &subjects,
-            lasts: !subjects.is_empty(),
+            lasts: !about.is_empty(),
             state: SendingState::Queued,
             next_try_at: now,
             created_at: now,
@@ -138,99 +149,123 @@ pub async fn announce(
     .await
 }
 
-/// The channels to hear that these outages ended: those that last heard, or will hear, that their monitor is
-/// down. A channel that never heard that hears neither, and one that heard it before an outage it missed hears
-/// that the monitor is up again.
-pub async fn heard_down(
+pub async fn ups_by_channel(
     channels: &[NotificationChannel],
-    outage_ids: &[u64],
-) -> laravel::Result<Vec<NotificationChannel>> {
-    let ups: Vec<Subject> = outage_ids.iter().map(|id| Subject::Up(*id)).collect();
+    recovered: &[Outage],
+) -> laravel::Result<Vec<(NotificationChannel, BTreeSet<u64>)>> {
+    let ups: Vec<Subject> = recovered.iter().map(|outage| Subject::Up(outage.id)).collect();
     let facts = Facts::about(&ups).await?;
 
     Ok(channels
         .iter()
-        .filter(|channel| outage_ids.iter().any(|id| facts.is_up_news(channel.id, *id)))
-        .cloned()
+        .map(|channel| {
+            let ids = recovered
+                .iter()
+                .filter(|outage| facts.is_up_news(channel.id, outage.id) && !facts.already_up(channel.id, outage.id))
+                .map(|outage| outage.id)
+                .collect();
+            (channel.clone(), ids)
+        })
+        .filter(|(_, ids): &(NotificationChannel, BTreeSet<u64>)| !ids.is_empty())
         .collect())
 }
 
-/// Starts what is due: new sendings, tries again, and what a dead process left. The queue sends them, unless it
-/// didn't take them in time or its worker is known to have stopped, when this sends them itself.
-pub async fn send_due(heartbeats: &[Heartbeat]) -> laravel::Result<()> {
+/// Hands what is due to the queue: new sendings, tries again, and what a dead process left. It never waits for a
+/// channel, so that the checks of the next minute don't wait either.
+pub async fn hand_out_due() -> laravel::Result<()> {
     let now = laravel::now().timestamp();
     drop_what_is_over().await?;
     give_up_on_the_dead(now).await?;
-    forget_old(now).await?;
-
-    let mut channels: BTreeMap<u64, Vec<Option<Timestamp>>> = BTreeMap::new();
-    for sending in AlertSending::query().filter(is_due(now)).get().await? {
-        channels
-            .entry(sending.notification_channel_id)
-            .or_default()
-            .push(sending.dispatched_at);
+    if let Err(error) = forget_old(now).await {
+        tracing::warn!(%error, "could not remove old alert sendings");
     }
 
-    let is_worker_stopped = Process::stopped(heartbeats).contains(&Process::Worker);
-    let overdue = now - PATIENCE_MINUTES.minutes();
-    let mut here = Vec::new();
-
-    for (channel_id, dispatched) in channels {
-        let Some(channel) = NotificationChannel::find(channel_id).await? else {
-            continue;
-        };
-
-        // The oldest that the queue was given decides, so that new alerts don't keep the scheduler waiting...
-        if is_worker_stopped || dispatched.iter().flatten().any(|at| *at < overdue) {
-            here.push(channel);
-        } else if dispatched.iter().any(Option::is_none) {
+    for (channel, dispatched) in due_by_channel(now).await? {
+        if dispatched.iter().any(Option::is_none) {
             dispatch(channel, now).await?;
         }
     }
+
+    Ok(())
+}
+
+/// Sends what the queue didn't take in time, or everything due when its worker is known to have stopped.
+pub async fn send_overdue() -> laravel::Result<()> {
+    let now = laravel::now().timestamp();
+    let heartbeats = Heartbeat::query().get().await?;
+    let is_worker_stopped = Process::stopped(&heartbeats).contains(&Process::Worker);
+    let overdue = now - PATIENCE_MINUTES.minutes();
+
+    // The oldest that the queue was given decides, so that new alerts don't keep the scheduler waiting...
+    let here: Vec<NotificationChannel> = due_by_channel(now)
+        .await?
+        .into_iter()
+        .filter(|(_, dispatched)| is_worker_stopped || dispatched.iter().flatten().any(|at| *at < overdue))
+        .map(|(channel, _)| channel)
+        .collect();
 
     task::map(here, 4, async |channel| deliver_due(&channel).await).await?;
 
     Ok(())
 }
 
-/// Sends what is due for one channel, a few at a time, until nothing is left or its time is up. Email takes all
-/// of them at once, so that several problems make one message.
+/// The channels that something is due for, which aren't paused, with when the queue was given each of it. What
+/// a window holds back isn't due.
+async fn due_by_channel(now: Timestamp) -> laravel::Result<Vec<(NotificationChannel, Vec<Option<Timestamp>>)>> {
+    let due = AlertSending::query().filter(is_due(now)).get().await?;
+    let held = held_until(&due, now).await?;
+    let mut dispatched: BTreeMap<u64, Vec<Option<Timestamp>>> = BTreeMap::new();
+    for sending in due.iter().filter(|sending| !held.contains_key(&sending.id)) {
+        dispatched
+            .entry(sending.notification_channel_id)
+            .or_default()
+            .push(sending.dispatched_at);
+    }
+
+    let channels = NotificationChannel::query()
+        .filter(NotificationChannel::id.is_in(dispatched.keys().copied().collect::<Vec<_>>()))
+        .filter(NotificationChannel::is_paused.eq(false))
+        .get()
+        .await?;
+
+    Ok(channels
+        .into_iter()
+        .filter_map(|channel| Some((dispatched.remove(&channel.id)?, channel)))
+        .map(|(dispatched, channel)| (channel, dispatched))
+        .collect())
+}
+
+/// Sends what is due for one channel, oldest first, until nothing is left or its time is up. Email takes all of
+/// it at once, so that several problems make one message.
 pub async fn deliver_due(channel: &NotificationChannel) -> laravel::Result<()> {
     let started = laravel::now().timestamp();
 
-    loop {
-        let claim = claim(channel).await?;
+    // The job carries the channel as it was when it was handed out...
+    while let Some(channel) = NotificationChannel::find(channel.id).await? {
+        let claim = claim(&channel).await?;
         if claim.sendings.is_empty() {
             return Ok(());
         }
 
-        if channel.is_paused {
-            return drop_waiting(channel.id).await;
-        }
-
-        claim.deliver(channel).await?;
+        claim.deliver(&channel).await?;
 
         if laravel::now().timestamp() > started + BUDGET_SECONDS.seconds() {
             return Ok(());
         }
     }
-}
-
-/// Nothing goes out to a paused channel, also nothing that was waiting for it or that a process is sending now.
-pub async fn drop_waiting(channel_id: u64) -> laravel::Result<()> {
-    update!(AlertSending::query().filter(
-        AlertSending::notification_channel_id.eq(channel_id) & AlertSending::state.is_in(WAITING)
-    ) {
-        state: SendingState::Dropped,
-        claim: None,
-    })
-    .await?;
 
     Ok(())
 }
 
-/// What waits for a channel whose settings changed is tried at the next minute, not after what the old settings
-/// made it wait.
+/// Hands a channel to the queue at once, for what waits for it to go out without waiting for the next minute.
+pub async fn send_soon(channel: NotificationChannel) -> laravel::Result<()> {
+    try_again_now(channel.id).await?;
+
+    dispatch(channel, laravel::now().timestamp()).await
+}
+
+/// What waits for a channel that works again, or whose settings changed, is tried at once, not after what its
+/// failures made it wait.
 pub async fn try_again_now(channel_id: u64) -> laravel::Result<()> {
     update!(AlertSending::query().filter(
         AlertSending::notification_channel_id.eq(channel_id) & AlertSending::state.eq(SendingState::Queued)
@@ -352,15 +387,7 @@ impl Facts {
                 _ => None,
             })
             .collect();
-        let heard = match ended.is_empty() {
-            true => Vec::new(),
-            false => {
-                AlertSending::query()
-                    .filter(any_subject(ended.into_iter().map(Subject::Monitor)))
-                    .get()
-                    .await?
-            }
-        };
+        let heard = sendings_about(&ended).await?;
         let told = match subjects
             .iter()
             .any(|subject| matches!(subject, Subject::Problem { .. }))
@@ -396,13 +423,10 @@ impl Facts {
                     self.certificates.get(&monitor_id) == Some(&Some(expires_at))
                 }
                 Subject::Problem { subject, stage } => self.told.contains(&(subject, stage)),
-                Subject::Monitor(_) => false,
+                Subject::Monitor(_) | Subject::Item(_) => false,
             })
     }
 
-    /// Whether a channel is still to hear that an outage ended: it's the monitor's latest, and the last that the
-    /// channel heard, or will hear first, about the monitor is that it's down. Nothing remembers telling that an
-    /// outage began only when it was told before sendings were remembered, to every channel.
     fn is_up_news(&self, channel_id: u64, outage_id: u64) -> bool {
         let Some(outage) = self.outages.get(&outage_id) else {
             return false;
@@ -411,21 +435,29 @@ impl Facts {
             return false;
         }
 
-        let down = Subject::Down(outage_id).to_string();
-        if !self.heard.iter().any(|sending| sending.subjects.contains(&down)) {
-            return true;
-        }
-
-        let monitor = Subject::Monitor(outage.monitor_id).to_string();
-        self.heard
-            .iter()
-            .filter(|sending| sending.notification_channel_id == channel_id && sending.subjects.contains(&monitor))
-            .filter(|sending| {
-                sending.state == SendingState::Sent || (tells_down(sending) && WAITING.contains(&sending.state))
-            })
-            .max_by_key(|sending| sending.id)
-            .is_some_and(tells_down)
+        last_word_is_down(channel_id, outage.monitor_id, &self.heard)
     }
+
+    fn already_up(&self, channel_id: u64, outage_id: u64) -> bool {
+        let up = Subject::Up(outage_id).to_string();
+        self.heard.iter().any(|sending| {
+            sending.notification_channel_id == channel_id
+                && sending.subjects.contains(&up)
+                && (sending.state == SendingState::Sent || WAITING.contains(&sending.state))
+        })
+    }
+}
+
+fn last_word_is_down(channel_id: u64, monitor_id: u64, heard: &[AlertSending]) -> bool {
+    let monitor = Subject::Monitor(monitor_id).to_string();
+    heard
+        .iter()
+        .filter(|sending| sending.notification_channel_id == channel_id && sending.subjects.contains(&monitor))
+        .filter(|sending| {
+            sending.state == SendingState::Sent || (tells_down(sending) && WAITING.contains(&sending.state))
+        })
+        .max_by_key(|sending| sending.id)
+        .is_some_and(tells_down)
 }
 
 /// Whether a sending tells that something went down, rather than that it came up.
@@ -436,12 +468,79 @@ fn tells_down(sending: &AlertSending) -> bool {
         .any(|text| matches!(Subject::parse(text), Some(Subject::Down(_))))
 }
 
-/// Sendings that say any of these.
-fn any_subject(subjects: impl Iterator<Item = Subject>) -> db::Condition {
+async fn sendings_about(monitors: &BTreeSet<u64>) -> laravel::Result<Vec<AlertSending>> {
+    let mut sendings = BTreeMap::new();
+    let ids: Vec<_> = monitors.iter().copied().collect();
+    for batch in ids.chunks(200) {
+        let condition = batch
+            .iter()
+            .map(|id| AlertSending::subjects.json_contains(Subject::Monitor(*id).to_string()))
+            .reduce(|all, one| all | one)
+            .expect("a chunk is never empty");
+        for sending in AlertSending::query().filter(condition).get().await? {
+            sendings.insert(sending.id, sending);
+        }
+    }
+
+    Ok(sendings.into_values().collect())
+}
+
+/// Until when a window holds back each of these sendings: as long as everything that it is about is muted.
+pub async fn held_until(sendings: &[AlertSending], now: Timestamp) -> laravel::Result<BTreeMap<u64, Timestamp>> {
+    if sendings.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let windows = Windows::ending_after(now).await?;
+    if !windows.iter().any(|window| window.is_open_at(now)) {
+        return Ok(BTreeMap::new());
+    }
+
+    let graph = Graph::load().await?;
+    let until = |sending: &AlertSending| match items_of(&graph, sending)[..] {
+        [] => graph.muted_until(&windows, None, now),
+        ref items => items
+            .iter()
+            .map(|item| graph.muted_until(&windows, *item, now))
+            .collect::<Option<Vec<Timestamp>>>()?
+            .into_iter()
+            .min(),
+    };
+
+    Ok(sendings
+        .iter()
+        .filter_map(|sending| Some((sending.id, until(sending)?)))
+        .collect())
+}
+
+/// The items that a sending is about. One from before they were remembered names them by what it says, and one
+/// that says nothing about the inventory, such as that Layer8 stopped, is about everything.
+fn items_of(graph: &Graph, sending: &AlertSending) -> Vec<Option<EntityKey>> {
+    let subjects: Vec<Subject> = sending
+        .subjects
+        .iter()
+        .filter_map(|text| Subject::parse(text))
+        .collect();
+    let remembered: Vec<Option<EntityKey>> = subjects
+        .iter()
+        .filter_map(|subject| match subject {
+            Subject::Item(key) => Some(graph.item_of(key)),
+            _ => None,
+        })
+        .collect();
+    if !remembered.is_empty() {
+        return remembered;
+    }
+
     subjects
-        .map(|subject| AlertSending::subjects.json_contains(subject.to_string()))
-        .reduce(|all, one| all | one)
-        .unwrap_or_else(|| AlertSending::id.eq(0))
+        .iter()
+        .filter_map(|subject| match subject {
+            Subject::Monitor(id) | Subject::Certificate { monitor_id: id, .. } => {
+                Some(graph.item_of(&format!("monitor:{id}")))
+            }
+            Subject::Problem { subject, .. } => Some(graph.item_of(subject)),
+            _ => None,
+        })
+        .collect()
 }
 
 /// What one process took over to send.
@@ -450,25 +549,49 @@ struct Claim {
     sendings: Vec<AlertSending>,
 }
 
-/// Takes what is due for a channel, which no other process can take until the lease is up. An "up" waits while
-/// the "down" that it follows still waits for the same channel, so that a channel never hears them the wrong way
-/// round.
+/// Takes what waits for a channel, oldest first, as soon as any of it is due, so that a channel hears everything
+/// in its order. No other process can take it until the lease is up. A channel that fails is tried with one
+/// sending, and the rest follow once that arrived. An "up" waits while the "down" that it follows still waits for
+/// the same channel, so that a channel never hears them the wrong way round. Nothing is taken for a paused
+/// channel, which hears what is still true once it's resumed.
 async fn claim(channel: &NotificationChannel) -> laravel::Result<Claim> {
     drop_what_is_over().await?;
 
     let now = laravel::now().timestamp();
+    let token = random_token()?;
+    let mine = AlertSending::notification_channel_id.eq(channel.id);
+    let ready = match channel.is_paused {
+        true => Vec::new(),
+        false => {
+            AlertSending::query()
+                .filter(mine.clone() & is_ready(now))
+                .order_by(AlertSending::id)
+                .get()
+                .await?
+        }
+    };
+    let held = held_until(&ready, now).await?;
+    let ready: Vec<&AlertSending> = ready.iter().filter(|sending| !held.contains_key(&sending.id)).collect();
+    let is_due = |sending: &&AlertSending| sending.state != SendingState::Queued || sending.next_try_at <= now;
+    // A channel that fails is tried when its oldest sending's turn comes, so that what is new for it doesn't
+    // make it be tried each minute.
+    let is_its_turn = match channel.failing_since {
+        Some(_) => ready.first().is_some_and(is_due),
+        None => ready.iter().any(is_due),
+    };
+    if !is_its_turn {
+        return Ok(Claim {
+            token,
+            sendings: Vec::new(),
+        });
+    }
+
     let waiting = AlertSending::query()
-        .filter(AlertSending::notification_channel_id.eq(channel.id) & AlertSending::state.is_in(WAITING))
-        .order_by(AlertSending::id)
+        .filter(mine & AlertSending::state.is_in(WAITING))
         .get()
         .await?;
     let unheard: BTreeSet<&String> = waiting.iter().flat_map(|sending| sending.subjects.iter()).collect();
-    let due = AlertSending::query()
-        .filter(AlertSending::notification_channel_id.eq(channel.id) & is_due(now))
-        .order_by(AlertSending::id)
-        .get()
-        .await?;
-    let ids: Vec<u64> = due
+    let ids: Vec<u64> = ready
         .iter()
         .filter(|sending| {
             !sending.subjects.iter().any(|text| match Subject::parse(text) {
@@ -477,17 +600,16 @@ async fn claim(channel: &NotificationChannel) -> laravel::Result<Claim> {
             })
         })
         .map(|sending| sending.id)
-        .take(if channel.kind == ChannelKind::Email {
-            usize::MAX
-        } else {
-            BATCH
+        .take(match channel.kind {
+            ChannelKind::Email => usize::MAX,
+            _ if channel.failing_since.is_some() => 1,
+            _ => BATCH,
         })
         .collect();
-    let token = random_token()?;
 
     if !ids.is_empty() {
         // The condition is read again in the update, so of two processes only one takes each row...
-        update!(AlertSending::query().filter(AlertSending::id.is_in(ids) & is_due(now)) {
+        update!(AlertSending::query().filter(AlertSending::id.is_in(ids) & is_ready(now)) {
             state: SendingState::Sending,
             claim: &token,
             claimed_at: now,
@@ -542,7 +664,26 @@ impl Claim {
         for (sending, alert) in &alerts {
             let outcome = send_one(channel, &destination, &sending.id.to_string(), alert).await;
             self.record(channel, sending, &outcome, false).await?;
+
+            // What comes after waits behind it, rather than each taking the channel's time limit...
+            if outcome.is_err() {
+                return self.release().await;
+            }
         }
+
+        Ok(())
+    }
+
+    /// Gives back what this claim didn't try, as it was before.
+    async fn release(&self) -> laravel::Result<()> {
+        update!(AlertSending::query().filter(
+            AlertSending::claim.eq(&self.token) & AlertSending::state.eq(SendingState::Sending)
+        ) {
+            state: SendingState::Queued,
+            claim: None,
+            attempts -= 1,
+        })
+        .await?;
 
         Ok(())
     }
@@ -599,7 +740,7 @@ fn wait_after(attempts: i32) -> i64 {
         .unwrap_or(LASTING_MINUTES)
 }
 
-/// A channel that took something works again.
+/// A channel that took something works again, so what waits for it is due at once.
 pub async fn record_success(channel_id: u64) -> laravel::Result<()> {
     update!(NotificationChannel::query().filter(NotificationChannel::id.eq(channel_id)) {
         sent_at: laravel::now().timestamp(),
@@ -609,7 +750,7 @@ pub async fn record_success(channel_id: u64) -> laravel::Result<()> {
     })
     .await?;
 
-    Ok(())
+    try_again_now(channel_id).await
 }
 
 async fn record_failure(channel_id: u64, reason: &str) -> laravel::Result<()> {
@@ -631,12 +772,18 @@ async fn record_failure(channel_id: u64, reason: &str) -> laravel::Result<()> {
 
 /// Queued and waiting for its turn, or claimed by a process that died, while it may be tried again.
 fn is_due(now: Timestamp) -> db::Condition {
-    let lease = now - LEASE_MINUTES.minutes();
+    (AlertSending::state.eq(SendingState::Queued) & AlertSending::next_try_at.le(now)) | is_dead_and_triable(now)
+}
 
-    (AlertSending::state.eq(SendingState::Queued) & AlertSending::next_try_at.le(now))
-        | (AlertSending::state.eq(SendingState::Sending)
-            & AlertSending::claimed_at.lt(lease)
-            & (AlertSending::attempts.lt(ATTEMPTS) | AlertSending::lasts.eq(true)))
+/// Queued, whether its turn came or not, or claimed by a process that died, while it may be tried again.
+fn is_ready(now: Timestamp) -> db::Condition {
+    AlertSending::state.eq(SendingState::Queued) | is_dead_and_triable(now)
+}
+
+fn is_dead_and_triable(now: Timestamp) -> db::Condition {
+    AlertSending::state.eq(SendingState::Sending)
+        & AlertSending::claimed_at.lt(now - LEASE_MINUTES.minutes())
+        & (AlertSending::attempts.lt(ATTEMPTS) | AlertSending::lasts.eq(true))
 }
 
 /// A process that died on the last try of something that happened once may have sent it, so it's told as failed
@@ -657,14 +804,76 @@ async fn give_up_on_the_dead(now: Timestamp) -> laravel::Result<()> {
     Ok(())
 }
 
+/// Forgets what was sent a while ago, apart from what a channel heard last about a monitor while that is that it's
+/// down, so that the channel hears that it's up again however long that takes.
 async fn forget_old(now: Timestamp) -> laravel::Result<()> {
-    AlertSending::query()
+    let old = AlertSending::query()
         .filter(AlertSending::state.is_in([SendingState::Sent, SendingState::Failed, SendingState::Dropped]))
         .filter(AlertSending::created_at.lt(now - KEPT_HOURS.hours()))
-        .delete()
+        .get()
         .await?;
+    let kept = last_words_to_keep(&old).await?;
+    let forgotten: Vec<u64> = old
+        .iter()
+        .map(|sending| sending.id)
+        .filter(|id| !kept.contains(id))
+        .collect();
+
+    for ids in forgotten.chunks(500) {
+        AlertSending::query()
+            .filter(AlertSending::id.is_in(ids.to_vec()))
+            .delete()
+            .await?;
+    }
 
     Ok(())
+}
+
+async fn last_words_to_keep(old: &[AlertSending]) -> laravel::Result<BTreeSet<u64>> {
+    let monitors: BTreeSet<u64> = old.iter().flat_map(monitors_of).collect();
+    let heard = sendings_about(&monitors).await?;
+    let mut last = BTreeMap::new();
+    for sending in heard.iter().filter(|sending| sending.state == SendingState::Sent) {
+        for id in monitors_of(sending) {
+            last.insert((sending.notification_channel_id, id), sending.id);
+        }
+    }
+
+    let old_ids: BTreeSet<u64> = old.iter().map(|sending| sending.id).collect();
+    let by_id: HashMap<u64, &AlertSending> = heard.iter().map(|sending| (sending.id, sending)).collect();
+    let mut kept: BTreeSet<u64> = last
+        .values()
+        .copied()
+        .filter(|id| old_ids.contains(id) && by_id.get(id).is_some_and(|sending| tells_down(sending)))
+        .collect();
+
+    loop {
+        let mut added = false;
+        let named: Vec<(u64, u64)> = kept
+            .iter()
+            .filter_map(|id| by_id.get(id).copied())
+            .flat_map(|sending| monitors_of(sending).map(move |monitor| (sending.notification_channel_id, monitor)))
+            .collect();
+        for key in named {
+            if let Some(id) = last.get(&key)
+                && old_ids.contains(id)
+            {
+                added |= kept.insert(*id);
+            }
+        }
+        if !added {
+            break;
+        }
+    }
+
+    Ok(kept)
+}
+
+fn monitors_of(sending: &AlertSending) -> impl Iterator<Item = u64> + '_ {
+    sending.subjects.iter().filter_map(|text| match Subject::parse(text) {
+        Some(Subject::Monitor(id)) => Some(id),
+        _ => None,
+    })
 }
 
 /// Hands a channel's due sendings to the queue, noting when, so that the scheduler takes over if it waits.

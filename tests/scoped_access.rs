@@ -749,7 +749,7 @@ async fn nothing_of_another_client_can_be_changed_through_any_route(app: Applica
 /// as `<kind>_id`, `<kind>_ids`, `ids`, `entities`, `items`, `relations`, or `entity_type` with `id`.
 /// The walk refuses a route that is open to them and neither here nor in `ITEMS_ELSEWHERE`, so that
 /// whoever adds one decides.
-const USUAL_FIELDS: [&str; 48] = [
+const USUAL_FIELDS: [&str; 49] = [
     "/setup",
     "/logout",
     "/password",
@@ -798,6 +798,7 @@ const USUAL_FIELDS: [&str; 48] = [
     "/zone-checks",
     "/monitors",
     "/monitors/{monitor}/pause",
+    "/maintenance-windows",
 ];
 
 /// The fields that name an item in another way, by their route.

@@ -2,7 +2,7 @@ use laravel::lang;
 use laravel::prelude::*;
 use laravel::validation::invalid;
 
-use crate::actions::{record_success, send_email, send_telegram, send_webhook};
+use crate::actions::{record_success, send_email, send_soon, send_telegram, send_webhook};
 use crate::http::handlers::notification_channels::Elsewhere;
 use crate::http::inventory::toast;
 use crate::models::{Alert, ChannelKind, NotificationChannel};
@@ -77,6 +77,7 @@ pub async fn store(Valid(input): Valid<TestInput>) -> laravel::Result<Redirect> 
 
     if let Some(channel) = channel.filter(|_| input.kind.is_none()) {
         record_success(channel.id).await?;
+        send_soon(channel).await?;
     }
 
     toast(&lang::get!("The message was sent."))

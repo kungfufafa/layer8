@@ -3,7 +3,7 @@ use laravel::time::Timestamp;
 use serde::Serialize;
 
 use crate::graph::Graph;
-use crate::models::{ComputeNode, Heartbeat, Lifecycle, Process, Source, SyncFailure};
+use crate::models::{ComputeNode, EntityType, Heartbeat, Lifecycle, Process, Source, SyncFailure};
 
 /// Everything is read each hour, so by now it went wrong a few times in a row.
 const UNREAD_AFTER_HOURS: i64 = 3;
@@ -35,6 +35,22 @@ pub enum Part<'a> {
         name: &'a str,
         failure: Option<SyncFailure>,
     },
+}
+
+impl Interruption<'_> {
+    /// What the page knows it by: `process:worker`, `linked_account:2`, or the key of the server.
+    pub fn key(&self) -> String {
+        match self.part {
+            Part::Process { process } => match process {
+                Process::Scheduler => "process:scheduler".to_owned(),
+                Process::Worker => "process:worker".to_owned(),
+                Process::Web => "process:web".to_owned(),
+                Process::Copier => "process:copier".to_owned(),
+            },
+            Part::Account { id, .. } => format!("linked_account:{id}"),
+            Part::Server { id, .. } => EntityType::ComputeNode.key(id).to_string(),
+        }
+    }
 }
 
 impl Graph {
