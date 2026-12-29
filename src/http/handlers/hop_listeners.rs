@@ -25,6 +25,10 @@ pub async fn index() -> laravel::Result<Page> {
     inventory::page(EntityType::HopListener).await
 }
 
+pub(crate) async fn create_from(input: &HopListenerInput) -> laravel::Result<HopListener> {
+    inventory::save_new_entity(&input.details, async { create!(HopListener { ..input }).await }).await
+}
+
 pub async fn store(Valid(input): Valid<HopListenerInput>) -> laravel::Result<Redirect> {
     inventory::created(&input.details, async { create!(HopListener { ..&input }).await }).await
 }

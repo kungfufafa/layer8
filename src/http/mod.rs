@@ -1,5 +1,5 @@
 pub mod handlers;
 mod import;
-mod inventory;
+pub(crate) mod inventory;
 pub mod middleware;
 mod shown;

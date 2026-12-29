@@ -49,6 +49,10 @@ pub async fn index() -> laravel::Result<Page> {
     inventory::page(EntityType::HopRule).await
 }
 
+pub(crate) async fn create_from(input: &HopRuleInput) -> laravel::Result<HopRule> {
+    inventory::save_new_entity(&input.details, async { create!(HopRule { ..input }).await }).await
+}
+
 pub async fn store(Valid(input): Valid<HopRuleInput>) -> laravel::Result<Redirect> {
     inventory::created(&input.details, async { create!(HopRule { ..&input }).await }).await
 }
