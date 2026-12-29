@@ -46,6 +46,7 @@ const copy = (changes: Partial<Transfer>): Transfer => ({
     left_out: [],
     left_out_count: 0,
     is_stopping: false,
+    may_cancel: false,
     may_retry: false,
     created_at: '2026-12-27T02:00:00Z',
     finished_at: '2026-12-27T02:01:00Z',
@@ -69,7 +70,10 @@ describe('TransferList', () => {
         visit.mockImplementation((_url, answer) => answer.onError?.({ transfer: refused }));
         render(
             <TransferList
-                transfers={[copy({ id: 3, status: 'running' }), copy({ id: 4, status: 'running' })]}
+                transfers={[
+                    copy({ id: 3, status: 'running', may_cancel: true }),
+                    copy({ id: 4, status: 'running', may_cancel: true }),
+                ]}
                 waits_for_worker={false}
             />,
         );
@@ -103,17 +107,27 @@ describe('TransferList', () => {
         expect(screen.getByText('dan 50 lainnya')).toBeTruthy();
     });
 
-    it('offers retry only when the server allows it', () => {
+    it('offers cancel and retry only when the server allows them', () => {
         render(
             <TransferList
-                transfers={[copy({ status: 'failed', may_retry: true }), copy({ id: 2, status: 'cancelled' })]}
+                transfers={[
+                    copy({ id: 1, status: 'failed', may_retry: true }),
+                    copy({ id: 2, status: 'cancelled', may_retry: false }),
+                    copy({ id: 3, status: 'waiting', may_cancel: false }),
+                ]}
                 waits_for_worker={false}
             />,
         );
-        const [first, second] = screen.getAllByRole('listitem');
+        const [first, second, third] = screen.getAllByRole('listitem');
 
         fireEvent.click(within(first).getByRole('button', { name: 'Coba lagi' }));
         expect(visit).toHaveBeenCalledWith('/storage-transfers/1/retry', expect.objectContaining({ method: 'post' }));
+        expect(within(first).getByText(/Coba lagi melanjutkan dari situ\./)).toBeTruthy();
+
         expect(within(second).queryByRole('button', { name: 'Coba lagi' })).toBeNull();
+        expect(within(second).queryByText(/Coba lagi melanjutkan dari situ\./)).toBeNull();
+        expect(within(second).getByText(/File yang sudah tersalin tetap ada di tujuan/)).toBeTruthy();
+
+        expect(within(third).queryByRole('button', { name: 'Hentikan' })).toBeNull();
     });
 });

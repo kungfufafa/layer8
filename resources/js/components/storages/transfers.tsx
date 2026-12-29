@@ -82,7 +82,7 @@ function TransferRow({ transfer }: { transfer: Transfer }) {
                     </span>
                 </p>
                 <Status color={statuses[status].color}>{is_stopping ? 'Menghentikan' : statuses[status].label}</Status>
-                {isBusy(transfer) && (
+                {transfer.may_cancel && (
                     <Button
                         variant="outline"
                         size="sm"
@@ -109,8 +109,8 @@ function TransferRow({ transfer }: { transfer: Transfer }) {
             {detail && <p className="text-xs wrap-anywhere text-muted-foreground">{detail}</p>}
             {(status === 'failed' || status === 'cancelled') && transfer.files_done > 0 && (
                 <p className="text-xs text-muted-foreground">
-                    File yang sudah tersalin tetap ada di tujuan, dan bagian file yang belum selesai dihapus. Coba lagi
-                    melanjutkan dari situ.
+                    File yang sudah tersalin tetap ada di tujuan, dan bagian file yang belum selesai dihapus.
+                    {transfer.may_retry && ' Coba lagi melanjutkan dari situ.'}
                 </p>
             )}
             {left_out_count > 0 && (

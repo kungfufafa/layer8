@@ -23,6 +23,7 @@ pub struct Place {
     pub host: Host,
     service: String,
     base: Base,
+    login: Option<String>,
     /// Where something on the way changes names, these end at the folder that it keeps its files in.
     pub names: Vec<String>,
     /// The keys that a server reached over SSH is pinned to, which tell it from others whatever it's called, or
@@ -95,6 +96,15 @@ impl Place {
 
     pub fn has_unnamed_root(&self) -> bool {
         matches!(&self.host, Host::Account(account) if account.ends_with(':')) && self.base == Base::Root
+    }
+
+    pub fn may_share_root(&self, other: &Place) -> bool {
+        self.login.is_some()
+            && self.login == other.login
+            && matches!(
+                (&self.base, &other.base),
+                (Base::Root, Base::Home(_)) | (Base::Home(_), Base::Root)
+            )
     }
 
     pub fn shares_host(&self, other: &Place, same_address: impl Fn(&str, &str) -> bool) -> bool {
@@ -188,7 +198,12 @@ fn reach(sections: &Sections, name: &str, path: &str, steps: usize) -> Place {
             Place {
                 host: Host::Computer(computer(setting("host").unwrap_or_default())),
                 service: format!("{kind}:{port}"),
-                base: if is_absolute { Base::Root } else { Base::Home(user) },
+                base: if is_absolute {
+                    Base::Root
+                } else {
+                    Base::Home(user.clone())
+                },
+                login: Some(user),
                 names,
                 keys: (kind == "sftp").then(|| pinned(setting("host_keys").unwrap_or_default())),
                 through: None,
@@ -199,6 +214,7 @@ fn reach(sections: &Sections, name: &str, path: &str, steps: usize) -> Place {
                 service: format!("s3:{host}:{port}"),
                 host: Host::Computer(host),
                 base: Base::Root,
+                login: None,
                 names,
                 keys: None,
                 through: None,
@@ -208,6 +224,7 @@ fn reach(sections: &Sections, name: &str, path: &str, steps: usize) -> Place {
                 host: Host::Account("s3:amazon".to_owned()),
                 service: "s3".to_owned(),
                 base: Base::Root,
+                login: None,
                 names,
                 keys: None,
                 through: None,
@@ -217,6 +234,7 @@ fn reach(sections: &Sections, name: &str, path: &str, steps: usize) -> Place {
             host: Host::Computer(computer("localhost")),
             service: "local".to_owned(),
             base: Base::Root,
+            login: None,
             names: names_of(&path.replace('\\', "/")),
             keys: None,
             through: None,
@@ -230,6 +248,7 @@ fn reach(sections: &Sections, name: &str, path: &str, steps: usize) -> Place {
                 service: format!("{kind}:{host}:{port}"),
                 host: Host::Computer(host),
                 base: Base::Root,
+                login: None,
                 names: [url_names(setting("url").unwrap_or_default()), names].concat(),
                 keys: None,
                 through: None,
@@ -244,6 +263,7 @@ fn reach(sections: &Sections, name: &str, path: &str, steps: usize) -> Place {
                     host: Host::Account(format!("{kind}:{account}")),
                     service: kind.to_owned(),
                     base: setting("root_folder_id").map_or(Base::Root, |id| Base::Folder(id.to_owned())),
+                    login: None,
                     names,
                     keys: None,
                     through: None,
@@ -258,6 +278,7 @@ fn unknown(path: &str) -> Place {
         host: Host::Unknown,
         service: String::new(),
         base: Base::Root,
+        login: None,
         names: names_of(path),
         keys: None,
         through: None,

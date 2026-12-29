@@ -620,21 +620,36 @@ async fn a_copy_keeps_empty_folders(app: Application) -> laravel::Result<()> {
 async fn a_copy_between_twin_storages_keeps_the_source(app: Application) -> laravel::Result<()> {
     let servers = Servers::new();
     fs::create_dir_all(servers.office.path().join("salin"))?;
+    fs::create_dir_all(servers.office.path().join("masuk"))?;
     let (_rclone, _) = servers.fake();
     let office = office().await?;
     let twin = storage("Kantor lagi", OFFICE, "arsip", Access::AllFiles).await?;
+    let rooted = storage("Kantor akar", OFFICE, "/arsip", Access::AllFiles).await?;
     let admin = User::factory().create().await?;
     let refused = "Salinan tidak bisa ditaruh di tempat asalnya atau di dalamnya";
 
     ask(&app, &admin, (&office, "arsip/catatan.txt"), (&twin, "arsip"), true)
         .await
         .assert_invalid_messages(&[("target_folder", refused)]);
-    let rooted = storage("Kantor akar", OFFICE, "/arsip", Access::AllFiles).await?;
     ask(&app, &admin, (&office, "arsip/catatan.txt"), (&rooted, "arsip"), true)
         .await
-        .assert_valid(&[]);
+        .assert_invalid_messages(&[("target_folder", refused)]);
+    ask(&app, &admin, (&office, "arsip"), (&rooted, "arsip"), true)
+        .await
+        .assert_invalid_messages(&[("target_folder", refused)]);
     assert_eq!(
         servers.read("fil", "arsip/catatan.txt").as_deref(),
+        Some("catatan rapat")
+    );
+
+    let disjoint = copy(&app, &admin, (&office, "arsip/catatan.txt"), (&rooted, "masuk"), true).await?;
+    assert_eq!(disjoint.status, TransferStatus::Succeeded);
+    assert_eq!(
+        servers.read("fil", "arsip/catatan.txt").as_deref(),
+        Some("catatan rapat")
+    );
+    assert_eq!(
+        servers.read("fil", "masuk/catatan.txt").as_deref(),
         Some("catatan rapat")
     );
 
@@ -1362,15 +1377,20 @@ async fn a_copy_tells_how_much_it_is_and_where_it_may_go(app: Application) -> la
     assert_eq!((size["files"].as_u64(), size["bytes"].as_u64()), (Some(3), Some(43)));
     let size = json(&admin, format!("/backup-destinations/{}/size?path=arsip", office.id)).await;
     assert_eq!(size["files"].as_u64(), Some(4));
+    app.get(format!("/backup-destinations/{}/folders?path=simpan", depot.id))
+        .acting_as(&manager)
+        .header("accept", "application/json")
+        .await
+        .assert_not_found();
     assert_eq!(
         folders(
             &json(
                 &manager,
-                format!("/backup-destinations/{}/folders?path=simpan", depot.id)
+                format!("/backup-destinations/{}/folders?path=arsip", office.id)
             )
             .await
         ),
-        Vec::<String>::new()
+        ["laporan"]
     );
     assert_eq!(
         folders(&json(&admin, format!("/backup-destinations/{}/folders?path=simpan", depot.id)).await),
@@ -1543,27 +1563,20 @@ async fn a_hidden_folder_is_answered_like_a_missing_one(app: Application) -> lar
     )
     .await?;
 
-    app.get(format!(
-        "/backup-destinations/{}/size?path=arsip/rahasia-klien",
-        office.id
-    ))
-    .acting_as(&asker)
-    .await
-    .assert_not_found();
-    app.get(format!("/backup-destinations/{}/size?path=arsip/tidak-ada", office.id))
-        .acting_as(&asker)
-        .await
-        .assert_not_found();
+    for path in ["arsip/rahasia-klien", "arsip/catatan/layer8", "arsip/tidak-ada"] {
+        app.get(format!("/backup-destinations/{}/size?path={path}", office.id))
+            .acting_as(&asker)
+            .await
+            .assert_not_found();
+        app.get(format!("/backup-destinations/{}/folders?path={path}", office.id))
+            .acting_as(&asker)
+            .header("accept", "application/json")
+            .await
+            .assert_not_found();
+    }
     ask(&app, &asker, (&office, "arsip/rahasia-klien"), (&depot, "masuk"), false)
         .await
         .assert_invalid_messages(&[("source_path", "Ini sudah tidak ada")]);
-    app.get(format!(
-        "/backup-destinations/{}/size?path=arsip/catatan/layer8",
-        office.id
-    ))
-    .acting_as(&asker)
-    .await
-    .assert_not_found();
 
     let transfer = copy(&app, &asker, (&office, "arsip"), (&depot, "masuk"), false).await?;
     assert_eq!(transfer.status, TransferStatus::Succeeded);
@@ -1693,11 +1706,19 @@ async fn copy_history_and_retry_follow_the_person_who_asks(app: Application) -> 
         .await
         .assert_valid(&[]);
     let transfer = latest().await?;
+    assert_eq!(shown(&app, &demoted, &depot).await["transfers"][0]["may_cancel"], true);
+    update!(demoted { role: Role::Viewer }).await?;
+    let seen = shown(&app, &demoted, &depot).await;
+    assert_eq!(seen["transfers"][0]["may_cancel"], false);
     app.delete(format!("/storage-transfers/{}", transfer.id))
         .acting_as(&demoted)
         .await
+        .assert_forbidden();
+
+    app.delete(format!("/storage-transfers/{}", transfer.id))
+        .acting_as(&admin)
+        .await
         .assert_redirect();
-    update!(demoted { role: Role::Viewer }).await?;
     let seen = shown(&app, &demoted, &depot).await;
     assert_eq!(seen["transfers"][0]["may_retry"], false);
     app.post(format!("/storage-transfers/{}/retry", transfer.id))

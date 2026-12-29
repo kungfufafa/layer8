@@ -75,6 +75,7 @@ pub struct ShownTransfer {
     pub left_out: Vec<ShownLeftOut>,
     pub left_out_count: u64,
     pub is_stopping: bool,
+    pub may_cancel: bool,
     pub may_retry: bool,
     pub created_at: Timestamp,
     pub finished_at: Option<Timestamp>,
@@ -430,6 +431,7 @@ pub async fn transfers_seen(access: &Clearance, user: &User, storage: u64) -> la
                     .collect(),
                 left_out_count: transfer.left_out_count,
                 is_stopping: transfer.is_busy() && transfer.cancel_requested_at.is_some(),
+                may_cancel: transfer.is_busy() && access.role != Role::Viewer,
                 may_retry: transfer.may_be_retried()
                     && transfer.user_id.is_some()
                     && may_browse(transfer.source_destination_id)
@@ -879,22 +881,26 @@ async fn lands_on_itself(from: &Files, path: &StoragePath, to: &Files, result: &
             return Ok(false);
         }
     }
-    match alignment_of(&place, &other).await {
-        Some(Alignment::Same) if place.reads_like(&other) => {
-            let full = |place: &Place, path: &StoragePath| -> Vec<String> {
-                let start = place.through.as_ref().map_or(&place.names, |through| &through.names);
+    let same_start = match alignment_of(&place, &other).await {
+        Some(Alignment::Same) => true,
+        Some(Alignment::Above | Alignment::Below) => place.may_share_root(&other),
+        _ => false,
+    };
+    if same_start && place.reads_like(&other) {
+        let full = |place: &Place, path: &StoragePath| -> Vec<String> {
+            let start = place.through.as_ref().map_or(&place.names, |through| &through.names);
 
-                start
-                    .iter()
-                    .cloned()
-                    .chain(path.names().iter().map(|name| name.to_lowercase()))
-                    .collect()
-            };
+            start
+                .iter()
+                .cloned()
+                .chain(path.names().iter().map(|name| name.to_lowercase()))
+                .collect()
+        };
 
-            Ok(overlap(&full(&place, path), &full(&other, result)))
-        }
-        _ => Ok(false),
+        return Ok(overlap(&full(&place, path), &full(&other, result)));
     }
+
+    Ok(false)
 }
 
 /// Keeps a login that a copy renewed, once no check of the storage runs. Settings saved meanwhile are newer, and

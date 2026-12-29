@@ -124,10 +124,22 @@ impl Files {
                 let _ = self.storage.delete_file(&path).await;
             }
         }
+        let had_entries = listed
+            .iter()
+            .any(|entry| !entry.is_uploading() && entry.at(folder).is_some());
         let shown = self.shown(folder, listed).await;
         self.keep_login().await?;
 
-        Ok(shown.map(Some).map_err(|failure| self.told(failure)))
+        Ok(shown
+            .map(|entries| {
+                let hidden_parent = !self.sees_backups
+                    && !folder.is_root()
+                    && entries.is_empty()
+                    && (had_entries || self.backups.are_below(folder));
+
+                (!hidden_parent).then_some(entries)
+            })
+            .map_err(|failure| self.told(failure)))
     }
 
     /// What has one of these names in a folder, as this person sees it.

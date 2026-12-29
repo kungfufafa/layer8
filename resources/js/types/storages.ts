@@ -69,6 +69,7 @@ export interface Transfer {
     left_out: { path: string; reason: string }[];
     left_out_count: number;
     is_stopping: boolean;
+    may_cancel: boolean;
     may_retry: boolean;
     created_at: string;
     finished_at: string | null;
