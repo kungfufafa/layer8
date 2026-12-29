@@ -273,6 +273,7 @@ export function StorageCard({
                                     ? `Pindahkan dulu backup ${usedBy.join(', ')} ke penyimpanan lain, atau hentikan.`
                                     : [
                                           'Loginnya dihapus dari Layer8. File yang sudah ada di sana tidak dihapus.',
+                                          'Penyimpanan lain di tempat yang sama tidak lagi menyembunyikan folder backup-nya, dan backup yang namanya diubah, misalnya oleh crypt, bisa dilihat dan dihapus dari sana.',
                                           removal && describeRemoval(removal),
                                           keyCount > 0 &&
                                               `Kunci enkripsinya tetap bisa ditampilkan admin dengan nama ${name}.`,

@@ -61,7 +61,10 @@ fn rclone(files: &Files, process: &Invocation) -> FakeResult {
             files.insert(to.to_owned(), contents);
             process::result()
         }
-        ["lsjson", "--stat", target] => process::result().output(json!({ "Size": files[target].len() }).to_string()),
+        ["lsjson", "--stat", "--files-only", target] => files.get(target).map_or_else(
+            || process::result().output("null\n"),
+            |contents| process::result().output(json!({ "Size": contents.len() }).to_string()),
+        ),
         ["delete", _, "--include", "*.partial{,.bin}", "--min-age", "1d"] => process::result(),
         ["about", "--json", _] => process::result()
             .exit_code(1)
@@ -276,6 +279,41 @@ async fn anything_else_that_rclone_knows_works_unless_it_runs_programs(app: Appl
 }
 
 #[laravel::test]
+async fn settings_name_every_place_that_they_lead_to(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let processes = servers_and_files(&Files::default());
+    let input = |config: &str| json!({ "name": "Tersegel", "kind": "other", "folder": "", "config": config });
+
+    for config in [
+        "[layer8]\ntype = crypt\nremote = :sftp,host=nas.example,user=cadangan:arsip\npassword = x",
+        "[n]\ntype = sftp\nhost = nas.example\n\n[layer8]\ntype = crypt\nremote = n:arsip\npassword = x",
+        "[nas]\ntype = sftp\nhost = nas.example\n\n[layer8]\ntype = union\nupstreams = nas:a :sftp,host=nas.example:b",
+        "[layer8]\ntype = combine\nupstreams = arsip=:s3,provider=AWS:ember",
+    ] {
+        app.post("/backup-destinations")
+            .json(input(config))
+            .acting_as(&user)
+            .await
+            .assert_invalid_messages(&[(
+                "config",
+                "Tulis tempat yang dituju remote atau upstreams sebagai bagian tersendiri",
+            )]);
+    }
+    assert_eq!(BackupDestination::query().count().await?, 0);
+
+    app.post("/backup-destinations")
+        .json(input(
+            "[nas]\ntype = sftp\nhost = nas.example\n\n[layer8]\ntype = crypt\nremote = nas:arsip\npassword = x",
+        ))
+        .acting_as(&user)
+        .await
+        .assert_valid(&[]);
+    processes.assert_ran("rclone rcat layer8:.layer8-check");
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn databases_are_found_on_connected_servers(app: Application) -> laravel::Result<()> {
     let user = User::factory().create().await?;
     let _processes = servers_and_files(&Files::default());
@@ -337,8 +375,8 @@ async fn databases_are_backed_up_and_the_backup_is_tried_out(app: Application) -
     ];
     let backup = Backup::query().first_or_fail().await?;
     assert_eq!(backup.status, BackupStatus::Succeeded);
-    assert!(backup.files.0.iter().map(|file| &file.path).eq(paths));
-    assert!(backup.files.0.iter().all(|file| file.size == 4));
+    assert!(backup.files.0.iter().map(|file| file.path()).eq(paths));
+    assert!(backup.files.0.iter().all(|file| file.size() == 4));
     assert!(backup.tested_at.is_some() && backup.test_failure.is_none() && !backup.is_testing);
     let kept: Vec<_> = files.lock().unwrap().keys().cloned().collect();
     assert_eq!(

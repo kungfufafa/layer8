@@ -19,9 +19,10 @@ use crate::models::{
     Backup, BackupDestination, BackupPlan, BackupStatus, Heartbeat, Process, SelfBackup, SelfBackupPlan,
 };
 
-const PROCESSES: [(Process, &str); 3] = [
+const PROCESSES: [(Process, &str); 4] = [
     (Process::Scheduler, "scheduler"),
     (Process::Worker, "worker"),
+    (Process::Copier, "copier"),
     (Process::Web, "web"),
 ];
 
@@ -144,7 +145,7 @@ async fn inventory_backups() -> laravel::Result<Backups> {
     let plans: HashSet<u64> = BackupPlan::query().get().await?.iter().map(|plan| plan.id).collect();
     let good: Vec<Backup> = db::query!(
         "SELECT * FROM (
-             SELECT backups.*, row_number() OVER (PARTITION BY backup_plan_id ORDER BY started_at DESC) AS nth
+             SELECT backups.*, row_number() OVER (PARTITION BY backup_plan_id ORDER BY started_at DESC, id DESC) AS nth
              FROM backups WHERE status = 'succeeded'
          ) AS good WHERE nth = 1"
     )
@@ -175,6 +176,7 @@ async fn own_backups() -> laravel::Result<Backups> {
     let good = SelfBackup::query()
         .filter(SelfBackup::status.eq(BackupStatus::Succeeded))
         .latest(SelfBackup::started_at)
+        .latest(SelfBackup::id)
         .first()
         .await?;
 

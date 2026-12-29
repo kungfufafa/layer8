@@ -1,9 +1,10 @@
 import { Link } from '@inertiajs/react';
 
 import { SeverityIcon } from '@/components/inventory/problem-list';
+import { MutedNote } from '@/components/maintenance/muted-note';
 import { Button } from '@/components/ui/button';
 import { useRole } from '@/hooks/use-role';
-import { describeInterruption } from '@/lib/interruptions';
+import { describeInterruption, keyOfInterruption } from '@/lib/interruptions';
 import type { Interruption } from '@/types/interruptions';
 
 /** What keeps Layer8 from staying up to date, above everything that can be old because of it. */
@@ -24,6 +25,7 @@ export function Interruptions({ interruptions }: { interruptions: Interruption[]
                         <div className="min-w-0">
                             <p className="wrap-anywhere">{title}</p>
                             <p className="text-xs text-muted-foreground">{hint}</p>
+                            <MutedNote subject={keyOfInterruption(interruption)} />
                         </div>
                         {interruption.kind !== 'process' && canOpen('/syncs') && (
                             <Button

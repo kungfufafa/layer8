@@ -93,7 +93,7 @@ Nama kunci adalah milik API, bukan nama kolom di database, jadi tetap sama walau
 
 ## Item
 
-Setiap item di inventaris punya bentuk yang sama. Contoh satu server:
+Setiap item di inventaris punya bentuk yang sama. File JSON dari **File → Unduh semua inventaris** berisi daftar item dalam bentuk ini saja, tanpa `data` dan tanpa nomor halaman. Contoh satu server:
 
 <!-- example: inventory -->
 ```json
@@ -273,7 +273,7 @@ Masalah yang disebabkan item klien lain, yang tidak dilihat token, tetap muncul 
 | Kunci | Isinya |
 | --- | --- |
 | `about` | `process` untuk proses Layer8 yang berhenti, `account` untuk akun penyedia yang tidak bisa dibaca, atau `server` untuk server yang tidak bisa dibaca. |
-| `name` | Untuk `process`: `scheduler`, `worker`, atau `web`. Selain itu, nama akun atau server. |
+| `name` | Untuk `process`: `scheduler`, `worker`, `copier` (proses salinan antar-penyimpanan), atau `web`. Selain itu, nama akun atau server. |
 | `item` | Server-nya, atau `null`. |
 | `source` | Untuk `account`, penyedianya: `hostinger`, `cloudflare`, `proxmox`, `cpanel`, `whm`, `digitalocean`, `vultr`, `linode`, `hetzner`, `contabo`, `idcloudhost`, `namecheap`, `godaddy`, `porkbun`, `mikrotik`, `opnsense`, `pfsense`, `coolify`, `dokploy`, `portainer`, atau `kubernetes`. Selain itu `null`. |
 | `failure` | Kenapa gagal: `unauthorized` (login-nya ditolak), `unreachable` (tidak bisa dihubungi), `untrusted` (sertifikat atau host key-nya tidak cocok), `unexpected` (jawabannya tidak dimengerti), atau `null`. |

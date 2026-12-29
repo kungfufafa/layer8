@@ -102,6 +102,19 @@ pub fn changeable<'a>(graph: &Graph, suggestions: impl Iterator<Item = &'a Check
         .collect()
 }
 
+/// The item that an import saves a row of, for the rules of a form that tell an edit from a new item.
+#[derive(Clone, Copy, Debug)]
+pub struct Editing(pub EntityKey);
+
+/// The id of the item of this kind that input edits: the one that its route names, or the one that an
+/// import edits.
+pub fn edited(request: &Request, entity_type: EntityType) -> Option<u64> {
+    match request.extension::<Editing>() {
+        Some(Editing(key)) => (key.entity_type == entity_type).then_some(key.id),
+        None => request.route(entity_type.name())?.parse().ok(),
+    }
+}
+
 /// Saves a new entity with its details, and records it in the history.
 pub async fn created<M>(
     details: &Details,
@@ -200,7 +213,7 @@ pub async fn told(change: Change) -> laravel::Result<String> {
         false => now,
     };
 
-    Ok(graph.told(change, &HashMap::new()).summary)
+    Ok(graph.told(change, &HashMap::new(), &Clearance::current()?).summary)
 }
 
 pub fn toast(message: &str) -> laravel::Result<Redirect> {

@@ -1,17 +1,23 @@
 //! Second copies of backups at another storage, and storages that keep backups encrypted.
 
 use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use app::actions::{Aged, back_up, copy_told, expired, fail_copy, send_alerts, start_due_backups, start_due_copies};
+use app::actions::{
+    Aged, back_up, copy_backup, copy_told, delete_copy, expired, fail_copy, send_alerts, start_due_backups,
+    start_due_copies,
+};
 use app::graph::{Graph, ProblemCode};
 use app::models::{
     AlertSending, Backup, BackupCopy, BackupDestination, BackupKey, BackupPlace, BackupPlan, BackupStatus, Change,
-    ChangeAction, ComputeCategory, ComputeNode, CopyStatus, DataStore, KEPT_AT_LEAST, SelfBackup, SendingState,
-    ServerConnection, User,
+    ChangeAction, ComputeCategory, ComputeNode, CopyStatus, CryptKey, DataStore, DestinationKind, Frequency,
+    KEPT_AT_LEAST, SelfBackup, SelfBackupPlan, SendingState, ServerConnection, User,
 };
 use app::support::rclone::sections;
 use app::testing::{stored_sessions, with_stored_sessions};
+use laravel::crypt;
 use laravel::http::client::{self, HttpFake};
 use laravel::model::{create, update};
 use laravel::process::{self, FakeResult, Invocation, ProcessFake};
@@ -28,6 +34,22 @@ const SHOP: &str = "vps-1/PostgreSQL-vps-1/shop/shop";
 
 const TELEGRAM: &str = "api.telegram.org/*";
 
+/// What the dump programs write, which is complete although nothing is in it.
+const DUMPS: [(&str, &str); 3] = [
+    (
+        "pg_dump *",
+        "--\n-- PostgreSQL database dump\n--\n\n--\n-- PostgreSQL database dump complete\n--\n",
+    ),
+    (
+        "mysqldump *",
+        "-- MySQL dump 10.13  Distrib 8.4.0, for Linux (x86_64)\n-- Dump completed on 2026-12-26\n",
+    ),
+    (
+        "mariadb-dump *",
+        "-- MariaDB dump 10.19-11.8.2-MariaDB, for Linux (x86_64)\n-- Dump completed on 2026-12-26\n",
+    ),
+];
+
 /// The files at every storage as `rclone` keeps them, by where they lie, and the places that refuse to keep any.
 #[derive(Clone, Default)]
 struct World {
@@ -39,10 +61,18 @@ impl World {
     fn fake(&self) -> ProcessFake {
         let (kept, piped) = (self.clone(), self.clone());
 
-        process::fake()
+        let fake = process::fake()
             .with("ssh *", FOUND)
             .with("sh *", move |process: &Invocation| piped.pipe(process))
             .with("rclone *", move |process: &Invocation| kept.rclone(process))
+            .with(
+                "mysqldump --version",
+                "mysqldump  Ver 8.4.0 for Linux on x86_64 (MySQL Community Server - GPL)",
+            );
+
+        DUMPS
+            .iter()
+            .fold(fake, |fake, (pattern, dump)| fake.with(pattern, writing(dump)))
             .prevent_stray_processes()
     }
 
@@ -78,6 +108,15 @@ impl World {
         match arguments.iter().map(String::as_str).collect::<Vec<_>>()[..] {
             ["config", "dump"] => process::result().output(json!(sections(&read(&config))).to_string()),
             ["obscure", "-"] => process::result().output("hidden\n"),
+            ["copyto", from, to] => {
+                let (at, is_encrypted) = place(&config, to);
+                if self.refuses(&at) {
+                    return refused();
+                }
+                let contents = std::fs::read(from).expect("the dump can be read");
+                files.insert(at, sealed(&contents, is_encrypted));
+                process::result()
+            }
             ["rcat", target] => {
                 let (at, is_encrypted) = place(&config, target);
                 if self.refuses(&at) {
@@ -98,27 +137,45 @@ impl World {
                 files.insert(to, contents);
                 process::result()
             }
-            ["lsjson", "--stat", target] | ["lsjson", "--stat", "--hash", target] => {
+            ["lsjson", "--stat", "--files-only", target]
+            | ["lsjson", "--stat", "--hash", target]
+            | ["lsjson", "--stat", "--hash", "--files-only", target] => {
                 let (at, is_encrypted) = place(&config, target);
                 let Some(stored) = files.get(&at) else {
-                    return missing();
+                    return process::result().output("null\n");
                 };
-                let contents = opened(stored, is_encrypted);
+                let size = match is_encrypted && stored.starts_with(HEADER) {
+                    true => opened(stored, true).len(),
+                    false => stored.len(),
+                };
                 let hashes = match is_encrypted {
                     true => json!({}),
-                    false => {
-                        json!({ "md5": format!("{:x}", contents.iter().map(|byte| u64::from(*byte)).sum::<u64>()) })
-                    }
+                    false => json!({ "md5": checksum(stored) }),
                 };
-                process::result().output(json!({ "Size": contents.len(), "Hashes": hashes }).to_string())
+                process::result().output(json!({ "Size": size, "Hashes": hashes }).to_string())
+            }
+            ["hashsum", "md5", "--download", target] => {
+                let (at, is_encrypted) = place(&config, target);
+                files.get(&at).map_or_else(missing, |stored| {
+                    if is_encrypted && !stored.starts_with(HEADER) {
+                        return process::result().exit_code(1).error_output(
+                            "ERROR : Failed to copy: failed to authenticate decrypted block - bad password?",
+                        );
+                    }
+                    process::result().output(format!("{}  {target}\n", checksum(&opened(stored, is_encrypted))))
+                })
             }
             ["delete", _, "--include", "*.partial{,.bin}", "--min-age", "1d"] => process::result(),
             ["about", "--json", _] => process::result()
                 .exit_code(1)
                 .error_output("ERROR : doesn't support about"),
-            ["deletefile", target] => files
-                .remove(&place(&config, target).0)
-                .map_or_else(missing, |_| process::result()),
+            ["deletefile", target] => {
+                let (at, _) = place(&config, target);
+                if self.refuses(&at) {
+                    return refused();
+                }
+                files.remove(&at).map_or_else(missing, |_| process::result())
+            }
             _ => panic!("unexpected: {}", process.command()),
         }
     }
@@ -141,7 +198,12 @@ impl World {
         }
 
         let contents = match command {
-            [ssh, ..] if ssh == "ssh" => b"dump".to_vec(),
+            [ssh, .., remote] if ssh == "ssh" => {
+                if remote.contains("tar -c") {
+                    std::fs::write(format!("{notes}/errors"), "layer8-entries 1\n").expect("the notes can be written");
+                }
+                b"dump".to_vec()
+            }
             [env, source_config, _, cat, source] if env == "env" && cat == "cat" => {
                 let source_config = source_config.strip_prefix("RCLONE_CONFIG=").expect("its settings");
                 let (from, was_encrypted) = place(source_config, source);
@@ -161,6 +223,38 @@ impl World {
         process::result()
     }
 }
+
+/// A dump program that writes this into the file that it's told to, as `--file` and `--result-file` tell it.
+fn writing(dump: &'static str) -> impl Fn(&Invocation) -> FakeResult + Send + Sync + 'static {
+    move |process: &Invocation| {
+        let file = process
+            .arguments()
+            .iter()
+            .find_map(|given| {
+                let given = given.to_str()?;
+                given
+                    .strip_prefix("--file=")
+                    .or_else(|| given.strip_prefix("--result-file="))
+            })
+            .expect("the program is told where to write");
+        assert_closed_to_others(Path::new(file).parent().expect("the file is in a folder"));
+        fs::write(file, dump).expect("the program writes its dump");
+
+        process::result()
+    }
+}
+
+/// Other users of the server can't open a folder that holds a copy of the database.
+#[cfg(unix)]
+fn assert_closed_to_others(folder: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mode = fs::metadata(folder).expect("the folder is there").permissions().mode();
+    assert_eq!(mode & 0o077, 0, "{} has the mode {mode:o}", folder.display());
+}
+
+#[cfg(not(unix))]
+fn assert_closed_to_others(_: &Path) {}
 
 fn arguments(process: &Invocation) -> Vec<String> {
     process
@@ -209,6 +303,11 @@ fn opened(stored: &[u8], is_encrypted: bool) -> Vec<u8> {
     }
 }
 
+/// What the fake takes for the MD5 of what a file holds.
+fn checksum(contents: &[u8]) -> String {
+    format!("{:x}", contents.iter().map(|byte| u64::from(*byte)).sum::<u64>())
+}
+
 fn refused() -> FakeResult {
     process::result().exit_code(1).error_output("ERROR : 403 Forbidden")
 }
@@ -240,6 +339,42 @@ fn schedule(first: u64, second: Option<u64>) -> Value {
 
 /// Backs up the database of a server to the first storage, and copies it to the second, for the first time.
 async fn plan(app: &Application, admin: &User) -> laravel::Result<(BackupPlan, BackupDestination, BackupDestination)> {
+    let (server, first, second) = server_and_storages(app, admin).await?;
+
+    app.post("/backup-plans")
+        .json(json!({
+            "stores": [{ "compute_node_id": server.id, "engine": "postgres", "container": null, "kind": "postgresql" }],
+            "schedule": schedule(first.id, Some(second.id)),
+        }))
+        .from("/backups")
+        .acting_as(admin)
+        .await
+        .assert_redirect_back_without_errors();
+
+    Ok((BackupPlan::query().first_or_fail().await?, first, second))
+}
+
+/// Backs up a folder of a server like `plan` backs up its database.
+async fn folder_plan(app: &Application, admin: &User) -> laravel::Result<BackupPlan> {
+    let (server, first, second) = server_and_storages(app, admin).await?;
+
+    app.post("/file-plans")
+        .json(
+            json!({ "compute_node_id": server.id, "paths": ["/srv/app"], "leave_out": [], "volume": null,
+            "schedule": schedule(first.id, Some(second.id)) }),
+        )
+        .from("/backups")
+        .acting_as(admin)
+        .await
+        .assert_redirect_back_without_errors();
+
+    BackupPlan::query().first_or_fail().await
+}
+
+async fn server_and_storages(
+    app: &Application,
+    admin: &User,
+) -> laravel::Result<(ComputeNode, BackupDestination, BackupDestination)> {
     let server = create!(ComputeNode {
         name: "vps-1",
         category: ComputeCategory::Host
@@ -256,17 +391,7 @@ async fn plan(app: &Application, admin: &User) -> laravel::Result<(BackupPlan, B
     let first = storage(app, admin, "Pertama", "backups/first/").await?;
     let second = storage(app, admin, "Kedua", "backups/second/").await?;
 
-    app.post("/backup-plans")
-        .json(json!({
-            "stores": [{ "compute_node_id": server.id, "engine": "postgres", "container": null, "kind": "postgresql" }],
-            "schedule": schedule(first.id, Some(second.id)),
-        }))
-        .from("/backups")
-        .acting_as(admin)
-        .await
-        .assert_redirect_back_without_errors();
-
-    Ok((BackupPlan::query().first_or_fail().await?, first, second))
+    Ok((server, first, second))
 }
 
 async fn problems(plan: &BackupPlan) -> laravel::Result<Vec<ProblemCode>> {
@@ -316,7 +441,7 @@ async fn a_backup_is_copied_to_the_second_storage_and_tried_out_from_either(app:
         .filter(BackupPlace::backup_destination_id.eq(second.id))
         .pluck(BackupPlace::path)
         .await?;
-    let server = backup.files.0[0].path.split('/').next().unwrap_or_default();
+    let server = backup.files.0[0].path().split('/').next().unwrap_or_default();
     assert_eq!(remembered, [server]);
 
     app.get("/backups")
@@ -350,6 +475,86 @@ async fn a_backup_is_copied_to_the_second_storage_and_tried_out_from_either(app:
     download.assert_ok();
     assert_eq!(download.text(), "dump");
     assert!(!problems(&plan).await?.contains(&ProblemCode::BackupCopyFailed));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_backup_without_a_copy_that_arrived_has_no_second_side(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let world = World::default();
+    let _processes = world.fake();
+    app.travel_to(at("2026-12-23T03:00:00Z"));
+    plan(&app, &admin).await?;
+    let backup = Backup::query().first_or_fail().await?;
+    let mut copy = copy_of(&backup).await?;
+    update!(copy {
+        status: CopyStatus::Failed
+    })
+    .await?;
+
+    app.get(format!("/backups/{}/files/0?side=copy", backup.id))
+        .acting_as(&admin)
+        .await
+        .assert_not_found();
+    app.post(format!("/backups/{}/test", backup.id))
+        .json(json!({ "side": "copy" }))
+        .from("/backups")
+        .acting_as(&admin)
+        .await
+        .assert_not_found();
+    assert!(!Backup::find_or_fail(backup.id).await?.is_testing);
+    app.get(format!("/backups/{}/files/0", backup.id))
+        .acting_as(&admin)
+        .await
+        .assert_ok();
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_storage_is_removed_only_while_no_copy_from_or_to_it_runs(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let world = World::default();
+    let _processes = world.fake();
+    app.travel_to(at("2026-12-23T03:00:00Z"));
+    let (plan, first, second) = plan(&app, &admin).await?;
+    let third = storage(&app, &admin, "Ketiga", "backups/third/").await?;
+    app.put(format!("/backup-plans/{}", plan.id))
+        .json(schedule(third.id, None))
+        .from("/backups")
+        .acting_as(&admin)
+        .await
+        .assert_redirect_back_without_errors();
+    let backup = Backup::query().first_or_fail().await?;
+    let mut copy = copy_of(&backup).await?;
+    update!(copy {
+        status: CopyStatus::Running
+    })
+    .await?;
+
+    // A copy that ends after its row is gone would leave a file at the second storage that nothing knows...
+    for storage in [&first, &second] {
+        app.delete(format!("/backup-destinations/{}", storage.id))
+            .from("/backups")
+            .acting_as(&admin)
+            .await
+            .assert_invalid_messages(&[("destination", "sedang disalin dari atau ke sini")]);
+    }
+    assert!(BackupDestination::find(first.id).await?.is_some());
+    assert_eq!(copy_of(&backup).await?.status, CopyStatus::Running);
+
+    update!(copy {
+        status: CopyStatus::Failed
+    })
+    .await?;
+    app.delete(format!("/backup-destinations/{}", first.id))
+        .from("/backups")
+        .acting_as(&admin)
+        .await
+        .assert_redirect_back_without_errors();
+    assert!(BackupCopy::find(copy.id).await?.is_none());
+    assert!(Backup::find(backup.id).await?.is_none());
 
     Ok(())
 }
@@ -693,6 +898,106 @@ async fn a_failed_copy_is_told_while_no_copy_arrived(app: Application) -> larave
     Ok(())
 }
 
+/// How many of the messages are about the folder of `folder_plan`, and say this.
+fn about_the_folder(told: &[String], what: &str) -> usize {
+    told.iter()
+        .filter(|text| text.starts_with("MASALAH Folder server /srv/app (vps-1) | ") && text.contains(what))
+        .count()
+}
+
+/// A failed backup of folders is told under what it is while no backup arrived, and dropped unsent, also after
+/// hours of a chat that couldn't be reached, once one does.
+#[laravel::test]
+async fn a_failed_backup_of_folders_is_told_while_no_backup_arrived(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let world = World::default();
+    let _processes = world.fake();
+    app.travel_to(at("2026-12-23T03:00:00Z"));
+    let plan = folder_plan(&app, &admin).await?;
+    add_channel(&app, &admin).await;
+    let fail_the_backup = async || -> laravel::Result<()> {
+        world.refuse(FIRST);
+        start_backup_now(&app, &admin, &plan).await;
+        world.accept();
+        assert!(problems(&plan).await?.contains(&ProblemCode::BackupFailed));
+
+        Ok(())
+    };
+
+    fail_the_backup().await?;
+    {
+        let _unreachable = client::fake().with(
+            TELEGRAM,
+            client::response()
+                .status(502)
+                .json(json!({ "ok": false, "error_code": 502, "description": "Bad Gateway" })),
+        );
+        for _ in 0..2 {
+            send_alerts().await?;
+            app.travel(1.hours());
+        }
+    }
+    start_backup_now(&app, &admin, &plan).await;
+    assert!(!problems(&plan).await?.contains(&ProblemCode::BackupFailed));
+    let after_a_backup = told(&app).await?;
+    assert_eq!(
+        about_the_folder(&after_a_backup, "Backup terakhir gagal"),
+        0,
+        "{after_a_backup:?}"
+    );
+    let states: Vec<SendingState> = AlertSending::query()
+        .get()
+        .await?
+        .iter()
+        .map(|sending| sending.state)
+        .collect();
+    assert!(states.contains(&SendingState::Dropped), "{states:?}");
+    assert!(!states.contains(&SendingState::Failed), "{states:?}");
+
+    fail_the_backup().await?;
+    let failed = told(&app).await?;
+    assert_eq!(about_the_folder(&failed, "Backup terakhir gagal"), 1, "{failed:?}");
+
+    Ok(())
+}
+
+/// A failed second copy of folders is told under what it is while no copy arrived, and again when one fails
+/// after a copy did.
+#[laravel::test]
+async fn a_failed_copy_of_folders_is_told_while_no_copy_arrived(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let world = World::default();
+    let _processes = world.fake();
+    app.travel_to(at("2026-12-23T03:00:00Z"));
+    let plan = folder_plan(&app, &admin).await?;
+    add_channel(&app, &admin).await;
+    let fail_the_copy = async || -> laravel::Result<()> {
+        world.refuse(SECOND);
+        start_backup_now(&app, &admin, &plan).await;
+        for _ in 0..2 {
+            app.travel(1.hours());
+            start_due_copies().await?;
+        }
+        world.accept();
+        assert!(problems(&plan).await?.contains(&ProblemCode::BackupCopyFailed));
+
+        Ok(())
+    };
+
+    fail_the_copy().await?;
+    let failed = told(&app).await?;
+    assert_eq!(about_the_folder(&failed, "Salinan kedua"), 1, "{failed:?}");
+    start_backup_now(&app, &admin, &plan).await;
+    assert!(!problems(&plan).await?.contains(&ProblemCode::BackupCopyFailed));
+    let after_a_copy = told(&app).await?;
+    assert_eq!(about_the_folder(&after_a_copy, "Salinan kedua"), 0, "{after_a_copy:?}");
+    fail_the_copy().await?;
+    let again = told(&app).await?;
+    assert_eq!(about_the_folder(&again, "Salinan kedua"), 1, "{again:?}");
+
+    Ok(())
+}
+
 async fn add_channel(app: &Application, admin: &User) {
     let _http = client::fake().with(
         TELEGRAM,
@@ -818,6 +1123,659 @@ async fn a_copy_whose_worker_died_does_not_stay_running(app: Application) -> lar
     let copy = copy_of(&backup).await?;
     assert_eq!((copy.status, copy.tries), (CopyStatus::Failed, 3));
     assert!(problems(&plan).await?.contains(&ProblemCode::BackupCopyFailed));
+
+    Ok(())
+}
+
+/// A storage in the folder of the first one, by an address that doesn't tell it apart: another port of the same
+/// server, which Layer8 can't know is one.
+async fn hidden_twin(app: &Application, admin: &User) -> laravel::Result<BackupDestination> {
+    app.post("/backup-destinations")
+        .json(
+            json!({ "name": "Kembar", "kind": "s3", "endpoint": "https://account.r2.cloudflarestorage.com:8443",
+            "folder": "backups/first/", "access_key_id": "key-id", "secret_access_key": "very-secret" }),
+        )
+        .from("/backups")
+        .acting_as(admin)
+        .await
+        .assert_redirect_back_without_errors();
+
+    BackupDestination::query()
+        .filter(BackupDestination::name.eq("Kembar"))
+        .first_or_fail()
+        .await
+}
+
+/// No form takes a second storage that keeps its files in the folder of the first, and a copy to one that was
+/// moved there later copies nothing.
+#[laravel::test]
+async fn a_second_storage_in_the_folder_of_the_first_is_refused(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let world = World::default();
+    let _processes = world.fake();
+    app.travel_to(at("2026-12-23T03:00:00Z"));
+    let (server, first, mut second) = server_and_storages(&app, &admin).await?;
+    let twin = storage(&app, &admin, "Kembar", "backups/first").await?;
+    let refused = "Penyimpanan kedua memakai folder yang sama dengan Pertama, jadi tidak ada salinan kedua.";
+
+    app.post("/backup-plans")
+        .json(json!({
+            "stores": [{ "compute_node_id": server.id, "engine": "postgres", "container": null, "kind": "postgresql" }],
+            "schedule": schedule(first.id, Some(twin.id)),
+        }))
+        .from("/backups")
+        .acting_as(&admin)
+        .await
+        .assert_invalid_messages(&[("schedule.copy_destination_id", refused)]);
+    app.post("/file-plans")
+        .json(
+            json!({ "compute_node_id": server.id, "paths": ["/srv/app"], "leave_out": [], "volume": null,
+            "schedule": schedule(first.id, Some(twin.id)) }),
+        )
+        .from("/backups")
+        .acting_as(&admin)
+        .await
+        .assert_invalid_messages(&[("schedule.copy_destination_id", refused)]);
+    app.put("/self-backup-plan")
+        .json(
+            json!({ "backup_destination_id": first.id, "copy_destination_id": twin.id, "frequency": "daily",
+            "hour": 2, "timezone": "Asia/Jakarta", "keep_days": 7 }),
+        )
+        .from("/backups")
+        .acting_as(&admin)
+        .await
+        .assert_invalid_messages(&[("copy_destination_id", refused)]);
+    assert_eq!(BackupPlan::query().count().await?, 0);
+
+    app.post("/backup-plans")
+        .json(json!({
+            "stores": [{ "compute_node_id": server.id, "engine": "postgres", "container": null, "kind": "postgresql" }],
+            "schedule": schedule(first.id, Some(second.id)),
+        }))
+        .from("/backups")
+        .acting_as(&admin)
+        .await
+        .assert_redirect_back_without_errors();
+    let plan = BackupPlan::query().first_or_fail().await?;
+    update!(second {
+        folder: first.folder.clone()
+    })
+    .await?;
+    app.put(format!("/backup-plans/{}", plan.id))
+        .json(schedule(first.id, Some(second.id)))
+        .from("/backups")
+        .acting_as(&admin)
+        .await
+        .assert_invalid_messages(&[("copy_destination_id", refused)]);
+
+    app.travel(1.days());
+    start_backup_now(&app, &admin, &plan).await;
+    let backup = Backup::query().latest(Backup::id).first_or_fail().await?;
+    let mut copy = copy_of(&backup).await?;
+    assert_eq!(copy.status, CopyStatus::Waiting);
+    assert_eq!(
+        copy.failure.as_deref(),
+        Some(
+            "Penyimpanan itu memakai folder yang sama dengan Pertama, jadi salinannya akan menjadi backup itu sendiri. Pilih penyimpanan kedua di tempat lain."
+        )
+    );
+    let path = backup.files.0[0].path().to_owned();
+    assert!(world.at(FIRST).contains(&path));
+    assert!(!delete_copy(copy.clone()).await?);
+    update!(copy {
+        status: CopyStatus::Failed
+    })
+    .await?;
+    assert!(delete_copy(copy).await?);
+    assert!(world.at(FIRST).contains(&path));
+
+    Ok(())
+}
+
+/// A second storage that is the first by another address finds the backup where its copy goes, and keeps it.
+/// The backup is that copy, as it holds the backup.
+#[laravel::test]
+async fn a_copy_to_the_first_storage_by_another_address_keeps_the_backup(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let world = World::default();
+    let _processes = world.fake();
+    app.travel_to(at("2026-12-23T03:00:00Z"));
+    let (server, first, _) = server_and_storages(&app, &admin).await?;
+    let twin = hidden_twin(&app, &admin).await?;
+
+    for (plans, body) in [
+        (
+            "/backup-plans",
+            json!({
+                "stores": [{ "compute_node_id": server.id, "engine": "postgres", "container": null, "kind": "postgresql" }],
+                "schedule": schedule(first.id, Some(twin.id)),
+            }),
+        ),
+        (
+            "/file-plans",
+            json!({ "compute_node_id": server.id, "paths": ["/srv/app"], "leave_out": [], "volume": null,
+            "schedule": schedule(first.id, Some(twin.id)) }),
+        ),
+    ] {
+        app.post(plans)
+            .json(body)
+            .from("/backups")
+            .acting_as(&admin)
+            .await
+            .assert_redirect_back_without_errors();
+    }
+
+    let backups = Backup::query().get().await?;
+    assert_eq!(backups.len(), 2);
+    for backup in backups {
+        assert_eq!(backup.status, BackupStatus::Succeeded);
+        let copy = copy_of(&backup).await?;
+        assert_eq!((copy.status, copy.failure), (CopyStatus::Succeeded, None));
+        let path = backup.files.0[0].path().to_owned();
+        assert!(world.at(FIRST).contains(&path), "{path}");
+    }
+
+    Ok(())
+}
+
+/// What lies where a copy goes and isn't the backup stays as it is, and the copy fails.
+#[laravel::test]
+async fn a_copy_replaces_nothing_that_lies_where_it_goes(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let world = World::default();
+    let _processes = world.fake();
+    app.travel_to(at("2026-12-23T03:00:00Z"));
+    let theirs = format!("{SECOND}{SHOP}-2026-12-23-100000.dump");
+    world.files.lock().unwrap().insert(theirs.clone(), b"theirs".to_vec());
+
+    plan(&app, &admin).await?;
+
+    let copy = copy_of(&Backup::query().first_or_fail().await?).await?;
+    assert_eq!(copy.status, CopyStatus::Waiting);
+    assert_eq!(
+        copy.failure.as_deref(),
+        Some(
+            "Sudah ada file lain dengan nama yang sama di tempat salinannya, jadi tidak ada yang disalin atau diganti."
+        )
+    );
+    assert_eq!(world.files.lock().unwrap()[&theirs], b"theirs");
+
+    Ok(())
+}
+
+/// A copy that doesn't match its backup never gets the name of one, and nothing is left of it.
+#[laravel::test]
+async fn a_copy_that_doesnt_match_its_backup_leaves_nothing(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let world = World::default();
+    let _processes = world.fake();
+    app.travel_to(at("2026-12-23T03:00:00Z"));
+    let (plan, ..) = plan(&app, &admin).await?;
+    let copied = world.at(SECOND);
+    app.travel(1.days());
+    world.refuse(SECOND);
+    start_backup_now(&app, &admin, &plan).await;
+    let backup = Backup::query().latest(Backup::id).first_or_fail().await?;
+    world.files.lock().unwrap().insert(
+        format!("{FIRST}{SHOP}-2026-12-24-100100.dump"),
+        b"dump, changed".to_vec(),
+    );
+    world.accept();
+
+    app.travel(15.minutes());
+    start_due_copies().await?;
+
+    let copy = copy_of(&backup).await?;
+    assert_eq!((copy.status, copy.tries), (CopyStatus::Waiting, 2));
+    assert_eq!(
+        copy.failure.as_deref(),
+        Some("Salinannya 13 byte, padahal backup-nya 4 byte.")
+    );
+    assert_eq!(world.at(SECOND), copied);
+
+    Ok(())
+}
+
+/// A copy of Layer8's own backup at the first storage by another address, with another key, leaves the key of
+/// the backup where it is, and so the backup readable.
+#[laravel::test]
+async fn a_copy_of_layer8_to_the_first_storage_by_another_address_keeps_its_key(
+    app: Application,
+) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let world = World::default();
+    let _processes = world.fake();
+    let first = storage(&app, &admin, "Pertama", "backups/first/").await?;
+    let twin = hidden_twin(&app, &admin).await?;
+    for storage in [&first, &twin] {
+        app.post(format!("/backup-destinations/{}/encryption", storage.id))
+            .from("/backups")
+            .acting_as(&admin)
+            .await
+            .assert_redirect_back_without_errors();
+    }
+    let key_id = BackupDestination::find_or_fail(first.id).await?.encryption_key_id;
+    let key = BackupKey::find_or_fail(key_id.expect("the first storage encrypts"))
+        .await?
+        .decrypted()?;
+    let path = "layer8/layer8-2026-12-23-100000-0123456789ab-k3x9q2.sql.gz";
+    world.files.lock().unwrap().extend([
+        (format!("{FIRST}{path}.bin"), [HEADER, b"layer8"].concat()),
+        (format!("{FIRST}{path}.key"), key.encrypted()?.into_bytes()),
+    ]);
+    let kept = world.files.lock().unwrap().clone();
+    let backup = create!(SelfBackup {
+        backup_destination_id: first.id,
+        status: BackupStatus::Succeeded,
+        path: path,
+        size: 6u64,
+        key_fingerprint: "0123456789ab",
+        started_at: laravel::now().timestamp(),
+        encryption_key_id: key_id,
+    })
+    .await?;
+
+    let copy = copy_backup(BackupCopy::of_self_backup(&backup, twin.id).await?).await?;
+
+    assert_eq!(copy.status, CopyStatus::Waiting);
+    assert_eq!(
+        copy.failure.as_deref(),
+        Some("Sudah ada kunci lain di tempat kunci salinannya, jadi tidak ada yang disalin atau diganti.")
+    );
+    assert_eq!(*world.files.lock().unwrap(), kept);
+
+    Ok(())
+}
+
+async fn stored_at(
+    name: &str,
+    kind: DestinationKind,
+    folder: &str,
+    config: &str,
+) -> laravel::Result<BackupDestination> {
+    create!(BackupDestination {
+        name,
+        kind,
+        config: crypt::encrypt_string(config)?,
+        folder,
+        checked_at: laravel::now().timestamp(),
+    })
+    .await
+}
+
+#[laravel::test]
+async fn two_storages_that_may_differ_can_keep_a_second_copy(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let world = World::default();
+    let _processes = world.fake();
+    let server = create!(ComputeNode {
+        name: "vps-1",
+        category: ComputeCategory::Host
+    })
+    .await?;
+    create!(ServerConnection {
+        compute_node_id: server.id,
+        host: "192.0.2.10",
+        port: 22,
+        username: "root",
+        host_key: "",
+    })
+    .await?;
+
+    let drive_a = stored_at(
+        "Drive-A",
+        DestinationKind::Drive,
+        "",
+        "[layer8]\ntype = drive\nclient_id = cid-a\n",
+    )
+    .await?;
+    let drive_b = stored_at(
+        "Drive-B",
+        DestinationKind::Drive,
+        "",
+        "[layer8]\ntype = drive\nclient_id = cid-b\n",
+    )
+    .await?;
+    let sftp_a = stored_at(
+        "SFTP-A",
+        DestinationKind::Sftp,
+        "/backups",
+        "[layer8]\ntype = sftp\nhost = 10.0.0.1\nport = 22\nuser = backup\nhost_keys = ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAaWInRmUC8VNAeWBlP7NsAoYLyWBR8zserverA\n",
+    )
+    .await?;
+    let sftp_b = stored_at(
+        "SFTP-B",
+        DestinationKind::Sftp,
+        "/backups",
+        "[layer8]\ntype = sftp\nhost = 10.0.0.2\nport = 22\nuser = backup\nhost_keys = ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQserverB\n",
+    )
+    .await?;
+    let drop_a = stored_at(
+        "Dropbox-A",
+        DestinationKind::Other,
+        "backups",
+        "[a]\ntype = dropbox\ntoken = {\"access_token\":\"tokA\"}\n",
+    )
+    .await?;
+    let drop_b = stored_at(
+        "Dropbox-B",
+        DestinationKind::Other,
+        "backups",
+        "[b]\ntype = dropbox\ntoken = {\"access_token\":\"tokB\"}\n",
+    )
+    .await?;
+
+    for (first, second) in [(drive_a.id, drive_b.id), (sftp_a.id, sftp_b.id), (drop_a.id, drop_b.id)] {
+        app.post("/backup-plans")
+            .json(json!({
+                "stores": [{ "compute_node_id": server.id, "engine": "postgres", "container": null, "kind": "postgresql" }],
+                "schedule": schedule(first, Some(second)),
+            }))
+            .from("/backups")
+            .acting_as(&admin)
+            .await
+            .assert_redirect_back_without_errors();
+        app.put("/self-backup-plan")
+            .json(json!({
+                "backup_destination_id": first, "copy_destination_id": second, "frequency": "daily",
+                "hour": 2, "timezone": "Asia/Jakarta", "keep_days": 7
+            }))
+            .from("/backups")
+            .acting_as(&admin)
+            .await
+            .assert_redirect_back_without_errors();
+        BackupPlan::query().delete().await?;
+        SelfBackupPlan::query().delete().await?;
+        SelfBackup::query().delete().await?;
+        BackupCopy::query().delete().await?;
+        Backup::query().delete().await?;
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn retention_leaves_a_file_the_copy_did_not_write(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let world = World::default();
+    let _processes = world.fake();
+    app.travel_to(at("2026-12-01T03:00:00Z"));
+    let theirs = format!("{SECOND}{SHOP}-2026-12-01-100000.dump");
+    world.files.lock().unwrap().insert(theirs.clone(), b"theirs".to_vec());
+    plan(&app, &admin).await?;
+    let first = Backup::query().first_or_fail().await?;
+    assert_eq!(copy_of(&first).await?.status, CopyStatus::Waiting);
+    assert_eq!(world.files.lock().unwrap()[&theirs], b"theirs");
+    app.travel(15.minutes());
+    start_due_copies().await?;
+    app.travel(1.hours());
+    start_due_copies().await?;
+    assert_eq!(copy_of(&first).await?.status, CopyStatus::Failed);
+    assert_eq!(world.files.lock().unwrap()[&theirs], b"theirs");
+
+    for moment in ["2026-12-20T03:00:00Z", "2026-12-21T03:00:00Z", "2026-12-22T03:00:00Z"] {
+        app.travel_to(at(moment));
+        start_due_backups().await?;
+    }
+
+    assert!(Backup::find(first.id).await?.is_none());
+    assert_eq!(world.files.lock().unwrap()[&theirs], b"theirs");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn retention_deletes_a_leftover_that_holds_the_backup(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let world = World::default();
+    let _processes = world.fake();
+    app.travel_to(at("2026-12-01T03:00:00Z"));
+    plan(&app, &admin).await?;
+    let first = Backup::query().first_or_fail().await?;
+    let mut copy = copy_of(&first).await?;
+    assert_eq!(copy.status, CopyStatus::Succeeded);
+    let copied = format!("{SECOND}{}", first.files.0[0].path());
+    assert!(world.files.lock().unwrap().contains_key(&copied));
+    update!(copy {
+        status: CopyStatus::Failed,
+        tries: 3,
+        failure: "Terhenti sebelum selesai.",
+    })
+    .await?;
+
+    for moment in ["2026-12-20T03:00:00Z", "2026-12-21T03:00:00Z", "2026-12-22T03:00:00Z"] {
+        app.travel_to(at(moment));
+        start_due_backups().await?;
+    }
+
+    assert!(Backup::find(first.id).await?.is_none());
+    assert!(!world.files.lock().unwrap().contains_key(&copied));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn retention_of_layer8_deletes_only_the_copy_it_wrote(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let world = World::default();
+    let _processes = world.fake();
+    app.travel_to(at("2026-12-01T03:00:00Z"));
+    let first = storage(&app, &admin, "Pertama", "backups/first/").await?;
+    let second = storage(&app, &admin, "Kedua", "backups/second/").await?;
+    for storage in [&first, &second] {
+        app.post(format!("/backup-destinations/{}/encryption", storage.id))
+            .from("/backups")
+            .acting_as(&admin)
+            .await
+            .assert_redirect_back_without_errors();
+    }
+    let first_key = BackupKey::find_or_fail(
+        BackupDestination::find_or_fail(first.id)
+            .await?
+            .encryption_key_id
+            .expect("the first storage encrypts"),
+    )
+    .await?
+    .decrypted()?;
+    let second_key_id = BackupDestination::find_or_fail(second.id).await?.encryption_key_id;
+    let second_key = BackupKey::find_or_fail(second_key_id.expect("the second storage encrypts"))
+        .await?
+        .decrypted()?;
+    create!(SelfBackupPlan {
+        backup_destination_id: first.id,
+        copy_destination_id: second.id,
+        frequency: Frequency::Daily,
+        hour: 2,
+        timezone: "Asia/Jakarta",
+        keep_days: 7,
+    })
+    .await?;
+
+    let foreign_path = "layer8/layer8-2026-12-01-100000-0123456789ab-k3x9q2.sql.gz";
+    let leftover_path = "layer8/layer8-2026-12-02-100000-0123456789ab-k3x9q2.sql.gz";
+    world.files.lock().unwrap().extend([
+        (format!("{FIRST}{foreign_path}.bin"), [HEADER, b"layer8"].concat()),
+        (
+            format!("{FIRST}{foreign_path}.key"),
+            first_key.encrypted()?.into_bytes(),
+        ),
+        (format!("{SECOND}{foreign_path}.bin"), b"theirs".to_vec()),
+        (format!("{FIRST}{leftover_path}.bin"), [HEADER, b"layer8"].concat()),
+        (
+            format!("{FIRST}{leftover_path}.key"),
+            first_key.encrypted()?.into_bytes(),
+        ),
+        (format!("{SECOND}{leftover_path}.bin"), [HEADER, b"layer8"].concat()),
+        (
+            format!("{SECOND}{leftover_path}.key"),
+            second_key.encrypted()?.into_bytes(),
+        ),
+    ]);
+
+    let foreign = create!(SelfBackup {
+        backup_destination_id: first.id,
+        status: BackupStatus::Succeeded,
+        path: foreign_path,
+        size: 6u64,
+        key_fingerprint: "0123456789ab",
+        started_at: at("2026-12-01T03:00:00Z"),
+        encryption_key_id: BackupDestination::find_or_fail(first.id).await?.encryption_key_id,
+    })
+    .await?;
+    let mut foreign_copy = copy_backup(BackupCopy::of_self_backup(&foreign, second.id).await?).await?;
+    assert_eq!(foreign_copy.status, CopyStatus::Waiting);
+    assert!(!world.at(SECOND).contains(&format!("{foreign_path}.key")));
+    let foreign_key = second_key.encrypted()?.into_bytes();
+    world
+        .files
+        .lock()
+        .unwrap()
+        .insert(format!("{SECOND}{foreign_path}.key"), foreign_key.clone());
+    update!(foreign_copy {
+        status: CopyStatus::Failed,
+        tries: 3,
+    })
+    .await?;
+    let leftover = create!(SelfBackup {
+        backup_destination_id: first.id,
+        status: BackupStatus::Succeeded,
+        path: leftover_path,
+        size: 6u64,
+        key_fingerprint: "0123456789ab",
+        started_at: at("2026-12-02T03:00:00Z"),
+        encryption_key_id: BackupDestination::find_or_fail(first.id).await?.encryption_key_id,
+    })
+    .await?;
+    let mut leftover_copy = BackupCopy::of_self_backup(&leftover, second.id).await?;
+    update!(leftover_copy {
+        status: CopyStatus::Failed,
+        tries: 3,
+        encryption_key_id: second_key_id,
+        failure: "Terhenti sebelum selesai.",
+    })
+    .await?;
+
+    for day in 3..=6 {
+        let path = format!("layer8/layer8-2026-12-0{day}-100000-0123456789ab-k3x9q2.sql.gz");
+        world.files.lock().unwrap().extend([
+            (format!("{FIRST}{path}.bin"), [HEADER, b"layer8"].concat()),
+            (format!("{FIRST}{path}.key"), first_key.encrypted()?.into_bytes()),
+            (format!("{SECOND}{path}.bin"), [HEADER, b"layer8"].concat()),
+            (format!("{SECOND}{path}.key"), second_key.encrypted()?.into_bytes()),
+        ]);
+        let backup = create!(SelfBackup {
+            backup_destination_id: first.id,
+            status: BackupStatus::Succeeded,
+            path: path,
+            size: 6u64,
+            key_fingerprint: "0123456789ab",
+            started_at: at(&format!("2026-12-0{day}T03:00:00Z")),
+            encryption_key_id: BackupDestination::find_or_fail(first.id).await?.encryption_key_id,
+        })
+        .await?;
+        let mut copy = BackupCopy::of_self_backup(&backup, second.id).await?;
+        update!(copy {
+            status: CopyStatus::Succeeded,
+            encryption_key_id: second_key_id,
+        })
+        .await?;
+    }
+
+    app.travel_to(at("2026-12-22T03:00:00Z"));
+    app.command("db:backup").await.assert_successful();
+
+    assert!(SelfBackup::find(foreign.id).await?.is_none());
+    assert!(SelfBackup::find(leftover.id).await?.is_none());
+    let files = world.files.lock().unwrap();
+    assert_eq!(files[&format!("{SECOND}{foreign_path}.bin")], b"theirs");
+    assert_eq!(files[&format!("{SECOND}{foreign_path}.key")], foreign_key);
+    assert!(!files.contains_key(&format!("{SECOND}{leftover_path}.bin")));
+    assert!(!files.contains_key(&format!("{SECOND}{leftover_path}.key")));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn retention_retries_an_encrypted_copy_when_its_file_cannot_be_deleted(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let world = World::default();
+    let _processes = world.fake();
+    app.travel_to(at("2026-12-01T03:00:00Z"));
+    let first = storage(&app, &admin, "Pertama", "backups/first/").await?;
+    let second = storage(&app, &admin, "Kedua", "backups/second/").await?;
+    for storage in [&first, &second] {
+        app.post(format!("/backup-destinations/{}/encryption", storage.id))
+            .from("/backups")
+            .acting_as(&admin)
+            .await
+            .assert_redirect_back_without_errors();
+    }
+    create!(SelfBackupPlan {
+        backup_destination_id: first.id,
+        copy_destination_id: second.id,
+        frequency: Frequency::Daily,
+        hour: 2,
+        timezone: "Asia/Jakarta",
+        keep_days: 7,
+    })
+    .await?;
+    app.command("db:backup").await.assert_successful();
+    let backup = SelfBackup::query().first_or_fail().await?;
+    let copy = BackupCopy::query().first_or_fail().await?;
+    assert_eq!(copy.status, CopyStatus::Succeeded);
+    let path = backup.path.as_deref().unwrap();
+    let bin = format!("{path}.bin");
+    let key = format!("{path}.key");
+    assert!(world.files.lock().unwrap().remove(&format!("{FIRST}{bin}")).is_some());
+    world.refuse(&format!("{SECOND}{bin}"));
+
+    for day in 20..=23 {
+        app.travel_to(at(&format!("2026-12-{day}T03:00:00Z")));
+        app.command("db:backup").await.assert_successful();
+    }
+
+    assert!(SelfBackup::find(backup.id).await?.is_some());
+    assert!(BackupCopy::find(copy.id).await?.is_some());
+    assert!(world.at(SECOND).contains(&bin));
+    assert!(world.at(SECOND).contains(&key));
+
+    world.accept();
+    app.travel_to(at("2026-12-24T03:00:00Z"));
+    app.command("db:backup").await.assert_successful();
+
+    assert!(SelfBackup::find(backup.id).await?.is_none());
+    assert!(BackupCopy::find(copy.id).await?.is_none());
+    assert!(!world.at(SECOND).contains(&bin));
+    assert!(!world.at(SECOND).contains(&key));
+
+    Ok(())
+}
+
+/// A worker that was killed right after the copy arrived leaves it whole there, and the next try keeps it.
+#[laravel::test]
+async fn a_copy_that_arrived_before_its_worker_died_is_made_again(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let world = World::default();
+    let _processes = world.fake();
+    app.travel_to(at("2026-12-23T03:00:00Z"));
+    let (plan, ..) = plan(&app, &admin).await?;
+    start_backup_now(&app, &admin, &plan).await;
+    let backup = Backup::query().latest(Backup::id).first_or_fail().await?;
+    let mut copy = copy_of(&backup).await?;
+    assert_eq!(copy.status, CopyStatus::Succeeded);
+
+    update!(copy {
+        status: CopyStatus::Running,
+        started_at: laravel::now().timestamp()
+    })
+    .await?;
+    fail_copy(copy, &laravel::Error::msg("the worker was killed")).await?;
+    assert_eq!(copy_of(&backup).await?.status, CopyStatus::Waiting);
+    app.travel(1.hours());
+    start_due_copies().await?;
+
+    let copy = copy_of(&backup).await?;
+    assert_eq!((copy.status, copy.failure), (CopyStatus::Succeeded, None));
 
     Ok(())
 }
@@ -1158,6 +2116,48 @@ async fn keys_stay_after_their_backups_and_their_storage_are_gone(app: Applicati
         .await?;
     assert_eq!(change.summary, "Kunci enkripsi Pertama ditampilkan.");
     assert_eq!(change.changed_by, admin.name);
+
+    Ok(())
+}
+
+/// An id can come back once its row is gone, as SQLite gives out the highest one again.
+#[laravel::test]
+async fn keys_of_an_earlier_storage_with_the_same_id_stay_apart(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let world = World::default();
+    let _processes = world.fake();
+    let storage = storage(&app, &admin, "Pertama", "backups/first/").await?;
+    app.post(format!("/backup-destinations/{}/encryption", storage.id))
+        .from("/backups")
+        .acting_as(&admin)
+        .await
+        .assert_redirect_back_without_errors();
+    create!(BackupKey {
+        backup_destination_id: storage.id,
+        storage_name: Some("Lama".to_owned()),
+        secret: CryptKey::random()?.encrypted()?,
+        fingerprint: "lama",
+        created_at: laravel::now().timestamp(),
+    })
+    .await?;
+
+    app.post(format!("/backup-destinations/{}/key-disclosure", storage.id))
+        .json(json!({ "current_password": "password" }))
+        .acting_as(&admin)
+        .await
+        .assert_json_count_at("0.keys", 1)
+        .assert_json_missing_path("0.keys.1");
+    app.delete(format!("/backup-destinations/{}", storage.id))
+        .from("/backups")
+        .acting_as(&admin)
+        .await
+        .assert_redirect_back_without_errors();
+
+    let names: Vec<Option<String>> = BackupKey::query()
+        .order_by(BackupKey::id)
+        .pluck(BackupKey::storage_name)
+        .await?;
+    assert_eq!(names, [Some("Pertama".to_owned()), Some("Lama".to_owned())]);
 
     Ok(())
 }

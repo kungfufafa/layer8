@@ -6,13 +6,13 @@ use laravel::lang;
 use laravel::prelude::*;
 use laravel::time::Timestamp;
 
-use crate::actions::{crypt_key, open_storage, storage_of};
+use crate::actions::{alignment_of, crypt_key, known_same_host, open_storage, storage_of};
 use crate::jobs::CopyBackup;
 use crate::models::{
     Backup, BackupCopy, BackupDestination, BackupPlace, BackupPlan, BackupStatus, COPY_TRIES, CopyStatus, CryptKey,
     KEPT_AT_LEAST, SelfBackup,
 };
-use crate::support::rclone::{Storage, stored};
+use crate::support::rclone::{Alignment, Place, Storage, stored};
 
 /// How long a failed try waits before the next one, after the first and after the second.
 const RETRY_AFTER_MINUTES: [i64; 2] = [15, 60];
@@ -182,15 +182,126 @@ pub async fn start_due_copies() -> laravel::Result<()> {
 }
 
 /// Deletes the files of a copy, then the copy. Returns whether it's gone.
-pub async fn delete_copy(copy: BackupCopy, files: &[String], is_layer8: bool) -> laravel::Result<bool> {
-    let is_encrypted = copy.encryption_key_id.is_some();
-    let is_deleted = delete_files_at(copy.backup_destination_id, files, is_encrypted, is_layer8).await?;
+pub async fn delete_copy(copy: BackupCopy) -> laravel::Result<bool> {
+    if copy.is_busy() {
+        return Ok(false);
+    }
+
+    let Some(original) = Original::of(&copy).await? else {
+        copy.delete().await?;
+        return Ok(true);
+    };
+    let mut destination = BackupDestination::find_or_fail(copy.backup_destination_id).await?;
+    let same_suffix = original.key_id.is_some() == copy.encryption_key_id.is_some();
+    if same_suffix
+        && (original.destination.id == destination.id || keep_files_alike(&original.destination, &destination).await)
+    {
+        copy.delete().await?;
+        return Ok(true);
+    }
+
+    let has_succeeded = copy.status == CopyStatus::Succeeded;
+    let source_key = if has_succeeded { None } else { original.key_id };
+    let (source_key, target_key) = match (crypt_key(source_key).await?, crypt_key(copy.encryption_key_id).await?) {
+        (Ok(source), Ok(target)) => (source, target),
+        (Err(failure), _) | (_, Err(failure)) => {
+            tracing::warn!(copy = copy.id, failure, "an expired copy couldn't be deleted");
+            return Ok(false);
+        }
+    };
+    let source_to_compare = if has_succeeded {
+        None
+    } else {
+        match open_storage(&original.destination, source_key.as_ref()).await {
+            Ok(storage) => Some(storage),
+            Err(failure) => {
+                tracing::warn!(copy = copy.id, failure, "an expired copy couldn't be deleted");
+                return Ok(false);
+            }
+        }
+    };
+    let target = match open_storage(&destination, target_key.as_ref()).await {
+        Ok(storage) => storage,
+        Err(failure) => {
+            tracing::warn!(copy = copy.id, failure, "an expired copy couldn't be deleted");
+            return Ok(false);
+        }
+    };
+
+    let mut is_deleted = true;
+    for (path, size) in &original.files {
+        let key = target_key.as_ref().filter(|_| original.is_layer8);
+        if let Err(failure) = delete_copy_file(&target, source_to_compare.as_ref(), path, *size, key).await {
+            tracing::warn!(path, failure, "an expired copy couldn't be deleted");
+            is_deleted = false;
+        }
+    }
+
+    destination.keep_config(&target).await?;
+    if let Some(source) = source_to_compare {
+        let mut first = original.destination;
+        first.keep_config(&source).await?;
+    }
 
     if is_deleted {
         copy.delete().await?;
     }
 
     Ok(is_deleted)
+}
+
+async fn delete_copy_file(
+    target: &Storage,
+    source_to_compare: Option<&Storage>,
+    path: &str,
+    size: u64,
+    key: Option<&CryptKey>,
+) -> Result<(), String> {
+    let name = stored(path, target.is_encrypted());
+    let owns_file = if target.has_plain_file(&name).await? {
+        match source_to_compare {
+            None => target.matches_size_and_key(path, size).await?,
+            Some(source) => {
+                source.has_plain_file(&stored(path, source.is_encrypted())).await?
+                    && target.holds_same(source, path).await?
+            }
+        }
+    } else {
+        source_to_compare.is_none() && key.is_some()
+    };
+    if owns_file {
+        target.delete(&name).await?;
+        if let Some(key) = key {
+            delete_own_key(target, path, key).await?;
+        }
+    }
+
+    Ok(())
+}
+
+async fn delete_own_key(target: &Storage, path: &str, key: &CryptKey) -> Result<(), String> {
+    let file = key_file(path);
+    if target.has_plain_file(&file).await?
+        && CryptKey::decrypt(target.read_plain(&file).await?.trim()).is_ok_and(|kept| kept == *key)
+    {
+        target.delete(&file).await?;
+    }
+
+    Ok(())
+}
+
+pub(crate) async fn delete_backup_file(
+    storage: &Storage,
+    path: &str,
+    is_encrypted: bool,
+    is_layer8: bool,
+) -> Result<(), String> {
+    storage.delete(&stored(path, is_encrypted)).await?;
+    if is_layer8 && is_encrypted {
+        storage.delete(&key_file(path)).await?;
+    }
+
+    Ok(())
 }
 
 /// Deletes what a backup keeps at a storage, with the key files of Layer8's own. Returns whether it's gone.
@@ -212,14 +323,9 @@ pub async fn delete_files_at(
             return Ok(false);
         }
     };
-    let mut paths: Vec<String> = files.iter().map(|path| stored(path, is_encrypted)).collect();
-    if is_layer8 && is_encrypted {
-        paths.extend(files.iter().map(|path| key_file(path)));
-    }
-
     let mut is_deleted = true;
-    for path in &paths {
-        if let Err(failure) = storage.delete(path).await {
+    for path in files {
+        if let Err(failure) = delete_backup_file(&storage, path, is_encrypted, is_layer8).await {
             tracing::warn!(path, failure, "an expired backup couldn't be deleted");
             is_deleted = false;
         }
@@ -273,8 +379,10 @@ pub async fn removals() -> laravel::Result<BTreeMap<u64, Removal>> {
 }
 
 /// Before a storage is removed, each backup kept there whose copy arrived becomes a backup at the storage of
-/// that copy, with its key. The copies of the others are forgotten with them.
-pub async fn keep_copies_of(destination: &BackupDestination) -> laravel::Result<()> {
+/// that copy, with its key. The copies of the others are forgotten with them, and so are the copies kept there.
+/// Returns `false` while a copy from or to the storage runs, or when one started meanwhile, since it would
+/// write a file that no row knows. The caller rolls back what was changed until then.
+pub async fn keep_copies_of(destination: &BackupDestination) -> laravel::Result<bool> {
     let backups: Vec<u64> = Backup::query()
         .filter(Backup::backup_destination_id.eq(destination.id))
         .pluck(Backup::id)
@@ -284,12 +392,20 @@ pub async fn keep_copies_of(destination: &BackupDestination) -> laravel::Result<
         .pluck(SelfBackup::id)
         .await?;
     let copies = BackupCopy::query()
-        .filter(BackupCopy::backup_id.is_in(backups) | BackupCopy::self_backup_id.is_in(own))
+        .filter(
+            BackupCopy::backup_id.is_in(backups)
+                | BackupCopy::self_backup_id.is_in(own)
+                | BackupCopy::backup_destination_id.eq(destination.id),
+        )
         .get()
         .await?;
 
+    if copies.iter().any(|copy| copy.status == CopyStatus::Running) {
+        return Ok(false);
+    }
+
     for copy in copies {
-        if copy.status == CopyStatus::Succeeded {
+        if copy.status == CopyStatus::Succeeded && copy.backup_destination_id != destination.id {
             match (copy.backup_id, copy.self_backup_id) {
                 (Some(id), _) => {
                     Backup::query()
@@ -310,10 +426,19 @@ pub async fn keep_copies_of(destination: &BackupDestination) -> laravel::Result<
                 (None, None) => {}
             }
         }
-        copy.delete().await?;
+
+        let deleted = BackupCopy::query()
+            .filter(BackupCopy::id.eq(copy.id))
+            .filter(BackupCopy::status.eq(copy.status))
+            .delete()
+            .await?;
+
+        if deleted == 0 {
+            return Ok(false);
+        }
     }
 
-    Ok(())
+    Ok(true)
 }
 
 /// Where the key of one of Layer8's own backups lies, encrypted with `APP_KEY`, next to the backup.
@@ -325,6 +450,12 @@ async fn try_copy(copy: &BackupCopy, mut target: BackupDestination) -> laravel::
     let Some(original) = Original::of(copy).await? else {
         return Ok(Err(lang::get!("The backup isn't there anymore.")));
     };
+    if keep_files_alike(&original.destination, &target).await {
+        return Ok(Err(lang::get!(
+            "It keeps its files in the same folder as :first, so a copy there would be the backup itself. Choose a second storage at another place.",
+            first = original.destination.name.clone()
+        )));
+    }
     let keys = match (
         crypt_key(original.key_id).await?,
         crypt_key(copy.encryption_key_id).await?,
@@ -371,7 +502,9 @@ async fn try_copy(copy: &BackupCopy, mut target: BackupDestination) -> laravel::
     Ok(copied)
 }
 
-/// Copies one file, with the key that opens it beside it, and checks that it arrived whole.
+/// Copies one file, with the key that opens it beside it, and checks that it arrived whole. Nothing at the target
+/// is ever replaced or deleted, as it may be the backup itself where both storages reach one folder. A try that
+/// stopped after its copy got its name left that whole, so a file there that holds the backup is the copy.
 async fn copy_file(
     source: &Storage,
     target: &Storage,
@@ -379,47 +512,85 @@ async fn copy_file(
     size: u64,
     key: Option<&CryptKey>,
 ) -> Result<(), String> {
-    if let Some(key) = key {
-        let encrypted = key.encrypted().map_err(|error| error.to_string())?;
-        target.write_plain(&key_file(path), &encrypted).await?;
-    }
-
-    let copied = target.receive(source.reader(path), path).await?;
-
-    if copied != size {
-        forget(target, path).await;
-
+    let already_copied = target.has_plain_file(&stored(path, target.is_encrypted())).await?;
+    if already_copied && !target.holds_same(source, path).await? {
         return Err(lang::get!(
-            "The copy has :copied bytes, but the backup has :size.",
-            copied = copied,
-            size = size
+            "Another file of the same name is already where the copy goes, so nothing was copied or replaced."
         ));
     }
 
-    // What is encrypted has no checksum to compare, and its size was checked...
-    if source.is_encrypted() || target.is_encrypted() {
+    if let Some(key) = key {
+        keep_key_beside(target, path, key).await?;
+    }
+
+    if already_copied {
         return Ok(());
     }
 
-    let ((_, kept), (_, made)) = (source.stat(path).await?, target.stat(path).await?);
-    let differs = kept
-        .iter()
-        .any(|(kind, sum)| made.get(kind).is_some_and(|other| !other.eq_ignore_ascii_case(sum)));
+    let (_, kept) = source.stat(path).await?;
+    target
+        .copy_from(source, path, |copied, made| {
+            if copied != size {
+                return Err(lang::get!(
+                    "The copy has :copied bytes, but the backup has :size.",
+                    copied = copied,
+                    size = size
+                ));
+            }
 
-    if differs {
-        forget(target, path).await;
-
-        return Err(lang::get!("The copy differs from the backup."));
-    }
-
-    Ok(())
+            // What is encrypted has no checksum to compare, and its size was checked...
+            let differs = kept
+                .iter()
+                .any(|(kind, sum)| made.get(kind).is_some_and(|other| !other.eq_ignore_ascii_case(sum)));
+            match differs {
+                true => Err(lang::get!("The copy differs from the backup.")),
+                false => Ok(()),
+            }
+        })
+        .await
 }
 
-/// Deletes a copy that didn't arrive whole, so that nothing is left of it once the next try uses another key.
-async fn forget(target: &Storage, path: &str) {
-    if let Err(failure) = target.delete(&stored(path, target.is_encrypted())).await {
-        tracing::warn!(path, failure, "a broken copy couldn't be deleted");
+/// Puts the key that opens a copy of Layer8's own backup beside it, unless that key is there already. Another
+/// one there stays.
+async fn keep_key_beside(target: &Storage, path: &str, key: &CryptKey) -> Result<(), String> {
+    let file = key_file(path);
+
+    if !target.has_plain_file(&file).await? {
+        let encrypted = key.encrypted().map_err(|error| error.to_string())?;
+        return target.write_plain(&file, &encrypted).await;
     }
+
+    let kept = target.read_plain(&file).await?;
+    match CryptKey::decrypt(kept.trim()).is_ok_and(|kept| kept == *key) {
+        true => Ok(()),
+        false => Err(lang::get!(
+            "Another key is already where the key of the copy goes, so nothing was copied or replaced."
+        )),
+    }
+}
+
+/// Whether two storages keep their files in one folder, so that a copy at one would be the backup at the other.
+/// Places that hide it, such as one server by two names that don't share an address, aren't known.
+pub async fn keep_files_alike(one: &BackupDestination, other: &BackupDestination) -> bool {
+    let place = |storage: &BackupDestination| {
+        storage.decrypted().map_or_else(
+            |_| Place::of("", &storage.folder),
+            |config| Place::of(&config, &storage.folder),
+        )
+    };
+    let (one, other) = (place(one), place(other));
+    let start = |place: &Place| {
+        place
+            .through
+            .as_ref()
+            .map_or(&place.names, |through| &through.names)
+            .clone()
+    };
+
+    known_same_host(&one, &other).await
+        && alignment_of(&one, &other).await == Some(Alignment::Same)
+        && one.reads_like(&other)
+        && start(&one) == start(&other)
 }
 
 /// Records how a try ended, unless the copy was taken for another try meanwhile. A failed try is followed by
@@ -483,7 +654,12 @@ impl Original {
             return Ok(Some(Self {
                 destination: BackupDestination::find_or_fail(backup.backup_destination_id).await?,
                 key_id: backup.encryption_key_id,
-                files: backup.files.0.into_iter().map(|file| (file.path, file.size)).collect(),
+                files: backup
+                    .files
+                    .0
+                    .iter()
+                    .map(|file| (file.path().to_owned(), file.size()))
+                    .collect(),
                 is_layer8: false,
             }));
         }

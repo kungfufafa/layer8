@@ -1057,6 +1057,7 @@ async fn a_restore_waits_until_web_queue_and_scheduler_have_stopped(app: Applica
     app.travel_to(at("2026-12-26T03:00:00Z"));
     for (process, beat_at) in [
         (Process::Worker, "2026-12-26T02:59:10Z"),
+        (Process::Copier, "2026-12-26T02:58:00Z"),
         (Process::Web, "2026-12-26T02:50:00Z"),
     ] {
         create!(Heartbeat {
@@ -1071,7 +1072,7 @@ async fn a_restore_waits_until_web_queue_and_scheduler_have_stopped(app: Applica
         app.command_args([&["db:restore", file.as_str()][..], force].concat())
             .await
             .assert_exit_code(1)
-            .assert_error_output_contains("masih berjalan (queue)")
+            .assert_error_output_contains("masih berjalan (queue, copies)")
             .assert_error_output_contains("--ignore-heartbeats");
     }
     app.command_args(["db:restore", &file, "--ignore-heartbeats"])
@@ -1097,6 +1098,17 @@ async fn a_restore_waits_until_web_queue_and_scheduler_have_stopped(app: Applica
     app.command_args(["db:restore", &file, "--ignore-heartbeats"])
         .await
         .assert_error_output_missing("masih berjalan");
+
+    // A server database is copied by its dump program, which doesn't run here, so each restore stopped before
+    // it replaced anything and kept nothing...
+    let kept = laravel::config().app.storage_path("app/restore");
+    for moment in ["20261226T030000Z", "20261226T030500Z"] {
+        let file = kept.join(format!("layer8-before-restore-{moment}.{}", engine.extension()));
+        match engine {
+            Engine::Sqlite => fs::remove_file(file)?,
+            _ => assert!(!file.exists(), "{}", file.display()),
+        }
+    }
 
     Ok(())
 }

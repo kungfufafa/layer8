@@ -1,3 +1,5 @@
+use serde_json::{Map, Value};
+
 use crate::graph::Graph;
 use crate::models::{
     App, Certificate, Client, ComputeNode, DataResource, DataStore, Deployment, DnsRecord, Domain, EntityKey,
@@ -12,6 +14,24 @@ impl Graph {
             .iter()
             .find(|known| known.category == category && known.kind == kind)
             .map_or_else(|| kind.replace('_', " "), |known| known.label.clone())
+    }
+
+    /// The label of a new item of a kind that links to its own kind, from what its form sends, so that a row
+    /// of a file can name what another row adds.
+    pub fn label_of_form(&self, entity_type: EntityType, form: &Map<String, Value>) -> Option<String> {
+        let text = |field: &str| form.get(field)?.as_str().filter(|text| !text.is_empty());
+        let label =
+            |entity_type: EntityType, field: &str| Some(self.label(entity_type.key(form.get(field)?.as_u64()?)));
+
+        match entity_type {
+            EntityType::ComputeNode | EntityType::DataStore => text("name").map(str::to_owned),
+            EntityType::Deployment => Some(deployment_label(
+                &label(EntityType::App, "app_id")?,
+                &label(EntityType::Environment, "environment_id")?,
+                text("location"),
+            )),
+            _ => None,
+        }
     }
 
     /// The name people know an entity by, built from its parents when it has no name of its own.
@@ -101,10 +121,7 @@ impl Graph {
                 let app = self.label(EntityType::App.key(deployment.app_id));
                 let environment = self.label(EntityType::Environment.key(deployment.environment_id));
 
-                match &deployment.location {
-                    Some(location) => format!("{app} ({environment}, {location})"),
-                    None => format!("{app} ({environment})"),
-                }
+                deployment_label(&app, &environment, deployment.location.as_deref())
             }
             EntityType::Workload => {
                 let workload = self.find::<Workload>(id)?;
@@ -143,5 +160,12 @@ impl Graph {
             EntityType::Team => self.find::<Team>(id)?.name.clone(),
             EntityType::Person => self.find::<Person>(id)?.name.clone(),
         })
+    }
+}
+
+fn deployment_label(app: &str, environment: &str, location: Option<&str>) -> String {
+    match location {
+        Some(location) => format!("{app} ({environment}, {location})"),
+        None => format!("{app} ({environment})"),
     }
 }

@@ -79,14 +79,14 @@ jobs:
                           "select string_agg(process, ',' order by process) from heartbeats where beat_at > now() - interval '2 minutes'"
                   }
                   for attempt in $(seq 60); do
-                      [ "$(beats)" = scheduler,web,worker ] && exit 0
+                      [ "$(beats)" = copier,scheduler,web,worker ] && exit 0
                       sleep 5
                   done
                   beats && exit 1
 
             - name: Write nothing but JSON lines to stdout
               run: |
-                  for service in web queue scheduler; do
+                  for service in web queue copies scheduler; do
                       docker logs "$(docker compose ps -q "$service")" 2> /dev/null > "$service.log"
                       test -s "$service.log"
                       jq -c 'if (.level | type) == "string" and (.message | type) == "string" then empty else error("not a log line") end' "$service.log"
@@ -99,7 +99,7 @@ jobs:
                   curl -fsS -H "Authorization: Bearer $token" http://localhost:8000/metrics > metrics.txt
                   cat metrics.txt
                   docker run --rm -i --entrypoint promtool prom/prometheus:v3.5.0 check metrics < metrics.txt
-                  for process in scheduler web worker; do
+                  for process in copier scheduler web worker; do
                       grep -q "^layer8_process_last_beat_age_seconds{process=\"$process\"} " metrics.txt
                   done
 
@@ -130,8 +130,8 @@ jobs:
                   }
 
                   finishes_while docker compose stop web
-                  docker compose stop queue scheduler
-                  for service in web queue scheduler; do
+                  docker compose stop queue copies scheduler
+                  for service in web queue copies scheduler; do
                       test "$(docker inspect -f '{{.State.ExitCode}}' "$(docker compose ps -aq "$service")")" = 0
                   done
                   docker compose up -d
@@ -147,7 +147,7 @@ jobs:
 
             - name: Run the programs that backups need, without root
               run: |
-                  for service in web queue scheduler; do
+                  for service in web queue copies scheduler; do
                       test "$(docker compose exec -T "$service" id -u)" != 0
                   done
                   docker compose exec -T queue sh -c \

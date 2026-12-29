@@ -14,7 +14,7 @@ use laravel::validation::invalid;
 use serde_json::{Map, Value, json};
 
 use crate::graph::{Graph, Scope, with_graph_as_found};
-use crate::models::{Change, Clearance, EntityKey, EntityType, Monitor, StorageAbility, User};
+use crate::models::{Change, Clearance, EntityKey, EntityType, MaintenanceWindow, Monitor, StorageAbility, User};
 
 /// What only makes sense for the whole installation, or acts on all of it.
 pub const CLOSED: [&str; 7] = [
@@ -28,17 +28,20 @@ pub const CLOSED: [&str; 7] = [
 ];
 
 /// Route parameters that aren't items, and are left to the handler or `authorize_storage`.
-const NOT_ITEMS: [&str; 6] = [
+const NOT_ITEMS: [&str; 9] = [
     "conversation",
     "template",
     "token",
     "api_token",
     "fallback",
     "backup_destination",
+    "storage_transfer",
+    "export",
+    "import",
 ];
 
-/// Input that names something besides an item, which everyone may name.
-const NOT_ITEM_IDS: [&str; 1] = ["ai_connection_id"];
+/// Input that names something besides an item, which everyone may name. Storages are left to the handler.
+const NOT_ITEM_IDS: [&str; 3] = ["ai_connection_id", "source_destination_id", "target_destination_id"];
 
 /// Routes whose body is a file, streamed by the handler as it comes.
 const FILE_BODIES: [&str; 1] = ["/backup-destinations/{backup_destination}/files"];
@@ -162,18 +165,28 @@ async fn item_of_param(graph: &Graph, name: &str, value: &str) -> laravel::Resul
     if name == "monitor" {
         return Ok(Monitor::find(id).await?.and_then(|monitor| graph.watched_by(&monitor)));
     }
+    // A window for everything is no item, which someone with limits may not change...
+    if name == "maintenance_window" {
+        return Ok(MaintenanceWindow::find(id).await?.and_then(|window| window.target()));
+    }
 
     Ok(EntityType::all()
         .find(|entity_type| entity_type.name() == name)
         .map(|entity_type| entity_type.key(id)))
 }
 
-fn ensure_changeable(scope: &Scope, item: Option<EntityKey>, field: &str) -> laravel::Result<()> {
+pub fn ensure_changeable(scope: &Scope, item: Option<EntityKey>, field: &str) -> laravel::Result<()> {
     if !item.is_some_and(|key| scope.may_change(key)) {
         invalid!(field.to_owned() => lang::get!("This is used by another client too. Ask an admin to change it."));
     }
 
     Ok(())
+}
+
+/// Checks input that doesn't come in a request of its own, such as a row of a file, as a request's is
+/// checked. `own` is the item that the input edits, as it is now.
+pub fn check_input(scope: &Scope, own: Option<&Value>, input: &Value) -> laravel::Result<()> {
+    Check { scope, own }.input(input, "")
 }
 
 /// Looks at every item that input names: by a foreign key or a list of them, as `{entity_type, id}`,

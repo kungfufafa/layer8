@@ -10,6 +10,7 @@ use laravel::{cache, db, lang, str};
 use regex::Regex;
 use tempfile::TempDir;
 
+use crate::actions::copy_backup::delete_backup_file;
 use crate::actions::{
     Aged, crypt_key, delete_copy, delete_files_at, expired, key_file, open_storage, plan_copy_of_layer8,
 };
@@ -20,7 +21,8 @@ use crate::models::{
 };
 use crate::support::credentials::{self, Unopened};
 use crate::support::own_database::{Database, Dump, Engine, close_to_others, private_folder};
-use crate::support::rclone::{ENCRYPTED_SUFFIX, Entry, Storage, section, stored};
+use crate::support::rclone::{ENCRYPTED_SUFFIX, Entry, Storage, is_missing, section, stored};
+use crate::support::ssh::quote;
 
 /// The folder of Layer8's own backups at a storage.
 pub const SELF_BACKUP_FOLDER: &str = "layer8";
@@ -172,7 +174,7 @@ pub async fn self_backup_destination(name: Option<&str>) -> laravel::Result<Resu
         .await?;
     let names = destinations
         .iter()
-        .map(|destination| destination.name.as_str())
+        .map(|destination| argument(&destination.name))
         .collect::<Vec<_>>()
         .join(", ");
 
@@ -250,9 +252,10 @@ pub async fn restore_self_from(
     };
     if !kept.iter().any(|entry| entry.name == name) {
         return Ok(Err(lang::get!(
-            "The backup :name isn't at :storage. db:backups --storage=:storage lists the backups that are there.",
+            "The backup :name isn't at :storage. db:backups --storage=:argument lists the backups that are there.",
             name = name,
-            storage = destination.name.clone()
+            storage = destination.name.clone(),
+            argument = argument(&destination.name)
         )));
     }
     let name = name
@@ -350,7 +353,7 @@ pub async fn restore_self(
 
     if !running.is_empty() && !ignore_heartbeats {
         return Ok(Err(lang::get!(
-            "Web, queue, or scheduler still runs (:processes). Stop them first, then try again five minutes later. When they're stopped already, add --ignore-heartbeats.",
+            "Web, queue, copies, or scheduler still runs (:processes). Stop them first, then try again five minutes later. When they're stopped already, add --ignore-heartbeats.",
             processes = running.join(", ")
         )));
     }
@@ -519,11 +522,23 @@ async fn key_beside_at(
     match storage.read_plain(&file).await {
         Ok(encrypted) if !encrypted.trim().is_empty() => open_key(&encrypted),
         Ok(_) => Err(missing()),
+        // Some S3 servers answer a file that was deleted meanwhile by ending what they send too soon...
+        Err(failure) if is_missing(&failure) || failure.contains("unexpected EOF") => Err(missing()),
         Err(failure) => Err(lang::get!(
             "The key that lies next to the backup couldn't be read: :reason",
             reason = failure
         )),
     }
+}
+
+/// A name the way a shell takes it as one argument, in quotes where it needs them.
+fn argument(name: &str) -> String {
+    let is_plain = !name.is_empty()
+        && name
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || "-_.:/@+".contains(character));
+
+    if is_plain { name.to_owned() } else { quote(name) }
 }
 
 /// What `rclone crypt` says of a file that a key doesn't open, or that ends too soon, in the words of a person.
@@ -568,6 +583,11 @@ fn is_encrypted(file: &Path) -> Result<bool, String> {
 /// the key file beside it.
 async fn decrypt(file: &Path, key: Option<&str>) -> laravel::Result<Result<(TempDir, PathBuf), String>> {
     let encrypted = match key {
+        Some(key) if key.trim().is_empty() => {
+            return Ok(Err(lang::get!(
+                "The key given with --key is empty. Give the contents of the .key file that lies next to the backup at the storage."
+            )));
+        }
         Some(key) => key.to_owned(),
         None => match fs::read_to_string(key_beside(file)) {
             Ok(encrypted) if !encrypted.trim().is_empty() => encrypted,
@@ -661,6 +681,7 @@ async fn delete_expired(
         .filter(SelfBackup::is_inherited.eq(false))
         .filter(SelfBackup::status.ne(BackupStatus::Running))
         .latest(SelfBackup::started_at)
+        .latest(SelfBackup::id)
         .get()
         .await?;
     let ids: Vec<u64> = own.iter().map(|backup| backup.id).collect();
@@ -707,19 +728,14 @@ async fn delete_expired(
         }
 
         if let Some(at) = copy_of(&backup, &copies)
-            && !delete_copy(copies.remove(at), &files, true).await?
+            && !delete_copy(copies.remove(at)).await?
         {
             continue;
         }
 
-        let mut paths: Vec<String> = files.iter().map(|path| stored(path, is_encrypted)).collect();
-        if is_encrypted {
-            paths.extend(files.iter().map(|path| key_file(path)));
-        }
-
         let mut is_deleted = true;
-        for path in &paths {
-            if let Err(failure) = storage.delete(path).await {
+        for path in &files {
+            if let Err(failure) = delete_backup_file(storage, path, is_encrypted, true).await {
                 tracing::warn!(path, failure, "an expired backup of Layer8 couldn't be deleted");
                 is_deleted = false;
             }
@@ -827,6 +843,7 @@ async fn still_running() -> laravel::Result<Vec<&'static str>> {
     Ok([
         (Process::Web, "web"),
         (Process::Worker, "queue"),
+        (Process::Copier, "copies"),
         (Process::Scheduler, "scheduler"),
     ]
     .into_iter()

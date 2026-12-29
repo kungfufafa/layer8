@@ -2,12 +2,13 @@ use laravel::queue::{Queueable, job};
 
 use crate::actions::Side;
 use crate::actions::{
-    back_up, back_up_self, check_destination, copy_backup, deliver_due, evaluate, fail_backup, fail_copy,
-    fail_evaluation, fail_self_backup, fail_test, finish_rclone_installation, start_copy, stop_rclone_installation,
-    test_backup,
+    back_up, back_up_self, check_destination, copy_backup, copy_files, deliver_due, evaluate, fail_backup, fail_copy,
+    fail_evaluation, fail_restore, fail_self_backup, fail_test, fail_transfer, finish_rclone_installation,
+    restore_files, start_copy, stop_rclone_installation, test_backup,
 };
 use crate::models::{
-    BACKUP_TIMEOUT_HOURS, Backup, BackupCopy, BackupDestination, Evaluation, NotificationChannel, SelfBackup,
+    BACKUP_TIMEOUT_HOURS, Backup, BackupCopy, BackupDestination, Evaluation, FileRestore, NotificationChannel,
+    SelfBackup, StorageTransfer,
 };
 
 /// Copies every database of a plan.
@@ -80,6 +81,27 @@ impl CopyBackup {
     }
 }
 
+/// Copies files from one storage to another, on a queue of its own, so that a large copy never holds up a backup.
+#[derive(Queueable)]
+pub struct CopyFiles {
+    pub transfer: StorageTransfer,
+}
+
+#[job(queue = "copies", unique_for = 25.hours(), timeout = 24.hours())]
+impl CopyFiles {
+    fn unique_id(&self) -> u64 {
+        self.transfer.id
+    }
+
+    async fn handle(self) -> laravel::Result<()> {
+        copy_files(self.transfer).await
+    }
+
+    async fn failed(self, error: &laravel::Error) -> laravel::Result<()> {
+        fail_transfer(self.transfer, error).await
+    }
+}
+
 #[job(timeout = 12.hours())]
 impl TestBackup {
     async fn handle(self) -> laravel::Result<()> {
@@ -88,6 +110,23 @@ impl TestBackup {
 
     async fn failed(self, error: &laravel::Error) -> laravel::Result<()> {
         fail_test(self.backup, error).await
+    }
+}
+
+/// Unpacks a backup of files into a new folder on a server.
+#[derive(Queueable)]
+pub struct RestoreFiles {
+    pub restore: FileRestore,
+}
+
+#[job(timeout = BACKUP_TIMEOUT_HOURS.hours())]
+impl RestoreFiles {
+    async fn handle(self) -> laravel::Result<()> {
+        restore_files(self.restore).await
+    }
+
+    async fn failed(self, error: &laravel::Error) -> laravel::Result<()> {
+        fail_restore(self.restore, error).await
     }
 }
 

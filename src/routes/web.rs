@@ -6,13 +6,13 @@ use laravel::routing::{Action, resource};
 use crate::http::handlers::{
     ai_connections, ai_models, api_tokens, applied_differences, apps, backup_destinations, backup_plans, backups,
     calendar_feed, certificates, changes, channel_tests, clients, compute_nodes, conversations, data_resources,
-    data_stores, deletions, deployments, dns_records, domains, environments, evaluations, external_services, findings,
-    home, hop_listeners, hop_rules, hops, ignored_differences, ips, kept_records, kinds, linked_accounts, login,
-    mail_checks, monitors, networks, notification_channels, password, password_resets, people, policies, problems,
-    project_assignments, projects, providers, published_differences, rclone_installation, removed_storage_keys,
-    renewals, self_backup_plan, self_backups, server_connections, settings, setup, subdomains, subscriptions, syncs,
-    teams, telegram_chats, telegram_messages, templates, topology, two_factor, two_factor_challenge, users,
-    verifications, workloads, zone_checks, zone_edits,
+    data_stores, deletions, deployments, dns_records, domains, environments, evaluations, exports, external_services,
+    file_plans, findings, home, hop_listeners, hop_rules, hops, ignored_differences, imports, ips, kept_records, kinds,
+    linked_accounts, login, mail_checks, maintenance_windows, monitors, networks, notification_channels, password,
+    password_resets, people, policies, problems, project_assignments, projects, providers, published_differences,
+    rclone_installation, removed_storage_keys, renewals, self_backup_plan, self_backups, server_connections, settings,
+    setup, storage_transfers, subdomains, subscriptions, syncs, teams, telegram_chats, telegram_messages, templates,
+    topology, two_factor, two_factor_challenge, users, verifications, workloads, zone_checks, zone_edits,
 };
 use crate::http::middleware::{authorize_storage, reject_secrets, remember_author};
 use crate::models::StorageAbility;
@@ -51,6 +51,14 @@ pub fn routes(route: &mut Router) {
         resource!(backup_destinations::names)
             .single()
             .middleware(authorize_storage(StorageAbility::Manage));
+        resource!(backup_destinations::size)
+            .single()
+            .middleware(authorize_storage(StorageAbility::View));
+        resource!(backup_destinations::folders)
+            .single()
+            .middleware(authorize_storage(StorageAbility::View));
+        resource!(storage_transfers::{store, destroy});
+        resource!(storage_transfers::retry).single();
         resource!(backup_destinations::access).single();
         route.get(
             "/backup-destinations/{backup_destination}/authorization",
@@ -120,8 +128,10 @@ pub fn routes(route: &mut Router) {
 
             resource!(backups);
             resource!(backups::files);
+            resource!(backups::restores);
             resource!(backups::test).single();
             resource!(backup_plans);
+            resource!(file_plans);
             resource!(self_backup_plan).single();
             resource!(self_backups);
 
@@ -138,6 +148,7 @@ pub fn routes(route: &mut Router) {
             resource!(kept_records);
             resource!(monitors);
             resource!(monitors::pause).single();
+            resource!(maintenance_windows);
 
             resource!(clients);
             resource!(projects);
@@ -159,6 +170,10 @@ pub fn routes(route: &mut Router) {
             resource!(verifications);
             resource!(templates);
             resource!(templates::applications);
+            resource!(exports);
+            resource!(imports);
+            resource!(imports::check).single();
+            resource!(imports::confirmation).single();
             resource!(settings).single();
             resource!(kinds);
 

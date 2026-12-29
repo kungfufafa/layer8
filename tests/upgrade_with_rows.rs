@@ -13,7 +13,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use app::models::{ApiToken, Role, User};
+use app::models::{AlertSending, ApiToken, Outage, Role, User};
 use laravel::ai::Message;
 use laravel::crypt;
 use laravel::db::{self, AssertSqlSafe, Connection, Driver, Values, col, values};
@@ -66,7 +66,7 @@ const BEFORE: [&str; 30] = [
 const BEFORE_SHA256: &str = "d7d5094a55ba2765a040cd48de541bbfc531badc992a9e04f61ae89f27410f9c";
 
 /// The columns from before whose values a newer migration means to change.
-const CHANGED: [(&str, &str, &str); 2] = [
+const CHANGED: [(&str, &str, &str); 4] = [
     (
         "relations",
         "source",
@@ -77,11 +77,22 @@ const CHANGED: [(&str, &str, &str); 2] = [
         "changed_at",
         "2026_12_26_160000 writes the old times on SQLite the way the app binds them",
     ),
+    (
+        "backup_plans",
+        "engine",
+        "2026_12_27_110003 moves the engine of each plan into its source",
+    ),
+    (
+        "backup_plans",
+        "container",
+        "2026_12_27_110003 moves the container of each plan into its source",
+    ),
 ];
 
 /// Routes that show no page to somebody signed in: the setup that is gone once there is an account, and the ones
-/// that hand over to another service, send a file, or tell an upload which names are taken.
-const NOT_PAGES: [&str; 12] = [
+/// that hand over to another service, send a file, tell an upload which names are taken, or show a file that only
+/// whoever read it has.
+const NOT_PAGES: [&str; 16] = [
     "/setup",
     "/calendar.ics",
     "/{fallback}",
@@ -91,8 +102,12 @@ const NOT_PAGES: [&str; 12] = [
     "/backup-destinations/{backup_destination}/authorization",
     "/backup-destinations/{backup_destination}/files",
     "/backup-destinations/{backup_destination}/names",
+    "/backup-destinations/{backup_destination}/size",
+    "/backup-destinations/{backup_destination}/folders",
     "/auth/google/callback",
     "/auth/microsoft/callback",
+    "/exports/{export}",
+    "/imports/{import}",
     "/backups/{backup}/files/{file}",
 ];
 
@@ -1844,6 +1859,20 @@ async fn assert_channels_on_telegram() -> laravel::Result<()> {
     Ok(())
 }
 
+async fn assert_ended_outages_from_before_leave_no_sending() -> laravel::Result<()> {
+    assert!(Outage::query().exists().await?);
+    assert_eq!(
+        Outage::query()
+            .filter(Outage::ended_at.is_not_null() & Outage::is_end_announced.eq(true))
+            .count()
+            .await?,
+        Outage::query().count().await?
+    );
+    assert_eq!(AlertSending::query().count().await?, 0);
+
+    Ok(())
+}
+
 /// The storages, plans, and backups from before stay unencrypted and without a second copy until an admin
 /// chooses one.
 async fn assert_nothing_encrypted_or_copied() -> laravel::Result<()> {
@@ -1859,6 +1888,24 @@ async fn assert_nothing_encrypted_or_copied() -> laravel::Result<()> {
     }
     for table in ["backup_keys", "backup_copies"] {
         assert_eq!(db::table(table).count().await?, 0, "{table}");
+    }
+
+    Ok(())
+}
+
+/// Every plan from before backs up the databases of the engine and the container that it had.
+async fn assert_sources_found(before: &BTreeMap<String, Rows>) -> laravel::Result<()> {
+    let sources: BTreeMap<u64, Value> = db::table("backup_plans")
+        .select(["id", "source"])
+        .get::<(u64, Value)>()
+        .await?
+        .into_iter()
+        .collect();
+
+    assert_eq!(sources.len(), before["backup_plans"].len());
+    for (id, plan) in &before["backup_plans"] {
+        let wanted = json!({ "kind": "database", "engine": plan["engine"], "container": plan["container"] });
+        assert_eq!(sources[&id.parse::<u64>()?], wanted, "backup_plans #{id}");
     }
 
     Ok(())
@@ -2043,7 +2090,9 @@ async fn an_old_installation_upgrades_without_losing_anything(app: Application) 
     assert_scopes_found(&installed).await?;
     assert_destinations_narrow().await?;
     assert_channels_on_telegram().await?;
+    assert_ended_outages_from_before_leave_no_sending().await?;
     assert_nothing_encrypted_or_copied().await?;
+    assert_sources_found(&before).await?;
     assert_secrets_open(&installed).await?;
     assert_history_times(&installed).await?;
     let shown = assert_pages_answer(&app, &installed).await?;
@@ -2110,7 +2159,7 @@ fn app_from_before_keys_and_copies() -> Application {
 async fn layer8s_own_backups_from_before_stay_plain_and_uncopied(app: Application) -> laravel::Result<()> {
     let keys_and_copies: Vec<String> = newer()
         .into_iter()
-        .filter(|name| name.starts_with("2026_12_27_11"))
+        .filter(|name| ("2026_12_27_110000".."2026_12_27_110003").contains(&name.as_str()))
         .collect();
     assert_eq!(keys_and_copies.len(), 3, "{keys_and_copies:?}");
     app.command("migrate:fresh --force --schema-only")

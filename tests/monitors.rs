@@ -1,9 +1,11 @@
 use app::actions::{check_monitors, send_alerts};
 use app::graph::{Graph, ProblemCode, Severity};
 use app::models::{
-    BackupDestination, BackupPlan, ComputeCategory, ComputeNode, DataStore, DestinationKind, DnsRecord, Engine,
-    Frequency, Monitor, MonitorHour, MonitorStatus, NotificationChannel, Outage, ServerConnection, Subdomain, User,
+    BackupDestination, BackupPlan, BackupSource, ComputeCategory, ComputeNode, DataStore, DestinationKind, DnsRecord,
+    Engine, Frequency, Monitor, MonitorHour, MonitorStatus, NotificationChannel, Outage, ServerConnection, Subdomain,
+    User,
 };
+use app::sources::Place;
 use laravel::http::client::{self, HttpFake, Request, failed_connection};
 use laravel::model::{create, update};
 use laravel::process;
@@ -310,12 +312,15 @@ async fn servers_and_databases_are_checked_without_a_domain(app: Application) ->
         config: "",
     })
     .await?;
+    let source = BackupSource::Database(Place {
+        engine: Engine::Postgres,
+        container: Some("db".to_owned()),
+    });
     create!(BackupPlan {
         data_store_id: store.id,
         compute_node_id: server.id,
         backup_destination_id: destination.id,
-        engine: Engine::Postgres,
-        container: Some("db".to_owned()),
+        source: source,
         frequency: Frequency::Daily,
         hour: 2,
         timezone: "Asia/Jakarta",

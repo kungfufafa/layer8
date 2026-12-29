@@ -10,6 +10,7 @@ import {
     IconTrash,
     IconWebhook,
 } from '@tabler/icons-react';
+import { cn } from 'cn';
 import { useState } from 'react';
 
 import { ChannelForm } from '@/components/monitors/channel-form';
@@ -36,7 +37,7 @@ import {
 import { Status } from '@/components/ui/status';
 import { useRole } from '@/hooks/use-role';
 import { formatDateTime } from '@/lib/inventory';
-import { describeFailure } from '@/lib/monitors';
+import { describeFailure, isFailing } from '@/lib/monitors';
 import type { Channel, ChannelKind } from '@/types/monitors';
 
 const kinds = {
@@ -80,7 +81,16 @@ export function ChannelRow({ channel, channels, canEmail }: Props) {
             <Icon className="size-5 shrink-0 text-foreground-secondary" />
             <div className="min-w-0 flex-1 basis-48">
                 <p className="truncate font-medium">{name}</p>
-                {failure && <p className="text-xs wrap-anywhere text-destructive">{describeFailure(channel)}</p>}
+                {failure && (
+                    <p
+                        className={cn(
+                            'text-xs wrap-anywhere',
+                            isFailing(channel) ? 'text-destructive' : 'text-muted-foreground',
+                        )}
+                    >
+                        {describeFailure(channel)}
+                    </p>
+                )}
                 {testRefusal && (
                     <p role="alert" className="text-xs wrap-anywhere text-destructive">
                         Tes gagal: {testRefusal}
@@ -100,7 +110,9 @@ export function ChannelRow({ channel, channels, canEmail }: Props) {
                 {is_paused ? (
                     <Status color="gray">Dijeda</Status>
                 ) : (
-                    <Status color={failure ? 'red' : 'green'}>{failure ? 'Gagal terkirim' : 'Aktif'}</Status>
+                    <Status color={isFailing(channel) ? 'red' : 'green'}>
+                        {isFailing(channel) ? 'Gagal terkirim' : 'Aktif'}
+                    </Status>
                 )}
                 {isAdmin && (
                     <DropdownMenu>

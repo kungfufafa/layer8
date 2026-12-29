@@ -17,7 +17,7 @@ use std::net::IpAddr;
 use std::time::Duration;
 
 use crate::actions::SELF_BACKUP_FOLDER;
-use crate::actions::back_up::{file_name, is_dump};
+use crate::actions::back_up::{file_name, is_archive, is_dump};
 use crate::actions::self_backup::is_self_backup;
 use crate::models::{
     Backup, BackupCopy, BackupDestination, BackupPlace, BackupPlan, ComputeNode, DestinationKind, SelfBackup,
@@ -96,10 +96,7 @@ pub async fn backup_folders(destination: &BackupDestination, config: &str) -> la
     }
 
     let addresses = addresses_of(&looked_through, places.iter().map(|(place, _)| place)).await;
-    let same_address = |one: &str, other: &str| match (addresses.get(one), addresses.get(other)) {
-        (Some(Some(one)), Some(Some(other))) => Some(!one.is_disjoint(other)),
-        _ => None,
-    };
+    let same_address = |one: &str, other: &str| shares_address(&addresses, one, other);
     let mut folders = BackupFolders {
         root: match &looked_through.through {
             Some(through) => through.names.clone(),
@@ -176,7 +173,7 @@ async fn kept_in(destination: &BackupDestination, own_plan: Option<&SelfBackupPl
     let files: Vec<String> = backups
         .into_iter()
         .flat_map(|backup| backup.files.0)
-        .map(|file| file.path)
+        .map(|file| file.path().to_owned())
         .chain(own.into_iter().filter_map(|backup| backup.path))
         .collect();
     let used = [
@@ -207,7 +204,7 @@ async fn kept_in(destination: &BackupDestination, own_plan: Option<&SelfBackupPl
     })
 }
 
-/// The folders of the servers whose databases are backed up at a storage, or copied there.
+/// The folders of the servers whose databases, files, or volumes are backed up at a storage, or copied there.
 async fn server_folders(id: u64) -> laravel::Result<Vec<String>> {
     let servers: Vec<u64> = BackupPlan::query()
         .filter(BackupPlan::backup_destination_id.eq(id) | BackupPlan::copy_destination_id.eq(id))
@@ -219,6 +216,32 @@ async fn server_folders(id: u64) -> laravel::Result<Vec<String>> {
         .await?;
 
     Ok(names.iter().map(|name| file_name(name)).collect())
+}
+
+/// How two places lie to each other, with the addresses of their computers looked up where their names differ.
+pub async fn alignment_of(one: &Place, other: &Place) -> Option<Alignment> {
+    let addresses = addresses_of(one, [other].into_iter()).await;
+    let shares = |one: &str, other: &str| shares_address(&addresses, one, other);
+
+    if !one.shares_host(other, |one, other| shares(one, other) == Some(true)) {
+        return None;
+    }
+
+    one.alignment(other, shares)
+}
+
+pub async fn known_same_host(one: &Place, other: &Place) -> bool {
+    let addresses = addresses_of(one, [other].into_iter()).await;
+
+    one.is_known_same_host(other, |one, other| shares_address(&addresses, one, other))
+}
+
+/// Whether two computers share an address, or `None` when one of them couldn't be looked up.
+fn shares_address(addresses: &BTreeMap<String, Option<BTreeSet<IpAddr>>>, one: &str, other: &str) -> Option<bool> {
+    match (addresses.get(one), addresses.get(other)) {
+        (Some(Some(one)), Some(Some(other))) => Some(!one.is_disjoint(other)),
+        _ => None,
+    }
 }
 
 /// The addresses of the computers that may be the one looked through, by their names, or `None` for a name that
@@ -334,7 +357,7 @@ fn is_named_like_one(path: &StoragePath) -> bool {
 
     match folder.eq_ignore_ascii_case(SELF_BACKUP_FOLDER) {
         true => is_self_backup(name),
-        false => is_dump(folder, name),
+        false => is_dump(folder, name) || is_archive(folder, name),
     }
 }
 

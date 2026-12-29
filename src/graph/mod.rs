@@ -5,6 +5,7 @@ mod access;
 mod addresses;
 mod billing;
 mod certificates;
+mod columns;
 mod differences;
 mod edge;
 mod exposure;
@@ -14,7 +15,9 @@ mod history;
 mod interruptions;
 mod labels;
 mod mail;
+mod maintenance;
 mod monitoring;
+mod names;
 mod paths;
 mod problems;
 mod projects;
@@ -46,6 +49,7 @@ use crate::models::{
 pub use access::{Scope, ensure_within_access, out_of_reach, unseen, way_told, with_graph_as_found};
 pub use billing::{Coverage, DomainCare, ExpiryBucket, ProjectCost, SubscriptionBilling, split_list};
 pub use certificates::CertificateExpiry;
+pub use columns::{Cell, Column, LINK_EXTRA, cell_text, fill, value_in};
 pub use differences::{
     Comparison, Confirmation, Difference, DifferenceKind, DifferenceOrigin, Fix, Report, Reports, RuleTarget,
 };
@@ -54,7 +58,10 @@ pub use fields::{RENEWAL_FIELDS, diff, key_of, parent_of, unnamed};
 pub use history::History;
 pub use interruptions::{Interruption, Part};
 pub use mail::MailRoute;
+pub use maintenance::{Reach, Windows, muted_marks};
 pub use monitoring::Target;
+pub use names::{Coming, Found, Names, PLACES, labels_in};
+pub(crate) use names::{name_columns, name_mark};
 pub use paths::{Path, PathStatus, Step, StepKind, StepNote, StepStatus};
 pub use problems::{
     AdminProblem, Problem, ProblemCode, SelfBackupState, Severity, Values, admin_problems, storage_problems, way_up,

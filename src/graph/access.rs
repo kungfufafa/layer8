@@ -16,7 +16,7 @@ use crate::graph::{
 };
 use crate::models::{
     Change, ChangeAction, Clearance, Domain, EntityKey, EntityType, Lifecycle, Limits, Network, Person, Project,
-    Provider, RelationType, SubjectType, Team,
+    Provider, RelationType, Role, SubjectType, Team,
 };
 
 /// The problems whose words name other items too, and that only the whole inventory finds as they are.
@@ -100,7 +100,8 @@ impl Graph {
         }
     }
 
-    fn seen_by(whole: Arc<Self>, access: &Clearance) -> Self {
+    /// What someone may see of the whole inventory.
+    pub fn seen_by(whole: Arc<Self>, access: &Clearance) -> Self {
         let mut graph = match &access.limits {
             Some(limits) => Self::part(whole, limits),
             None => Arc::unwrap_or_clone(whole),
@@ -317,12 +318,21 @@ impl Graph {
     /// every client, so they never reach someone with limits: what happened is told again from what the
     /// change is about, by its name in this graph. What its diff points at that they don't see is told
     /// without naming it.
-    pub fn told(&self, mut change: Change, gone: &HashMap<EntityKey, String>) -> Change {
-        let Some(limited) = &self.limited else { return change };
+    pub fn told(&self, mut change: Change, gone: &HashMap<EntityKey, String>, access: &Clearance) -> Change {
+        let Some(limited) = &self.limited else {
+            return self.told_copy(change, access);
+        };
         let item = change.entity().filter(|key| self.row(*key).is_some());
         let hidden = self.hidden_names(limited);
 
         (change.summary, change.subject_name) = self.retold(&change, item, gone);
+        if change.subject_type == Some(SubjectType::Window)
+            && let Some(Json(fields)) = &mut change.diff
+        {
+            for field in fields.iter_mut() {
+                (field.hidden, field.before, field.after) = (true, Value::Null, Value::Null);
+            }
+        }
         if item.is_some_and(|key| is_shared(&limited.whole, &limited.projects, key))
             && let Some(Json(fields)) = &mut change.diff
         {
@@ -339,6 +349,25 @@ impl Graph {
                 field.after = self.told_value(&field.after, hidden);
             }
         }
+
+        change
+    }
+
+    fn told_copy(&self, mut change: Change, access: &Clearance) -> Change {
+        if change.action != ChangeAction::Copy {
+            return change;
+        }
+        if access.role == Role::Admin {
+            return change;
+        }
+        let name = change
+            .subject_id
+            .and_then(|id| self.backup_destinations.get(&id))
+            .map(|(name, _)| name.clone())
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| change.subject_name.clone());
+        change.summary = said(ChangeAction::Copy, &name);
+        change.subject_name = name;
 
         change
     }
@@ -361,6 +390,10 @@ impl Graph {
     /// What a change says, and what its subject is called, from nothing but what it's about: an item
     /// by its name here, or by its own name when a deletion of theirs took it away, else by its kind.
     fn retold(&self, change: &Change, item: Option<EntityKey>, gone: &HashMap<EntityKey, String>) -> (String, String) {
+        // A window's summary names only what it's for, which the reader sees, and its times, never its reason.
+        if change.subject_type == Some(SubjectType::Window) && item.is_some() {
+            return (change.summary.clone(), String::new());
+        }
         let kind = |entity_type: EntityType| lang::get!("a :kind", kind = entity_type.label());
         let start = item
             .map(|key| self.label(key))
@@ -396,6 +429,14 @@ impl Graph {
             }
             (Some(SubjectType::User), _) => (lang::get!("someone"), String::new(), false),
             (Some(SubjectType::Channel), _) => (lang::get!("a channel"), String::new(), false),
+            (Some(SubjectType::Window), _) => {
+                let name = start.unwrap_or_else(|| lang::get!("everything"));
+                (
+                    lang::get!("a maintenance window for :name", name = name),
+                    String::new(),
+                    false,
+                )
+            }
             (None, Some(entity_type)) if change.entity_id.is_none() => (
                 lang::get!("several :kind", kind = entity_type.label()),
                 String::new(),

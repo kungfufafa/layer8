@@ -14,12 +14,13 @@ import { Empty, Page, Sections } from '@/components/page';
 import { FileRow } from '@/components/storages/file-row';
 import { People, type Person } from '@/components/storages/people';
 import { StorageCard } from '@/components/storages/storage-card';
+import { TransferList } from '@/components/storages/transfers';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useUploads } from '@/hooks/use-uploads';
 import { folderUrl, namesOf, type Place } from '@/lib/storages';
-import type { Listing, Storage } from '@/types/storages';
+import type { CopyTarget, Listing, Storage, Transfers } from '@/types/storages';
 
 interface Props {
     storage: Storage;
@@ -44,10 +45,14 @@ interface Props {
     microsoft_callback: string;
     /** Nothing where its files aren't shown. */
     listing?: Listing | null;
+    /** The storages that someone may copy files from here into. */
+    copy_targets: CopyTarget[];
+    /** The latest copies from or to it that someone sees. */
+    transfers: Transfers;
 }
 
 export default function Show(props: Props) {
-    const { storage, path, filter, search, may_manage, upload_limit, listing, people } = props;
+    const { storage, path, filter, search, may_manage, upload_limit, listing, people, transfers } = props;
     const go = (place: Place) => router.get(folderUrl(storage.id, place), {}, { preserveState: true, replace: true });
     const uploads = useUploads({ storage: storage.id, folder: path, limit: upload_limit });
     const [isDropping, setIsDropping] = useState(false);
@@ -105,6 +110,7 @@ export default function Show(props: Props) {
                             terenkripsi.
                         </p>
                     )}
+                    <TransferList {...transfers} />
                     <Bar storage={storage} path={path} filter={filter} search={search} onGo={go} />
                     {uploads.progress}
                     <div
@@ -237,7 +243,7 @@ function Bar({ storage, path, filter, search, onGo }: BarProps) {
 }
 
 function Files({ onGo, ...props }: Props & { onGo: (place: Place) => void }) {
-    const { storage, path, filter, search, may_manage, deletes_to_trash, listing } = props;
+    const { storage, path, filter, search, may_manage, deletes_to_trash, listing, copy_targets } = props;
 
     if (!listing) {
         return null;
@@ -252,9 +258,12 @@ function Files({ onGo, ...props }: Props & { onGo: (place: Place) => void }) {
                     </div>
                 )}
                 <p className="font-medium text-foreground">Isinya tidak bisa dibuka sekarang</p>
-                <p role="alert" className="max-w-xl wrap-anywhere">
-                    {listing.failure}
-                </p>
+                {/* The card above says the same when the check failed for the same reason... */}
+                {listing.failure !== storage.failure && (
+                    <p role="alert" className="max-w-xl wrap-anywhere">
+                        {listing.failure}
+                    </p>
+                )}
             </Empty>
         );
     }
@@ -279,6 +288,7 @@ function Files({ onGo, ...props }: Props & { onGo: (place: Place) => void }) {
                             mayManage={may_manage}
                             deletesToTrash={deletes_to_trash}
                             isFound={isFound}
+                            copyTargets={copy_targets}
                         />
                     ))}
                 </ul>

@@ -1,6 +1,8 @@
 //! The file manager of a storage: what someone finds there, and what they may change. Someone who isn't an
 //! admin never learns that backups are kept there, and nobody changes them here.
 
+use std::cmp::Reverse;
+use std::collections::BTreeSet;
 use std::pin::Pin;
 use std::time::Duration;
 
@@ -12,13 +14,16 @@ use serde::Serialize;
 use crate::actions::{BackupFolders, backup_folders, start_folder};
 use crate::config::services::Rclone;
 use crate::models::{BackupDestination, Change, ChangeAction, Clearance, Role};
-use crate::support::rclone::{self, Failure, FileEntry, Storage, StoragePath};
+use crate::support::rclone::{self, Failure, FileEntry, Place, Storage, StoragePath};
 
 /// How many results a search below a folder finds at most.
 const SEARCH_LIMIT: usize = 200;
 
 /// How long a search below a folder looks, within the time that a page has.
 const SEARCH_TIME: Duration = Duration::from_secs(20);
+
+/// How many files are counted at most before a copy, which is then said to be larger.
+const MEASURE_LIMIT: usize = 100_000;
 
 /// A storage as someone looks through it.
 pub struct Files {
@@ -47,6 +52,25 @@ pub struct Shown {
 #[derive(Serialize)]
 pub struct Searched {
     pub entries: Vec<Shown>,
+    pub is_complete: bool,
+}
+
+/// What someone may copy from a path: the file there, or the files that they find below the folder there.
+pub struct Offered {
+    /// The files by their paths, with their sizes where the storage tells them.
+    pub files: Vec<(StoragePath, Option<u64>)>,
+    pub folders: Vec<StoragePath>,
+    /// Files whose names can't be a path, as the storage told them, such as one with a line break.
+    pub unnamed: Vec<String>,
+}
+
+/// How much a copy of a path would be, as far as it was counted in the time that a page has.
+#[derive(Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Measured {
+    pub files: u64,
+    pub bytes: u64,
+    /// Files whose size the storage doesn't tell, such as a Google Doc.
+    pub unknown: u64,
     pub is_complete: bool,
 }
 
@@ -100,10 +124,22 @@ impl Files {
                 let _ = self.storage.delete_file(&path).await;
             }
         }
+        let had_entries = listed
+            .iter()
+            .any(|entry| !entry.is_uploading() && entry.at(folder).is_some());
         let shown = self.shown(folder, listed).await;
         self.keep_login().await?;
 
-        Ok(shown.map(Some).map_err(|failure| self.told(failure)))
+        Ok(shown
+            .map(|entries| {
+                let hidden_parent = !self.sees_backups
+                    && !folder.is_root()
+                    && entries.is_empty()
+                    && (had_entries || self.backups.are_below(folder));
+
+                (!hidden_parent).then_some(entries)
+            })
+            .map_err(|failure| self.told(failure)))
     }
 
     /// What has one of these names in a folder, as this person sees it.
@@ -151,16 +187,10 @@ impl Files {
 
     /// The file at a path, or `None` when there's no such file for this person.
     pub async fn file(&mut self, path: &StoragePath) -> laravel::Result<Result<Option<FileEntry>, String>> {
-        if path.is_root() || self.is_hidden(path) {
-            return Ok(Ok(None));
-        }
-
-        let found = self.storage.entry(path).await;
-        self.keep_login().await?;
-
-        Ok(found
-            .map(|entry| entry.filter(|entry| !entry.is_folder))
-            .map_err(|failure| self.told(failure)))
+        Ok(self
+            .found(path)
+            .await?
+            .map(|entry| entry.filter(|entry| !entry.is_folder)))
     }
 
     /// The contents of a file as they're read. Dropping them stops reading.
@@ -267,9 +297,244 @@ impl Files {
         Ok(deleted.map_err(|unfinished| self.told(unfinished.failure)))
     }
 
+    pub fn destination(&self) -> &BackupDestination {
+        &self.destination
+    }
+
+    /// The file or folder at a path, or `None` when there's nothing there for this person.
+    pub async fn found(&mut self, path: &StoragePath) -> laravel::Result<Result<Option<FileEntry>, String>> {
+        if path.is_root() || self.is_hidden(path) {
+            return Ok(Ok(None));
+        }
+
+        let found = async {
+            let Some(entry) = self.storage.entry(path).await? else {
+                return Ok(None);
+            };
+
+            if self.is_visible(path, entry.is_folder, true).await? {
+                Ok(Some(entry))
+            } else {
+                Ok(None)
+            }
+        }
+        .await;
+        self.keep_login().await?;
+
+        Ok(found.map_err(|failure| self.told(failure)))
+    }
+
+    /// The files that this person may copy from a path. Below a folder, backups stay behind for whoever doesn't
+    /// see them, as they do in a listing.
+    pub async fn offered(&mut self, path: &StoragePath) -> laravel::Result<Result<Option<Offered>, String>> {
+        let entry = match self.found(path).await? {
+            Ok(Some(entry)) => entry,
+            other => return Ok(other.map(|_| None)),
+        };
+        if !entry.is_folder {
+            return Ok(Ok(Some(Offered {
+                files: vec![(path.clone(), entry.size())],
+                folders: Vec::new(),
+                unnamed: Vec::new(),
+            })));
+        }
+
+        let inside = match self.storage.everything_in(path).await {
+            Ok(inside) => inside.unwrap_or_default(),
+            Err(failure) => return Ok(Err(self.told(failure))),
+        };
+        let mut offered = Offered {
+            files: Vec::new(),
+            folders: vec![path.clone()],
+            unnamed: Vec::new(),
+        };
+        let mut folders = Vec::new();
+        let mut nonempty = BTreeSet::new();
+        let mut public_children = BTreeSet::new();
+        for entry in inside {
+            match entry.at(path) {
+                Some(at) => {
+                    nonempty.insert(at.parent());
+                    if self.is_hidden(&at) || entry.is_uploading() {
+                        continue;
+                    }
+                    if entry.is_folder {
+                        folders.push(at);
+                    } else {
+                        public_children.insert(at.parent());
+                        offered.files.push((at, entry.size()));
+                    }
+                }
+                None if !entry.is_folder && !entry.is_uploading() && !self.hides_any_folder_of(path, &entry.path) => {
+                    offered.unnamed.push(entry.path);
+                }
+                None => {}
+            }
+        }
+
+        folders.sort_by_key(|folder| Reverse(folder.names().len()));
+        for folder in folders {
+            if self.sees_backups
+                || public_children.contains(&folder)
+                || (!nonempty.contains(&folder) && !self.backups.are_below(&folder))
+            {
+                public_children.insert(folder.parent());
+                offered.folders.push(folder);
+            }
+        }
+        self.keep_login().await?;
+
+        Ok(Ok(Some(offered)))
+    }
+
+    /// How much this person would copy from a path, counted for as long as a page may wait.
+    pub async fn measure(&mut self, path: &StoragePath) -> laravel::Result<Result<Option<Measured>, String>> {
+        let entry = match self.found(path).await? {
+            Ok(Some(entry)) => entry,
+            other => return Ok(other.map(|_| None)),
+        };
+        let sized = |sizes: Vec<Option<u64>>, is_complete: bool| Measured {
+            files: sizes.len() as u64,
+            bytes: sizes.iter().flatten().sum(),
+            unknown: sizes.iter().filter(|size| size.is_none()).count() as u64,
+            is_complete,
+        };
+        if !entry.is_folder {
+            return Ok(Ok(Some(sized(vec![entry.size()], true))));
+        }
+
+        let is_offered = |entry: &FileEntry| {
+            !entry.is_folder && !entry.is_uploading() && entry.at(path).is_some_and(|file| !self.is_hidden(&file))
+        };
+        let found = match self.storage.search(path, is_offered, MEASURE_LIMIT, SEARCH_TIME).await {
+            Ok(found) => found,
+            Err(failure) => return Ok(Err(self.told(failure))),
+        };
+        let sizes = found.entries.iter().map(FileEntry::size).collect();
+
+        Ok(Ok(Some(sized(sizes, found.is_complete))))
+    }
+
+    /// Why nothing may be copied into a folder: it's among backups, or it isn't there.
+    pub async fn refuse_copy_into(&mut self, folder: &StoragePath) -> laravel::Result<Result<(), String>> {
+        if self.backups.hold(folder) {
+            return Ok(Err(match self.sees_backups {
+                true => keeps_backups(),
+                false => gone(),
+            }));
+        }
+        if folder.is_root() {
+            return Ok(Ok(()));
+        }
+
+        let found = async {
+            let is_folder = self.storage.entry(folder).await?.is_some_and(|entry| entry.is_folder);
+
+            Ok(is_folder && self.is_visible(folder, true, false).await?)
+        }
+        .await;
+        self.keep_login().await?;
+
+        Ok(match found {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(gone()),
+            Err(failure) => Err(self.told(failure)),
+        })
+    }
+
+    /// Whether a copy may put a file at a path, which nobody may among backups.
+    pub fn may_receive(&self, path: &StoragePath) -> bool {
+        !self.backups.hold(path)
+    }
+
+    /// Why a copy can't land somewhere, which tells someone who doesn't see backups nothing about them.
+    pub fn refuse_landing(&self) -> String {
+        match self.sees_backups {
+            true => keeps_backups(),
+            false => lang::get!("A copy can't be put there. Choose another folder."),
+        }
+    }
+
+    pub async fn present(&self, path: &StoragePath, deep: bool) -> Result<Vec<StoragePath>, String> {
+        let listed = if deep {
+            match self.storage.entry(path).await {
+                Ok(Some(entry)) if entry.is_folder => self.storage.everything_in(path).await,
+                Ok(Some(_)) => return Ok(vec![path.clone()]),
+                Ok(None) => return Ok(Vec::new()),
+                Err(failure) => return Err(self.told(failure)),
+            }
+        } else {
+            self.storage.entries(path).await
+        };
+
+        Ok(listed
+            .map_err(|failure| self.told(failure))?
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|entry| !entry.is_folder)
+            .filter_map(|entry| entry.at(path))
+            .collect())
+    }
+
+    pub async fn make_folder(&mut self, path: &StoragePath) -> laravel::Result<Result<(), String>> {
+        if path.is_root() || !self.may_receive(path) {
+            return Ok(Ok(()));
+        }
+
+        let made = self.storage.make_folder(path).await;
+        self.keep_login().await?;
+
+        Ok(made.map_err(|failure| self.told(failure)))
+    }
+
+    /// Deletes files for good, as far as that works. Nothing tells anyone of them.
+    pub async fn forget(&self, paths: &[StoragePath]) {
+        for path in paths {
+            if let Err(failure) = self.storage.delete_file(path).await {
+                tracing::warn!(?failure, "a part that a copy left couldn't be deleted");
+            }
+        }
+    }
+
+    /// The settings as `rclone` left them and where the storage is looked through, for a copy that reads two
+    /// storages at once.
+    pub fn reach(&self) -> laravel::Result<(String, String)> {
+        Ok((self.storage.config()?, start_folder(&self.destination).0))
+    }
+
+    /// Where the storage really is when it's looked through.
+    pub fn place(&self) -> laravel::Result<Place> {
+        let (config, root) = self.reach()?;
+
+        Ok(Place::of(&config, &root))
+    }
+
+    /// Goes on with the settings that a copy left, and keeps a login that it renewed.
+    pub async fn continue_with(&mut self, config: &str) -> laravel::Result<()> {
+        self.storage = Storage::open(config, &start_folder(&self.destination).0)?;
+
+        self.keep_login().await
+    }
+
     /// Whether what is at a path is kept from this person, as backups are from whoever isn't an admin.
     fn is_hidden(&self, path: &StoragePath) -> bool {
         !self.sees_backups && self.backups.hold(path)
+    }
+
+    /// Whether a file that can't be named lies in a folder that this person doesn't see, as far as its folders
+    /// can be named.
+    fn hides_any_folder_of(&self, folder: &StoragePath, path: &str) -> bool {
+        let mut reached = folder.clone();
+
+        for name in path.split('/') {
+            match reached.join(name) {
+                Some(next) if self.is_hidden(&next) => return true,
+                Some(next) => reached = next,
+                None => return false,
+            }
+        }
+
+        false
     }
 
     /// Why nobody may upload to a path or delete it here, which tells someone who doesn't see backups nothing
@@ -289,7 +554,7 @@ impl Files {
         for entry in entries.into_iter().filter(|entry| !entry.is_uploading()) {
             let Some(path) = entry.at(folder) else { continue };
 
-            if self.is_visible(&path, entry.is_folder).await? {
+            if self.is_visible(&path, entry.is_folder, false).await? {
                 shown.push(Shown {
                     is_backup: self.sees_backups && self.backups.hold(&path),
                     holds_backups: self.sees_backups && entry.is_folder && self.backups.are_below(&path),
@@ -307,7 +572,7 @@ impl Files {
 
     /// Whether someone finds this file or folder. Without the backups, a folder that only holds them wouldn't
     /// be there, as at S3, where a folder is only the start of the names of the files in it.
-    fn is_visible<'a>(&'a self, path: &'a StoragePath, is_folder: bool) -> Answer<'a, bool> {
+    fn is_visible<'a>(&'a self, path: &'a StoragePath, is_folder: bool, look_for_untracked: bool) -> Answer<'a, bool> {
         Box::pin(async move {
             if self.sees_backups {
                 return Ok(true);
@@ -315,13 +580,18 @@ impl Files {
             if self.backups.hold(path) {
                 return Ok(false);
             }
-            if !is_folder || !self.backups.are_below(path) {
+            let may_hold_backups = self.backups.are_below(path);
+            if !is_folder || (!look_for_untracked && !may_hold_backups) {
                 return Ok(true);
             }
 
-            for entry in self.storage.entries(path).await?.unwrap_or_default() {
+            let entries = self.storage.entries(path).await?.unwrap_or_default();
+            if entries.is_empty() {
+                return Ok(!may_hold_backups);
+            }
+            for entry in entries.into_iter().filter(|entry| !entry.is_uploading()) {
                 if let Some(inside) = entry.at(path)
-                    && self.is_visible(&inside, entry.is_folder).await?
+                    && self.is_visible(&inside, entry.is_folder, look_for_untracked).await?
                 {
                     return Ok(true);
                 }
