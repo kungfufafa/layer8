@@ -1,4 +1,5 @@
-import { IconDownload, IconSitemap } from '@tabler/icons-react';
+import { Link } from '@inertiajs/react';
+import { IconDownload, IconRoute, IconSitemap } from '@tabler/icons-react';
 import { ReactFlowProvider, useReactFlow } from '@xyflow/react';
 import { useState } from 'react';
 import { toast } from 'sonner';
@@ -10,6 +11,7 @@ import { FocusPicker } from '@/components/topology/focus-picker';
 import { LayerPicker } from '@/components/topology/layer-picker';
 import { TopologyLegend } from '@/components/topology/legend';
 import { Button } from '@/components/ui/button';
+import { useRole } from '@/hooks/use-role';
 import { useScope } from '@/hooks/use-scope';
 import { useTopology } from '@/hooks/use-topology';
 import { keyOf } from '@/lib/inventory';
@@ -39,6 +41,7 @@ interface Props {
 }
 
 function Topology({ scope, hidden, onHiddenChange }: Props) {
+    const { canEdit } = useRole();
     const { getNodes, getNodesBounds } = useReactFlow();
     const { drawing, hasFailed, query, focus, retry, toggle, focusOn, clearFocus } = useTopology(
         scope ? keyOf(scope) : null,
@@ -62,7 +65,18 @@ function Topology({ scope, hidden, onHiddenChange }: Props) {
     };
 
     return (
-        <Page icon={IconSitemap} title="Topologi" onClosePanel={focus ? clearFocus : undefined}>
+        <Page
+            icon={IconSitemap}
+            title="Topologi"
+            actions={
+                canEdit && (
+                    <Button size="sm" nativeButton={false} render={<Link href="/paths/create" />}>
+                        <IconRoute /> Tambah jalur
+                    </Button>
+                )
+            }
+            onClosePanel={focus ? clearFocus : undefined}
+        >
             <Toolbar label={scope ? scope.label : 'Semua'}>
                 {drawing && !isEmpty && (
                     <>

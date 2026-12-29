@@ -23,6 +23,10 @@ pub async fn index(Query(table): Query<Table>, request: Request) -> laravel::Res
     inventory::page(EntityType::Ip, table, &request).await
 }
 
+pub(crate) async fn create_from(input: &IpInput) -> laravel::Result<Ip> {
+    inventory::save_new_entity(&input.details, async { create!(Ip { ..input }).await }).await
+}
+
 pub async fn store(Valid(input): Valid<IpInput>) -> laravel::Result<Redirect> {
     inventory::created(&input.details, async { create!(Ip { ..&input }).await }).await
 }

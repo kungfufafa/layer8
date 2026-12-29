@@ -39,19 +39,24 @@ pub async fn index(Query(table): Query<Table>, request: Request) -> laravel::Res
     inventory::page(EntityType::ComputeNode, table, &request).await
 }
 
-pub async fn store(Valid(input): Valid<ComputeNodeInput>) -> laravel::Result<Redirect> {
-    inventory::created(&input.details, async {
-        create!(ComputeNode {
-            kind: input.kind.as_deref().unwrap_or_default(),
-            attributes: match &input.recorded_public_ip {
-                Some(address) => json!({ "recorded_public_ip": address }),
-                None => json!({}),
-            },
-            ..&input
-        })
-        .await
+async fn insert(input: &ComputeNodeInput) -> laravel::Result<ComputeNode> {
+    create!(ComputeNode {
+        kind: input.kind.as_deref().unwrap_or_default(),
+        attributes: match &input.recorded_public_ip {
+            Some(address) => json!({ "recorded_public_ip": address }),
+            None => json!({}),
+        },
+        ..input
     })
     .await
+}
+
+pub(crate) async fn create_from(input: &ComputeNodeInput) -> laravel::Result<ComputeNode> {
+    inventory::save_new_entity(&input.details, insert(input)).await
+}
+
+pub async fn store(Valid(input): Valid<ComputeNodeInput>) -> laravel::Result<Redirect> {
+    inventory::created(&input.details, insert(&input)).await
 }
 
 pub async fn update(mut compute_node: ComputeNode, Valid(input): Valid<ComputeNodeInput>) -> laravel::Result<Redirect> {

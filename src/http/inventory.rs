@@ -5,9 +5,14 @@ mod table;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
+use laravel::axum::body::Body;
+use laravel::http::Method;
+use laravel::http::header::CONTENT_TYPE;
 use laravel::inertia::{self, Page, props};
 use laravel::pagination::Paginator;
 use laravel::prelude::*;
+use laravel::session::Session;
+use laravel::validation::ValidatesRequest;
 use laravel::{db, lang};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -197,6 +202,45 @@ pub fn edited(request: &Request, entity_type: EntityType) -> Option<u64> {
     }
 }
 
+/// The input of a form, read and checked as a request to its route would be: in this session, and with
+/// the item that it edits for the rules that ask.
+pub(crate) async fn validate_input<T>(
+    session: &Session,
+    form: &Map<String, Value>,
+    item: Option<EntityKey>,
+) -> laravel::Result<T>
+where
+    T: serde::de::DeserializeOwned + ValidatesRequest + Send,
+{
+    let mut built = laravel::axum::http::Request::builder()
+        .method(Method::POST)
+        .header(CONTENT_TYPE, "application/json")
+        .body(Body::from(Value::Object(form.clone()).to_string()))?;
+    built.extensions_mut().insert(session.clone());
+    if let Some(item) = item {
+        built.extensions_mut().insert(Editing(item));
+    }
+    let mut row = Request::from_http(built);
+    row.load_input().await?;
+
+    Ok(row.validate::<T>().await?)
+}
+
+/// Saves a new entity and its details inside the caller's transaction, settling address moves.
+pub(crate) async fn save_new_entity<M>(
+    details: &Details,
+    entity: impl Future<Output = laravel::Result<M>>,
+) -> laravel::Result<M>
+where
+    for<'a> EntityKey: From<&'a M>,
+{
+    let model = entity.await?;
+    let key = EntityKey::from(&model);
+    Box::pin(Ip::moving(Ip::itself(key), "address", describe(key, details))).await?;
+
+    Ok(model)
+}
+
 /// Saves a new entity with its details, and records it in the history.
 pub async fn created<M>(
     details: &Details,
@@ -206,8 +250,8 @@ where
     for<'a> EntityKey: From<&'a M>,
 {
     let change = db::transaction(async |_| {
-        let entity = EntityKey::from(&entity.await?);
-        Box::pin(Ip::moving(Ip::itself(entity), "address", describe(entity, details))).await?;
+        let model = save_new_entity(details, entity).await?;
+        let entity = EntityKey::from(&model);
         let graph = Graph::load().await?;
         ensure_within_access(&graph, &[entity])?;
 

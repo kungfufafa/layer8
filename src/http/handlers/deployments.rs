@@ -46,6 +46,12 @@ pub async fn index(Query(table): Query<Table>, request: Request) -> laravel::Res
     inventory::page(EntityType::Deployment, table, &request).await
 }
 
+pub(crate) async fn create_from(input: &DeploymentInput) -> laravel::Result<Deployment> {
+    input.reject_duplicate(None).await?;
+
+    inventory::save_new_entity(&input.details, async { create!(Deployment { ..input }).await }).await
+}
+
 pub async fn store(Valid(input): Valid<DeploymentInput>) -> laravel::Result<Redirect> {
     input.reject_duplicate(None).await?;
 

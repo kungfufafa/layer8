@@ -46,16 +46,21 @@ pub async fn index(Query(table): Query<Table>, request: Request) -> laravel::Res
     inventory::page(EntityType::Workload, table, &request).await
 }
 
-pub async fn store(Valid(input): Valid<WorkloadInput>) -> laravel::Result<Redirect> {
-    inventory::created(&input.details, async {
-        create!(Workload {
-            runtime_category: "runtime",
-            runtime_kind: input.runtime_kind.as_deref().unwrap_or_default(),
-            ..&input
-        })
-        .await
+async fn insert(input: &WorkloadInput) -> laravel::Result<Workload> {
+    create!(Workload {
+        runtime_category: "runtime",
+        runtime_kind: input.runtime_kind.as_deref().unwrap_or_default(),
+        ..input
     })
     .await
+}
+
+pub(crate) async fn create_from(input: &WorkloadInput) -> laravel::Result<Workload> {
+    inventory::save_new_entity(&input.details, insert(input)).await
+}
+
+pub async fn store(Valid(input): Valid<WorkloadInput>) -> laravel::Result<Redirect> {
+    inventory::created(&input.details, insert(&input)).await
 }
 
 pub async fn update(mut workload: Workload, Valid(input): Valid<WorkloadInput>) -> laravel::Result<Redirect> {

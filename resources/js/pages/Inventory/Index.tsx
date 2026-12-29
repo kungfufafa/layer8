@@ -6,6 +6,7 @@ import {
     IconFiles,
     IconPlugConnected,
     IconPlus,
+    IconRoute,
     IconTag,
     IconTrash,
 } from '@tabler/icons-react';
@@ -456,6 +457,12 @@ function Inventory({
                 <Button variant="outline" size="sm" onClick={() => setIsConnecting(true)}>
                     <IconPlugConnected />
                     <span className={labelClass}>Hubungkan lewat SSH</span>
+                </Button>
+            )}
+            {type === 'subdomain' && canEdit && (
+                <Button variant="outline" size="sm" nativeButton={false} render={<Link href="/paths/create" />}>
+                    <IconRoute />
+                    <span className={labelClass}>Tambah jalur</span>
                 </Button>
             )}
             {canEdit && (
