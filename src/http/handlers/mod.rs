@@ -45,6 +45,7 @@ pub mod networks;
 pub mod notification_channels;
 pub mod password;
 pub mod password_resets;
+pub mod paths;
 pub mod people;
 pub mod policies;
 pub mod problems;

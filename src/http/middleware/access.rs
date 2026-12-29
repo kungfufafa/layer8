@@ -310,6 +310,8 @@ fn type_of_id(name: &str) -> Option<EntityType> {
         ("project_id", EntityType::Project),
         ("compute_node_id", EntityType::ComputeNode),
         ("data_store_id", EntityType::DataStore),
+        ("dns_record_id", EntityType::DnsRecord),
+        ("workload_id", EntityType::Workload),
     ];
 
     EntityType::all()

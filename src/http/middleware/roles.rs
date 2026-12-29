@@ -24,7 +24,7 @@ const OWN: [&str; 8] = [
 
 /// What editors may change besides: the inventory, and what Layer8 finds out about it. None of it
 /// changes anything outside Layer8 or shows a login that Layer8 keeps.
-const INVENTORY: [&str; 42] = [
+const INVENTORY: [&str; 43] = [
     "/domains",
     "/subdomains",
     "/dns-records",
@@ -54,6 +54,7 @@ const INVENTORY: [&str; 42] = [
     "/changes/{change}/restoration",
     "/verifications",
     "/templates/{template}/applications",
+    "/paths",
     "/imports",
     "/imports/{import}/check",
     "/imports/{import}/confirmation",
@@ -82,8 +83,8 @@ const ADMIN_PAGES: [&str; 4] = [
     "/users",
 ];
 
-/// What viewers may not open, although it's read: a file to import is only of use to someone who may save it.
-const EDITOR_PAGES: [&str; 1] = ["/imports"];
+/// What viewers may not open, although it's read: a file to import or a wizard to add a path is only of use to someone who may save it.
+const EDITOR_PAGES: [&str; 2] = ["/imports", "/paths"];
 
 /// What a token may read, for scripts, Ansible, and Terraform: the inventory as its owner sees it. A
 /// token opens no page and changes nothing, and a login opens none of these.

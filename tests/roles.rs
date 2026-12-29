@@ -94,6 +94,8 @@ const ROUTES: &[(&str, Who)] = &[
     ("POST /changes/{change}/restoration", Editors),
     ("POST /verifications", Editors),
     ("POST /templates/{template}/applications", Editors),
+    ("GET /paths/create", Editors),
+    ("POST /paths", Editors),
     ("GET /imports/create", Editors),
     ("GET /imports/{import}", Editors),
     ("POST /imports", Editors),

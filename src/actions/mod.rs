@@ -12,6 +12,7 @@ mod check_zones;
 mod connect_server;
 mod copy_backup;
 mod create_first_user;
+mod create_path;
 mod delete_entity;
 mod deliver_alerts;
 mod describe;
@@ -61,6 +62,7 @@ pub use copy_backup::{
     keep_copies_of, keep_files_alike, key_file, plan_copy_of_layer8, removals, start_copy, start_due_copies,
 };
 pub use create_first_user::create_first_user;
+pub use create_path::{CreatedPath, PathWizardInput, create_path, duplicate_draft};
 pub use delete_entity::{delete_entities, delete_entity};
 pub use deliver_alerts::{
     ATTEMPTS, Subject, announce, deliver_due, drop_waiting, drop_what_is_over, heard_down, record_success, send_due,
