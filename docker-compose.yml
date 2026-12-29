@@ -76,6 +76,12 @@ services:
         # Lets a short backup finish. A longer one is cut off, then recorded as a failed backup.
         stop_grace_period: 10m
 
+    copies:
+        <<: *layer8
+        command: ['layer8', 'queue:work', '--queue=copies']
+        # A copy that is cut off goes on where it stopped once this runs again, skipping what arrived.
+        stop_grace_period: 30s
+
     scheduler:
         <<: *layer8
         command: ['layer8', 'schedule:work']

@@ -86,6 +86,7 @@ const details: Record<string, string> = {
     lifecycle: 'Siklus hidup',
     tags: 'Tag',
     notes: 'Catatan',
+    reason: 'Alasan',
     not_applicable: 'Tidak berlaku',
     'links.belongs_to_project': 'Project',
 };

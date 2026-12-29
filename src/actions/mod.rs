@@ -11,6 +11,7 @@ mod check_storages;
 mod check_zones;
 mod connect_server;
 mod copy_backup;
+mod copy_files;
 mod create_first_user;
 mod delete_entity;
 mod deliver_alerts;
@@ -35,7 +36,7 @@ mod restore_files;
 mod revert_edit;
 mod save_destination;
 mod self_backup;
-mod send_alerts;
+pub(crate) mod send_alerts;
 pub(crate) mod snapshot;
 mod storage_files;
 mod sync_accounts;
@@ -60,11 +61,15 @@ pub use copy_backup::{
     Aged, Removal, copy_after_backup, copy_backup, copy_told, delete_copy, delete_files_at, expired, fail_copy,
     keep_copies_of, keep_files_alike, key_file, plan_copy_of_layer8, removals, start_copy, start_due_copies,
 };
+pub use copy_files::{
+    Asked, COPY_QUEUE, SeenTransfers, ShownLeftOut, ShownTransfer, ask_copy, cancel_transfer, copy_files,
+    end_transfers_of, fail_transfer, look_after_transfers, retry_transfer, transfers_seen,
+};
 pub use create_first_user::create_first_user;
 pub use delete_entity::{delete_entities, delete_entity};
 pub use deliver_alerts::{
-    ATTEMPTS, Subject, announce, deliver_due, drop_waiting, drop_what_is_over, heard_down, record_success, send_due,
-    try_again_now,
+    ATTEMPTS, Subject, announce, deliver_due, drop_what_is_over, hand_out_due, held_until, record_success,
+    send_overdue, send_soon, try_again_now, ups_by_channel,
 };
 pub use describe::{Details, LinkTarget, Links, describe, protect};
 pub use edit_zone::{ZoneWish, edit_zone, undo_zone_edit};
@@ -100,8 +105,9 @@ pub use self_backup::{
     restore_self_from, restore_self_from_input, rewrite_key_files, self_backup_destination, self_backup_files,
     start_due_self_backup, start_self_backup, storage_of,
 };
-pub use send_alerts::send_alerts;
-pub use storage_files::{Files, Searched, Shown, upload_limit};
+pub(crate) use send_alerts::alerted_listed;
+pub use send_alerts::{decide_alerts, send_alerts};
+pub use storage_files::{Files, Measured, Offered, Searched, Shown, upload_limit};
 pub use sync_accounts::{refresh_inventory, sync_accounts};
 pub use two_factor::{
     confirm_two_factor, pass_code, renew_recovery_codes, start_two_factor, turn_off_two_factor, use_recovery_code,

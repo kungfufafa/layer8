@@ -24,6 +24,7 @@ mod hop;
 mod import_draft;
 mod linked_account;
 mod mail_check;
+mod maintenance_window;
 mod monitor;
 mod network;
 mod notification_channel;
@@ -33,6 +34,7 @@ mod provider;
 mod relation;
 mod self_backup;
 mod server_connection;
+mod storage_transfer;
 mod team;
 mod user;
 mod zone;
@@ -71,6 +73,7 @@ pub use hop::{Certificate, Hop, HopCategory, HopListener, HopRule, TlsMode};
 pub use import_draft::{CellChange, ImportDraft, Outcome, Reason, RowResult, Sheet, SheetColumn, SheetRow};
 pub use linked_account::{IgnoredDifference, LinkedAccount, Source, SyncFailure};
 pub use mail_check::MailCheck;
+pub use maintenance_window::{LONGEST_WINDOW_DAYS, MaintenanceWindow};
 pub use monitor::{Monitor, MonitorHour, MonitorStatus, Outage, start_of_hour};
 pub use network::{Exposure, Ip, Network, address_scope, client_of_projects};
 pub use notification_channel::{ChannelKind, Destination, Mailbox, NotificationChannel};
@@ -80,6 +83,9 @@ pub use provider::{BillingCycle, Provider, ProviderFactory, ServiceKind, Subscri
 pub use relation::{Relation, RelationType};
 pub use self_backup::{SelfBackup, SelfBackupPlan};
 pub use server_connection::{ServerConnection, SshKey};
+pub use storage_transfer::{
+    LEFT_OUT_NAMED, LeftOut, LeftOutReason, StorageTransfer, TRANSFER_TRIES, TransferFailure, TransferStatus,
+};
 pub use team::{Person, Team};
 pub use user::{Role, User, UserFactory};
 pub use zone::{DeadEnds, ZoneCheck, ZoneEdit, ZoneRecords};

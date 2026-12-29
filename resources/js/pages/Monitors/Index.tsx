@@ -15,7 +15,7 @@ import { useConnecting } from '@/hooks/use-connecting';
 import { useNow } from '@/hooks/use-now';
 import { useRole } from '@/hooks/use-role';
 import { formatDateTime, keyOf } from '@/lib/inventory';
-import { isStale, stateOf } from '@/lib/monitors';
+import { describeCounts, isStale, stateOf } from '@/lib/monitors';
 import { queryOf } from '@/lib/navigation';
 import type { Channel, WatchedMonitor } from '@/types/monitors';
 
@@ -63,7 +63,7 @@ export default function Index({ monitors, channels, can_email, checked_at }: Pro
                 </Section>
                 <Section
                     title="Notifikasi"
-                    description="Dikirim ke Telegram, webhook, atau email saat ada yang mati, nyala lagi, atau SSL-nya hampir habis, juga saat langganan hampir habis, backup gagal atau terlambat, penyimpanan hampir penuh atau tidak bisa dihubungi, tunnel kehilangan sambungan, akun atau server tidak bisa dibaca, atau Layer8 sendiri berhenti bekerja. Kalau satu server mati, pesannya cuma satu. Kalau satu saluran gagal, yang lain tetap dikabari, dan yang gagal dicoba lagi beberapa kali."
+                    description="Dikirim ke Telegram, webhook, atau email saat ada yang mati, nyala lagi, atau SSL-nya hampir habis, juga saat langganan hampir habis, backup gagal atau terlambat, penyimpanan hampir penuh atau tidak bisa dihubungi, tunnel kehilangan sambungan, akun atau server tidak bisa dibaca, atau Layer8 sendiri berhenti bekerja. Kalau satu server mati, pesannya cuma satu. Kalau satu saluran gagal, yang lain tetap dikabari, dan yang gagal dicoba lagi selama kabarnya masih benar."
                 >
                     <Channels channels={channels} canEmail={can_email} />
                 </Section>
@@ -83,19 +83,6 @@ function summarize(monitors: WatchedMonitor[]) {
     return states.some((state) => state === 'up' || state === 'checking')
         ? 'Tidak ada yang mati'
         : 'Belum ada yang dicek';
-}
-
-function describeCounts(monitors: WatchedMonitor[]) {
-    const count = (...states: string[]) => monitors.filter((monitor) => states.includes(stateOf(monitor))).length;
-    const counts = [
-        [count('up', 'checking'), 'nyala'],
-        [count('pending'), 'belum pernah nyala'],
-        [count('paused'), 'dijeda'],
-    ]
-        .filter(([count]) => count)
-        .map(([count, label]) => `${count} ${label}`);
-
-    return [...counts, 'dicek tiap menit'].join(' · ');
 }
 
 function Channels({ channels, canEmail }: { channels: Channel[]; canEmail: boolean }) {

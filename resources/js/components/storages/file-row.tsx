@@ -1,5 +1,5 @@
 import { Link, router } from '@inertiajs/react';
-import { IconDotsVertical, IconDownload, IconFile, IconFolder, IconTrash } from '@tabler/icons-react';
+import { IconCopy, IconDotsVertical, IconDownload, IconFile, IconFolder, IconTrash } from '@tabler/icons-react';
 import { useState } from 'react';
 
 import {
@@ -12,6 +12,7 @@ import {
     AlertDialogHeader,
     AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
+import { CopyDialog } from '@/components/storages/copy-dialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -23,7 +24,7 @@ import {
 import { storageChoices } from '@/lib/backups';
 import { formatDateTime, formatSize } from '@/lib/inventory';
 import { fileUrl, folderUrl, parentOf } from '@/lib/storages';
-import type { Storage, StorageEntry } from '@/types/storages';
+import type { CopyTarget, Storage, StorageEntry } from '@/types/storages';
 
 interface Props {
     storage: Storage;
@@ -33,13 +34,17 @@ interface Props {
     deletesToTrash: boolean;
     /** Found by a search, so the folder that it's in is told too. */
     isFound: boolean;
+    /** The storages that someone may copy it into. */
+    copyTargets: CopyTarget[];
 }
 
-export function FileRow({ storage, entry, mayManage, deletesToTrash, isFound }: Props) {
+export function FileRow({ storage, entry, mayManage, deletesToTrash, isFound, copyTargets }: Props) {
     const [isDeleting, setIsDeleting] = useState(false);
+    const [isCopying, setIsCopying] = useState(false);
     const { name, path, is_folder, size, modified_at, is_backup } = entry;
     const Icon = is_folder ? IconFolder : IconFile;
     const mayDelete = mayManage && !is_backup;
+    const mayCopy = copyTargets.length > 0;
     const where = isFound && (parentOf(path) || storage.name);
     const sizeText = size !== null ? formatSize(size) : '';
     const modified = modified_at ? formatDateTime(modified_at) : '';
@@ -72,7 +77,7 @@ export function FileRow({ storage, entry, mayManage, deletesToTrash, isFound }: 
             {is_backup && <Badge variant="purple">Backup</Badge>}
             <span className="w-20 shrink-0 text-right text-xs text-muted-foreground max-md:hidden">{sizeText}</span>
             <span className="w-36 shrink-0 text-xs text-muted-foreground max-md:hidden">{modified}</span>
-            {(!is_folder || mayDelete) && (
+            {(!is_folder || mayDelete || mayCopy) && (
                 <DropdownMenu>
                     <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" aria-label={`Atur ${name}`} />}>
                         <IconDotsVertical />
@@ -83,6 +88,11 @@ export function FileRow({ storage, entry, mayManage, deletesToTrash, isFound }: 
                                 <IconDownload /> Unduh
                             </DropdownMenuItem>
                         )}
+                        {mayCopy && (
+                            <DropdownMenuItem onClick={() => setIsCopying(true)}>
+                                <IconCopy /> Salin ke...
+                            </DropdownMenuItem>
+                        )}
                         {mayDelete && (
                             <DropdownMenuItem variant="destructive" onClick={() => setIsDeleting(true)}>
                                 <IconTrash /> Hapus
@@ -90,6 +100,9 @@ export function FileRow({ storage, entry, mayManage, deletesToTrash, isFound }: 
                         )}
                     </DropdownMenuContent>
                 </DropdownMenu>
+            )}
+            {isCopying && (
+                <CopyDialog storage={storage} entry={entry} targets={copyTargets} onClose={() => setIsCopying(false)} />
             )}
             {isDeleting && (
                 <DeleteDialog

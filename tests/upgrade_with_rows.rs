@@ -13,7 +13,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use app::models::{ApiToken, Role, User};
+use app::models::{AlertSending, ApiToken, Outage, Role, User};
 use laravel::ai::Message;
 use laravel::crypt;
 use laravel::db::{self, AssertSqlSafe, Connection, Driver, Values, col, values};
@@ -92,7 +92,7 @@ const CHANGED: [(&str, &str, &str); 4] = [
 /// Routes that show no page to somebody signed in: the setup that is gone once there is an account, and the ones
 /// that hand over to another service, send a file, tell an upload which names are taken, or show a file that only
 /// whoever read it has.
-const NOT_PAGES: [&str; 14] = [
+const NOT_PAGES: [&str; 16] = [
     "/setup",
     "/calendar.ics",
     "/{fallback}",
@@ -102,6 +102,8 @@ const NOT_PAGES: [&str; 14] = [
     "/backup-destinations/{backup_destination}/authorization",
     "/backup-destinations/{backup_destination}/files",
     "/backup-destinations/{backup_destination}/names",
+    "/backup-destinations/{backup_destination}/size",
+    "/backup-destinations/{backup_destination}/folders",
     "/auth/google/callback",
     "/auth/microsoft/callback",
     "/exports/{export}",
@@ -1857,6 +1859,20 @@ async fn assert_channels_on_telegram() -> laravel::Result<()> {
     Ok(())
 }
 
+async fn assert_ended_outages_from_before_leave_no_sending() -> laravel::Result<()> {
+    assert!(Outage::query().exists().await?);
+    assert_eq!(
+        Outage::query()
+            .filter(Outage::ended_at.is_not_null() & Outage::is_end_announced.eq(true))
+            .count()
+            .await?,
+        Outage::query().count().await?
+    );
+    assert_eq!(AlertSending::query().count().await?, 0);
+
+    Ok(())
+}
+
 /// The storages, plans, and backups from before stay unencrypted and without a second copy until an admin
 /// chooses one.
 async fn assert_nothing_encrypted_or_copied() -> laravel::Result<()> {
@@ -2098,6 +2114,7 @@ async fn an_old_installation_upgrades_without_losing_anything(app: Application) 
     assert_scopes_found(&installed).await?;
     assert_destinations_narrow().await?;
     assert_channels_on_telegram().await?;
+    assert_ended_outages_from_before_leave_no_sending().await?;
     assert_nothing_encrypted_or_copied().await?;
     assert_sources_found(&before).await?;
     assert_secrets_open(&installed).await?;

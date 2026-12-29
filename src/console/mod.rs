@@ -12,8 +12,9 @@ use laravel::prelude::*;
 use laravel::schedule::{self, Schedule, Weekday};
 
 use crate::actions::{
-    check_mail, check_monitors, check_storages, check_zones, forget_old_checks, refresh_inventory, send_alerts,
-    start_due_backups, start_due_copies, start_due_self_backup, start_weekly_evaluations,
+    check_mail, check_monitors, check_storages, check_zones, decide_alerts, forget_old_checks, look_after_transfers,
+    refresh_inventory, send_overdue, start_due_backups, start_due_copies, start_due_self_backup,
+    start_weekly_evaluations,
 };
 use crate::models::{Heartbeat, ImportDraft, Process};
 
@@ -46,6 +47,11 @@ fn schedule(schedule: &mut Schedule) {
         .every_minute()
         .without_overlapping_for(5.minutes());
     schedule
+        .call(look_after_transfers)
+        .name("look-after-transfers")
+        .every_minute()
+        .without_overlapping_for(5.minutes());
+    schedule
         .call(check_storages)
         .name("check-storages")
         .hourly()
@@ -53,6 +59,12 @@ fn schedule(schedule: &mut Schedule) {
     schedule
         .call(watch)
         .name("watch")
+        .every_minute()
+        .without_overlapping_for(5.minutes());
+    // A channel that doesn't answer holds up only this, and never the checks of the next minute...
+    schedule
+        .call(send_overdue)
+        .name("send-overdue-alerts")
         .every_minute()
         .without_overlapping_for(5.minutes());
     schedule
@@ -80,5 +92,5 @@ fn schedule(schedule: &mut Schedule) {
 async fn watch() -> laravel::Result<()> {
     check_monitors().await?;
 
-    send_alerts().await
+    decide_alerts().await
 }

@@ -53,7 +53,7 @@ const MAX_NAMES: usize = 64;
 /// A file or folder below where a place is looked through, by the names that lead to it. Text from a browser
 /// becomes one only when no name is empty, `.` or `..`, or holds a slash or a control character, so that it
 /// can't leave that folder or be read as anything but a name.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct StoragePath(Vec<String>);
 
 /// A file or folder that `rclone lsjson` told.
@@ -151,7 +151,7 @@ impl StoragePath {
     }
 
     /// What lies below this folder at a path that a listing of it told.
-    fn below(&self, path: &str) -> Option<Self> {
+    pub fn below(&self, path: &str) -> Option<Self> {
         let below = Self::parse(path)?;
 
         Some(Self([self.0.clone(), below.0].concat()))
@@ -220,10 +220,16 @@ impl Storage {
             return Ok(None);
         };
 
-        // At S3 a folder is only the start of other names, so whatever isn't a file is told as a folder without
-        // a name, also when nothing is there...
+        // SFTP's empty folders and S3's missing prefixes can both return a nameless directory...
         if entry.is_folder && entry.name.is_empty() {
-            let is_there = self.entries(path).await?.is_some_and(|inside| !inside.is_empty());
+            let is_there = match path.name() {
+                None => true,
+                Some(_) if self.entries(path).await?.is_some_and(|inside| !inside.is_empty()) => true,
+                Some(name) => self
+                    .entries(&path.parent())
+                    .await?
+                    .is_some_and(|entries| entries.iter().any(|entry| entry.name == name && entry.is_folder)),
+            };
             let name = path.name().unwrap_or_default().to_owned();
 
             return Ok(is_there.then(|| FileEntry {
@@ -376,6 +382,12 @@ impl Storage {
 
     pub async fn delete_file(&self, path: &StoragePath) -> Result<(), Failure> {
         run(self.browse(["deletefile", "--", &self.at(path)]).forever()).await?;
+
+        Ok(())
+    }
+
+    pub async fn make_folder(&self, path: &StoragePath) -> Result<(), Failure> {
+        run(self.browse(["mkdir", "--", &self.at(path)]).forever()).await?;
 
         Ok(())
     }

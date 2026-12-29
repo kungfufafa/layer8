@@ -1,10 +1,10 @@
 use laravel::cookie::EncryptCookies;
-use laravel::foundation::ApplicationBuilder;
+use laravel::foundation::{ApplicationBuilder, Host};
 use laravel::http::client::Client;
 use laravel::prelude::*;
 use laravel::{inertia, model};
 
-use crate::actions::keep_watch;
+use crate::actions::{COPY_QUEUE, keep_watch};
 use crate::ai::wait_for_thinking;
 use crate::config::services::Smtp;
 use crate::http::SCOPE_COOKIE;
@@ -75,7 +75,12 @@ pub fn configure() -> ApplicationBuilder {
                 .every(1.minutes(), async || keep_watch(Process::Worker).await)
                 .name("watch-from-worker")
                 .immediately()
-                .when(|host| host.is_worker());
+                .when(|host| works_on(host, |queue| queue != COPY_QUEUE));
+            ticks
+                .every(1.minutes(), async || keep_watch(Process::Copier).await)
+                .name("watch-from-copier")
+                .immediately()
+                .when(|host| works_on(host, |queue| queue == COPY_QUEUE));
         })
         .with_errors(|errors, _| {
             errors.dont_flash([
@@ -94,4 +99,13 @@ pub fn configure() -> ApplicationBuilder {
 
 pub fn create() -> Application {
     configure().create()
+}
+
+/// Whether a worker works on a queue that `wanted` names. The worker of copies beats as a process of its own, so
+/// that a worker of backups that stopped isn't hidden by one of copies that runs.
+fn works_on(host: &Host, wanted: impl Fn(&str) -> bool) -> bool {
+    match host {
+        Host::Worker { queues, .. } => queues.iter().any(|queue| wanted(queue)),
+        _ => false,
+    }
 }
