@@ -23,6 +23,7 @@ mod server;
 mod traefik;
 mod website;
 mod zone;
+mod zone_file;
 
 use std::collections::BTreeSet;
 use std::net::IpAddr;
@@ -61,6 +62,7 @@ pub use routers::{IpFamily, ObservedFirewallRule, ObservedForward, ObservedGatew
 pub use server::{Disk, Reading, Specs, read_server};
 pub use website::Page;
 pub use zone::{ZoneRecord, delegated_in, edit_zone, find_dead_ends, read_public_zone, read_zone};
+pub use zone_file::{ZoneLine, read_zone_file};
 
 /// The types of records that lead visitors to a server.
 pub const RECORD_TYPES: [&str; 3] = ["A", "AAAA", "CNAME"];

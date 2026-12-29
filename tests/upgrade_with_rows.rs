@@ -90,8 +90,9 @@ const CHANGED: [(&str, &str, &str); 4] = [
 ];
 
 /// Routes that show no page to somebody signed in: the setup that is gone once there is an account, and the ones
-/// that hand over to another service, send a file, or tell an upload which names are taken.
-const NOT_PAGES: [&str; 12] = [
+/// that hand over to another service, send a file, tell an upload which names are taken, or show a file that only
+/// whoever read it has.
+const NOT_PAGES: [&str; 14] = [
     "/setup",
     "/calendar.ics",
     "/{fallback}",
@@ -103,6 +104,8 @@ const NOT_PAGES: [&str; 12] = [
     "/backup-destinations/{backup_destination}/names",
     "/auth/google/callback",
     "/auth/microsoft/callback",
+    "/exports/{export}",
+    "/imports/{import}",
     "/backups/{backup}/files/{file}",
 ];
 

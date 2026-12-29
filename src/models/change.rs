@@ -37,6 +37,8 @@ pub struct Change {
     pub secret_diff: Option<String>,
     /// The account or server that the change took its values from, or published them to.
     pub source: Option<String>,
+    /// The import whose row the change saved, by its number and the name of its file.
+    pub imported_from: Option<String>,
     pub restored_at: Option<Timestamp>,
 }
 
@@ -248,6 +250,7 @@ impl Change {
             diff: Some(Json(diff)),
             secret_diff,
             source,
+            imported_from: imported(),
         })
         .await
     }
@@ -264,6 +267,7 @@ impl Change {
             summary: summary.into(),
             changed_by: author(),
             changed_at: laravel::now().timestamp(),
+            imported_from: imported(),
         })
         .await
     }
@@ -305,6 +309,7 @@ impl Change {
             summary: summary.into(),
             changed_by: author(),
             changed_at: laravel::now().timestamp(),
+            imported_from: imported(),
         })
         .await
     }
@@ -507,4 +512,9 @@ impl From<&User> for Subject {
 
 fn author() -> String {
     context::get_hidden::<String>("author").unwrap_or_default()
+}
+
+/// The import that the request saves rows of, which its history names as where they came from.
+fn imported() -> Option<String> {
+    context::get_hidden::<String>("import")
 }
