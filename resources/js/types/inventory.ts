@@ -380,5 +380,7 @@ export interface Change {
     changed_by: string;
     changed_at: string;
     diff: FieldChange[] | null;
+    /** The import whose row the change saved, by its number and the name of its file. */
+    imported_from: string | null;
     restored_at: string | null;
 }

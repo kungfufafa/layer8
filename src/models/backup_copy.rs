@@ -69,6 +69,15 @@ impl BackupCopy {
     }
 
     /// The latest copy of every plan of a client's databases that is over.
+    /// The copy of a backup that arrived, if there is one.
+    pub async fn arrived_of(backup: &Backup) -> laravel::Result<Option<Self>> {
+        Self::query()
+            .filter(Self::backup_id.eq(backup.id))
+            .filter(Self::status.eq(CopyStatus::Succeeded))
+            .first()
+            .await
+    }
+
     pub async fn latest_finished() -> laravel::Result<Vec<Self>> {
         laravel::db::query!(
             "SELECT * FROM (

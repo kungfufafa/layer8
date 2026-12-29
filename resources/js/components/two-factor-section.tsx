@@ -55,7 +55,7 @@ export function TwoFactorSection({ twoFactor }: { twoFactor: TwoFactor }) {
                         )}
                         <p className="min-w-0 flex-1">
                             {twoFactor.is_on
-                                ? 'Aktif. Setelah password, Layer8 meminta kode dari aplikasi authenticator Anda.'
+                                ? 'Aktif. Setelah password, Layer8 meminta kode dari aplikasi authenticator Anda. Kode cadangan hanya terlihat saat dibuat. Kalau belum Anda simpan, buat yang baru.'
                                 : 'Belum aktif. Masuk cukup dengan password.'}
                         </p>
                     </CardContent>

@@ -2,22 +2,26 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use app::actions::{AccessInput, add_monitors, change_role, mark_checked, record_edit, relate, set_access};
 use app::ai::agents::Assistant;
-use app::graph::{FieldKind, Graph, Problem, Step, StepNote, StepStatus};
+use app::graph::{Cell, FieldKind, Graph, Problem, Step, StepNote, StepStatus};
 use app::models::{
-    AiConnection, AiProvider, ApiToken, App, Backup, BackupCopy, BackupDestination, BackupPlan, BackupStatus,
-    Certificate, Change, ChangeAction, Clearance, Client, ComputeCategory, ComputeNode, Conversation,
+    AiConnection, AiProvider, ApiToken, App, Backup, BackupCopy, BackupDestination, BackupPlan, BackupSource,
+    BackupStatus, Certificate, Change, ChangeAction, Clearance, Client, ComputeCategory, ComputeNode, Conversation,
     ConversationMessage, CopyStatus, DataResource, DataStore, Deployment, DestinationKind, DnsRecord, Domain, Engine,
     EntityKey, EntityType, Environment, Exposure, ExternalService, Frequency, GraphSetting, Hop, HopCategory,
-    HopListener, HopRule, Ip, Lifecycle, Limits, LinkedAccount, MailCheck, Monitor, MonitorStatus, Network, Outage,
-    Person, Policy, PolicyAttachment, Project, Provider, Relation, RelationType, Role, SelfBackup, SelfBackupPlan,
-    ServerConnection, ServiceKind, StorageAbility, StoragePermission, Subdomain, Subscription, Team, User, Workload,
-    ZoneCheck,
+    HopListener, HopRule, ImportDraft, Ip, Lifecycle, Limits, LinkedAccount, MailCheck, Monitor, MonitorStatus,
+    Network, Outage, Person, Policy, PolicyAttachment, Project, Provider, Relation, RelationType, Role, SelfBackup,
+    SelfBackupPlan, ServerConnection, ServiceKind, StorageAbility, StoragePermission, Subdomain, Subscription, Team,
+    User, Workload, ZoneCheck,
 };
 use app::seeders;
-use app::sources::{MailRecords, Observation, ObservedDomain, ObservedRecord, ObservedServer, ServerDiscovery, Specs};
+use app::sources::{
+    MailRecords, Observation, ObservedDomain, ObservedRecord, ObservedServer, Place, ServerDiscovery, Specs,
+};
 use laravel::ai::Agent as _;
 use laravel::db::{self, Values, col, values};
 use laravel::http::Method;
+use laravel::http::client::Attachment;
+use laravel::lang;
 use laravel::model::{create, update};
 use laravel::testing::prelude::*;
 use laravel::time::ToSpan;
@@ -205,11 +209,15 @@ async fn rows_of_b_behind_every_page(server: &ComputeNode) -> laravel::Result<()
         .first_or_fail()
         .await?;
     let storage = checked(storage("Gudang rahasia-b").await?, "rahasia-b").await?;
+    let source = BackupSource::Database(Place {
+        engine: Engine::Postgres,
+        container: None,
+    });
     let plan = create!(BackupPlan {
         data_store_id: store.id,
         compute_node_id: server.id,
         backup_destination_id: storage.id,
-        engine: Engine::Postgres,
+        source: source,
         frequency: Frequency::Daily,
         hour: 2,
         timezone: "Asia/Jakarta",
@@ -365,6 +373,7 @@ impl Secrets {
                 true => graph.label(key),
                 false => format!("{} {}", json!(graph.row(key)), graph.label(key)),
             })
+            .chain(form_words())
             .collect();
         let words = graph
             .keys()
@@ -405,6 +414,20 @@ impl Secrets {
 
         words.chain(keys).collect()
     }
+}
+
+/// The words that an export heads its columns with and writes its choices in, which everyone reads.
+fn form_words() -> impl Iterator<Item = String> {
+    EntityType::all()
+        .flat_map(EntityType::form_columns)
+        .flat_map(|column| {
+            let choices = match column.cell {
+                Cell::Choice(choices) => choices,
+                _ => &[],
+            };
+            std::iter::once(column.label).chain(choices.iter().map(|(_, word)| *word))
+        })
+        .map(|word| format!(" {} ", lang::get!(word)))
 }
 
 /// The label of an item and the columns that name or address it.
@@ -553,6 +576,7 @@ async fn pages_to_walk(app: &Application, alfa: &Alfa) -> laravel::Result<Vec<St
         "/changes?kind=relation".to_owned(),
         "/changes?kind=storage".to_owned(),
         "/changes?kind=user".to_owned(),
+        "/exports/all".to_owned(),
         format!("/api/v1/inventory?client={}", ids["client"]),
         "/api/v1/inventory?per_page=1000".to_owned(),
         format!(
@@ -566,6 +590,7 @@ async fn pages_to_walk(app: &Application, alfa: &Alfa) -> laravel::Result<Vec<St
         "/api/v1/terraform?kind=compute_node&name=alfa-vm".to_owned(),
         format!("/api/v1/terraform?kind=client&id={}", ids["client"]),
     ]);
+    pages.extend(EntityType::all().map(|entity_type| format!("/exports/{}", entity_type.name())));
 
     Ok(pages)
 }
@@ -724,7 +749,7 @@ async fn nothing_of_another_client_can_be_changed_through_any_route(app: Applica
 /// as `<kind>_id`, `<kind>_ids`, `ids`, `entities`, `items`, `relations`, or `entity_type` with `id`.
 /// The walk refuses a route that is open to them and neither here nor in `ITEMS_ELSEWHERE`, so that
 /// whoever adds one decides.
-const USUAL_FIELDS: [&str; 43] = [
+const USUAL_FIELDS: [&str; 46] = [
     "/setup",
     "/logout",
     "/password",
@@ -764,6 +789,9 @@ const USUAL_FIELDS: [&str; 43] = [
     "/changes/{change}/restoration",
     "/verifications",
     "/templates/{template}/applications",
+    "/imports",
+    "/imports/{import}/check",
+    "/imports/{import}/confirmation",
     "/mail-checks",
     "/zone-checks",
     "/monitors",
@@ -2603,13 +2631,15 @@ async fn what_is_read_of_their_items_names_the_other_clients(_app: Application) 
 }
 
 /// Everything of the crossed fixture that someone reads: the chains crossed at every pointer, A's hosts
-/// that are aliases of the other client's names, the loops through their server, and A's record that
-/// differs from what the provider read in their zone.
+/// that are aliases of the other client's names, the loops through their server, A's record that differs
+/// from what the provider read in their zone, and the imports of the editor's own files.
 struct Crossed {
     touched: Vec<EntityKey>,
     hosts: Vec<String>,
     link: (u64, Value),
     deletion: u64,
+    /// The previews of the editor's own file of every kind.
+    previews: Vec<String>,
 }
 
 async fn crossed_fixture(app: &Application, alfa: &Alfa, editor: &User) -> laravel::Result<Crossed> {
@@ -2619,13 +2649,56 @@ async fn crossed_fixture(app: &Application, alfa: &Alfa, editor: &User) -> larav
     hosts.extend(crossed_hosts(alfa, 17, 24).await?);
     let (server, links, deletion) = loops_through_theirs(app, alfa, editor).await?;
     touched.extend(read_otherwise(alfa).await?);
+    let previews = their_files_read(app, editor).await?;
 
     Ok(Crossed {
         touched,
         hosts,
         link: (server, links),
         deletion,
+        previews,
     })
+}
+
+/// The editor's own file of every kind, as the export gives it, read for an import. Its check saves each
+/// row through its form against what the editor may see, and takes it back.
+async fn their_files_read(app: &Application, editor: &User) -> laravel::Result<Vec<String>> {
+    let mut previews = Vec::new();
+    for entity_type in EntityType::all() {
+        let file = app
+            .get(format!("/exports/{}", entity_type.name()))
+            .acting_as(editor)
+            .await
+            .text();
+        app.post("/imports")
+            .acting_as(editor)
+            .attach("file", Attachment::from_data(file.into_bytes(), "file.csv"))
+            .form([("kind", entity_type.name())])
+            .await
+            .assert_redirect();
+        let draft = ImportDraft::query().latest(ImportDraft::id).first_or_fail().await?;
+        let preview = format!("/imports/{}", draft.id);
+        while ImportDraft::query()
+            .filter(ImportDraft::id.eq(draft.id))
+            .first_or_fail()
+            .await?
+            .contents()
+            .await?
+            .rows
+            .iter()
+            .any(|row| row.result.is_none())
+        {
+            app.post(format!("{preview}/check"))
+                .acting_as(editor)
+                .from(&preview)
+                .json(json!({}))
+                .await
+                .assert_redirect();
+        }
+        previews.push(preview);
+    }
+
+    Ok(previews)
 }
 
 /// A response as someone reads it, without the nonce that every page gets anew.
@@ -2750,6 +2823,7 @@ async fn plan(app: &Application, alfa: &Alfa, crossed: &Crossed) -> laravel::Res
     for key in &crossed.touched {
         pages.extend(pages_of(&item_routes, *key));
     }
+    pages.extend(crossed.previews.iter().cloned());
     pages.sort();
     pages.dedup();
 
@@ -4881,11 +4955,15 @@ async fn how_a_storage_and_its_backups_are_is_told_only_to_whoever_has_it(app: A
         .filter(DataStore::name.eq("alfa-db"))
         .first_or_fail()
         .await?;
+    let source = BackupSource::Database(Place {
+        engine: Engine::Postgres,
+        container: None,
+    });
     let plan = create!(BackupPlan {
         data_store_id: store.id,
         compute_node_id: alfa.server.id,
         backup_destination_id: storage.id,
-        engine: Engine::Postgres,
+        source: source,
         frequency: Frequency::Daily,
         hour: 2,
         timezone: "Asia/Jakarta",
@@ -4941,6 +5019,77 @@ async fn how_a_storage_and_its_backups_are_is_told_only_to_whoever_has_it(app: A
 }
 
 #[laravel::test]
+async fn files_of_a_server_are_told_only_to_whoever_sees_the_server(app: Application) -> laravel::Result<()> {
+    let alfa = two_clients().await?;
+    let beta = create!(Client { name: "Klien Beta" }).await?;
+    let beta_project = create!(Project {
+        client: &beta,
+        name: "Beta Web"
+    })
+    .await?;
+    let of_alfa = limited_to(&alfa.client, Role::Editor).await?;
+    let of_beta = limited_to(&beta, Role::Editor).await?;
+    let read = async |user: &User| -> laravel::Result<String> {
+        let mut read = String::new();
+        for page in ["/", "/backups", "/problems", "/data-stores"] {
+            read += &read_of(&app.get(page).acting_as(user).await, page);
+        }
+
+        Ok(read)
+    };
+    let before = read(&of_beta).await?;
+
+    let storage = storage("Arsip file").await?;
+    let store = create!(DataStore {
+        name: "/srv/rahasia-alfa (alfa-vm)",
+        kind: "files"
+    })
+    .await?;
+    let source = BackupSource::Paths {
+        paths: vec!["/srv/rahasia-alfa".to_owned()],
+        leave_out: vec!["*.pola-alfa".to_owned()],
+    };
+    let plan = create!(BackupPlan {
+        data_store_id: store.id,
+        compute_node_id: alfa.server.id,
+        backup_destination_id: storage.id,
+        source: source,
+        frequency: Frequency::Daily,
+        hour: 2,
+        timezone: "Asia/Jakarta",
+        keep_days: 7,
+    })
+    .await?;
+    let now = laravel::now().timestamp();
+    create!(Backup {
+        backup_plan_id: plan.id,
+        backup_destination_id: storage.id,
+        status: BackupStatus::Failed,
+        failure: "/srv/rahasia-alfa doesn't exist on alfa-vm.",
+        started_at: now,
+        finished_at: now,
+    })
+    .await?;
+
+    assert_eq!(read(&of_beta).await?, before);
+    let seen = read(&of_alfa).await?;
+    assert!(seen.contains("/srv/rahasia-alfa") && seen.contains("*.pola-alfa"));
+
+    Relation::query()
+        .filter(Relation::rel_type.eq(RelationType::BelongsToProject))
+        .filter(Relation::from_type.eq(EntityType::ComputeNode) & Relation::from_id.eq(alfa.server.id))
+        .delete()
+        .await?;
+    relate(&alfa.server, RelationType::BelongsToProject, &beta_project).await?;
+
+    let seen = read(&of_alfa).await?;
+    assert!(!seen.contains("rahasia-alfa") && !seen.contains("pola-alfa"));
+    assert!(read(&of_beta).await?.contains("/srv/rahasia-alfa"));
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn why_a_second_copy_failed_is_told_only_to_whoever_has_its_storage(app: Application) -> laravel::Result<()> {
     let alfa = two_clients().await?;
     let limited = limited_to(&alfa.client, Role::Editor).await?;
@@ -4958,12 +5107,16 @@ async fn why_a_second_copy_failed_is_told_only_to_whoever_has_its_storage(app: A
         .filter(DataStore::name.eq("alfa-db"))
         .first_or_fail()
         .await?;
+    let source = BackupSource::Database(Place {
+        engine: Engine::Postgres,
+        container: None,
+    });
     let plan = create!(BackupPlan {
         data_store_id: store.id,
         compute_node_id: alfa.server.id,
         backup_destination_id: first.id,
         copy_destination_id: second.id,
-        engine: Engine::Postgres,
+        source: source,
         frequency: Frequency::Daily,
         hour: 2,
         timezone: "Asia/Jakarta",

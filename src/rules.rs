@@ -1,9 +1,11 @@
 use std::sync::LazyLock;
 
 use laravel::time::tz::TimeZone;
-use laravel::validation::{Field, RuleError, ValidationRule};
+use laravel::validation::{Field, InputValue, Message, RuleError, ValidationRule};
 use regex::Regex;
 
+use crate::actions::keep_files_alike;
+use crate::models::BackupDestination;
 use crate::support::cidr::Cidr;
 use crate::support::{urls, zones};
 
@@ -66,6 +68,96 @@ impl ValidationRule for KnownTimezone {
         match text(field) {
             Some(name) if TimeZone::get(name).is_err() => Err(field.reject("The :attribute isn't a time zone.")),
             _ => Ok(()),
+        }
+    }
+}
+
+/// Accepts a full path on a server, such as `/srv/app`, without `.` or `..` in it, which tar would read
+/// differently than a person.
+pub struct ServerPath;
+
+impl ValidationRule for ServerPath {
+    async fn validate(&self, field: &Field<'_>) -> Result<(), RuleError> {
+        let is_path = |path: &str| {
+            path.starts_with('/') && !path.contains('\0') && path.split('/').all(|part| part != "." && part != "..")
+        };
+
+        // The whole disk, or what the kernel makes up as it's read rather than keeps.
+        let is_refused = |path: &str| {
+            let first = path.split('/').find(|part| !part.is_empty());
+            first.is_none_or(|first| ["proc", "sys", "dev"].contains(&first))
+        };
+
+        match text(field) {
+            Some(path) if !is_path(path) => Err(field.reject("Enter a full path, such as /srv/app, without . or ..")),
+            Some(path) if is_refused(path) => {
+                Err(field.reject("Enter a path below /, outside /proc, /sys, and /dev, such as /srv/app."))
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+/// Accepts a pattern of names that tar leaves out, such as `*.log`, without the one character that no command
+/// can carry.
+pub struct LeaveOutPattern;
+
+impl ValidationRule for LeaveOutPattern {
+    async fn validate(&self, field: &Field<'_>) -> Result<(), RuleError> {
+        match text(field) {
+            Some(pattern) if pattern.contains('\0') => {
+                Err(field.reject("Enter a pattern such as *.log or /srv/app/cache."))
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+/// Accepts the name of a Docker volume, which Docker itself would.
+pub struct VolumeName;
+
+impl ValidationRule for VolumeName {
+    async fn validate(&self, field: &Field<'_>) -> Result<(), RuleError> {
+        let is_name = |name: &str| {
+            let mut characters = name.chars();
+
+            name.len() >= 2
+                && characters.next().is_some_and(|first| first.is_ascii_alphanumeric())
+                && characters.all(|character| character.is_ascii_alphanumeric() || "_.-".contains(character))
+        };
+
+        match text(field) {
+            Some(name) if !is_name(name) => Err(field.reject("Enter the name of a Docker volume, such as app_data.")),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// Refuses a second storage that keeps its files in the same folder as the first one, which the field it names
+/// holds.
+pub struct ElsewhereThan(pub &'static str);
+
+impl ValidationRule for ElsewhereThan {
+    async fn validate(&self, field: &Field<'_>) -> Result<(), RuleError> {
+        let id = |value: Option<&InputValue>| value.and_then(|value| value.deserialize::<u64>().ok());
+        let (Some(first), Some(second)) = (id(field.get(self.0)), id(field.value)) else {
+            return Ok(());
+        };
+        let (Some(first), Some(second)) = (
+            BackupDestination::find(first).await?,
+            BackupDestination::find(second).await?,
+        ) else {
+            return Ok(());
+        };
+
+        match keep_files_alike(&first, &second).await {
+            true => Err(field.reject(
+                Message::new(
+                    "The second storage keeps its files in the same folder as :first, so it would hold no second copy. Choose a storage at another place.",
+                )
+                .with("first", first.name),
+            )),
+            false => Ok(()),
         }
     }
 }

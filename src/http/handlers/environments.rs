@@ -23,10 +23,9 @@ impl EnvironmentInput {
 
         Ok(rules.field(
             "name",
-            [if request.route_is(update) {
-                unique.ignore_route::<Environment>("environment")
-            } else {
-                unique
+            [match inventory::edited(request, EntityType::Environment) {
+                Some(id) => unique.ignore(id),
+                None => unique,
             }],
         ))
     }

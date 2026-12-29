@@ -1,7 +1,17 @@
 import { describe, expect, it } from 'vite-plus/test';
 
-import { describeCopy, describeRemoval, selfStatusOf, statusOf } from '@/lib/backups';
-import type { Backup, BackupCopy, Destination, Plan, SelfBackups } from '@/types/backups';
+import {
+    describeCopy,
+    describeRemoval,
+    describeRestore,
+    describeSource,
+    isBusy,
+    messageOfList,
+    restoreCommand,
+    selfStatusOf,
+    statusOf,
+} from '@/lib/backups';
+import type { Backup, BackupCopy, Destination, FileRestore, Plan, SelfBackups, Source } from '@/types/backups';
 
 const second: Destination = {
     id: 2,
@@ -43,6 +53,20 @@ const backup = (changes: Partial<Backup>): Backup => ({
     test_failure: null,
     encryption_key_id: null,
     copy: null,
+    restores: [],
+    ...changes,
+});
+
+const restore = (changes: Partial<FileRestore>): FileRestore => ({
+    id: 1,
+    from_copy: false,
+    server: 'vps-1',
+    folder: '/srv/pulihan',
+    status: 'succeeded',
+    entries: 42,
+    failure: null,
+    started_at: '2026-12-27T02:00:00Z',
+    finished_at: '2026-12-27T02:01:00Z',
     ...changes,
 });
 
@@ -96,5 +120,52 @@ describe('describeRemoval', () => {
         expect(describeRemoval({ kept: 0, forgotten: 2 })).toBe(
             '2 backup tanpa salinan tidak tercatat lagi di Layer8.',
         );
+    });
+});
+
+describe('files', () => {
+    it('tells what a plan of files reads, and what it leaves out', () => {
+        expect(describeSource({ kind: 'paths', paths: ['/srv/app', '/etc/nginx'], leave_out: ['*.log'] })).toBe(
+            '/srv/app, /etc/nginx, kecuali *.log',
+        );
+        expect(describeSource({ kind: 'volume', name: 'app_data' })).toBe('Volume Docker app_data');
+        expect(describeSource({ kind: 'database', engine: 'postgres', container: null })).toBeNull();
+    });
+
+    it('unpacks an archive into a new folder without Layer8', () => {
+        const files = { source: { kind: 'volume', name: 'app_data' } } as Plan;
+
+        expect(restoreCommand(files, 'app-2026.tar.gz')).toBe(
+            'mkdir FOLDER_BARU && tar -xzf app-2026.tar.gz -C FOLDER_BARU',
+        );
+    });
+
+    it('tells where each restore went, how it went, and where its files are', () => {
+        const paths: Source = { kind: 'paths', paths: ['/srv/app', '/etc/nginx'], leave_out: [] };
+        const volume: Source = { kind: 'volume', name: 'app_data' };
+
+        expect(describeRestore(restore({}), paths)).toBe(
+            'Dipulihkan ke /srv/pulihan di vps-1, 42 entri. File-nya di /srv/pulihan/srv/app, /srv/pulihan/etc/nginx',
+        );
+        expect(describeRestore(restore({}), volume)).toBe('Dipulihkan ke /srv/pulihan di vps-1, 42 entri');
+        expect(describeRestore(restore({ status: 'running', from_copy: true, server: null }), paths)).toBe(
+            'Sedang dipulihkan ke /srv/pulihan di server yang sudah dihapus dari salinan kedua...',
+        );
+        expect(describeRestore(restore({ status: 'failed', failure: 'Folder itu sudah ada.' }), paths)).toBe(
+            'Gagal dipulihkan ke /srv/pulihan di vps-1: Folder itu sudah ada.',
+        );
+    });
+
+    it('keeps the page asking while a restore runs', () => {
+        expect(isBusy(plan(backup({ restores: [restore({ status: 'running' })] })))).toBe(true);
+        expect(isBusy(plan(backup({ restores: [restore({})] })))).toBe(false);
+    });
+
+    it('names the line that a message about a list is about', () => {
+        const text = '/srv/app\n\n  /srv/../etc  \n';
+
+        expect(messageOfList({ 'paths.1': 'Isi path lengkap.' }, 'paths', text)).toBe('/srv/../etc: Isi path lengkap.');
+        expect(messageOfList({ paths: 'Sudah di-backup.' }, 'paths', text)).toBe('Sudah di-backup.');
+        expect(messageOfList({}, 'paths', text)).toBeUndefined();
     });
 });

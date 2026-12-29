@@ -1,5 +1,14 @@
 import { Link, router, usePage } from '@inertiajs/react';
-import { IconCircleDot, IconPlugConnected, IconPlus, IconTag, IconTrash } from '@tabler/icons-react';
+import {
+    IconCircleDot,
+    IconDownload,
+    IconFileImport,
+    IconFiles,
+    IconPlugConnected,
+    IconPlus,
+    IconTag,
+    IconTrash,
+} from '@tabler/icons-react';
 import type { PaginationState, RowSelectionState, SortingState } from '@tanstack/react-table';
 import { useEffect, useMemo, useRef, useState } from 'react';
 
@@ -26,6 +35,7 @@ import {
     DropdownMenu,
     DropdownMenuCheckboxItem,
     DropdownMenuContent,
+    DropdownMenuItem,
     DropdownMenuRadioGroup,
     DropdownMenuRadioItem,
     DropdownMenuSeparator,
@@ -424,6 +434,24 @@ function Inventory({
     /** The narrow header has no room for the whole label. */
     const addButtons = (labelClass?: string) => (
         <span className="flex justify-center gap-2">
+            <DropdownMenu>
+                <DropdownMenuTrigger render={<Button variant="outline" size="sm" />}>
+                    <IconFiles /> File
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="w-64">
+                    <DropdownMenuItem render={<a href={`/exports/${type}`} download />}>
+                        <IconDownload /> Unduh {label} (CSV)
+                    </DropdownMenuItem>
+                    <DropdownMenuItem render={<a href="/exports/all" download />}>
+                        <IconDownload /> Unduh semua inventaris (JSON)
+                    </DropdownMenuItem>
+                    {canEdit && (
+                        <DropdownMenuItem render={<Link href={`/imports/create?kind=${type}`} />}>
+                            <IconFileImport /> Impor dari file
+                        </DropdownMenuItem>
+                    )}
+                </DropdownMenuContent>
+            </DropdownMenu>
             {type === 'compute_node' && isAdmin && (
                 <Button variant="outline" size="sm" onClick={() => setIsConnecting(true)}>
                     <IconPlugConnected />

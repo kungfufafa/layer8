@@ -31,10 +31,9 @@ impl SubdomainInput {
 
         Ok(rules.field(
             "hostname",
-            [if request.route_is(update) {
-                unique.ignore_route::<Subdomain>("subdomain")
-            } else {
-                unique
+            [match inventory::edited(request, EntityType::Subdomain) {
+                Some(id) => unique.ignore(id),
+                None => unique,
             }],
         ))
     }

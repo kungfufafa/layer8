@@ -8,6 +8,7 @@ mod databases;
 mod discovery;
 mod dns;
 mod edge;
+mod files;
 mod health;
 mod hostinger;
 mod mail;
@@ -22,6 +23,7 @@ mod server;
 mod traefik;
 mod website;
 mod zone;
+mod zone_file;
 
 use std::collections::BTreeSet;
 use std::net::IpAddr;
@@ -47,6 +49,10 @@ pub use edge::{
     Destination, EdgePart, ObservedConnector, ObservedEdge, ObservedIngress, ObservedProgram, ObservedRoute,
     ObservedTunnel, ProgramKind, TUNNEL_SUFFIX, TunnelStatus, UsedData, is_local_host,
 };
+pub use files::{
+    COUNT_SCRIPT, archive_failure, as_root, entries, nothing_to_archive, paths_archive_script, remark, tar_failure,
+    unpack_script, volume_archive_script,
+};
 pub use health::{Answer, Finding, PortCheck, Probe, Prober, explain_status};
 pub use mail::{MailRecords, MailServer, Spf, SpfFault, greet, has_key, read_mail_records, read_mail_server};
 pub use panels::{ObservedHost, ObservedNode};
@@ -56,6 +62,7 @@ pub use routers::{IpFamily, ObservedFirewallRule, ObservedForward, ObservedGatew
 pub use server::{Disk, Reading, Specs, read_server};
 pub use website::Page;
 pub use zone::{ZoneRecord, delegated_in, edit_zone, find_dead_ends, read_public_zone, read_zone};
+pub use zone_file::{ZoneLine, read_zone_file};
 
 /// The types of records that lead visitors to a server.
 pub const RECORD_TYPES: [&str; 3] = ["A", "AAAA", "CNAME"];
