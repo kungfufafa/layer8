@@ -136,13 +136,15 @@ impl ServerCertVerifier for TrustVerifier {
 
 impl ShownCertificate {
     fn read(certificate: &CertificateDer<'_>) -> Option<Self> {
-        let certificate = Certificate::from_der(certificate).ok()?.tbs_certificate;
+        let certificate = Certificate::from_der(certificate).ok()?;
+        let tbs = certificate.tbs_certificate();
+        let validity = tbs.validity();
         let time = |time: Time| Timestamp::from_second(i64::try_from(time.to_unix_duration().as_secs()).ok()?).ok();
 
         Some(Self {
-            issuer: certificate.issuer.to_string(),
-            issued_at: time(certificate.validity.not_before)?,
-            expires_at: time(certificate.validity.not_after)?,
+            issuer: tbs.issuer().to_string(),
+            issued_at: time(validity.not_before)?,
+            expires_at: time(validity.not_after)?,
         })
     }
 }
