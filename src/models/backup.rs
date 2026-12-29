@@ -18,6 +18,10 @@ const START_WITHIN_HOURS: i64 = 1;
 /// How long a backup may take before its job is stopped.
 pub const BACKUP_TIMEOUT_HOURS: i64 = 12;
 
+/// So many of the newest backups that succeeded stay whatever their age, at each storage that keeps them, so
+/// that a run of failures never leaves none.
+pub const KEPT_AT_LEAST: usize = 3;
+
 /// A place that `rclone` can keep backups at.
 #[model]
 pub struct BackupDestination {
@@ -46,6 +50,8 @@ pub struct BackupDestination {
     pub total_bytes: Option<u64>,
     /// When the space above was read, which can be before the latest check.
     pub usage_read_at: Option<Timestamp>,
+    /// What new backups are encrypted with there, or `None` while they're kept as they are.
+    pub encryption_key_id: Option<u64>,
 }
 
 /// What Layer8 may do at a place besides keeping backups. Only Google Drive also holds it to that.
@@ -77,17 +83,17 @@ impl DestinationKind {
     }
 }
 
-/// Which databases are backed up, where they run, and when it happens.
+/// What is backed up on a server, and when it happens.
 #[model]
 pub struct BackupPlan {
     pub id: u64,
     pub data_store_id: u64,
-    /// The server that the databases are read through.
+    /// The server that what is backed up is read through.
     pub compute_node_id: u64,
     pub backup_destination_id: u64,
-    pub engine: Engine,
-    /// The container that the databases run in, or `None` when they run on the server itself.
-    pub container: Option<String>,
+    /// Where every backup that succeeded is copied to besides.
+    pub copy_destination_id: Option<u64>,
+    pub source: BackupSource,
     pub frequency: Frequency,
     /// The hour of the day in `timezone`.
     pub hour: i8,
@@ -95,6 +101,18 @@ pub struct BackupPlan {
     pub keep_days: i64,
     #[default]
     pub tests_restores: bool,
+}
+
+/// What a plan backs up, which is always exactly one of these.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, db::Json)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum BackupSource {
+    /// Every database of one engine, on the server itself or in one of its containers.
+    Database(Place),
+    /// Folders and files by their absolute paths, without what matches a pattern to leave out.
+    Paths { paths: Vec<String>, leave_out: Vec<String> },
+    /// One Docker volume, read where Docker keeps it.
+    Volume { name: String },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Enum)]
@@ -131,6 +149,8 @@ pub struct Backup {
     /// When its files were last restored into a temporary database.
     pub tested_at: Option<Timestamp>,
     pub test_failure: Option<String>,
+    /// What its files are encrypted with, or `None` when they're kept as they are.
+    pub encryption_key_id: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
@@ -145,12 +165,62 @@ pub enum BackupStatus {
 #[serde(transparent)]
 pub struct BackupFiles(pub Vec<BackupFile>);
 
+/// A file that a backup made, which every backup of databases has one of for each database, and every backup of
+/// files has one of for all of them.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct BackupFile {
-    pub database: String,
-    /// Where it's kept, inside the folder of the destination.
+#[serde(untagged)]
+pub enum BackupFile {
+    /// A database, copied by its engine.
+    Dump {
+        database: String,
+        /// Where it's kept, inside the folder of the destination.
+        path: String,
+        size: u64,
+    },
+    /// Folders, files, or a volume, as one archive made with `tar` and compressed with `gzip`.
+    Archive {
+        path: String,
+        size: u64,
+        /// How many files, folders, and links it holds.
+        entries: u64,
+        /// Which files changed while they were read, which it may hold halfway.
+        remark: Option<String>,
+    },
+}
+
+impl BackupFile {
+    pub fn path(&self) -> &str {
+        match self {
+            Self::Dump { path, .. } | Self::Archive { path, .. } => path,
+        }
+    }
+
+    pub fn size(&self) -> u64 {
+        match self {
+            Self::Dump { size, .. } | Self::Archive { size, .. } => *size,
+        }
+    }
+}
+
+/// A folder of a storage that Layer8 kept backups in. Their files stay there when their plan, server, or store
+/// is removed and their rows go with it, so Layer8 remembers where it put them.
+#[model]
+pub struct BackupPlace {
+    pub id: u64,
+    pub backup_destination_id: u64,
+    /// Inside the folder of the destination.
     pub path: String,
-    pub size: u64,
+}
+
+impl BackupPlace {
+    /// Remembers a folder, also when two backups that write there at once both do.
+    pub async fn remember(backup_destination_id: u64, path: &str) -> laravel::Result<()> {
+        db::table("backup_places")
+            .insert_or_ignore(db::values! { backup_destination_id: backup_destination_id, path: path })
+            .await?;
+
+        Ok(())
+    }
 }
 
 impl BackupDestination {
@@ -263,10 +333,11 @@ impl BackupDestination {
 }
 
 impl BackupPlan {
-    pub fn place(&self) -> Place {
-        Place {
-            engine: self.engine,
-            container: self.container.clone(),
+    /// Where its databases are, for a plan that backs up databases.
+    pub fn place(&self) -> Option<&Place> {
+        match &self.source {
+            BackupSource::Database(place) => Some(place),
+            BackupSource::Paths { .. } | BackupSource::Volume { .. } => None,
         }
     }
 
@@ -274,6 +345,7 @@ impl BackupPlan {
         Backup::query()
             .filter(Backup::backup_plan_id.eq(self.id))
             .latest(Backup::started_at)
+            .latest(Backup::id)
             .first()
             .await
     }
@@ -403,7 +475,7 @@ impl Backup {
     pub async fn latest_finished() -> laravel::Result<Vec<Self>> {
         db::query!(
             "SELECT * FROM (
-                 SELECT backups.*, row_number() OVER (PARTITION BY backup_plan_id ORDER BY started_at DESC) AS nth
+                 SELECT backups.*, row_number() OVER (PARTITION BY backup_plan_id ORDER BY started_at DESC, id DESC) AS nth
                  FROM backups WHERE status <> 'running'
              ) AS finished WHERE nth = 1"
         )
@@ -415,7 +487,7 @@ impl Backup {
     pub async fn latest_tested() -> laravel::Result<Vec<Self>> {
         db::query!(
             "SELECT * FROM (
-                 SELECT backups.*, row_number() OVER (PARTITION BY backup_plan_id ORDER BY tested_at DESC) AS nth
+                 SELECT backups.*, row_number() OVER (PARTITION BY backup_plan_id ORDER BY tested_at DESC, id DESC) AS nth
                  FROM backups WHERE tested_at IS NOT NULL
              ) AS tested WHERE nth = 1"
         )
@@ -423,12 +495,16 @@ impl Backup {
         .await
     }
 
+    /// Records that a backup begins, with what its storage encrypts new backups with now.
     pub async fn start(plan: &BackupPlan) -> laravel::Result<Self> {
+        let destination = BackupDestination::find_or_fail(plan.backup_destination_id).await?;
+
         create!(Self {
             backup_plan_id: plan.id,
             backup_destination_id: plan.backup_destination_id,
             status: BackupStatus::Running,
             started_at: laravel::now().timestamp(),
+            encryption_key_id: destination.encryption_key_id,
         })
         .await
     }

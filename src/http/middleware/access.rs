@@ -14,7 +14,7 @@ use laravel::validation::invalid;
 use serde_json::{Map, Value, json};
 
 use crate::graph::{Graph, Scope, with_graph_as_found};
-use crate::models::{Change, Clearance, EntityKey, EntityType, Monitor, StorageAbility, User};
+use crate::models::{Change, Clearance, EntityKey, EntityType, MaintenanceWindow, Monitor, StorageAbility, User};
 
 /// What only makes sense for the whole installation, or acts on all of it.
 pub const CLOSED: [&str; 7] = [
@@ -28,10 +28,22 @@ pub const CLOSED: [&str; 7] = [
 ];
 
 /// Route parameters that aren't items, and are left to the handler or `authorize_storage`.
-const NOT_ITEMS: [&str; 5] = ["conversation", "template", "token", "fallback", "backup_destination"];
+const NOT_ITEMS: [&str; 8] = [
+    "conversation",
+    "template",
+    "token",
+    "api_token",
+    "fallback",
+    "backup_destination",
+    "export",
+    "import",
+];
 
 /// Input that names something besides an item, which everyone may name.
 const NOT_ITEM_IDS: [&str; 1] = ["ai_connection_id"];
+
+/// Routes whose body is a file, streamed by the handler as it comes.
+const FILE_BODIES: [&str; 1] = ["/backup-destinations/{backup_destination}/files"];
 
 #[middleware]
 pub async fn authorize_access(auth: Auth<User>, request: Request, next: Next) -> laravel::Result<Response> {
@@ -107,7 +119,7 @@ fn within_access(
             }
         }
 
-        if !is_read {
+        if !is_read && carries_input(&request) {
             request.load_input().await?;
             let input: HashMap<String, Value> = request.parse()?;
             let check = Check {
@@ -121,6 +133,27 @@ fn within_access(
     })
 }
 
+/// Whether a body is input that names items, as JSON or a form. Any other body, such as a file that is
+/// uploaded, is left for the handler to stream, and holds no input to read anyway. A route that only takes
+/// files is never read here, whatever the body calls itself, because it has no limit for its size, and
+/// its handler refuses whoever may not send there before it reads anything.
+pub(super) fn carries_input(request: &Request) -> bool {
+    let takes_files = request
+        .current_route()
+        .is_some_and(|route| FILE_BODIES.contains(&route.uri()));
+    if takes_files {
+        return false;
+    }
+
+    let kind = request.header("content-type").unwrap_or_default().to_ascii_lowercase();
+    let kind = kind.split(';').next().unwrap_or_default().trim();
+
+    matches!(
+        kind,
+        "application/json" | "application/x-www-form-urlencoded" | "multipart/form-data"
+    ) || kind.ends_with("+json")
+}
+
 /// The item that a route parameter names. A parameter that this doesn't know names nothing, so that
 /// a new kind of route is refused until someone decided it here.
 async fn item_of_param(graph: &Graph, name: &str, value: &str) -> laravel::Result<Option<EntityKey>> {
@@ -131,18 +164,28 @@ async fn item_of_param(graph: &Graph, name: &str, value: &str) -> laravel::Resul
     if name == "monitor" {
         return Ok(Monitor::find(id).await?.and_then(|monitor| graph.watched_by(&monitor)));
     }
+    // A window for everything is no item, which someone with limits may not change...
+    if name == "maintenance_window" {
+        return Ok(MaintenanceWindow::find(id).await?.and_then(|window| window.target()));
+    }
 
     Ok(EntityType::all()
         .find(|entity_type| entity_type.name() == name)
         .map(|entity_type| entity_type.key(id)))
 }
 
-fn ensure_changeable(scope: &Scope, item: Option<EntityKey>, field: &str) -> laravel::Result<()> {
+pub fn ensure_changeable(scope: &Scope, item: Option<EntityKey>, field: &str) -> laravel::Result<()> {
     if !item.is_some_and(|key| scope.may_change(key)) {
         invalid!(field.to_owned() => lang::get!("This is used by another client too. Ask an admin to change it."));
     }
 
     Ok(())
+}
+
+/// Checks input that doesn't come in a request of its own, such as a row of a file, as a request's is
+/// checked. `own` is the item that the input edits, as it is now.
+pub fn check_input(scope: &Scope, own: Option<&Value>, input: &Value) -> laravel::Result<()> {
+    Check { scope, own }.input(input, "")
 }
 
 /// Looks at every item that input names: by a foreign key or a list of them, as `{entity_type, id}`,

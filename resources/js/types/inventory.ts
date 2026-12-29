@@ -252,7 +252,7 @@ export interface Problem {
 
 /** What is wrong with something that isn't an item of the inventory: Layer8's own backups, or a place for backups. Only admins get these. */
 export interface AdminProblem {
-    code: 'backup_failed' | 'backup_overdue' | 'storage_unreachable' | 'storage_nearly_full';
+    code: 'backup_failed' | 'backup_copy_failed' | 'backup_overdue' | 'storage_unreachable' | 'storage_nearly_full';
     severity: Severity;
     /** What it's about, such as `layer8:self_backup` or `backup_destination:3`. */
     subject: string;
@@ -349,7 +349,7 @@ export type ChangeAction =
     | 'copy';
 
 /** Something outside the inventory that a change can be about. */
-export type SubjectType = 'storage' | 'user' | 'relation';
+export type SubjectType = 'storage' | 'user' | 'relation' | 'channel';
 
 export interface FieldChange {
     field: string;
@@ -371,5 +371,7 @@ export interface Change {
     changed_by: string;
     changed_at: string;
     diff: FieldChange[] | null;
+    /** The import whose row the change saved, by its number and the name of its file. */
+    imported_from: string | null;
     restored_at: string | null;
 }

@@ -27,6 +27,8 @@ export interface Outage {
     reason: string;
     started_at: string;
     ended_at: string | null;
+    /** Whether it began in a maintenance window. */
+    is_planned: boolean;
 }
 
 export interface WatchedMonitor extends Monitor {
@@ -44,9 +46,12 @@ export interface WatchedMonitor extends Monitor {
 
 export type AlertKind = 'down' | 'up' | 'certificate' | 'problem';
 
+export type ChannelKind = 'telegram' | 'webhook' | 'email';
+
 export interface Channel {
     id: number;
     name: string;
+    kind: ChannelKind;
     chat_id: string;
     chat_name: string;
     topic_id: number | null;
@@ -59,6 +64,13 @@ export interface Channel {
     problem_message: string;
     sent_at: string | null;
     failure: string | null;
+    failed_at: string | null;
+    /** The first of the failures since something last arrived. */
+    failing_since: string | null;
+    /** When what failed is tried again. */
+    retry_at: string | null;
+    /** Whether anything waits to go out to it. */
+    is_waiting: boolean;
 }
 
 export interface KnownChat {

@@ -117,9 +117,10 @@ impl Graph {
             }
             EntityType::DataStore => {
                 let plan = self.plan_of(key.id)?;
+                let place = plan.place()?.clone();
                 let connection = self.connection(self.find::<ComputeNode>(plan.compute_node_id)?)?;
 
-                Some(Probe::Database(Box::new(connection.login()), plan.place()))
+                Some(Probe::Database(Box::new(connection.login()), place))
             }
             _ => None,
         }
@@ -168,6 +169,31 @@ impl Graph {
                 connection.host == address || connection.specs.addresses.iter().any(|own| own == address)
             })
             || self.reported_addresses(server).any(|own| own == address)
+    }
+
+    /// Every address that a server is known at: the one recorded on it, the one that Layer8 reaches it
+    /// at, and the ones that it, its provider, and its panel report.
+    pub fn known_addresses<'a>(&'a self, server: &'a ComputeNode) -> Vec<&'a str> {
+        let connection = self.connection(server);
+        let told = server
+            .recorded_public_ip()
+            .into_iter()
+            .chain(connection.map(|connection| connection.host.as_str()))
+            .chain(
+                connection
+                    .into_iter()
+                    .flat_map(|connection| connection.specs.addresses.iter().map(String::as_str)),
+            )
+            .chain(self.reported_addresses(server).map(String::as_str));
+
+        let mut addresses = Vec::new();
+        for address in told.map(str::trim) {
+            if !address.is_empty() && !addresses.contains(&address) {
+                addresses.push(address);
+            }
+        }
+
+        addresses
     }
 
     /// The addresses that a provider, hypervisor, or panel gave for a server, also the ones in a private

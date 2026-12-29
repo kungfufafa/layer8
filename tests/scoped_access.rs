@@ -2,21 +2,26 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use app::actions::{AccessInput, add_monitors, change_role, mark_checked, record_edit, relate, set_access};
 use app::ai::agents::Assistant;
-use app::graph::{FieldKind, Graph, Problem, Step, StepNote, StepStatus};
+use app::graph::{Cell, FieldKind, Graph, Problem, Step, StepNote, StepStatus};
 use app::models::{
-    AiConnection, AiProvider, App, Backup, BackupDestination, BackupPlan, BackupStatus, Certificate, Change,
-    ChangeAction, Clearance, Client, ComputeCategory, ComputeNode, Conversation, ConversationMessage, DataResource,
-    DataStore, Deployment, DestinationKind, DnsRecord, Domain, Engine, EntityKey, EntityType, Environment, Exposure,
-    ExternalService, Frequency, GraphSetting, Hop, HopCategory, HopListener, HopRule, Ip, Lifecycle, Limits,
-    LinkedAccount, MailCheck, Monitor, MonitorStatus, Network, Outage, Person, Policy, PolicyAttachment, Project,
-    Provider, Relation, RelationType, Role, SelfBackup, SelfBackupPlan, ServerConnection, ServiceKind, StorageAbility,
-    StoragePermission, Subdomain, Subscription, Team, User, Workload, ZoneCheck,
+    AiConnection, AiProvider, ApiToken, App, Backup, BackupCopy, BackupDestination, BackupPlan, BackupSource,
+    BackupStatus, Certificate, Change, ChangeAction, Clearance, Client, ComputeCategory, ComputeNode, Conversation,
+    ConversationMessage, CopyStatus, DataResource, DataStore, Deployment, DestinationKind, DnsRecord, Domain, Engine,
+    EntityKey, EntityType, Environment, Exposure, ExternalService, Frequency, GraphSetting, Hop, HopCategory,
+    HopListener, HopRule, ImportDraft, Ip, Lifecycle, Limits, LinkedAccount, MailCheck, Monitor, MonitorStatus,
+    Network, Outage, Person, Policy, PolicyAttachment, Project, Provider, Relation, RelationType, Role, SelfBackup,
+    SelfBackupPlan, ServerConnection, ServiceKind, StorageAbility, StoragePermission, Subdomain, Subscription, Team,
+    User, Workload, ZoneCheck,
 };
 use app::seeders;
-use app::sources::{MailRecords, Observation, ObservedDomain, ObservedRecord, ObservedServer, ServerDiscovery, Specs};
+use app::sources::{
+    MailRecords, Observation, ObservedDomain, ObservedRecord, ObservedServer, Place, ServerDiscovery, Specs,
+};
 use laravel::ai::Agent as _;
 use laravel::db::{self, Values, col, values};
 use laravel::http::Method;
+use laravel::http::client::Attachment;
+use laravel::lang;
 use laravel::model::{create, update};
 use laravel::testing::prelude::*;
 use laravel::time::ToSpan;
@@ -204,11 +209,15 @@ async fn rows_of_b_behind_every_page(server: &ComputeNode) -> laravel::Result<()
         .first_or_fail()
         .await?;
     let storage = checked(storage("Gudang rahasia-b").await?, "rahasia-b").await?;
+    let source = BackupSource::Database(Place {
+        engine: Engine::Postgres,
+        container: None,
+    });
     let plan = create!(BackupPlan {
         data_store_id: store.id,
         compute_node_id: server.id,
         backup_destination_id: storage.id,
-        engine: Engine::Postgres,
+        source: source,
         frequency: Frequency::Daily,
         hour: 2,
         timezone: "Asia/Jakarta",
@@ -364,6 +373,7 @@ impl Secrets {
                 true => graph.label(key),
                 false => format!("{} {}", json!(graph.row(key)), graph.label(key)),
             })
+            .chain(form_words())
             .collect();
         let words = graph
             .keys()
@@ -406,6 +416,20 @@ impl Secrets {
     }
 }
 
+/// The words that an export heads its columns with and writes its choices in, which everyone reads.
+fn form_words() -> impl Iterator<Item = String> {
+    EntityType::all()
+        .flat_map(EntityType::form_columns)
+        .flat_map(|column| {
+            let choices = match column.cell {
+                Cell::Choice(choices) => choices,
+                _ => &[],
+            };
+            std::iter::once(column.label).chain(choices.iter().map(|(_, word)| *word))
+        })
+        .map(|word| format!(" {} ", lang::get!(word)))
+}
+
 /// The label of an item and the columns that name or address it.
 fn words_of(graph: &Graph, key: EntityKey) -> Vec<String> {
     let row = graph.row(key).cloned().unwrap_or_default();
@@ -444,6 +468,25 @@ fn page_text(response: &laravel::testing::TestResponse) -> String {
         .replace("&gt;", ">")
         .replace("&amp;", "&")
         .replace(r"\/", "/")
+}
+
+/// A page as someone reads it: with their login, or the API with a token of their own, which it
+/// mustn't refuse.
+async fn read_page(app: &Application, page: &str, user: &User) -> laravel::Result<laravel::testing::TestResponse> {
+    if !page.starts_with("/api/v1/") {
+        return Ok(app.get(page).acting_as(user).await);
+    }
+    let (walk, token) = ApiToken::issue(user, "walk", None, None).await?;
+    let response = app.get(page).token(&token).await;
+    walk.delete().await?;
+    let status = response.status().as_u16();
+    assert!(
+        !matches!(status, 401 | 403 | 429),
+        "{page} refused the token of {:?}",
+        user.role
+    );
+
+    Ok(response)
 }
 
 /// Every route, as its method and URI, from the router itself, so that a new one is walked too.
@@ -533,7 +576,21 @@ async fn pages_to_walk(app: &Application, alfa: &Alfa) -> laravel::Result<Vec<St
         "/changes?kind=relation".to_owned(),
         "/changes?kind=storage".to_owned(),
         "/changes?kind=user".to_owned(),
+        "/exports/all".to_owned(),
+        format!("/api/v1/inventory?client={}", ids["client"]),
+        "/api/v1/inventory?per_page=1000".to_owned(),
+        format!(
+            "/api/v1/inventory?client={}&kind=compute_node&per_page=1&page=2",
+            alfa.client.id
+        ),
+        format!("/api/v1/problems?client={}", alfa.client.id),
+        format!("/api/v1/topology?client={}", alfa.client.id),
+        format!("/api/v1/renewals?client={}", ids["client"]),
+        format!("/api/v1/ansible?client={}", alfa.client.id),
+        "/api/v1/terraform?kind=compute_node&name=alfa-vm".to_owned(),
+        format!("/api/v1/terraform?kind=client&id={}", ids["client"]),
     ]);
+    pages.extend(EntityType::all().map(|entity_type| format!("/exports/{}", entity_type.name())));
 
     Ok(pages)
 }
@@ -546,7 +603,7 @@ async fn assert_no_page_shows_b(app: &Application, alfa: &Alfa, secrets: &Secret
 
     for user in [&viewer, &editor] {
         for page in &pages {
-            let response = app.get(page).acting_as(user).await;
+            let response = read_page(app, page, user).await?;
             // The page repeats its own address, which names what was asked for...
             let found = secrets.found_in(&page_text(&response).replace(page.as_str(), ""));
 
@@ -692,14 +749,17 @@ async fn nothing_of_another_client_can_be_changed_through_any_route(app: Applica
 /// as `<kind>_id`, `<kind>_ids`, `ids`, `entities`, `items`, `relations`, or `entity_type` with `id`.
 /// The walk refuses a route that is open to them and neither here nor in `ITEMS_ELSEWHERE`, so that
 /// whoever adds one decides.
-const USUAL_FIELDS: [&str; 40] = [
+const USUAL_FIELDS: [&str; 47] = [
     "/setup",
     "/logout",
     "/password",
     "/two-factor",
     "/two-factor/recovery-codes",
+    "/api-tokens",
+    "/calendar-feed",
     "/conversations",
     "/conversations/{conversation}/messages",
+    "/backup-destinations/{backup_destination}/files",
     "/domains",
     "/subdomains",
     "/dns-records",
@@ -729,10 +789,14 @@ const USUAL_FIELDS: [&str; 40] = [
     "/changes/{change}/restoration",
     "/verifications",
     "/templates/{template}/applications",
+    "/imports",
+    "/imports/{import}/check",
+    "/imports/{import}/confirmation",
     "/mail-checks",
     "/zone-checks",
     "/monitors",
     "/monitors/{monitor}/pause",
+    "/maintenance-windows",
 ];
 
 /// The fields that name an item in another way, by their route.
@@ -2568,13 +2632,15 @@ async fn what_is_read_of_their_items_names_the_other_clients(_app: Application) 
 }
 
 /// Everything of the crossed fixture that someone reads: the chains crossed at every pointer, A's hosts
-/// that are aliases of the other client's names, the loops through their server, and A's record that
-/// differs from what the provider read in their zone.
+/// that are aliases of the other client's names, the loops through their server, A's record that differs
+/// from what the provider read in their zone, and the imports of the editor's own files.
 struct Crossed {
     touched: Vec<EntityKey>,
     hosts: Vec<String>,
     link: (u64, Value),
     deletion: u64,
+    /// The previews of the editor's own file of every kind.
+    previews: Vec<String>,
 }
 
 async fn crossed_fixture(app: &Application, alfa: &Alfa, editor: &User) -> laravel::Result<Crossed> {
@@ -2584,13 +2650,56 @@ async fn crossed_fixture(app: &Application, alfa: &Alfa, editor: &User) -> larav
     hosts.extend(crossed_hosts(alfa, 17, 24).await?);
     let (server, links, deletion) = loops_through_theirs(app, alfa, editor).await?;
     touched.extend(read_otherwise(alfa).await?);
+    let previews = their_files_read(app, editor).await?;
 
     Ok(Crossed {
         touched,
         hosts,
         link: (server, links),
         deletion,
+        previews,
     })
+}
+
+/// The editor's own file of every kind, as the export gives it, read for an import. Its check saves each
+/// row through its form against what the editor may see, and takes it back.
+async fn their_files_read(app: &Application, editor: &User) -> laravel::Result<Vec<String>> {
+    let mut previews = Vec::new();
+    for entity_type in EntityType::all() {
+        let file = app
+            .get(format!("/exports/{}", entity_type.name()))
+            .acting_as(editor)
+            .await
+            .text();
+        app.post("/imports")
+            .acting_as(editor)
+            .attach("file", Attachment::from_data(file.into_bytes(), "file.csv"))
+            .form([("kind", entity_type.name())])
+            .await
+            .assert_redirect();
+        let draft = ImportDraft::query().latest(ImportDraft::id).first_or_fail().await?;
+        let preview = format!("/imports/{}", draft.id);
+        while ImportDraft::query()
+            .filter(ImportDraft::id.eq(draft.id))
+            .first_or_fail()
+            .await?
+            .contents()
+            .await?
+            .rows
+            .iter()
+            .any(|row| row.result.is_none())
+        {
+            app.post(format!("{preview}/check"))
+                .acting_as(editor)
+                .from(&preview)
+                .json(json!({}))
+                .await
+                .assert_redirect();
+        }
+        previews.push(preview);
+    }
+
+    Ok(previews)
 }
 
 /// A response as someone reads it, without the nonce that every page gets anew.
@@ -2715,6 +2824,7 @@ async fn plan(app: &Application, alfa: &Alfa, crossed: &Crossed) -> laravel::Res
     for key in &crossed.touched {
         pages.extend(pages_of(&item_routes, *key));
     }
+    pages.extend(crossed.previews.iter().cloned());
     pages.sort();
     pages.dedup();
 
@@ -2887,7 +2997,7 @@ async fn read_all(
     let mut reads = BTreeMap::new();
     for ask in asks {
         let read = match ask {
-            Ask::Page(role, page) => read_of(&app.get(page).acting_as(people.of(*role)).await, page),
+            Ask::Page(role, page) => read_of(&read_page(app, page, people.of(*role)).await?, page),
             Ask::Tool(role, tool, arguments) => {
                 let answer = tool_answer(app, people.of(*role), tool, arguments.clone()).await?;
                 call.replace_all(&answer, "").into_owned()
@@ -4846,11 +4956,15 @@ async fn how_a_storage_and_its_backups_are_is_told_only_to_whoever_has_it(app: A
         .filter(DataStore::name.eq("alfa-db"))
         .first_or_fail()
         .await?;
+    let source = BackupSource::Database(Place {
+        engine: Engine::Postgres,
+        container: None,
+    });
     let plan = create!(BackupPlan {
         data_store_id: store.id,
         compute_node_id: alfa.server.id,
         backup_destination_id: storage.id,
-        engine: Engine::Postgres,
+        source: source,
         frequency: Frequency::Daily,
         hour: 2,
         timezone: "Asia/Jakarta",
@@ -4868,8 +4982,14 @@ async fn how_a_storage_and_its_backups_are_is_told_only_to_whoever_has_it(app: A
     .await?;
 
     for user in [&limited, &everyone] {
-        for page in ["/backups", "/problems", "/data-stores"] {
-            let text = page_text(&app.get(page).acting_as(user).await);
+        for page in [
+            "/backups",
+            "/problems",
+            "/data-stores",
+            "/api/v1/problems",
+            "/api/v1/inventory?kind=data_store",
+        ] {
+            let text = page_text(&read_page(&app, page, user).await?);
             for secret in ["kunci-alfa", "akun-alfa", "4200000000"] {
                 assert!(!text.contains(secret), "{page} tells {} {secret}", user.email);
             }
@@ -4885,10 +5005,171 @@ async fn how_a_storage_and_its_backups_are_is_told_only_to_whoever_has_it(app: A
     .await?;
     let text = page_text(&app.get("/backups").acting_as(&limited).await);
     assert!(
-        ["kunci-alfa", "akun-alfa", "4200000000"]
-            .iter()
-            .all(|told| text.contains(told))
+        [
+            "kunci-alfa",
+            "4200000000",
+            "Penyimpanan ini sedang tidak bisa dihubungi."
+        ]
+        .iter()
+        .all(|told| text.contains(told))
     );
+    // Where the storage is, and what it answered, stay with the admins who fix it...
+    assert!(!text.contains("akun-alfa"));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn files_of_a_server_are_told_only_to_whoever_sees_the_server(app: Application) -> laravel::Result<()> {
+    let alfa = two_clients().await?;
+    let beta = create!(Client { name: "Klien Beta" }).await?;
+    let beta_project = create!(Project {
+        client: &beta,
+        name: "Beta Web"
+    })
+    .await?;
+    let of_alfa = limited_to(&alfa.client, Role::Editor).await?;
+    let of_beta = limited_to(&beta, Role::Editor).await?;
+    let read = async |user: &User| -> laravel::Result<String> {
+        let mut read = String::new();
+        for page in ["/", "/backups", "/problems", "/data-stores"] {
+            read += &read_of(&app.get(page).acting_as(user).await, page);
+        }
+
+        Ok(read)
+    };
+    let before = read(&of_beta).await?;
+
+    let storage = storage("Arsip file").await?;
+    let store = create!(DataStore {
+        name: "/srv/rahasia-alfa (alfa-vm)",
+        kind: "files"
+    })
+    .await?;
+    let source = BackupSource::Paths {
+        paths: vec!["/srv/rahasia-alfa".to_owned()],
+        leave_out: vec!["*.pola-alfa".to_owned()],
+    };
+    let plan = create!(BackupPlan {
+        data_store_id: store.id,
+        compute_node_id: alfa.server.id,
+        backup_destination_id: storage.id,
+        source: source,
+        frequency: Frequency::Daily,
+        hour: 2,
+        timezone: "Asia/Jakarta",
+        keep_days: 7,
+    })
+    .await?;
+    let now = laravel::now().timestamp();
+    create!(Backup {
+        backup_plan_id: plan.id,
+        backup_destination_id: storage.id,
+        status: BackupStatus::Failed,
+        failure: "/srv/rahasia-alfa doesn't exist on alfa-vm.",
+        started_at: now,
+        finished_at: now,
+    })
+    .await?;
+
+    assert_eq!(read(&of_beta).await?, before);
+    let seen = read(&of_alfa).await?;
+    assert!(seen.contains("/srv/rahasia-alfa") && seen.contains("*.pola-alfa"));
+
+    Relation::query()
+        .filter(Relation::rel_type.eq(RelationType::BelongsToProject))
+        .filter(Relation::from_type.eq(EntityType::ComputeNode) & Relation::from_id.eq(alfa.server.id))
+        .delete()
+        .await?;
+    relate(&alfa.server, RelationType::BelongsToProject, &beta_project).await?;
+
+    let seen = read(&of_alfa).await?;
+    assert!(!seen.contains("rahasia-alfa") && !seen.contains("pola-alfa"));
+    assert!(read(&of_beta).await?.contains("/srv/rahasia-alfa"));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn why_a_second_copy_failed_is_told_only_to_whoever_has_its_storage(app: Application) -> laravel::Result<()> {
+    let alfa = two_clients().await?;
+    let limited = limited_to(&alfa.client, Role::Editor).await?;
+    let first = storage("Arsip alfa").await?;
+    let second = storage("Arsip kedua").await?;
+    let given = |storage: &BackupDestination| {
+        create!(StoragePermission {
+            user_id: limited.id,
+            backup_destination_id: storage.id,
+            ability: StorageAbility::View,
+        })
+    };
+    given(&first).await?;
+    let store = DataStore::query()
+        .filter(DataStore::name.eq("alfa-db"))
+        .first_or_fail()
+        .await?;
+    let source = BackupSource::Database(Place {
+        engine: Engine::Postgres,
+        container: None,
+    });
+    let plan = create!(BackupPlan {
+        data_store_id: store.id,
+        compute_node_id: alfa.server.id,
+        backup_destination_id: first.id,
+        copy_destination_id: second.id,
+        source: source,
+        frequency: Frequency::Daily,
+        hour: 2,
+        timezone: "Asia/Jakarta",
+        keep_days: 7,
+    })
+    .await?;
+    let now = laravel::now().timestamp();
+    let backup = create!(Backup {
+        backup_plan_id: plan.id,
+        backup_destination_id: first.id,
+        status: BackupStatus::Succeeded,
+        started_at: now,
+        finished_at: now,
+    })
+    .await?;
+    let mut copy = create!(BackupCopy {
+        backup_id: backup.id,
+        backup_plan_id: plan.id,
+        backup_destination_id: second.id,
+        status: CopyStatus::Failed,
+        tries: 3,
+        failure: "token-kedua-satu ditolak",
+        finished_at: now,
+        created_at: now,
+    })
+    .await?;
+    let read = async || -> laravel::Result<String> {
+        let mut read = String::new();
+        for page in ["/", "/backups", "/problems", "/data-stores"] {
+            read += &read_of(&app.get(page).acting_as(&limited).await, page);
+        }
+        let part = Graph::load_for(&Clearance::of(&limited).await?).await?;
+        let problems: Vec<Problem> = part
+            .problems(&part.paths())
+            .into_iter()
+            .filter(|problem| json!(problem.code) == "backup_copy_failed")
+            .collect();
+        assert_eq!(problems.len(), 1);
+
+        Ok(read + &json!(problems).to_string())
+    };
+
+    let told = read().await?;
+    update!(copy {
+        failure: "token-kedua-dua kedaluwarsa"
+    })
+    .await?;
+    assert_eq!(read().await?, told);
+    assert!(!told.contains("token-kedua"));
+
+    given(&second).await?;
+    assert!(read().await?.contains("token-kedua-dua kedaluwarsa"));
 
     Ok(())
 }
@@ -5282,7 +5563,7 @@ async fn layer8s_own_backups_stay_with_the_admins_whoever_has_their_storage(app:
 
     for (user, _) in &people {
         for page in &pages {
-            let text = page_text(&app.get(page).acting_as(user).await);
+            let text = page_text(&read_page(&app, page, user).await?);
             assert!(
                 !text.contains("layer8-rahasia"),
                 "{page} shows Layer8's own backups to {:?}",

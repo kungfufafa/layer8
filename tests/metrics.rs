@@ -3,9 +3,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use app::models::{
-    Backup, BackupDestination, BackupPlan, BackupStatus, ComputeCategory, ComputeNode, DataStore, DestinationKind,
-    Engine, Frequency, Heartbeat, Process, SelfBackup, SelfBackupPlan, User,
+    Backup, BackupDestination, BackupPlan, BackupSource, BackupStatus, ComputeCategory, ComputeNode, DataStore,
+    DestinationKind, Engine, Frequency, Heartbeat, Process, SelfBackup, SelfBackupPlan, User,
 };
+use app::sources::Place;
 use laravel::db::{self, values};
 use laravel::model::create;
 use laravel::testing::prelude::*;
@@ -99,11 +100,15 @@ async fn plan(data_store: &str, storage: &BackupDestination) -> laravel::Result<
     })
     .await?;
 
+    let source = BackupSource::Database(Place {
+        engine: Engine::Postgres,
+        container: None,
+    });
     create!(BackupPlan {
         data_store_id: store.id,
         compute_node_id: server.id,
         backup_destination_id: storage.id,
-        engine: Engine::Postgres,
+        source: source,
         frequency: Frequency::Daily,
         hour: 2,
         timezone: "Asia/Jakarta",
@@ -347,6 +352,7 @@ async fn requests_are_counted_by_the_class_of_their_answer(app: Application) {
 
     app.get("/api/nowhere").await.assert_not_found();
     app.get("/metrics").await.assert_status(401);
+    app.get("/api/v1/inventory").token("l8_wrong").await.assert_status(401);
 
-    assert!(scrape(&app).await[not_found] >= before + 2.0);
+    assert!(scrape(&app).await[not_found] >= before + 3.0);
 }

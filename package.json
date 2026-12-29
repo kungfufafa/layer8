@@ -42,7 +42,7 @@
         "tailwindcss": "^4.3.3",
         "tw-animate-css": "^1.5.0",
         "typescript": "^5.9.3",
-        "vite": "npm:@voidzero-dev/vite-plus-core@8.3.8001"
+        "vite": "npm:@voidzero-dev/vite-plus-core@8.4.4001"
     },
     "devDependencies": {
         "@iconify-json/lucide": "^1.2.169",
@@ -60,7 +60,7 @@
         "vite-plus": "1.11.1"
     },
     "overrides": {
-        "vite": "npm:@voidzero-dev/vite-plus-core@8.3.8001"
+        "vite": "npm:@voidzero-dev/vite-plus-core@8.4.4001"
     },
     "engines": {
         "node": "^22.18.0 || ^24.11.0 || >=26.0.0"

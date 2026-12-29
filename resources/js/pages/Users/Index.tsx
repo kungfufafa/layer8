@@ -1,6 +1,6 @@
-import { router, useForm, usePage } from '@inertiajs/react';
+import { router, useForm, useHttp } from '@inertiajs/react';
 import { IconDotsVertical, IconEye, IconKey, IconPlus, IconShieldOff, IconTrash, IconUsers } from '@tabler/icons-react';
-import { type SubmitEvent, useEffect, useState } from 'react';
+import { type SubmitEvent, useState } from 'react';
 import { toast } from 'sonner';
 
 import { CopyBlock } from '@/components/copy-block';
@@ -37,6 +37,7 @@ import {
     DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
+import { abilities, abilitiesMeaning, type Ability } from '@/lib/storages';
 import type { Role } from '@/types/page';
 
 interface User {
@@ -63,8 +64,6 @@ interface Storage {
     name: string;
 }
 
-type Ability = 'view' | 'manage';
-
 interface StorageGrant {
     id: number;
     ability: Ability;
@@ -86,20 +85,16 @@ const roles: Record<Role, string> = { admin: 'Admin', editor: 'Editor', viewer: 
 
 const refuse = (errors: Record<string, string>) => toast.error(Object.values(errors).join(' '));
 
-type ResetLink = NonNullable<ReturnType<typeof usePage>['flash']['reset_link']>;
-
-const abilities: Record<Ability, string> = { view: 'Lihat', manage: 'Lihat dan tulis' };
+/** A link to choose a new password, which only the answer to the request that made it carries. */
+interface ResetLink {
+    url: string;
+    is_emailed: boolean;
+    minutes: number;
+    message: string;
+}
 
 export default function Index({ users, clients, storages }: { users: User[] } & Choices) {
     const [isAdding, setIsAdding] = useState(false);
-    const [resetLink, setResetLink] = useState<ResetLink | null>(null);
-    const { flash } = usePage();
-
-    useEffect(() => {
-        if (flash.reset_link) {
-            setResetLink(flash.reset_link);
-        }
-    }, [flash.reset_link]);
 
     return (
         <Page
@@ -161,13 +156,6 @@ export default function Index({ users, clients, storages }: { users: User[] } & 
                 </Section>
             </Sections>
             {isAdding && <UserForm clients={clients} storages={storages} onClose={() => setIsAdding(false)} />}
-            {resetLink && (
-                <ResetLinkDialog
-                    link={resetLink}
-                    user={users.find((user) => user.id === resetLink.user_id)}
-                    onClose={() => setResetLink(null)}
-                />
-            )}
         </Page>
     );
 }
@@ -176,6 +164,8 @@ function UserRow({ user, ...choices }: { user: User } & Choices) {
     const [isRemoving, setIsRemoving] = useState(false);
     const [isLimiting, setIsLimiting] = useState(false);
     const [isUndecided, setIsUndecided] = useState(false);
+    const [resetLink, setResetLink] = useState<ResetLink | null>(null);
+    const resetLinkRequest = useHttp<Record<string, never>, ResetLink>({});
     const { id, name, email, role, is_me, has_two_factor } = user;
 
     // An admin saw every client by being one, so whoever stops being one sees none until it's chosen...
@@ -201,8 +191,19 @@ function UserRow({ user, ...choices }: { user: User } & Choices) {
 
     const resetTwoFactor = () => router.delete(`/users/${id}/two-factor`, { preserveScroll: true, onError: refuse });
 
-    const makeResetLink = () =>
-        router.post(`/users/${id}/password-reset`, {}, { preserveScroll: true, onError: refuse });
+    const makeResetLink = async () => {
+        try {
+            await resetLinkRequest.post(`/users/${id}/password-reset`, {
+                onSuccess: (link) => {
+                    setResetLink(link);
+                    toast.success(link.message);
+                },
+                onError: (errors) => refuse(errors as Record<string, string>),
+            });
+        } catch {
+            toast.error('Link-nya tidak bisa dibuat. Coba lagi.');
+        }
+    };
 
     const remove = () =>
         router.delete(`/users/${id}`, {
@@ -264,6 +265,7 @@ function UserRow({ user, ...choices }: { user: User } & Choices) {
                 </DropdownMenu>
             </div>
             {isLimiting && <AccessForm user={user} isUndecided={isUndecided} {...choices} onClose={stopLimiting} />}
+            {resetLink && <ResetLinkDialog link={resetLink} user={user} onClose={() => setResetLink(null)} />}
             {isRemoving && (
                 <AlertDialog open onOpenChange={(isOpen) => !isOpen && setIsRemoving(false)}>
                     <AlertDialogContent>
@@ -521,7 +523,10 @@ function AccessFields({
             )}
             {storages.length > 0 && (
                 <div className="flex flex-col gap-2">
-                    <p className="font-medium">Penyimpanan</p>
+                    <div>
+                        <p className="font-medium">Penyimpanan</p>
+                        <p className="text-xs text-muted-foreground">{abilitiesMeaning}</p>
+                    </div>
                     {storages.map((storage) => (
                         <div key={storage.id} className="flex items-center justify-between gap-3">
                             <span className="truncate">{storage.name}</span>
@@ -541,15 +546,15 @@ function AccessFields({
     );
 }
 
-function ResetLinkDialog({ link, user, onClose }: { link: ResetLink; user?: User; onClose: () => void }) {
+function ResetLinkDialog({ link, user, onClose }: { link: ResetLink; user: User; onClose: () => void }) {
     return (
         <Dialog open onOpenChange={(isOpen) => !isOpen && onClose()}>
             <DialogContent className="sm:max-w-[480px]">
                 <DialogHeader>
-                    <DialogTitle>Link ganti password{user && ` untuk ${user.name}`}</DialogTitle>
+                    <DialogTitle>Link ganti password untuk {user.name}</DialogTitle>
                     <DialogDescription>
                         {link.is_emailed
-                            ? `Link ini juga dikirim lewat email ke ${user?.email ?? 'orangnya'}.`
+                            ? `Link ini juga dikirim lewat email ke ${user.email}.`
                             : 'Link ini tidak dikirim lewat email, jadi kirimkan sendiri ke orangnya.'}{' '}
                         Link ini hanya muncul sekarang, berlaku {link.minutes} menit, dan hanya bisa dipakai sekali.
                     </DialogDescription>

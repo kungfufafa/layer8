@@ -5,13 +5,21 @@ use laravel::prelude::*;
 use crate::actions::start_due_self_backup;
 use crate::http::inventory::toast;
 use crate::models::{BackupDestination, Frequency, SelfBackupPlan};
-use crate::rules::KnownTimezone;
+use crate::rules::{ElsewhereThan, KnownTimezone};
 
 #[laravel::input]
 #[validate(authenticated)]
 pub struct SelfScheduleInput {
     #[validate(exists(BackupDestination::id), label = "destination")]
     backup_destination_id: u64,
+    #[validate(
+        bail,
+        exists(BackupDestination::id),
+        different(backup_destination_id).message("The second storage has to differ from the first."),
+        ElsewhereThan("backup_destination_id"),
+        label = "second storage"
+    )]
+    copy_destination_id: Option<u64>,
     frequency: Frequency,
     #[validate(min_value(0), max_value(23), label = "hour")]
     hour: i8,
@@ -26,6 +34,7 @@ pub async fn update(Valid(input): Valid<SelfScheduleInput>) -> laravel::Result<R
     if let Some(mut plan) = SelfBackupPlan::current().await? {
         update!(plan {
             backup_destination_id: input.backup_destination_id,
+            copy_destination_id: input.copy_destination_id,
             frequency: input.frequency,
             hour: input.hour,
             timezone: input.timezone,
@@ -35,6 +44,7 @@ pub async fn update(Valid(input): Valid<SelfScheduleInput>) -> laravel::Result<R
     } else {
         create!(SelfBackupPlan {
             backup_destination_id: input.backup_destination_id,
+            copy_destination_id: input.copy_destination_id,
             frequency: input.frequency,
             hour: input.hour,
             timezone: input.timezone,

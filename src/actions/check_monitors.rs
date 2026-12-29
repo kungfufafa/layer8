@@ -2,10 +2,11 @@ use std::collections::HashSet;
 
 use laravel::model::{create, update};
 use laravel::prelude::*;
-use laravel::task;
 use laravel::time::Timestamp;
+use laravel::{db, task};
 
-use crate::graph::{Graph, Target};
+use crate::actions::drop_what_is_over;
+use crate::graph::{Graph, Target, Windows};
 use crate::models::{EntityType, Monitor, MonitorHour, MonitorStatus, Outage, SshKey};
 use crate::sources::{Finding, Probe, Prober, explain_status};
 
@@ -62,6 +63,7 @@ pub async fn check_monitors() -> laravel::Result<()> {
         return Ok(());
     }
 
+    let windows = Windows::ending_after(now - 24.hours()).await?;
     let fallen_places: HashSet<&str> = checks
         .iter()
         .filter(|check| check.is_confirmed(now))
@@ -76,7 +78,14 @@ pub async fn check_monitors() -> laravel::Result<()> {
             .as_deref()
             .is_some_and(|place| fallen_places.contains(place));
 
-        record(check, now, check.is_confirmed(now) || has_fallen_neighbor).await?;
+        let is_planned = match &check.verdict {
+            Verdict::Failing { since, .. } => {
+                graph.is_muted(&windows, &[graph.watched_by(check.target.monitor)], *since)
+            }
+            _ => false,
+        };
+
+        record(check, now, check.is_confirmed(now) || has_fallen_neighbor, is_planned).await?;
     }
 
     Ok(())
@@ -148,7 +157,8 @@ impl Check<'_> {
     }
 }
 
-async fn record(check: &Check<'_>, now: Timestamp, is_down: bool) -> laravel::Result<()> {
+/// An outage that begins in a maintenance window is planned.
+async fn record(check: &Check<'_>, now: Timestamp, is_down: bool, is_planned: bool) -> laravel::Result<()> {
     let mut monitor = check.target.monitor.clone();
     let certificate_expires_at = check.certificate_expires_at.or(monitor.certificate_expires_at);
 
@@ -165,7 +175,11 @@ async fn record(check: &Check<'_>, now: Timestamp, is_down: bool) -> laravel::Re
                     .filter(Outage::monitor_id.eq(monitor.id))
                     .filter(Outage::ended_at.is_null());
 
-                update!(ongoing { ended_at: now }).await?;
+                db::transaction(async move |_| {
+                    update!(ongoing { ended_at: now }).await?;
+                    drop_what_is_over().await
+                })
+                .await?;
             }
 
             update!(monitor {
@@ -188,10 +202,16 @@ async fn record(check: &Check<'_>, now: Timestamp, is_down: bool) -> laravel::Re
             }
 
             if is_change {
-                create!(Outage {
-                    monitor_id: monitor.id,
-                    reason,
-                    started_at: *since,
+                let monitor_id = monitor.id;
+                db::transaction(async move |_| {
+                    create!(Outage {
+                        monitor_id,
+                        reason,
+                        started_at: *since,
+                        is_planned,
+                    })
+                    .await?;
+                    drop_what_is_over().await
                 })
                 .await?;
             }

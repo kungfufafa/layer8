@@ -4,8 +4,8 @@ import { toast } from 'sonner';
 
 import { Button } from '@/components/ui/button';
 
-/** Text to paste somewhere else, such as a command for a terminal. */
-export function CopyBlock({ label, text }: { label: string; text?: string }) {
+/** Copies a text that someone may not be able to see whole, such as on a phone. */
+export function CopyButton({ label = 'Salin', text }: { label?: string; text?: string }) {
     const [isCopied, setIsCopied] = useState(false);
 
     const copy = async () => {
@@ -19,6 +19,22 @@ export function CopyBlock({ label, text }: { label: string; text?: string }) {
     };
 
     return (
+        <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            aria-label={isCopied ? 'Tersalin' : label}
+            disabled={!text}
+            onClick={copy}
+        >
+            {isCopied ? <IconCheck className="text-tag-green-foreground" /> : <IconCopy />}
+        </Button>
+    );
+}
+
+/** Text to paste somewhere else, such as a command for a terminal. */
+export function CopyBlock({ label, text }: { label: string; text?: string }) {
+    return (
         <div className="flex items-start gap-1 rounded-md border bg-background-secondary p-1 pl-2.5">
             <code
                 aria-label={label}
@@ -26,16 +42,7 @@ export function CopyBlock({ label, text }: { label: string; text?: string }) {
             >
                 {text ?? 'Menyiapkan...'}
             </code>
-            <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                aria-label={isCopied ? 'Tersalin' : 'Salin'}
-                disabled={!text}
-                onClick={copy}
-            >
-                {isCopied ? <IconCheck className="text-tag-green-foreground" /> : <IconCopy />}
-            </Button>
+            <CopyButton text={text} />
         </div>
     );
 }
