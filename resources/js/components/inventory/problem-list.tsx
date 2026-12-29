@@ -3,6 +3,7 @@ import { IconAlertOctagon, IconAlertTriangle, IconInfoCircle } from '@tabler/ico
 
 import { OperationalLinks } from '@/components/inventory/operational-links';
 import { ProblemAction } from '@/components/inventory/problem-action';
+import { MutedNote } from '@/components/maintenance/muted-note';
 import { Button } from '@/components/ui/button';
 import { useAbilities } from '@/hooks/use-role';
 import { describeAdminProblem, describeProblem } from '@/lib/problems';
@@ -68,6 +69,7 @@ export function AdminProblems({ problems }: { problems: AdminProblem[] }) {
                         <div className="min-w-0 flex-1">
                             <p className="wrap-anywhere">{title}</p>
                             <p className="text-xs whitespace-pre-line wrap-anywhere text-muted-foreground">{hint}</p>
+                            <MutedNote subject={problem.subject} code={problem.code} />
                         </div>
                         <Button
                             variant="outline"

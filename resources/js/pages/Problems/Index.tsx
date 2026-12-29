@@ -6,6 +6,7 @@ import { ProblemAction } from '@/components/inventory/problem-action';
 import { EntityChip } from '@/components/inventory/entity-chip';
 import { AdminProblems, SeverityIcon } from '@/components/inventory/problem-list';
 import { Interruptions } from '@/components/interruptions';
+import { MutedNote } from '@/components/maintenance/muted-note';
 import { Empty, Page, Toolbar } from '@/components/page';
 import { DataTable, type DataTableColumnDef, DataTableFilter, DataTableViewOptions } from '@/components/ui/data-table';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
@@ -13,7 +14,7 @@ import { useDirectory } from '@/hooks/use-directory';
 import { useAbilities } from '@/hooks/use-role';
 import { useScope } from '@/hooks/use-scope';
 import { entities } from '@/lib/entities';
-import { severities } from '@/lib/inventory';
+import { keyOf, severities } from '@/lib/inventory';
 import { describeAdminProblem, describeProblem } from '@/lib/problems';
 import type { Interruption } from '@/types/interruptions';
 import type { AdminProblem, Problem, Severity } from '@/types/inventory';
@@ -89,6 +90,7 @@ export default function Index({ problems, interruptions, admin_problems }: Props
                             <div className="min-w-0">
                                 <p className="wrap-anywhere">{title}</p>
                                 <p className="text-xs text-muted-foreground">{hint}</p>
+                                <MutedNote subject={keyOf(problem.entity)} code={problem.code} />
                                 <OperationalLinks
                                     runbookUrl={problem.runbook_url}
                                     incidentUrl={problem.incident_url}
