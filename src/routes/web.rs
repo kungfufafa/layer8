@@ -8,10 +8,10 @@ use crate::http::handlers::{
     calendar_feed, certificates, changes, channel_tests, clients, compute_nodes, conversations, data_resources,
     data_stores, deletions, deployments, dns_records, domains, environments, evaluations, exports, external_services,
     file_plans, findings, home, hop_listeners, hop_rules, hops, ignored_differences, imports, ips, kept_records, kinds,
-    linked_accounts, login, mail_checks, monitors, networks, notification_channels, password, password_resets, people,
-    policies, problems, project_assignments, projects, providers, published_differences, rclone_installation,
-    removed_storage_keys, renewals, self_backup_plan, self_backups, server_connections, settings, setup, subdomains,
-    subscriptions, syncs, teams, telegram_chats, telegram_messages, templates, topology, two_factor,
+    linked_accounts, login, mail_checks, maintenance_windows, monitors, networks, notification_channels, password,
+    password_resets, people, policies, problems, project_assignments, projects, providers, published_differences,
+    rclone_installation, removed_storage_keys, renewals, self_backup_plan, self_backups, server_connections, settings,
+    setup, subdomains, subscriptions, syncs, teams, telegram_chats, telegram_messages, templates, topology, two_factor,
     two_factor_challenge, users, verifications, workloads, zone_checks, zone_edits,
 };
 use crate::http::middleware::{authorize_storage, reject_secrets, remember_author};
@@ -140,6 +140,7 @@ pub fn routes(route: &mut Router) {
             resource!(kept_records);
             resource!(monitors);
             resource!(monitors::pause).single();
+            resource!(maintenance_windows);
 
             resource!(clients);
             resource!(projects);
