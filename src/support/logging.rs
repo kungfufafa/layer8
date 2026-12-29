@@ -70,6 +70,7 @@ pub fn install(layers: &mut LogLayers, config: &Config, channels: Vec<LogChannel
             }
             Destination::Daily => {
                 let path = config.app.base_path.join(&config.logging.path);
+                let _ = std::fs::create_dir_all(&path);
                 if let Ok(appender) = rolling::Builder::new()
                     .rotation(Rotation::DAILY)
                     .filename_prefix("laravel")
@@ -222,7 +223,9 @@ where
                 if !fields.is_empty() {
                     line.insert("fields".into(), Value::Object(fields));
                 }
-                let context = laravel::context::all();
+                let context = laravel::context::Context::current()
+                    .map(|_| laravel::context::all())
+                    .unwrap_or_default();
                 if !context.is_empty() {
                     let context: Map<String, Value> = context.into_iter().collect();
                     line.insert("context".into(), Value::Object(context));

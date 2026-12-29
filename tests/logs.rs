@@ -28,6 +28,10 @@ fn logged() -> Application {
 #[ignore = "no_line_that_a_request_logs_holds_its_secrets runs it with a logger of its own"]
 async fn send_requests_that_carry_secrets(app: Application) -> laravel::Result<()> {
     let logs = app.init_logging().expect("the logger is the first of this process");
+    // Background tasks (such as database pool connections) emit tracing events outside Application::scope.
+    std::thread::spawn(|| tracing::info!("background log outside application context"))
+        .join()
+        .expect("logging outside application context does not panic");
     let _http = client::fake().with("api.telegram.org/*", json!({ "ok": true, "result": [] }));
     let admin = User::factory().create().await?;
     let sari = User::factory().viewer().create().await?;
