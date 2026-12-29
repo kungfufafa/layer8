@@ -71,8 +71,12 @@ const INVENTORY: [&str; 43] = [
 ];
 
 /// What editors may change at a storage that an admin let them manage, which `authorize_storage` decides
-/// for each storage.
-const STORAGE_FILES: [&str; 1] = ["/backup-destinations/{backup_destination}/files"];
+/// for each storage, and the copies into one, which their handlers decide.
+const STORAGE_FILES: [&str; 3] = [
+    "/backup-destinations/{backup_destination}/files",
+    "/storage-transfers",
+    "/storage-transfers/{storage_transfer}/retry",
+];
 
 /// What only admins may open, although it's read: a backup holds a whole database, a login at Google
 /// opens where backups are kept, and the people who can log in are managed there.

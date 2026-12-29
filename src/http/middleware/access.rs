@@ -28,19 +28,20 @@ pub const CLOSED: [&str; 7] = [
 ];
 
 /// Route parameters that aren't items, and are left to the handler or `authorize_storage`.
-const NOT_ITEMS: [&str; 8] = [
+const NOT_ITEMS: [&str; 9] = [
     "conversation",
     "template",
     "token",
     "api_token",
     "fallback",
     "backup_destination",
+    "storage_transfer",
     "export",
     "import",
 ];
 
-/// Input that names something besides an item, which everyone may name.
-const NOT_ITEM_IDS: [&str; 1] = ["ai_connection_id"];
+/// Input that names something besides an item, which everyone may name. Storages are left to the handler.
+const NOT_ITEM_IDS: [&str; 3] = ["ai_connection_id", "source_destination_id", "target_destination_id"];
 
 /// Routes whose body is a file, streamed by the handler as it comes.
 const FILE_BODIES: [&str; 1] = ["/backup-destinations/{backup_destination}/files"];

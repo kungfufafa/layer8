@@ -136,15 +136,16 @@ MAIL_FROM_ADDRESS=layer8@example.com
 
 Sinkronisasi, backup, dan pemantauan hanya jalan selama Layer8 menyala, jadi pasang di server yang menyala terus. Ada dua cara: Docker, yang paling cepat, atau systemd langsung di servernya.
 
-Apa pun caranya, Layer8 menjalankan tiga proses terus-menerus:
+Apa pun caranya, Layer8 menjalankan empat proses terus-menerus:
 
 | Proses | Tugasnya |
 | --- | --- |
 | Web | Halaman web, di port 8000 |
 | Queue | Backup, evaluasi AI, dan pekerjaan lain di belakang layar |
+| Salinan | Salinan file dari satu penyimpanan ke penyimpanan lain, di queue `copies` sendiri, supaya salinan besar tidak menahan backup |
 | Scheduler | Pengecekan tiap menit, sinkronisasi, serta jadwal backup dan evaluasi |
 
-Ketiganya saling mengawasi. Yang berhenti lebih dari 5 menit dikabarkan oleh yang masih jalan, di Beranda, Masalah, dan Telegram. Kalau servernya sendiri mati, tidak ada lagi yang bisa mengabari, jadi pantau juga `https://layer8.example.com/up` dari luar, misalnya dengan UptimeRobot.
+Keempatnya saling mengawasi. Yang berhenti lebih dari 5 menit dikabarkan oleh yang masih jalan, di Beranda, Masalah, dan Telegram. Kalau servernya sendiri mati, tidak ada lagi yang bisa mengabari, jadi pantau juga `https://layer8.example.com/up` dari luar, misalnya dengan UptimeRobot.
 
 ### Dengan Docker
 
@@ -164,7 +165,7 @@ docker compose up -d --build
 
 `.env` yang sudah ada tidak ditimpa, supaya `APP_KEY` yang lama tidak hilang. Kalau memilih `DB_PASSWORD` sendiri, pakai huruf dan angka saja, karena password itu menjadi bagian dari alamat database.
 
-Membangun image pertama kali butuh beberapa menit. Setelah itu PostgreSQL menyala, tabel dan data master disiapkan, lalu web, queue, dan scheduler berjalan. Kalau `APP_KEY`, `APP_URL`, atau `DB_PASSWORD` kosong, Compose berhenti dan menyebut mana yang belum diisi.
+Membangun image pertama kali butuh beberapa menit. Setelah itu PostgreSQL menyala, tabel dan data master disiapkan, lalu web, queue, salinan (`copies`), dan scheduler berjalan. Kalau `APP_KEY`, `APP_URL`, atau `DB_PASSWORD` kosong, Compose berhenti dan menyebut mana yang belum diisi.
 
 Layer8 lalu terbuka di `http://127.0.0.1:8000`, hanya dari server itu sendiri, dan kunjungan pertama membuka halaman penyiapan. Taruh proxy HTTPS di depannya, seperti di [bawah](#https). Kalau proxy-nya di mesin lain, tambahkan `LAYER8_ADDRESS=0.0.0.0:8000` di `.env`. Untuk OneDrive di satu organisasi saja, tambahkan juga `MICROSOFT_TENANT` dengan tenant ID-nya, seperti di [docs/penyimpanan.md](docs/penyimpanan.md).
 
@@ -190,17 +191,17 @@ sudo install -d -o layer8 -g layer8 -m 750 /opt/layer8/storage /opt/layer8/stora
 
 Sudah pernah memasang Layer8 di folder lain? Hentikan dulu, lalu pakai `.env` dan folder `storage` yang lama di `/opt/layer8`, jangan contohnya. `key:generate` di bawah tidak mengganti kunci yang sudah ada.
 
-Ubah `APP_URL` dan `DATABASE_URL` di `/opt/layer8/.env`, lalu buat kuncinya dan pasang ketiga unit-nya:
+Ubah `APP_URL` dan `DATABASE_URL` di `/opt/layer8/.env`, lalu buat kuncinya dan pasang keempat unit-nya:
 
 ```shell
 (cd /opt/layer8 && sudo ./layer8 key:generate)
 sudo chown root:layer8 /opt/layer8/.env && sudo chmod 640 /opt/layer8/.env
 sudo cp deploy/systemd/*.service /etc/systemd/system/
 sudo systemctl daemon-reload
-sudo systemctl enable --now layer8-web layer8-queue layer8-scheduler
+sudo systemctl enable --now layer8-web layer8-queue layer8-copies layer8-scheduler
 ```
 
-`layer8-web` menyiapkan tabel setiap kali dinyalakan, sebelum mulai melayani. Data master hanya diisi selama belum ada akun, jadi yang Anda ubah atau hapus tidak kembali lagi. Ketiga unit berjalan sebagai pengguna `layer8` dan hanya boleh menulis ke `/opt/layer8/storage`. Lihat log dengan `journalctl -u layer8-web -f`, dan jalankan perintah Layer8 dari `/opt/layer8` dengan `sudo -u layer8 ./layer8`.
+`layer8-web` menyiapkan tabel setiap kali dinyalakan, sebelum mulai melayani. Data master hanya diisi selama belum ada akun, jadi yang Anda ubah atau hapus tidak kembali lagi. Keempat unit berjalan sebagai pengguna `layer8` dan hanya boleh menulis ke `/opt/layer8/storage`. Lihat log dengan `journalctl -u layer8-web -f`, dan jalankan perintah Layer8 dari `/opt/layer8` dengan `sudo -u layer8 ./layer8`.
 
 ### HTTPS
 
@@ -217,7 +218,7 @@ location / {
 
 ### Pengaturan lain
 
-Semuanya boleh dibiarkan kosong. Dengan Docker, isi di `.env` lalu jalankan `docker compose up -d`. Dengan systemd, isi di `/opt/layer8/.env` lalu nyalakan ulang ketiga unit-nya.
+Semuanya boleh dibiarkan kosong. Dengan Docker, isi di `.env` lalu jalankan `docker compose up -d`. Dengan systemd, isi di `/opt/layer8/.env` lalu nyalakan ulang keempat unit-nya.
 
 | Variabel | Gunanya | Kalau kosong |
 | --- | --- | --- |
@@ -239,7 +240,7 @@ scrape_configs:
           credentials_file: /etc/prometheus/layer8-token
 ```
 
-Untuk peringatan proses yang mati, pakai `layer8_process_stopped == 1`. Scheduler, worker, dan web selalu punya deret ini, juga yang belum pernah menyala, dan isinya 1 saat halaman Masalah menyebut proses itu berhenti. `layer8_process_last_beat_age_seconds` tidak punya deret untuk proses yang belum pernah memberi tanda hidup, jadi peringatan atas umurnya tidak akan berbunyi untuk proses itu.
+Untuk peringatan proses yang mati, pakai `layer8_process_stopped == 1`. Scheduler, worker, copier (proses salinan), dan web selalu punya deret ini, juga yang belum pernah menyala, dan isinya 1 saat halaman Masalah menyebut proses itu berhenti. Copier baru dihitung berhenti setelah pernah menyala sekali, supaya pembaruan tidak langsung melaporkan proses yang belum sempat dipasang. `layer8_process_last_beat_age_seconds` tidak punya deret untuk proses yang belum pernah memberi tanda hidup, jadi peringatan atas umurnya tidak akan berbunyi untuk proses itu.
 
 ### Memperbarui
 
@@ -252,16 +253,26 @@ git pull
 docker compose up -d --build
 ```
 
-Dengan systemd, bangun lagi seperti saat memasang, lalu ganti berkasnya dan nyalakan ulang ketiganya dalam satu perintah, supaya web menyiapkan tabel lebih dulu:
+Dengan systemd, bangun lagi seperti saat memasang, lalu ganti berkasnya dan nyalakan ulang semuanya dalam satu perintah, supaya web menyiapkan tabel lebih dulu:
 
 ```shell
 sudo install -m 755 target/release/layer8 /opt/layer8/layer8
 sudo rm -rf /opt/layer8/public /opt/layer8/lang /opt/layer8/resources/views
 sudo cp -r public lang /opt/layer8/ && sudo cp -r resources/views /opt/layer8/resources/
-sudo systemctl restart layer8-web layer8-queue layer8-scheduler
+sudo systemctl restart layer8-web layer8-queue layer8-copies layer8-scheduler
 ```
 
-Saat dihentikan, web tidak menerima permintaan baru dan menyelesaikan yang sedang berjalan, scheduler tidak memulai tugas baru, dan queue tidak mengambil pekerjaan baru. Backup yang sedang berjalan diberi waktu 10 menit untuk selesai. Yang lebih lama dihentikan dan tercatat gagal begitu queue menyala lagi, lalu jalan lagi di jadwal berikutnya. `db:backup` yang dihentikan dengan Ctrl+C, SIGTERM, atau karena sesi SSH-nya tertutup langsung tercatat gagal, kecuali saat menyalin ke penyimpanan kedua: backup-nya tetap berhasil dan queue mencoba salinannya lagi.
+Versi yang membawa salinan antar-penyimpanan menambah unit `layer8-copies`. Pasang sekali, sesudah perintah di atas:
+
+```shell
+sudo cp deploy/systemd/layer8-copies.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now layer8-copies
+```
+
+Selama unit itu belum jalan, salinan menunggu, dan halaman penyimpanannya menyebut sebabnya. Docker Compose menyalakan proses `copies` sendiri.
+
+Saat dihentikan, web tidak menerima permintaan baru dan menyelesaikan yang sedang berjalan, scheduler tidak memulai tugas baru, dan queue tidak mengambil pekerjaan baru. Backup yang sedang berjalan diberi waktu 10 menit untuk selesai. Salinan yang sedang berjalan dihentikan setelah 30 detik, lalu berlanjut sendiri dari file yang belum sampai begitu prosesnya menyala lagi. Yang lebih lama dihentikan dan tercatat gagal begitu queue menyala lagi, lalu jalan lagi di jadwal berikutnya. `db:backup` yang dihentikan dengan Ctrl+C, SIGTERM, atau karena sesi SSH-nya tertutup langsung tercatat gagal, kecuali saat menyalin ke penyimpanan kedua: backup-nya tetap berhasil dan queue mencoba salinannya lagi.
 
 Pembaruan bisa mengubah cara kerja backup. Yang perlu diketahui ada di [docs/penyimpanan.md](docs/penyimpanan.md#pembaruan-dari-versi-sebelumnya), misalnya bahwa penghapusan otomatis kini selalu menyisakan tiga backup terbaru yang berhasil.
 
@@ -294,7 +305,7 @@ docker run --rm -v layer8_storage:/data -v "$PWD":/in debian:trixie-slim tar xzf
 docker compose up -d
 ```
 
-Dengan systemd, pulihkan database ke `DATABASE_URL` yang baru dan salin `storage` ke `/opt/layer8/storage` milik pengguna `layer8`, baru nyalakan ketiga unit-nya.
+Dengan systemd, pulihkan database ke `DATABASE_URL` yang baru dan salin `storage` ke `/opt/layer8/storage` milik pengguna `layer8`, baru nyalakan keempat unit-nya.
 
 Sesudah menyala, Layer8 menyesuaikan tabelnya kalau versinya lebih baru dari cadangannya, dan sinkronisasi berikutnya mengejar yang berubah selama Layer8 mati. Cara memulihkan database yang di-backup Layer8 ada di [docs/pemulihan.md](docs/pemulihan.md).
 

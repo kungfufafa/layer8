@@ -61,6 +61,7 @@ pub mod self_backups;
 pub mod server_connections;
 pub mod settings;
 pub mod setup;
+pub mod storage_transfers;
 pub mod subdomains;
 pub mod subscriptions;
 pub mod syncs;

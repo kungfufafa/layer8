@@ -2,13 +2,13 @@ use laravel::queue::{Queueable, job};
 
 use crate::actions::Side;
 use crate::actions::{
-    back_up, back_up_self, check_destination, copy_backup, deliver_due, evaluate, fail_backup, fail_copy,
-    fail_evaluation, fail_restore, fail_self_backup, fail_test, finish_rclone_installation, restore_files, start_copy,
-    stop_rclone_installation, test_backup,
+    back_up, back_up_self, check_destination, copy_backup, copy_files, deliver_due, evaluate, fail_backup, fail_copy,
+    fail_evaluation, fail_restore, fail_self_backup, fail_test, fail_transfer, finish_rclone_installation,
+    restore_files, start_copy, stop_rclone_installation, test_backup,
 };
 use crate::models::{
     BACKUP_TIMEOUT_HOURS, Backup, BackupCopy, BackupDestination, Evaluation, FileRestore, NotificationChannel,
-    SelfBackup,
+    SelfBackup, StorageTransfer,
 };
 
 /// Copies every database of a plan.
@@ -78,6 +78,27 @@ impl CopyBackup {
 
     async fn failed(self, error: &laravel::Error) -> laravel::Result<()> {
         fail_copy(self.copy, error).await
+    }
+}
+
+/// Copies files from one storage to another, on a queue of its own, so that a large copy never holds up a backup.
+#[derive(Queueable)]
+pub struct CopyFiles {
+    pub transfer: StorageTransfer,
+}
+
+#[job(queue = "copies", unique_for = 25.hours(), timeout = 24.hours())]
+impl CopyFiles {
+    fn unique_id(&self) -> u64 {
+        self.transfer.id
+    }
+
+    async fn handle(self) -> laravel::Result<()> {
+        copy_files(self.transfer).await
+    }
+
+    async fn failed(self, error: &laravel::Error) -> laravel::Result<()> {
+        fail_transfer(self.transfer, error).await
     }
 }
 

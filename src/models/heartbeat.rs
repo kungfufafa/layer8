@@ -23,6 +23,8 @@ pub enum Process {
     Scheduler,
     Worker,
     Web,
+    /// The worker of copies between storages, which a large copy keeps busy for hours.
+    Copier,
 }
 
 impl Heartbeat {
@@ -58,6 +60,7 @@ impl Process {
             Self::Scheduler => "schedule:work",
             Self::Worker => "queue:work",
             Self::Web => "serve",
+            Self::Copier => "queue:work --queue=copies",
         }
     }
 
@@ -69,18 +72,17 @@ impl Process {
             .any(|heartbeat| heartbeat.is_recent() && heartbeat.running_since <= stopping_point())
     }
 
-    /// The ones that stopped or never ran.
+    /// The ones that stopped or never ran. The worker of copies came later than the others, and only counts once it
+    /// ran, so that an update doesn't call one missing that nobody set up yet. A copy that waits for it says so.
     pub fn stopped(heartbeats: &[Heartbeat]) -> Vec<Self> {
         let has_witness = Self::has_witness(heartbeats);
-        let is_running = |process: Self| {
-            heartbeats
-                .iter()
-                .any(|heartbeat| heartbeat.process == process && heartbeat.is_recent())
-        };
+        let beat = |process: Self| heartbeats.iter().find(|heartbeat| heartbeat.process == process);
+        let is_expected = |process: Self| process != Self::Copier || beat(process).is_some();
 
-        [Self::Scheduler, Self::Worker, Self::Web]
+        [Self::Scheduler, Self::Worker, Self::Web, Self::Copier]
             .into_iter()
-            .filter(|process| has_witness && !is_running(*process))
+            .filter(|process| has_witness && is_expected(*process))
+            .filter(|process| !beat(*process).is_some_and(Heartbeat::is_recent))
             .collect()
     }
 }

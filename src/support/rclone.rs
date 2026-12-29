@@ -2,6 +2,7 @@
 
 mod files;
 mod place;
+mod transfer;
 
 use std::collections::BTreeMap;
 use std::env::{self, consts};
@@ -22,6 +23,7 @@ use crate::support::ssh::private_file;
 
 pub use files::{Failure, FileEntry, Found, StoragePath, too_large};
 pub use place::{Alignment, Host, Place, names_of};
+pub use transfer::{Copying, Pair, Said, Side, Stats};
 
 /// The options of `rclone`, as the environment variables that it reads them from.
 const OPTIONS: [(&str, &str); 7] = [
@@ -536,11 +538,7 @@ impl Storage {
     }
 
     fn plain_path(&self, path: &str) -> String {
-        if self.root.ends_with([':', '/']) {
-            format!("{}{path}", self.root)
-        } else {
-            format!("{}/{path}", self.root)
-        }
+        joined(&self.root, path)
     }
 
     fn rclone<const N: usize>(&self, arguments: [&str; N]) -> Process {
@@ -618,6 +616,14 @@ pub fn stored(path: &str, is_encrypted: bool) -> String {
     match is_encrypted {
         true => format!("{path}{ENCRYPTED_SUFFIX}"),
         false => path.to_owned(),
+    }
+}
+
+/// A path below where a place is looked through, as `rclone` reads it.
+fn joined(root: &str, path: &str) -> String {
+    match root.ends_with([':', '/']) {
+        true => format!("{root}{path}"),
+        false => format!("{root}/{path}"),
     }
 }
 
@@ -758,6 +764,28 @@ pub fn reaches_this_computer(config: &str) -> bool {
     })
 }
 
+/// Whether settings lead to a place that they don't name with a section of their own: one described in the value
+/// itself, such as `:sftp,host=nas:folder`, or a name of one letter, which `rclone` reads as a drive on Windows.
+/// Where such a place is can't be told, so neither can the backups behind it.
+pub fn leads_to_an_unnamed_place(config: &str) -> bool {
+    let is_unnamed = |reference: &str| {
+        let place = match reference.starts_with(':') {
+            true => reference,
+            false => reference.split_once('=').map_or(reference, |(_, place)| place),
+        };
+
+        place.starts_with(':') || place.split_once(':').is_some_and(|(name, _)| name.chars().count() == 1)
+    };
+
+    sections(config).values().any(|settings| {
+        ["remote", "upstreams"]
+            .iter()
+            .filter_map(|key| settings.get(*key))
+            .flat_map(|value| value.split_whitespace())
+            .any(is_unnamed)
+    })
+}
+
 /// Replaces settings of the only place in them, or adds them.
 pub fn with_settings(config: &str, settings: &[(&str, &str)]) -> String {
     let keys: Vec<&str> = settings.iter().map(|(key, _)| *key).collect();
@@ -880,6 +908,13 @@ pub fn is_missing(failure: &str) -> bool {
         .any(|reason| failure.contains(reason))
 }
 
+/// Whether a place said that it has no room left.
+pub fn says_full(failure: &str) -> bool {
+    ["storageQuotaExceeded", "No space left", "QuotaExceeded"]
+        .iter()
+        .any(|reason| failure.contains(reason))
+}
+
 fn is_undecryptable(failure: &str) -> bool {
     [
         "failed to authenticate decrypted block",
@@ -942,7 +977,7 @@ pub fn explain(errors: &str) -> String {
         lang::get!("It couldn't be reached.")
     } else if mentions(&["NoSuchBucket"]) {
         lang::get!("This bucket doesn't exist.")
-    } else if mentions(&["storageQuotaExceeded", "No space left", "QuotaExceeded"]) {
+    } else if says_full(line) {
         lang::get!("There's no space left.")
     } else if is_undecryptable(line) {
         return lang::get!("Its key doesn't open this backup, or the file is cut short.");

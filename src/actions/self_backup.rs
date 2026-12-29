@@ -353,7 +353,7 @@ pub async fn restore_self(
 
     if !running.is_empty() && !ignore_heartbeats {
         return Ok(Err(lang::get!(
-            "Web, queue, or scheduler still runs (:processes). Stop them first, then try again five minutes later. When they're stopped already, add --ignore-heartbeats.",
+            "Web, queue, copies, or scheduler still runs (:processes). Stop them first, then try again five minutes later. When they're stopped already, add --ignore-heartbeats.",
             processes = running.join(", ")
         )));
     }
@@ -843,6 +843,7 @@ async fn still_running() -> laravel::Result<Vec<&'static str>> {
     Ok([
         (Process::Web, "web"),
         (Process::Worker, "queue"),
+        (Process::Copier, "copies"),
         (Process::Scheduler, "scheduler"),
     ]
     .into_iter()
