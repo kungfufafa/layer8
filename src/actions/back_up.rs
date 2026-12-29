@@ -1,20 +1,45 @@
+use std::sync::LazyLock;
+
 use laravel::lang;
 use laravel::model::{create, update};
 use laravel::prelude::*;
+use regex::Regex;
 
 use crate::actions::backup_plans::describe_plan;
-use crate::actions::{Aged, copy_after_backup, crypt_key, delete_copy, delete_files_at, expired, open_storage};
+use crate::actions::{
+    Aged, copy_after_backup, crypt_key, delete_copy, delete_files_at, end_stale_restores, expired, open_storage,
+};
 use crate::jobs::{BackUp, TestBackup};
 use crate::models::{
-    Backup, BackupCopy, BackupDestination, BackupFile, BackupPlan, BackupStatus, Change, ChangeAction, ComputeNode,
-    CopyStatus, DataResource, DataStore, ServerConnection, SshKey,
+    Backup, BackupCopy, BackupDestination, BackupFile, BackupFiles, BackupPlace, BackupPlan, BackupSource,
+    BackupStatus, Change, ChangeAction, ComputeNode, CopyStatus, DataResource, DataStore, Engine, FileRestore,
+    ServerConnection, SshKey,
 };
-use crate::sources::{FoundDatabase, dump_script, find_databases, restore_script};
-use crate::support::rclone::{Storage, stored};
-use crate::support::ssh::{Session, quote};
+use crate::sources::{
+    COUNT_SCRIPT, FoundDatabase, Place, archive_failure, as_root, dump_script, entries, find_databases,
+    nothing_to_archive, paths_archive_script, remark, restore_script, tar_failure, volume_archive_script,
+};
+use crate::support::rclone::{Storage, explain, stored};
+use crate::support::ssh::{Login, Session, quote};
 
 /// How often a plan's backups are tried out.
 const TEST_EVERY_DAYS: i64 = 30;
+
+/// The name that a backup of a database gets in its folder: the database, when it began, and a number when two
+/// names would be one, as [`Route::copy`] writes it.
+static DUMP_NAME: LazyLock<Regex> = LazyLock::new(|| {
+    let extensions = [Engine::Postgres, Engine::Mysql].map(|engine| regex::escape(engine.extension()));
+
+    Regex::new(&format!(
+        r"(?i)^(.+)-\d{{4}}-\d{{2}}-\d{{2}}-\d{{6}}(?:-\d+)?\.(?:{})$",
+        extensions.join("|")
+    ))
+    .expect("the pattern is valid")
+});
+
+/// The name that an archive of files or of a volume gets in its folder: its data store and when it began.
+static ARCHIVE_NAME: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)^(.+)-\d{4}-\d{2}-\d{2}-\d{6}\.tar\.gz$").expect("the pattern is valid"));
 
 /// What it takes to copy between a server and a destination.
 struct Route {
@@ -23,7 +48,9 @@ struct Route {
     destination: BackupDestination,
     storage: Storage,
     session: Session,
-    /// The databases that are there right now.
+    /// The name of the server.
+    server: String,
+    /// The databases that are there right now, for a plan that backs up databases.
     databases: Vec<FoundDatabase>,
     /// The folder of the server in the destination.
     folder: String,
@@ -43,6 +70,7 @@ pub async fn start_backup(plan: &BackupPlan) -> laravel::Result<bool> {
     Ok(true)
 }
 
+/// Starts the backups whose time has come, and ends the restores that nothing finishes anymore.
 pub async fn start_due_backups() -> laravel::Result<()> {
     for plan in BackupPlan::query().order_by(BackupPlan::id).get().await? {
         if plan.is_due(plan.latest_backup().await?.as_ref())? {
@@ -50,7 +78,7 @@ pub async fn start_due_backups() -> laravel::Result<()> {
         }
     }
 
-    Ok(())
+    end_stale_restores().await
 }
 
 pub async fn back_up(mut backup: Backup) -> laravel::Result<()> {
@@ -58,26 +86,19 @@ pub async fn back_up(mut backup: Backup) -> laravel::Result<()> {
         Ok(route) => route,
         Err(failure) => return finish(&mut backup, Some(failure)).await,
     };
-    let mut failures = Vec::new();
-
-    if route.databases.is_empty() {
-        failures.push(lang::get!("There are no databases to back up."));
-    }
-
-    for database in &route.databases {
-        match route.copy(&backup, database).await {
-            Ok(file) => {
-                let mut files = backup.files.clone();
-                files.0.push(file);
-                update!(backup { files }).await?;
-            }
-            Err(failure) => failures.push(format!("{}: {failure}", database.name)),
+    let failure = match &route.plan.source {
+        BackupSource::Database(place) => route.dump(&mut backup, place).await?,
+        BackupSource::Paths { paths, leave_out } => {
+            route
+                .archive(&mut backup, &paths_archive_script(paths, leave_out))
+                .await?
         }
-    }
+        BackupSource::Volume { name } => route.archive(&mut backup, &volume_archive_script(name)).await?,
+    };
 
     record_databases(&route).await?;
-    let is_complete = failures.is_empty();
-    finish(&mut backup, (!is_complete).then(|| failures.join("\n"))).await?;
+    let is_complete = failure.is_none();
+    finish(&mut backup, failure).await?;
 
     if is_complete {
         copy_after_backup(&backup, &route.plan).await?;
@@ -112,22 +133,13 @@ pub async fn start_test(mut backup: Backup, side: Side) -> laravel::Result<()> {
     Ok(())
 }
 
-/// Restores every file of a backup, each into a temporary database next to the real one.
+/// Tries out every file of a backup: a database is restored into a temporary one next to the real one, and an
+/// archive is read back whole.
 pub async fn test_backup(mut backup: Backup, side: Side) -> laravel::Result<()> {
-    let failures = match open(&backup, side).await? {
-        Err(failure) => vec![failure],
-        Ok(route) => {
-            let mut failures = Vec::new();
-
-            for file in &backup.files.0 {
-                if let Err(failure) = route.try_out(file).await {
-                    failures.push(format!("{}: {failure}", file.database));
-                }
-            }
-            route.keep_config().await?;
-
-            failures
-        }
+    let plan = BackupPlan::find_or_fail(backup.backup_plan_id).await?;
+    let failures = match &plan.source {
+        BackupSource::Database(place) => try_out_dumps(&backup, side, place).await?,
+        BackupSource::Paths { .. } | BackupSource::Volume { .. } => read_back(&backup, side).await?,
     };
     let has_passed = failures.is_empty();
     let failure = (!has_passed).then(|| match side {
@@ -137,7 +149,6 @@ pub async fn test_backup(mut backup: Backup, side: Side) -> laravel::Result<()> 
     finish_test(&mut backup, failure).await?;
 
     if has_passed {
-        let plan = BackupPlan::find_or_fail(backup.backup_plan_id).await?;
         let mut store = DataStore::find_or_fail(plan.data_store_id).await?;
         let today = laravel::now().in_tz(&plan.timezone)?.date();
         update!(store {
@@ -147,6 +158,61 @@ pub async fn test_backup(mut backup: Backup, side: Side) -> laravel::Result<()> 
     }
 
     Ok(())
+}
+
+async fn try_out_dumps(backup: &Backup, side: Side, place: &Place) -> laravel::Result<Vec<String>> {
+    let route = match open(backup, side).await? {
+        Ok(route) => route,
+        Err(failure) => return Ok(vec![failure]),
+    };
+    let mut failures = Vec::new();
+
+    for file in &backup.files.0 {
+        if let BackupFile::Dump { database, path, .. } = file
+            && let Err(failure) = route.try_out(place, database, path).await
+        {
+            failures.push(format!("{database}: {failure}"));
+        }
+    }
+    route.keep_config().await?;
+
+    Ok(failures)
+}
+
+/// Reads every archive of a backup back from its storage, on this computer, and counts what it holds against
+/// what the backup counted. That needs nothing of the server.
+async fn read_back(backup: &Backup, side: Side) -> laravel::Result<Vec<String>> {
+    let (mut destination, storage) = match kept_at(backup, side).await? {
+        Ok(kept) => kept,
+        Err(failure) => return Ok(vec![failure]),
+    };
+    let mut failures = Vec::new();
+
+    for file in &backup.files.0 {
+        if let BackupFile::Archive { path, entries, .. } = file
+            && let Err(failure) = count(&storage, path, *entries).await
+        {
+            failures.push(failure);
+        }
+    }
+    destination.keep_config(&storage).await?;
+
+    Ok(failures)
+}
+
+async fn count(storage: &Storage, path: &str, counted: u64) -> Result<(), String> {
+    let command = ["sh", "-c", COUNT_SCRIPT].map(str::to_owned).to_vec();
+    let read = storage.send(path, command, |_, said| tar_failure(said)).await?;
+
+    match read.trim().parse::<u64>() {
+        Ok(read) if read == counted => Ok(()),
+        Ok(read) => Err(lang::get!(
+            "The archive holds :read entries, but the backup counted :counted.",
+            read = read,
+            counted = counted
+        )),
+        Err(_) => Err(lang::get!("The archive couldn't be read.")),
+    }
 }
 
 /// Records that a backup didn't get to its end, such as when the computer was turned off.
@@ -205,82 +271,198 @@ async fn open(backup: &Backup, side: Side) -> laravel::Result<Result<Route, Stri
 
     let login = connection.login();
     let private_key = SshKey::current().await?.decrypted()?;
-    let found = match find_databases(&login, &private_key).await {
-        Ok(found) => found,
-        Err(failure) => return Ok(Err(failure.explain_server(&server.name))),
+    let databases = match plan.place() {
+        Some(place) => match databases_at(&login, &private_key, place, &server.name).await {
+            Ok(databases) => databases,
+            Err(failure) => return Ok(Err(failure)),
+        },
+        None => Vec::new(),
     };
-
-    let place = plan.place();
-    let Some(found) = found.into_iter().find(|store| store.place == place) else {
-        return Ok(Err(lang::get!(
-            ":engine wasn't found on :server.",
-            engine = plan.engine.name(),
-            server = server.name
-        )));
-    };
-
-    if found.version.is_none() {
-        return Ok(Err(lang::get!(
-            ":engine didn't let Layer8 in on :server.",
-            engine = plan.engine.name(),
-            server = server.name
-        )));
-    }
-
     let (destination, storage) = match kept_at(backup, side).await? {
         Ok(kept) => kept,
         Err(failure) => return Ok(Err(failure)),
     };
     let store = DataStore::find_or_fail(plan.data_store_id).await?;
+    // Names of files and volumes can look alike once they're names of folders, which the id of the store keeps
+    // apart. Dumps keep the folders that they always had...
+    let folder = match plan.place() {
+        Some(_) => format!("{}/{}", file_name(&server.name), file_name(&store.name)),
+        None => format!("{}/{}-{}", file_name(&server.name), file_name(&store.name), store.id),
+    };
 
     Ok(Ok(Route {
         storage,
         session: Session::open(&login, &private_key)?,
-        databases: found.databases,
-        folder: format!("{}/{}", file_name(&server.name), file_name(&store.name)),
+        server: server.name.clone(),
+        databases,
+        folder,
         plan,
         store,
         destination,
     }))
 }
 
+/// The databases at a place on a server right now.
+async fn databases_at(
+    login: &Login,
+    private_key: &str,
+    place: &Place,
+    server: &str,
+) -> Result<Vec<FoundDatabase>, String> {
+    let found = find_databases(login, private_key)
+        .await
+        .map_err(|failure| failure.explain_server(server))?;
+    let Some(found) = found.into_iter().find(|store| store.place == *place) else {
+        return Err(lang::get!(
+            ":engine wasn't found on :server.",
+            engine = place.engine.name(),
+            server = server
+        ));
+    };
+
+    if found.version.is_none() {
+        return Err(lang::get!(
+            ":engine didn't let Layer8 in on :server.",
+            engine = place.engine.name(),
+            server = server
+        ));
+    }
+
+    Ok(found.databases)
+}
+
 impl Route {
-    async fn copy(&self, backup: &Backup, database: &FoundDatabase) -> Result<BackupFile, String> {
-        let started_at = backup
-            .started_at
-            .in_tz(&self.plan.timezone)
-            .map_err(|error| error.to_string())?;
-        let name = file_name(&database.name);
-        let stem = format!(
-            "{}/{name}/{name}-{}",
+    /// Copies every database into a file of its own, and says why those that failed did.
+    async fn dump(&self, backup: &mut Backup, place: &Place) -> laravel::Result<Option<String>> {
+        let mut failures = Vec::new();
+
+        if self.databases.is_empty() {
+            failures.push(lang::get!("There are no databases to back up."));
+        } else {
+            self.remember_folder().await?;
+        }
+
+        for database in &self.databases {
+            match self.copy(backup, place, database).await {
+                Ok(file) => {
+                    let mut files = backup.files.clone();
+                    files.0.push(file);
+                    update!(backup { files }).await?;
+                }
+                Err(failure) => failures.push(format!("{}: {failure}", database.name)),
+            }
+        }
+
+        Ok((!failures.is_empty()).then(|| failures.join("\n")))
+    }
+
+    /// Keeps one archive of the files that the plan backs up, which a script prints on the server.
+    async fn archive(&self, backup: &mut Backup, script: &str) -> laravel::Result<Option<String>> {
+        let path = format!(
+            "{}/{}-{}.tar.gz",
             self.folder,
-            started_at.strftime("%Y-%m-%d-%H%M%S")
+            file_name(&self.store.name),
+            self.moment(backup)?
         );
-        let extension = self.plan.engine.extension();
+        let command = self.command(&as_root(script));
+        self.remember_folder().await?;
+        let received = self
+            .storage
+            .receive(command, &path, |status, said| {
+                archive_failure(status, said, &self.server)
+            })
+            .await;
+
+        let received = match received {
+            Ok(received) => received,
+            Err(failure) => return Ok(Some(failure)),
+        };
+
+        let entries = match entries(&received.said) {
+            Some(entries) if entries > 0 && received.size > 0 => entries,
+            counted => {
+                let _ = self
+                    .storage
+                    .delete(&stored(&path, backup.encryption_key_id.is_some()))
+                    .await;
+
+                return Ok(Some(match counted {
+                    Some(_) => nothing_to_archive(&self.server),
+                    None => lang::get!(
+                        "Layer8 couldn't tell what tar on :server put into the archive, so it wasn't kept. Layer8 needs GNU tar there (on Alpine: apk add tar).",
+                        server = self.server
+                    ),
+                }));
+            }
+        };
+        let files = BackupFiles(vec![BackupFile::Archive {
+            path,
+            size: received.size,
+            entries,
+            remark: remark(&received.said),
+        }]);
+        update!(backup { files }).await?;
+
+        Ok(None)
+    }
+
+    /// Remembers the folder of the server at the storage, which is about to hold a backup.
+    async fn remember_folder(&self) -> laravel::Result<()> {
+        match self.folder.split('/').next() {
+            Some(server) => BackupPlace::remember(self.destination.id, server).await,
+            None => Ok(()),
+        }
+    }
+
+    /// When a backup started, as its files are named.
+    fn moment(&self, backup: &Backup) -> laravel::Result<String> {
+        Ok(backup
+            .started_at
+            .in_tz(&self.plan.timezone)?
+            .strftime("%Y-%m-%d-%H%M%S")
+            .to_string())
+    }
+
+    async fn copy(&self, backup: &Backup, place: &Place, database: &FoundDatabase) -> Result<BackupFile, String> {
+        let moment = self.moment(backup).map_err(|error| error.to_string())?;
+        let name = file_name(&database.name);
+        let stem = format!("{}/{name}/{name}-{moment}", self.folder);
+        let extension = place.engine.extension();
         let mut path = format!("{stem}.{extension}");
 
         // Names that are only different in case or punctuation would replace each other...
         for number in 2.. {
-            if !backup.files.0.iter().any(|file| file.path.eq_ignore_ascii_case(&path)) {
+            if !backup
+                .files
+                .0
+                .iter()
+                .any(|file| file.path().eq_ignore_ascii_case(&path))
+            {
                 break;
             }
 
             path = format!("{stem}-{number}.{extension}");
         }
 
-        let script = dump_script(&self.plan.place(), &database.name);
-        let size = self.storage.receive(self.command(&script), &path).await?;
+        let script = dump_script(place, &database.name);
+        let received = self
+            .storage
+            .receive(self.command(&script), &path, |_, said| explain(said))
+            .await?;
 
-        Ok(BackupFile {
+        Ok(BackupFile::Dump {
             database: database.name.clone(),
             path,
-            size,
+            size: received.size,
         })
     }
 
-    async fn try_out(&self, file: &BackupFile) -> Result<(), String> {
-        let script = restore_script(&self.plan.place(), &file.database);
-        let tables = self.storage.send(&file.path, self.command(&script)).await?;
+    async fn try_out(&self, place: &Place, database: &str, path: &str) -> Result<(), String> {
+        let script = restore_script(place, database);
+        let tables = self
+            .storage
+            .send(path, self.command(&script), |_, said| explain(said))
+            .await?;
 
         match tables.trim().parse::<u64>() {
             Ok(_) => Ok(()),
@@ -334,12 +516,7 @@ pub async fn kept_at(backup: &Backup, side: Side) -> laravel::Result<Result<(Bac
     let (destination_id, key_id) = match side {
         Side::First => (backup.backup_destination_id, backup.encryption_key_id),
         Side::Copy => {
-            let copy = BackupCopy::query()
-                .filter(BackupCopy::backup_id.eq(backup.id))
-                .filter(BackupCopy::status.eq(CopyStatus::Succeeded))
-                .first()
-                .await?;
-            let Some(copy) = copy else {
+            let Some(copy) = BackupCopy::arrived_of(backup).await? else {
                 return Ok(Err(lang::get!("This backup has no second copy.")));
             };
 
@@ -378,6 +555,7 @@ async fn delete_expired(route: &Route) -> laravel::Result<()> {
         .filter(Backup::backup_destination_id.is_in(storages))
         .filter(Backup::status.ne(BackupStatus::Running))
         .latest(Backup::started_at)
+        .latest(Backup::id)
         .get()
         .await?
         .into_iter()
@@ -401,9 +579,18 @@ async fn delete_expired(route: &Route) -> laravel::Result<()> {
         })
         .collect();
     let expired = expired(&aged);
+    let restoring: Vec<u64> = FileRestore::query()
+        .filter(FileRestore::status.eq(BackupStatus::Running))
+        .pluck(FileRestore::backup_id)
+        .await?;
+    // What is being read right now goes the next time...
+    let is_idle = |backup: &Backup| !backup.is_testing && !restoring.contains(&backup.id);
 
-    for backup in backups.into_iter().filter(|backup| expired.contains(&backup.id)) {
-        let files: Vec<String> = backup.files.0.iter().map(|file| file.path.clone()).collect();
+    for backup in backups
+        .into_iter()
+        .filter(|backup| expired.contains(&backup.id) && is_idle(backup))
+    {
+        let files: Vec<String> = backup.files.0.iter().map(|file| file.path().to_owned()).collect();
         let is_encrypted = backup.encryption_key_id.is_some();
 
         if !is_first(&backup) {
@@ -414,7 +601,7 @@ async fn delete_expired(route: &Route) -> laravel::Result<()> {
         }
 
         if let Some(at) = copy_of(&backup, &copies)
-            && !delete_copy(copies.remove(at), &files, false).await?
+            && !delete_copy(copies.remove(at)).await?
         {
             continue;
         }
@@ -452,8 +639,26 @@ async fn is_test_due(plan: &BackupPlan) -> laravel::Result<bool> {
     Ok(!was_tested)
 }
 
+/// Whether a file has the name that a backup of a database gets, in the folder of that database. It tells a
+/// backup that Layer8 forgot about, such as of a plan that was removed before Layer8 remembered its folders.
+pub(crate) fn is_dump(folder: &str, name: &str) -> bool {
+    DUMP_NAME
+        .captures(name)
+        .is_some_and(|found| found[1].eq_ignore_ascii_case(folder))
+}
+
+/// Whether a file has the name that an archive of files or of a volume gets, in the folder of its data store,
+/// which ends in the store's number.
+pub(crate) fn is_archive(folder: &str, name: &str) -> bool {
+    ARCHIVE_NAME.captures(name).is_some_and(|found| {
+        folder
+            .rsplit_once('-')
+            .is_some_and(|(store, id)| store.eq_ignore_ascii_case(&found[1]) && id.parse::<u64>().is_ok())
+    })
+}
+
 /// Makes a name safe to use as a file's, at every kind of destination.
-fn file_name(name: &str) -> String {
+pub(crate) fn file_name(name: &str) -> String {
     let words: Vec<&str> = name
         .split(|character: char| !character.is_alphanumeric() && !matches!(character, '_' | '.'))
         .filter(|word| !word.is_empty())

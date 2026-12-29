@@ -16,7 +16,7 @@ use crate::models::SyncFailure;
 pub const SSH_PORT: u16 = 22;
 
 /// The exit code for when the program doesn't get to run anything on the server.
-const NOT_CONNECTED: i32 = 255;
+pub const NOT_CONNECTED: i32 = 255;
 
 #[derive(Clone, Debug)]
 pub struct Login {
@@ -133,7 +133,7 @@ pub fn generate_key(comment: &str) -> laravel::Result<(String, String)> {
     ))
 }
 
-fn failure(reason: &str) -> SyncFailure {
+pub fn failure(reason: &str) -> SyncFailure {
     if reason.contains("Host key verification failed") {
         SyncFailure::Untrusted
     } else if reason.contains("Permission denied") || reason.contains("Too many authentication failures") {

@@ -100,7 +100,8 @@ impl Graph {
         }
     }
 
-    fn seen_by(whole: Arc<Self>, access: &Clearance) -> Self {
+    /// What someone may see of the whole inventory.
+    pub fn seen_by(whole: Arc<Self>, access: &Clearance) -> Self {
         let mut graph = match &access.limits {
             Some(limits) => Self::part(whole, limits),
             None => Arc::unwrap_or_clone(whole),
@@ -323,6 +324,13 @@ impl Graph {
         let hidden = self.hidden_names(limited);
 
         (change.summary, change.subject_name) = self.retold(&change, item, gone);
+        if change.subject_type == Some(SubjectType::Window)
+            && let Some(Json(fields)) = &mut change.diff
+        {
+            for field in fields.iter_mut() {
+                (field.hidden, field.before, field.after) = (true, Value::Null, Value::Null);
+            }
+        }
         if item.is_some_and(|key| is_shared(&limited.whole, &limited.projects, key))
             && let Some(Json(fields)) = &mut change.diff
         {
@@ -361,6 +369,10 @@ impl Graph {
     /// What a change says, and what its subject is called, from nothing but what it's about: an item
     /// by its name here, or by its own name when a deletion of theirs took it away, else by its kind.
     fn retold(&self, change: &Change, item: Option<EntityKey>, gone: &HashMap<EntityKey, String>) -> (String, String) {
+        // A window's summary names only what it's for, which the reader sees, and its times, never its reason.
+        if change.subject_type == Some(SubjectType::Window) && item.is_some() {
+            return (change.summary.clone(), String::new());
+        }
         let kind = |entity_type: EntityType| lang::get!("a :kind", kind = entity_type.label());
         let start = item
             .map(|key| self.label(key))
@@ -396,6 +408,14 @@ impl Graph {
             }
             (Some(SubjectType::User), _) => (lang::get!("someone"), String::new(), false),
             (Some(SubjectType::Channel), _) => (lang::get!("a channel"), String::new(), false),
+            (Some(SubjectType::Window), _) => {
+                let name = start.unwrap_or_else(|| lang::get!("everything"));
+                (
+                    lang::get!("a maintenance window for :name", name = name),
+                    String::new(),
+                    false,
+                )
+            }
             (None, Some(entity_type)) if change.entity_id.is_none() => (
                 lang::get!("several :kind", kind = entity_type.label()),
                 String::new(),
@@ -407,7 +427,13 @@ impl Graph {
             },
             (None, None) => (lang::get!("something"), String::new(), false),
         };
-        let sentence = said(change.action, &name);
+        // What is deleted at a storage is a file or a folder in it, and never the storage itself...
+        let sentence = match (change.subject_type, change.action) {
+            (Some(SubjectType::Storage), ChangeAction::Delete) => {
+                lang::get!("A file or folder was deleted from :name.", name = name)
+            }
+            _ => said(change.action, &name),
+        };
 
         match is_named {
             true => (sentence, subject),

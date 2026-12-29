@@ -10,17 +10,19 @@ use laravel::{cache, db, lang, str};
 use regex::Regex;
 use tempfile::TempDir;
 
+use crate::actions::copy_backup::delete_backup_file;
 use crate::actions::{
     Aged, crypt_key, delete_copy, delete_files_at, expired, key_file, open_storage, plan_copy_of_layer8,
 };
 use crate::jobs::BackUpLayer8;
 use crate::models::{
-    BackupCopy, BackupDestination, BackupStatus, CopyStatus, CryptKey, Heartbeat, Process, SelfBackup, SelfBackupPlan,
-    User,
+    BackupCopy, BackupDestination, BackupPlace, BackupStatus, CopyStatus, CryptKey, Heartbeat, Process, SelfBackup,
+    SelfBackupPlan, User,
 };
 use crate::support::credentials::{self, Unopened};
 use crate::support::own_database::{Database, Dump, Engine, close_to_others, private_folder};
-use crate::support::rclone::{ENCRYPTED_SUFFIX, Entry, Storage, section, stored};
+use crate::support::rclone::{ENCRYPTED_SUFFIX, Entry, Storage, is_missing, section, stored};
+use crate::support::ssh::quote;
 
 /// The folder of Layer8's own backups at a storage.
 pub const SELF_BACKUP_FOLDER: &str = "layer8";
@@ -38,6 +40,11 @@ static FILE_NAME: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^layer8-(\d{8}T\d{6}Z)-([0-9a-f]{12})-[0-9a-z]{6}\.(?:sqlite|sql)\.gz(\.bin)?$")
         .expect("the pattern is valid")
 });
+
+/// Whether a file has the name that Layer8 gives the backups of its own database.
+pub(crate) fn is_self_backup(name: &str) -> bool {
+    FILE_NAME.is_match(name)
+}
 
 /// A backup of Layer8's own database at a storage.
 pub struct SelfBackupFile {
@@ -167,13 +174,13 @@ pub async fn self_backup_destination(name: Option<&str>) -> laravel::Result<Resu
         .await?;
     let names = destinations
         .iter()
-        .map(|destination| destination.name.as_str())
+        .map(|destination| argument(&destination.name))
         .collect::<Vec<_>>()
         .join(", ");
 
     if destinations.is_empty() {
         return Ok(Err(lang::get!(
-            "There's no storage yet. Add one on the Backups page first."
+            "There's no storage yet. Add one on the Storages page first."
         )));
     }
 
@@ -245,9 +252,10 @@ pub async fn restore_self_from(
     };
     if !kept.iter().any(|entry| entry.name == name) {
         return Ok(Err(lang::get!(
-            "The backup :name isn't at :storage. db:backups --storage=:storage lists the backups that are there.",
+            "The backup :name isn't at :storage. db:backups --storage=:argument lists the backups that are there.",
             name = name,
-            storage = destination.name.clone()
+            storage = destination.name.clone(),
+            argument = argument(&destination.name)
         )));
     }
     let name = name
@@ -461,6 +469,9 @@ async fn upload_dump(
     let file = folder.path().join(&name);
     database.dump(&file).await?;
 
+    BackupPlace::remember(backup.backup_destination_id, SELF_BACKUP_FOLDER)
+        .await
+        .map_err(|error| error.to_string())?;
     // Saved before the file gets its name, so that a backup stopped right then still has its file deleted when it
     // expires. An encrypted one keeps the same path, from which its `.bin` and its `.key` are found.
     let path = format!("{SELF_BACKUP_FOLDER}/{name}");
@@ -511,11 +522,23 @@ async fn key_beside_at(
     match storage.read_plain(&file).await {
         Ok(encrypted) if !encrypted.trim().is_empty() => open_key(&encrypted),
         Ok(_) => Err(missing()),
+        // Some S3 servers answer a file that was deleted meanwhile by ending what they send too soon...
+        Err(failure) if is_missing(&failure) || failure.contains("unexpected EOF") => Err(missing()),
         Err(failure) => Err(lang::get!(
             "The key that lies next to the backup couldn't be read: :reason",
             reason = failure
         )),
     }
+}
+
+/// A name the way a shell takes it as one argument, in quotes where it needs them.
+fn argument(name: &str) -> String {
+    let is_plain = !name.is_empty()
+        && name
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || "-_.:/@+".contains(character));
+
+    if is_plain { name.to_owned() } else { quote(name) }
 }
 
 /// What `rclone crypt` says of a file that a key doesn't open, or that ends too soon, in the words of a person.
@@ -560,6 +583,11 @@ fn is_encrypted(file: &Path) -> Result<bool, String> {
 /// the key file beside it.
 async fn decrypt(file: &Path, key: Option<&str>) -> laravel::Result<Result<(TempDir, PathBuf), String>> {
     let encrypted = match key {
+        Some(key) if key.trim().is_empty() => {
+            return Ok(Err(lang::get!(
+                "The key given with --key is empty. Give the contents of the .key file that lies next to the backup at the storage."
+            )));
+        }
         Some(key) => key.to_owned(),
         None => match fs::read_to_string(key_beside(file)) {
             Ok(encrypted) if !encrypted.trim().is_empty() => encrypted,
@@ -653,6 +681,7 @@ async fn delete_expired(
         .filter(SelfBackup::is_inherited.eq(false))
         .filter(SelfBackup::status.ne(BackupStatus::Running))
         .latest(SelfBackup::started_at)
+        .latest(SelfBackup::id)
         .get()
         .await?;
     let ids: Vec<u64> = own.iter().map(|backup| backup.id).collect();
@@ -699,19 +728,14 @@ async fn delete_expired(
         }
 
         if let Some(at) = copy_of(&backup, &copies)
-            && !delete_copy(copies.remove(at), &files, true).await?
+            && !delete_copy(copies.remove(at)).await?
         {
             continue;
         }
 
-        let mut paths: Vec<String> = files.iter().map(|path| stored(path, is_encrypted)).collect();
-        if is_encrypted {
-            paths.extend(files.iter().map(|path| key_file(path)));
-        }
-
         let mut is_deleted = true;
-        for path in &paths {
-            if let Err(failure) = storage.delete(path).await {
+        for path in &files {
+            if let Err(failure) = delete_backup_file(storage, path, is_encrypted, true).await {
                 tracing::warn!(path, failure, "an expired backup of Layer8 couldn't be deleted");
                 is_deleted = false;
             }

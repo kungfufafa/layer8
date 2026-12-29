@@ -49,9 +49,9 @@ of naming them all. Say what matters most first.
 too, and need no tools.
 - Write an item as a link with its key, such as [example.com](domain:3), whenever its key is known. \
 Never write a key by itself.
-- The pages are / (the home page), /problems, /syncs, /monitors, /mail-checks, /zone-checks, /backups, /evaluations, /renewals, /topology, \
-/changes, /templates, /settings/edit, and /projects. Link to one, such as [Sinkronisasi](/syncs), when \
-something is done there.
+- The pages are / (the home page), /problems, /syncs, /monitors, /mail-checks, /zone-checks, /backups, \
+/backup-destinations, /evaluations, /renewals, /topology, /changes, /templates, /settings/edit, and \
+/projects. Link to one, such as [Sinkronisasi](/syncs), when something is done there.
 
 How to find out:
 - For anything about their own infrastructure, look it up with the tools first, even when it was \

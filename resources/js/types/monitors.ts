@@ -27,6 +27,8 @@ export interface Outage {
     reason: string;
     started_at: string;
     ended_at: string | null;
+    /** Whether it began in a maintenance window. */
+    is_planned: boolean;
 }
 
 export interface WatchedMonitor extends Monitor {
@@ -67,6 +69,8 @@ export interface Channel {
     failing_since: string | null;
     /** When what failed is tried again. */
     retry_at: string | null;
+    /** Whether anything waits to go out to it. */
+    is_waiting: boolean;
 }
 
 export interface KnownChat {

@@ -2,9 +2,9 @@ import { useForm } from '@inertiajs/react';
 import { IconExternalLink } from '@tabler/icons-react';
 import type { ComponentProps, ReactNode, SubmitEvent } from 'react';
 
-import type { Callbacks } from '@/components/backups/destination-row';
-import { GoogleSteps } from '@/components/backups/google-steps';
-import { MicrosoftSteps } from '@/components/backups/microsoft-steps';
+import type { Callbacks } from '@/components/storages/storage-card';
+import { GoogleSteps } from '@/components/storages/google-steps';
+import { MicrosoftSteps } from '@/components/storages/microsoft-steps';
 import { Choice, FormField } from '@/components/form-field';
 import { PasswordInput } from '@/components/password-input';
 import { SshKeyCommand } from '@/components/ssh-key-command';

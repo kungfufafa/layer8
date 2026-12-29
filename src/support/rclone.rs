@@ -1,5 +1,8 @@
 //! Keeps files at other places with the `rclone` program, which knows dozens of them.
 
+mod files;
+mod place;
+
 use std::collections::BTreeMap;
 use std::env::{self, consts};
 use std::fmt::Write;
@@ -16,6 +19,9 @@ use tempfile::{NamedTempFile, TempDir};
 use crate::config::services::Rclone;
 use crate::models::CryptKey;
 use crate::support::ssh::private_file;
+
+pub use files::{Failure, FileEntry, Found, StoragePath, too_large};
+pub use place::{Alignment, Host, Place, names_of};
 
 /// The options of `rclone`, as the environment variables that it reads them from.
 const OPTIONS: [(&str, &str); 7] = [
@@ -104,6 +110,14 @@ pub struct Usage {
     pub used: Option<u64>,
     pub free: Option<u64>,
     pub total: Option<u64>,
+}
+
+/// What a command handed over to be kept.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Received {
+    pub size: u64,
+    /// What the command said besides what it handed over.
+    pub said: String,
 }
 
 /// What `rclone about` tells. A Drive over its limit has less than nothing free.
@@ -213,37 +227,123 @@ impl Storage {
         }
     }
 
-    /// Keeps what a command prints, and returns its size. Nothing is kept under this path unless the
-    /// command succeeds.
-    pub async fn receive(&self, command: Vec<String>, path: &str) -> Result<u64, String> {
-        let notes = TempDir::new().map_err(|error| error.to_string())?;
+    /// Keeps what a command prints, and returns its size with what the command said besides. Nothing is kept
+    /// under this path unless the command succeeds. `explain` puts in words why the command didn't, from its exit
+    /// code and what it said.
+    pub async fn receive(
+        &self,
+        command: Vec<String>,
+        path: &str,
+        explain: impl FnOnce(Option<i32>, &str) -> String,
+    ) -> Result<Received, String> {
         let target = self.path(path);
         let partial = format!("{target}.partial");
+        let said = self.take_in(command, &partial, explain).await?;
+        self.name(&partial, &target).await?;
 
-        let received = match run(self.pipeline(RECEIVE, &partial, &notes, command)).await {
-            Ok(_) => ending(&notes),
+        Ok(Received {
+            size: self.size(&target).await?,
+            said,
+        })
+    }
+
+    /// Copies a file of another place here under the same name. `check` gets the size and the checksums of what
+    /// arrived, and the copy gets the name only when `check` accepts it, and never over what is there.
+    pub async fn copy_from(
+        &self,
+        source: &Storage,
+        path: &str,
+        check: impl FnOnce(u64, &BTreeMap<String, String>) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let target = self.path(path);
+        let partial = format!("{target}.partial");
+        self.take_in(source.reader(path), &partial, |_, said| explain(said))
+            .await?;
+
+        let checked = match self.stat_at(&partial).await {
+            Ok((size, checksums)) => check(size, &checksums),
             Err(failure) => Err(failure),
         };
-
-        if let Err(failure) = received {
+        if let Err(failure) = checked {
             let _ = run(self.rclone(["deletefile", &partial])).await;
             return Err(failure);
         }
 
-        run(self.rclone(["moveto", &partial, &target])).await?;
-        self.size(&target).await
+        self.name(&partial, &target).await
     }
 
-    /// Feeds a file to a command, and returns what the command prints.
-    pub async fn send(&self, path: &str, command: Vec<String>) -> Result<String, String> {
+    /// Whether a file here holds what the file of the same name at another place does, by reading both whole,
+    /// which also tells whether the key here opens it.
+    pub async fn holds_same(&self, source: &Storage, path: &str) -> Result<bool, String> {
+        let theirs = source.checksum(path).await?;
+        match self.checksum(path).await {
+            Ok(ours) => Ok(ours == theirs),
+            Err(failure) if is_undecryptable(&failure) => Ok(false),
+            Err(failure) => Err(failure),
+        }
+    }
+
+    /// Keeps what a command prints as `partial`, and returns what the command said besides. Nothing is left of it
+    /// when the command fails.
+    async fn take_in(
+        &self,
+        command: Vec<String>,
+        partial: &str,
+        explain: impl FnOnce(Option<i32>, &str) -> String,
+    ) -> Result<String, String> {
         let notes = TempDir::new().map_err(|error| error.to_string())?;
-        let result = run(self.pipeline(SEND, &self.path(path), &notes, command)).await;
+        let said = match run(self.pipeline(RECEIVE, partial, &notes, command)).await {
+            Ok(_) => match note(&notes, "status").trim().parse() {
+                Ok(0) => Ok(note(&notes, "errors")),
+                status => Err(explain(status.ok(), &note(&notes, "errors"))),
+            },
+            Err(failure) => Err(failure),
+        };
+
+        if said.is_err() {
+            let _ = run(self.rclone(["deletefile", partial])).await;
+        }
+
+        said
+    }
+
+    /// Gives what arrived as `partial` its name, unless something has that name already, which stays as it is.
+    async fn name(&self, partial: &str, target: &str) -> Result<(), String> {
+        let is_free = match self.file_size(target).await {
+            Ok(None) => Ok(()),
+            Ok(Some(_)) => Err(lang::get!(
+                "A file of the same name is already there, so nothing was replaced. Try again in a moment."
+            )),
+            Err(failure) => Err(failure),
+        };
+        if let Err(failure) = is_free {
+            let _ = run(self.rclone(["deletefile", partial])).await;
+            return Err(failure);
+        }
+
+        run(self.rclone(["moveto", partial, target])).await?;
+
+        Ok(())
+    }
+
+    /// Feeds a file to a command, and returns what the command prints. `explain` puts in words why the command
+    /// failed, from its exit code and what it said.
+    pub async fn send(
+        &self,
+        path: &str,
+        command: Vec<String>,
+        explain: impl FnOnce(Option<i32>, &str) -> String,
+    ) -> Result<String, String> {
+        let notes = TempDir::new().map_err(|error| error.to_string())?;
+        let result = ended(self.pipeline(SEND, &self.path(path), &notes, command)).await;
+        let refused = |result: &ProcessResult| explain(result.exit_code(), &result.error_output());
 
         match (result, ending(&notes)) {
             // The command stopped listening, and knows best why...
-            (Err(failure), Err(_)) if was_interrupted(&notes) => Err(failure),
-            (_, Err(failure)) => Err(failure),
-            (result, Ok(())) => Ok(result?.output().into_owned()),
+            (Ok(result), Err(_)) if !result.successful() && was_interrupted(&notes) => Err(refused(&result)),
+            (_, Err(failure)) | (Err(failure), _) => Err(failure),
+            (Ok(result), Ok(())) if !result.successful() => Err(refused(&result)),
+            (Ok(result), Ok(())) => Ok(result.output().into_owned()),
         }
     }
 
@@ -313,14 +413,30 @@ impl Storage {
             .into_owned())
     }
 
+    pub async fn has_plain_file(&self, path: &str) -> Result<bool, String> {
+        Ok(self.file_size(&self.plain_path(path)).await?.is_some())
+    }
+
+    pub async fn matches_size_and_key(&self, path: &str, size: u64) -> Result<bool, String> {
+        let target = self.path(path);
+        if self.file_size(&target).await? != Some(size) {
+            return Ok(false);
+        }
+        if !self.is_encrypted() {
+            return Ok(true);
+        }
+
+        match run(self.rclone(["cat", "--offset", "0", "--count", "1", &target])).await {
+            Ok(_) => Ok(true),
+            Err(failure) if is_undecryptable(&failure) => Ok(false),
+            Err(failure) => Err(failure),
+        }
+    }
+
     /// The size of a file, and its checksums of every kind that the place knows, which is none where it's
     /// encrypted.
     pub async fn stat(&self, path: &str) -> Result<(u64, BTreeMap<String, String>), String> {
-        let stat = run(self.rclone(["lsjson", "--stat", "--hash", &self.path(path)])).await?;
-
-        serde_json::from_slice(stat.output_bytes())
-            .map(|Stat { size, hashes }| (size, hashes))
-            .map_err(|error| error.to_string())
+        self.stat_at(&self.path(path)).await
     }
 
     /// A command that prints a file of this place, for a pipeline that keeps it at another one.
@@ -356,11 +472,42 @@ impl Storage {
         })
     }
 
-    async fn size(&self, target: &str) -> Result<u64, String> {
-        let stat = run(self.rclone(["lsjson", "--stat", target])).await?;
+    async fn stat_at(&self, target: &str) -> Result<(u64, BTreeMap<String, String>), String> {
+        let stat = run(self.rclone(["lsjson", "--stat", "--hash", "--files-only", target])).await?;
 
-        serde_json::from_slice(stat.output_bytes())
-            .map(|Stat { size, .. }| size)
+        serde_json::from_slice::<Option<Stat>>(stat.output_bytes())
+            .map_err(|error| error.to_string())?
+            .map(|Stat { size, hashes }| (size, hashes))
+            .ok_or_else(|| lang::get!("The backup isn't there anymore."))
+    }
+
+    /// The MD5 of what a file holds, read whole where it's kept.
+    async fn checksum(&self, path: &str) -> Result<String, String> {
+        let summed = run(self
+            .rclone(["hashsum", "md5", "--download", &self.path(path)])
+            .forever())
+        .await?;
+
+        summed
+            .output()
+            .split_whitespace()
+            .next()
+            .map(str::to_lowercase)
+            .ok_or_else(|| lang::get!("The backup isn't there anymore."))
+    }
+
+    async fn size(&self, target: &str) -> Result<u64, String> {
+        self.file_size(target)
+            .await?
+            .ok_or_else(|| lang::get!("The backup isn't there anymore."))
+    }
+
+    async fn file_size(&self, target: &str) -> Result<Option<u64>, String> {
+        // With --files-only a missing file is JSON null even on S3, where --stat alone reports a directory.
+        let stat = run(self.rclone(["lsjson", "--stat", "--files-only", target])).await?;
+
+        serde_json::from_slice::<Option<Stat>>(stat.output_bytes())
+            .map(|entry| entry.map(|file| file.size))
             .map_err(|error| error.to_string())
     }
 
@@ -589,6 +736,28 @@ pub fn is_unsafe(config: &str) -> bool {
     })
 }
 
+/// Whether settings reach the files of the computer that Layer8 runs on, by themselves or through another
+/// place, such as an alias of a folder there.
+pub fn reaches_this_computer(config: &str) -> bool {
+    let is_local = |reference: &str| match reference.split_once(':') {
+        None => true,
+        // A place described in the value itself, such as `:local:` or `:s3,provider=AWS:`...
+        Some(("", _)) => reference.starts_with(":local"),
+        // A drive letter on Windows...
+        Some((name, _)) => name.len() == 1,
+    };
+
+    sections(config).values().any(|settings| {
+        settings.get("type").is_some_and(|kind| kind == "local")
+            || ["remote", "upstreams"]
+                .iter()
+                .filter_map(|key| settings.get(*key))
+                .flat_map(|value| value.split_whitespace())
+                .map(|reference| reference.split_once('=').map_or(reference, |(_, place)| place))
+                .any(is_local)
+    })
+}
+
 /// Replaces settings of the only place in them, or adds them.
 pub fn with_settings(config: &str, settings: &[(&str, &str)]) -> String {
     let keys: Vec<&str> = settings.iter().map(|(key, _)| *key).collect();
@@ -651,9 +820,18 @@ pub fn sections(config: &str) -> Sections {
 }
 
 async fn run(process: Process) -> Result<ProcessResult, String> {
+    let result = ended(process).await?;
+
+    match result.successful() {
+        true => Ok(result),
+        false => Err(explain(&result.error_output())),
+    }
+}
+
+/// How a program ended, whatever its exit code, unless it didn't start or took too long.
+async fn ended(process: Process) -> Result<ProcessResult, String> {
     match process.run().await {
-        Ok(result) if result.successful() => Ok(result),
-        Ok(result) => Err(explain(&result.error_output())),
+        Ok(result) => Ok(result),
         Err(error) if is_not_installed(&error) => Err(lang::get!(
             "rclone isn't installed on the computer Layer8 runs on. rclone:install installs it."
         )),
@@ -662,22 +840,26 @@ async fn run(process: Process) -> Result<ProcessResult, String> {
     }
 }
 
-/// How the first command of a pipeline ended.
+/// How the first command of a pipeline ended, when that is `rclone`.
 fn ending(notes: &TempDir) -> Result<(), String> {
-    let read = |name: &str| fs::read_to_string(notes.path().join(name)).unwrap_or_default();
-
-    if read("status").trim() == "0" {
+    if note(notes, "status").trim() == "0" {
         Ok(())
     } else {
-        Err(explain(&read("errors")))
+        Err(explain(&note(notes, "errors")))
     }
 }
 
-/// Whether the first command of a pipeline only ended because the second one did.
-fn was_interrupted(notes: &TempDir) -> bool {
-    let errors = fs::read_to_string(notes.path().join("errors")).unwrap_or_default();
+/// What a pipeline wrote down about its first command.
+fn note(notes: &TempDir, name: &str) -> String {
+    fs::read_to_string(notes.path().join(name)).unwrap_or_default()
+}
 
-    errors.trim().is_empty() || errors.contains("broken pipe")
+/// Whether the first command of a pipeline only ended because the second one did: it said nothing, or it
+/// couldn't write to the second anymore, which each system words its own way.
+fn was_interrupted(notes: &TempDir) -> bool {
+    let errors = note(notes, "errors");
+
+    errors.trim().is_empty() || errors.contains("write /dev/stdout") || errors.contains("broken pipe")
 }
 
 fn is_on_path() -> bool {
@@ -692,14 +874,28 @@ fn is_not_installed(error: &laravel::Error) -> bool {
         .is_some_and(|error| error.kind() == io::ErrorKind::NotFound)
 }
 
-fn is_missing(failure: &str) -> bool {
+pub fn is_missing(failure: &str) -> bool {
     ["object not found", "directory not found", "file not found"]
         .iter()
         .any(|reason| failure.contains(reason))
 }
 
+fn is_undecryptable(failure: &str) -> bool {
+    [
+        "failed to authenticate decrypted block",
+        "file is too short to be encrypted",
+        "file has truncated block header",
+        "not an encrypted file",
+    ]
+    .iter()
+    .any(|reason| failure.contains(reason))
+        || failure.contains(&lang::get!(
+            "Its key doesn't open this backup, or the file is cut short."
+        ))
+}
+
 /// Puts what a program complained about in words, followed by its own.
-fn explain(errors: &str) -> String {
+pub fn explain(errors: &str) -> String {
     let line = errors.lines().rfind(|line| !line.trim().is_empty()).unwrap_or_default();
     let line = ["ERROR : ", "CRITICAL: ", "NOTICE: "]
         .iter()
@@ -748,6 +944,8 @@ fn explain(errors: &str) -> String {
         lang::get!("This bucket doesn't exist.")
     } else if mentions(&["storageQuotaExceeded", "No space left", "QuotaExceeded"]) {
         lang::get!("There's no space left.")
+    } else if is_undecryptable(line) {
+        return lang::get!("Its key doesn't open this backup, or the file is cut short.");
     } else if detail.is_empty() {
         return lang::get!("It stopped without saying why.");
     } else {

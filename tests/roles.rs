@@ -3,7 +3,7 @@ use std::future::IntoFuture;
 use app::actions::sync_accounts;
 use app::ai::agents::Assistant;
 use app::graph::Graph;
-use app::models::{Clearance, DnsRecord, EntityType, LinkedAccount, Role, Source, Subdomain, User};
+use app::models::{ApiToken, Clearance, DnsRecord, EntityType, LinkedAccount, Role, Source, Subdomain, User};
 use laravel::ai::Agent;
 use laravel::http::Method;
 use laravel::http::client::{self, HttpFake, Request};
@@ -18,9 +18,11 @@ enum Who {
     Anyone,
     Editors,
     Admins,
+    /// Anyone with a token of their own instead of a login, only to read.
+    Tokens,
 }
 
-use Who::{Admins, Anyone, Editors, Outside};
+use Who::{Admins, Anyone, Editors, Outside, Tokens};
 
 /// Every route besides the inventory below, by its methods without `HEAD`.
 const ROUTES: &[(&str, Who)] = &[
@@ -34,6 +36,12 @@ const ROUTES: &[(&str, Who)] = &[
     ("GET /calendar.ics", Outside),
     ("PUT /reset-password", Outside),
     ("GET /api/version", Outside),
+    ("GET /api/v1/inventory", Tokens),
+    ("GET /api/v1/problems", Tokens),
+    ("GET /api/v1/topology", Tokens),
+    ("GET /api/v1/renewals", Tokens),
+    ("GET /api/v1/ansible", Tokens),
+    ("GET /api/v1/terraform", Tokens),
     ("GET /metrics", Outside),
     ("POST /broadcasting/auth", Outside),
     ("GET|POST /_workflow/resume", Outside),
@@ -46,10 +54,17 @@ const ROUTES: &[(&str, Who)] = &[
     ("PUT|PATCH /two-factor", Anyone),
     ("DELETE /two-factor", Anyone),
     ("POST /two-factor/recovery-codes", Anyone),
+    ("GET /api-tokens", Anyone),
+    ("POST /api-tokens", Anyone),
+    ("DELETE /api-tokens/{api_token:id}", Anyone),
     ("POST /calendar-feed", Anyone),
     ("DELETE /calendar-feed", Anyone),
     ("GET /", Anyone),
     ("GET /backups", Anyone),
+    ("GET /backup-destinations", Anyone),
+    ("GET /backup-destinations/{backup_destination}", Anyone),
+    ("GET /backup-destinations/{backup_destination}/files", Anyone),
+    ("GET /backup-destinations/{backup_destination}/names", Anyone),
     ("GET /conversations", Anyone),
     ("POST /conversations", Anyone),
     ("GET /conversations/{conversation}", Anyone),
@@ -59,11 +74,13 @@ const ROUTES: &[(&str, Who)] = &[
     ("GET /mail-checks", Anyone),
     ("GET /zone-checks", Anyone),
     ("GET /monitors", Anyone),
+    ("GET /maintenance-windows", Anyone),
     ("GET /problems", Anyone),
     ("GET /renewals", Anyone),
     ("GET /syncs", Anyone),
     ("GET /changes", Anyone),
     ("GET /templates", Anyone),
+    ("GET /exports/{export}", Anyone),
     ("GET /settings/edit", Anyone),
     ("GET /topology", Anyone),
     ("GET /api/topology", Anyone),
@@ -78,6 +95,14 @@ const ROUTES: &[(&str, Who)] = &[
     ("POST /changes/{change}/restoration", Editors),
     ("POST /verifications", Editors),
     ("POST /templates/{template}/applications", Editors),
+    ("GET /imports/create", Editors),
+    ("GET /imports/{import}", Editors),
+    ("POST /imports", Editors),
+    ("PUT|PATCH /imports/{import}", Editors),
+    ("DELETE /imports/{import}", Editors),
+    ("POST /imports/{import}/check", Editors),
+    ("POST /imports/{import}/confirmation", Editors),
+    ("DELETE /imports/{import}/confirmation", Editors),
     ("POST /kept-records", Editors),
     ("DELETE /kept-records/{kept_record}", Editors),
     ("POST /mail-checks", Editors),
@@ -87,9 +112,14 @@ const ROUTES: &[(&str, Who)] = &[
     ("DELETE /monitors/{monitor}", Editors),
     ("POST /monitors/{monitor}/pause", Editors),
     ("DELETE /monitors/{monitor}/pause", Editors),
+    ("POST /maintenance-windows", Editors),
+    ("PUT|PATCH /maintenance-windows/{maintenance_window}", Editors),
+    ("DELETE /maintenance-windows/{maintenance_window}", Editors),
     ("POST /evaluations", Editors),
     ("POST /findings/{finding}/dismissal", Editors),
     ("DELETE /findings/{finding}/dismissal", Editors),
+    ("POST /backup-destinations/{backup_destination}/files", Editors),
+    ("DELETE /backup-destinations/{backup_destination}/files", Editors),
     ("POST /linked-accounts", Admins),
     ("PUT|PATCH /linked-accounts/{linked_account}", Admins),
     ("DELETE /linked-accounts/{linked_account}", Admins),
@@ -97,6 +127,7 @@ const ROUTES: &[(&str, Who)] = &[
     ("DELETE /server-connections/{server_connection}", Admins),
     ("POST /backup-destinations", Admins),
     ("PUT|PATCH /backup-destinations/{backup_destination}", Admins),
+    ("PUT|PATCH /backup-destinations/{backup_destination}/access", Admins),
     ("DELETE /backup-destinations/{backup_destination}", Admins),
     ("GET /backup-destinations/{backup_destination}/authorization", Admins),
     ("GET /auth/google/callback", Admins),
@@ -109,6 +140,7 @@ const ROUTES: &[(&str, Who)] = &[
     ("POST /removed-storage-keys", Admins),
     ("POST /rclone-installation", Admins),
     ("POST /backup-plans", Admins),
+    ("POST /file-plans", Admins),
     ("PUT|PATCH /backup-plans/{backup_plan}", Admins),
     ("DELETE /backup-plans/{backup_plan}", Admins),
     ("PUT|PATCH /self-backup-plan", Admins),
@@ -116,6 +148,7 @@ const ROUTES: &[(&str, Who)] = &[
     ("POST /self-backups", Admins),
     ("POST /backups", Admins),
     ("GET /backups/{backup}/files/{file}", Admins),
+    ("POST /backups/{backup}/restores", Admins),
     ("POST /backups/{backup}/test", Admins),
     ("POST /notification-channels", Admins),
     ("PUT|PATCH /notification-channels/{notification_channel}", Admins),
@@ -234,8 +267,22 @@ async fn each_role_may_use_what_its_routes_allow(app: Application) -> laravel::R
         let uri = placeholder.replace_all(uri, "999999").into_owned();
 
         for user in &users {
+            if who == Tokens {
+                let (_, token) = ApiToken::issue(user, "skrip", None, None).await?;
+                let status = app.request(method.clone(), &uri).token(&token).await.status();
+                assert!(
+                    status.is_success() || status == 422,
+                    "{route} as {:?} answered {status}",
+                    user.role
+                );
+                app.request(method.clone(), &uri)
+                    .acting_as(user)
+                    .await
+                    .assert_status(401);
+                continue;
+            }
             let may = match who {
-                Anyone | Outside => true,
+                Anyone | Outside | Tokens => true,
                 Editors => user.role != Role::Viewer,
                 Admins => user.role == Role::Admin,
             };

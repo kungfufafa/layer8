@@ -11,6 +11,7 @@ import {
     DialogHeader,
     DialogTitle,
 } from '@/components/ui/dialog';
+import { ARCHIVE_TRY_OUT } from '@/lib/backups';
 import type { Destination, Plan, Schedule } from '@/types/backups';
 
 interface Props {
@@ -49,6 +50,7 @@ export function PlanForm({ plan, destinations, onClose }: Props) {
                         schedule={data}
                         destinations={destinations}
                         errors={errors}
+                        tryOut={plan.source.kind === 'database' ? undefined : ARCHIVE_TRY_OUT}
                         onChange={(changes) => setData((current) => ({ ...current, ...changes }))}
                     />
                     <DialogFooter>
