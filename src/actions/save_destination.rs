@@ -2,7 +2,7 @@ use laravel::cache::{self, Lock, LockTimeout};
 use laravel::model::{create, update};
 use laravel::prelude::*;
 use laravel::validation::invalid;
-use laravel::{crypt, lang};
+use laravel::{crypt, db, lang};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -237,12 +237,17 @@ pub async fn delete_destination(destination: BackupDestination) -> laravel::Resu
         invalid!(destination => lang::get!("Second copies of backups are made here. Choose another second storage first."));
     }
 
-    keep_copies_of(&destination).await?;
-    BackupKey::outlive(&destination).await?;
-    end_transfers_of(&destination).await?;
-    destination.delete().await?;
+    db::transaction(async |_| {
+        if !keep_copies_of(&destination).await? {
+            invalid!(destination => lang::get!("A backup is being copied from or to here. Try again once that's done."));
+        }
+        BackupKey::outlive(&destination).await?;
+        end_transfers_of(&destination).await?;
+        destination.delete().await?;
 
-    Ok(())
+        Ok(())
+    })
+    .await
 }
 
 /// A check whose settings were replaced while it ran, such as by a new login, is forgotten, and the settings

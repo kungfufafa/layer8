@@ -16,7 +16,7 @@ use crate::actions::{
     refresh_inventory, send_alerts, start_due_backups, start_due_copies, start_due_self_backup,
     start_weekly_evaluations,
 };
-use crate::models::{Heartbeat, Process};
+use crate::models::{Heartbeat, ImportDraft, Process};
 
 // Being turned off in the middle of a task leaves its lock behind, which shouldn't stop it for a day...
 #[schedule::tasks]
@@ -76,6 +76,10 @@ fn schedule(schedule: &mut Schedule) {
         .call(start_weekly_evaluations)
         .name("evaluate-inventory")
         .weekly_on(Weekday::Monday, "00:00");
+    schedule
+        .call(ImportDraft::forget_old)
+        .name("forget-old-import-drafts")
+        .hourly();
     schedule.call(forget_old_checks).name("forget-old-checks").hourly();
 }
 

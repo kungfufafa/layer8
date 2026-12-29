@@ -2,6 +2,7 @@ import { Link, router, usePage, usePoll } from '@inertiajs/react';
 import { IconCloud, IconDatabaseExport, IconPlus } from '@tabler/icons-react';
 import { useEffect, useState } from 'react';
 
+import { AddFiles } from '@/components/backups/add-files';
 import { AddPlans } from '@/components/backups/add-plans';
 import { SELF_BACKUP_SECTION } from '@/components/backups/encryption';
 import { PlanPanel } from '@/components/backups/plan-panel';
@@ -14,19 +15,20 @@ import { useConnecting } from '@/hooks/use-connecting';
 import { useRole } from '@/hooks/use-role';
 import { isBusy } from '@/lib/backups';
 import { connectLinks, queryOf } from '@/lib/navigation';
-import type { Destination, Plan, SelfBackups, StorageKeys } from '@/types/backups';
+import type { Destination, Plan, SelfBackups, Server, StorageKeys } from '@/types/backups';
 
 interface Props {
     plans: Plan[];
     destinations: Destination[];
-    has_servers: boolean;
+    /** The servers that Layer8 reaches over SSH, where everything is backed up from and files are restored to. */
+    servers: Server[];
     /** Only for admins. */
     self_backup: SelfBackups | null;
     /** Which key opens each backup, for admins. */
     keys: StorageKeys | null;
 }
 
-export default function Index({ plans, destinations, has_servers, self_backup }: Props) {
+export default function Index({ plans, destinations, servers, self_backup }: Props) {
     const [openId, setOpenId] = useState<number | null>(null);
     const open = plans.find(({ id }) => id === openId);
     const closePanel = () => setOpenId(null);
@@ -62,15 +64,15 @@ export default function Index({ plans, destinations, has_servers, self_backup }:
                     <IconCloud /> <span className="max-md:sr-only">Penyimpanan</span>
                 </Button>
             }
-            panel={open && <PlanPanel plan={open} destinations={destinations} onClose={closePanel} />}
+            panel={open && <PlanPanel plan={open} destinations={destinations} servers={servers} onClose={closePanel} />}
             onClosePanel={closePanel}
         >
             <Sections>
                 <Section
-                    title="Database"
+                    title="Database dan file"
                     description="Disalin langsung dari servernya ke penyimpanan Anda, sesuai jadwal. Enkripsi dan kuncinya diatur di halaman tiap penyimpanan."
                 >
-                    <Plans plans={plans} destinations={destinations} hasServers={has_servers} onOpen={setOpenId} />
+                    <Plans plans={plans} destinations={destinations} servers={servers} onOpen={setOpenId} />
                 </Section>
                 {self_backup && (
                     <Section
@@ -89,12 +91,14 @@ export default function Index({ plans, destinations, has_servers, self_backup }:
 interface PlansProps {
     plans: Plan[];
     destinations: Destination[];
-    hasServers: boolean;
+    servers: Server[];
     onOpen: (id: number) => void;
 }
 
-function Plans({ plans, destinations, hasServers, onOpen }: PlansProps) {
+function Plans({ plans, destinations, servers, onOpen }: PlansProps) {
+    const hasServers = servers.length > 0;
     const [isAdding, setIsAdding] = useConnecting('backup');
+    const [isAddingFiles, setIsAddingFiles] = useState(false);
     const canAdd = hasServers && destinations.some(({ checked_at }) => checked_at);
     const { isAdmin, canOpen } = useRole();
     const canConnect = canOpen(connectLinks.server.href);
@@ -124,7 +128,7 @@ function Plans({ plans, destinations, hasServers, onOpen }: PlansProps) {
                                 .
                             </>
                         ) : canAdd || !canConnect ? (
-                            'Belum ada database yang di-backup'
+                            'Belum ada yang di-backup'
                         ) : (
                             <>
                                 Tambahkan dulu penyimpanannya di{' '}
@@ -138,13 +142,19 @@ function Plans({ plans, destinations, hasServers, onOpen }: PlansProps) {
                 )}
             </CardContent>
             {isAdmin && (
-                <CardFooter className="px-2 py-1.5">
+                <CardFooter className="flex-wrap gap-1 px-2 py-1.5">
                     <Button variant="ghost" size="sm" disabled={!canAdd} onClick={() => setIsAdding(true)}>
                         <IconPlus /> Tambah database
+                    </Button>
+                    <Button variant="ghost" size="sm" disabled={!canAdd} onClick={() => setIsAddingFiles(true)}>
+                        <IconPlus /> Tambah folder atau volume
                     </Button>
                 </CardFooter>
             )}
             {isAdding && canAdd && <AddPlans destinations={destinations} onClose={() => setIsAdding(false)} />}
+            {isAddingFiles && canAdd && (
+                <AddFiles destinations={destinations} servers={servers} onClose={() => setIsAddingFiles(false)} />
+            )}
         </Card>
     );
 }

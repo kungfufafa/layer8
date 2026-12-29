@@ -29,6 +29,9 @@ pub struct ChangeFilters {
     action: Option<ChangeAction>,
     #[validate(max_length(255))]
     by: Option<String>,
+    /// Only what one import saved.
+    #[validate(max_length(255))]
+    imported_from: Option<String>,
     /// Only what nobody in particular did, such as a sync.
     #[default]
     system: bool,
@@ -96,6 +99,7 @@ pub fn history(filters: &ChangeFilters, seen: Option<Condition>) -> laravel::Res
         // PostgreSQL refuses a NUL in a text, and no name has one.
         (false, by) => by.filter(|by| !by.contains('\0')),
     };
+    let imported_from = filters.imported_from.as_deref().filter(|import| !import.contains('\0'));
     let (start, end) = filters.period()?;
 
     Ok(Change::query()
@@ -104,6 +108,7 @@ pub fn history(filters: &ChangeFilters, seen: Option<Condition>) -> laravel::Res
         .filter(filters.item.as_deref().and_then(item))
         .filter(Change::action.eq_if_some(filters.action))
         .filter(Change::changed_by.eq_if_some(by))
+        .filter(Change::imported_from.eq_if_some(imported_from))
         .filter(start.map(|start| Change::changed_at.ge(start)))
         .filter(end.map(|end| Change::changed_at.lt(end)))
         .order_by(Change::id.desc()))

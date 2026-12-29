@@ -93,7 +93,7 @@ Nama kunci adalah milik API, bukan nama kolom di database, jadi tetap sama walau
 
 ## Item
 
-Setiap item di inventaris punya bentuk yang sama. Contoh satu server:
+Setiap item di inventaris punya bentuk yang sama. File JSON dari **File → Unduh semua inventaris** berisi daftar item dalam bentuk ini saja, tanpa `data` dan tanpa nomor halaman. Contoh satu server:
 
 <!-- example: inventory -->
 ```json

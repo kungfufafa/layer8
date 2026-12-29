@@ -28,7 +28,7 @@ pub const CLOSED: [&str; 7] = [
 ];
 
 /// Route parameters that aren't items, and are left to the handler or `authorize_storage`.
-const NOT_ITEMS: [&str; 7] = [
+const NOT_ITEMS: [&str; 9] = [
     "conversation",
     "template",
     "token",
@@ -36,6 +36,8 @@ const NOT_ITEMS: [&str; 7] = [
     "fallback",
     "backup_destination",
     "storage_transfer",
+    "export",
+    "import",
 ];
 
 /// Input that names something besides an item, which everyone may name. Storages are left to the handler.
@@ -169,12 +171,18 @@ async fn item_of_param(graph: &Graph, name: &str, value: &str) -> laravel::Resul
         .map(|entity_type| entity_type.key(id)))
 }
 
-fn ensure_changeable(scope: &Scope, item: Option<EntityKey>, field: &str) -> laravel::Result<()> {
+pub fn ensure_changeable(scope: &Scope, item: Option<EntityKey>, field: &str) -> laravel::Result<()> {
     if !item.is_some_and(|key| scope.may_change(key)) {
         invalid!(field.to_owned() => lang::get!("This is used by another client too. Ask an admin to change it."));
     }
 
     Ok(())
+}
+
+/// Checks input that doesn't come in a request of its own, such as a row of a file, as a request's is
+/// checked. `own` is the item that the input edits, as it is now.
+pub fn check_input(scope: &Scope, own: Option<&Value>, input: &Value) -> laravel::Result<()> {
+    Check { scope, own }.input(input, "")
 }
 
 /// Looks at every item that input names: by a foreign key or a list of them, as `{entity_type, id}`,

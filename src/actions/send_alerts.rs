@@ -9,8 +9,8 @@ use serde_json::{Map, Value};
 use crate::actions::{Subject, announce, drop_what_is_over, heard_down, send_due};
 use crate::graph::{AdminProblem, Graph, Interruption, Part, ProblemCode, Target, admin_problems};
 use crate::models::{
-    Alert, AlertItem, AlertKind, Announcement, Monitor, MonitorStatus, NotificationChannel, Outage, Process,
-    Subscription, SyncFailure, format_time,
+    Alert, AlertItem, AlertKind, Announcement, DataStore, EntityKey, EntityType, Monitor, MonitorStatus,
+    NotificationChannel, Outage, Process, Subscription, SyncFailure, format_time,
 };
 
 /// After this long, nobody needs to hear anymore that something came back.
@@ -507,7 +507,7 @@ fn conditions(graph: &Graph, apart: &[AdminProblem], timezone: &str) -> laravel:
                 subject,
                 item: problem.entity.to_string(),
                 stage: stage.to_owned(),
-                name: problem.label,
+                name: backed_up(graph, problem.entity, problem.label),
                 detail,
             });
         }
@@ -592,6 +592,23 @@ fn describe_apart(
 
             Ok((ConditionKind::Other, stage, detail))
         }
+    }
+}
+
+/// Folders and a Docker volume are named with what they are, which the name of a database already says.
+fn backed_up(graph: &Graph, entity: EntityKey, label: String) -> String {
+    let holds_files = || {
+        graph
+            .backup_plans
+            .iter()
+            .any(|plan| plan.data_store_id == entity.id && plan.place().is_none())
+    };
+
+    match graph.find::<DataStore>(entity.id) {
+        Some(store) if entity.entity_type == EntityType::DataStore && holds_files() => {
+            format!("{} {label}", graph.name_of_kind("data_store", &store.kind))
+        }
+        _ => label,
     }
 }
 
