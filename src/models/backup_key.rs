@@ -46,10 +46,12 @@ impl BackupKey {
         CryptKey::decrypt(&self.secret)
     }
 
-    /// Keeps the keys of a storage that is removed, under the name that it had.
+    /// Keeps the keys of a storage that is removed, under the name that it had. Keys of an earlier storage
+    /// that had the same id keep their own name.
     pub async fn outlive(destination: &BackupDestination) -> laravel::Result<()> {
         Self::query()
             .filter(Self::backup_destination_id.eq(destination.id))
+            .filter(Self::storage_name.is_null())
             .update()
             .storage_name(destination.name.clone())
             .await?;

@@ -100,7 +100,8 @@ impl Graph {
         }
     }
 
-    fn seen_by(whole: Arc<Self>, access: &Clearance) -> Self {
+    /// What someone may see of the whole inventory.
+    pub fn seen_by(whole: Arc<Self>, access: &Clearance) -> Self {
         let mut graph = match &access.limits {
             Some(limits) => Self::part(whole, limits),
             None => Arc::unwrap_or_clone(whole),

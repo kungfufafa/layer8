@@ -1,9 +1,12 @@
 import {
     IconBrandCloudflare,
+    IconBrandDocker,
     IconBrandGoogleDrive,
     IconBrandOnedrive,
     IconBucket,
     IconCloud,
+    IconDatabase,
+    IconFolders,
     IconFolderUp,
     IconServer2,
     type Icon as TablerIcon,
@@ -16,12 +19,14 @@ import type {
     BackupCopy,
     Destination,
     DestinationKind,
+    FileRestore,
     Frequency,
     Plan,
     Removal,
     Schedule,
     SelfBackups,
     SelfSchedule,
+    Source,
 } from '@/types/backups';
 
 /** What can be chosen when adding storage. Cloudflare R2 is kept as S3. */
@@ -191,6 +196,61 @@ export const frequencies: Record<Frequency, string> = {
 
 export const kinds: Record<string, string> = { postgresql: 'PostgreSQL', mysql: 'MySQL', mariadb: 'MariaDB' };
 
+export const sourceIcons: Record<Source['kind'], TablerIcon> = {
+    database: IconDatabase,
+    paths: IconFolders,
+    volume: IconBrandDocker,
+};
+
+/** What trying out a backup of files does, where a database is restored instead. */
+export const ARCHIVE_TRY_OUT = 'Arsipnya dibaca ulang sampai habis dan isinya dihitung. Servernya tidak disentuh.';
+
+/** What a plan of files reads on its server, or nothing for a database, which its name says. */
+export function describeSource(source: Source) {
+    if (source.kind === 'volume') {
+        return `Volume Docker ${source.name}`;
+    }
+
+    if (source.kind === 'paths') {
+        const leftOut = source.leave_out.length > 0 ? `, kecuali ${source.leave_out.join(', ')}` : '';
+
+        return `${source.paths.join(', ')}${leftOut}`;
+    }
+
+    return null;
+}
+
+/** The values of a text box that holds one per line. */
+export const linesOf = (text: string) =>
+    text
+        .split('\n')
+        .map((line) => line.trim())
+        .filter(Boolean);
+
+/** The first message about a list that a text box holds one per line, with the line that it's about. */
+export function messageOfList(messages: Partial<Record<string, string>>, field: string, text: string) {
+    const lines = linesOf(text);
+    const at = lines.findIndex((_, index) => messages[`${field}.${index}`]);
+
+    return messages[field] ?? (at === -1 ? undefined : `${lines[at]}: ${messages[`${field}.${at}`]}`);
+}
+
+/** Where a restore of files went, and how it went. */
+export function describeRestore({ status, folder, server, entries, failure, from_copy }: FileRestore, source: Source) {
+    const place = `${folder} di ${server ?? 'server yang sudah dihapus'}${from_copy ? ' dari salinan kedua' : ''}`;
+    // An archive of paths keeps each whole below the folder, and one of a volume keeps what is in it...
+    const found = source.kind === 'paths' ? source.paths.map((path) => `${folder}/${path.replace(/^\/+/, '')}`) : [];
+
+    return {
+        running: `Sedang dipulihkan ke ${place}...`,
+        succeeded: `Dipulihkan ke ${place}, ${entries ?? 0} entri${found.length ? `. File-nya di ${found.join(', ')}` : ''}`,
+        failed: `Gagal dipulihkan ke ${place}: ${failure}`,
+    }[status];
+}
+
+/** What trying out a backup does: a database is restored, and an archive is read back. */
+export const triedAs = ({ kind }: Source) => (kind === 'database' ? 'dipulihkan' : 'dibaca ulang');
+
 export const formatHour = (hour: number) => `${String(hour).padStart(2, '0')}.00`;
 
 export function describeSchedule({ frequency, hour }: Schedule | SelfSchedule) {
@@ -257,11 +317,18 @@ export function selfStatusOf({ is_overdue, backups: [latest] }: SelfBackups): Pl
 }
 
 export const isBusy = ({ backups }: Plan) =>
-    backups.some(({ status, is_testing }) => status === 'running' || is_testing);
+    backups.some(
+        ({ status, is_testing, restores }) =>
+            status === 'running' || is_testing || restores.some((restore) => restore.status === 'running'),
+    );
 
 /** How to restore a file without Layer8. */
-export function restoreCommand({ engine }: Plan, file: string) {
-    return engine === 'postgres'
+export function restoreCommand({ source }: Plan, file: string) {
+    if (source.kind !== 'database') {
+        return `mkdir FOLDER_BARU && tar -xzf ${file} -C FOLDER_BARU`;
+    }
+
+    return source.engine === 'postgres'
         ? `pg_restore --no-owner --dbname=NAMA_DATABASE ${file}`
         : `gunzip -c ${file} | mysql NAMA_DATABASE`;
 }

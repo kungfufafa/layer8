@@ -4,12 +4,13 @@
 use app::actions::{check_monitors, relate, send_alerts};
 use app::graph::{Graph, Windows};
 use app::models::{
-    AlertSending, Backup, BackupCopy, BackupDestination, BackupPlan, BackupStatus, Change, Client, ComputeCategory,
-    ComputeNode, CopyStatus, DataStore, Deployment, DestinationKind, DnsRecord, Domain, Engine, EntityKey, Frequency,
-    Hop, HopCategory, HopListener, HopRule, Ip, LinkedAccount, MaintenanceWindow, Monitor, MonitorStatus,
-    NotificationChannel, Outage, Project, Relation, RelationType, Role, SendingState, ServerConnection, ServiceKind,
-    Source, Subdomain, SubjectType, Subscription, SyncFailure, User, Workload,
+    AlertSending, Backup, BackupCopy, BackupDestination, BackupPlan, BackupSource, BackupStatus, Change, Client,
+    ComputeCategory, ComputeNode, CopyStatus, DataStore, Deployment, DestinationKind, DnsRecord, Domain, Engine,
+    EntityKey, Frequency, Hop, HopCategory, HopListener, HopRule, Ip, LinkedAccount, MaintenanceWindow, Monitor,
+    MonitorStatus, NotificationChannel, Outage, Project, Relation, RelationType, Role, SendingState, ServerConnection,
+    ServiceKind, Source, Subdomain, SubjectType, Subscription, SyncFailure, User, Workload,
 };
+use app::sources::Place;
 use laravel::http::client::{self, HttpFake};
 use laravel::model::{create, update};
 use laravel::testing::prelude::*;
@@ -770,7 +771,10 @@ async fn a_window_over_a_server_covers_what_goes_down_with_it_that_its_answerer_
         data_store_id: store.id,
         compute_node_id: toko.server.id,
         backup_destination_id: storage.id,
-        engine: Engine::Postgres,
+        source: BackupSource::Database(Place {
+            engine: Engine::Postgres,
+            container: None,
+        }),
         frequency: Frequency::Daily,
         hour: 2,
         timezone: "Asia/Jakarta",
@@ -1067,7 +1071,10 @@ async fn store_whose_copy_failed(toko: &Side) -> laravel::Result<DataStore> {
         compute_node_id: toko.server.id,
         backup_destination_id: first.id,
         copy_destination_id: second.id,
-        engine: Engine::Postgres,
+        source: BackupSource::Database(Place {
+            engine: Engine::Postgres,
+            container: None,
+        }),
         frequency: Frequency::Daily,
         hour: 2,
         timezone: "Asia/Jakarta",

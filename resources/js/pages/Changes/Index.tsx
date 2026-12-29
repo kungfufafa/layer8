@@ -41,6 +41,7 @@ interface Filters {
     item: string | null;
     action: ChangeAction | null;
     by: string | null;
+    imported_from: string | null;
     system: boolean;
     from: string | null;
     to: string | null;
@@ -90,7 +91,16 @@ const details: Record<string, string> = {
     'links.belongs_to_project': 'Project',
 };
 
-const noFilters: Filters = { kind: null, item: null, action: null, by: null, system: false, from: null, to: null };
+const noFilters: Filters = {
+    kind: null,
+    item: null,
+    action: null,
+    by: null,
+    imported_from: null,
+    system: false,
+    from: null,
+    to: null,
+};
 
 function show(filters: Filters, page?: number) {
     const tz = filters.from || filters.to ? Intl.DateTimeFormat().resolvedOptions().timeZone : null;
@@ -272,12 +282,14 @@ function ChangePanel({
     canUndo,
     kinds,
     onItem,
+    onImport,
     onClose,
 }: {
     change: Change;
     canUndo: boolean;
     kinds: Kind[];
     onItem: (item: string) => void;
+    onImport: (importedFrom: string) => void;
     onClose: () => void;
 }) {
     const { find } = useDirectory();
@@ -305,6 +317,18 @@ function ChangePanel({
                 <dl className="flex flex-col gap-1">
                     <Row label="Waktu">{formatDateTime(change.changed_at)}</Row>
                     <Row label="Oleh">{change.changed_by || 'Sistem'}</Row>
+                    {change.imported_from && (
+                        <Row label="Dari impor">
+                            <button
+                                type="button"
+                                className="text-left underline-offset-2 hover:underline"
+                                title="Tampilkan semua yang disimpan impor ini"
+                                onClick={() => onImport(change.imported_from ?? '')}
+                            >
+                                {change.imported_from}
+                            </button>
+                        </Row>
+                    )}
                     <Row label="Item">
                         <Item change={change} />
                     </Row>
@@ -514,6 +538,7 @@ export default function Index({ changes, restorable, filters, people, kinds }: P
                         canUndo={canEdit && restorable.includes(open.id)}
                         kinds={kinds}
                         onItem={(item) => filter({ item })}
+                        onImport={(importedFrom) => filter({ imported_from: importedFrom })}
                         onClose={() => setOpenId(null)}
                     />
                 )
@@ -536,6 +561,18 @@ export default function Index({ changes, restorable, filters, people, kinds }: P
                                     type="button"
                                     aria-label="Hapus filter item"
                                     onClick={() => filter({ item: null })}
+                                >
+                                    <IconX className="size-3" />
+                                </button>
+                            </Badge>
+                        )}
+                        {filters.imported_from && (
+                            <Badge variant="secondary" className="ml-1">
+                                {filters.imported_from}
+                                <button
+                                    type="button"
+                                    aria-label="Hapus filter impor"
+                                    onClick={() => filter({ imported_from: null })}
                                 >
                                     <IconX className="size-3" />
                                 </button>

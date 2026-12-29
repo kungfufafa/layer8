@@ -120,6 +120,7 @@ pub async fn stop_encrypting(destination: &mut BackupDestination) -> laravel::Re
 pub async fn disclose_keys(destination: &BackupDestination) -> laravel::Result<StorageKeys> {
     let keys = BackupKey::query()
         .filter(BackupKey::backup_destination_id.eq(destination.id))
+        .filter(BackupKey::storage_name.is_null())
         .latest(BackupKey::id)
         .get()
         .await?;

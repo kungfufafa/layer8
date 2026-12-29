@@ -18,8 +18,10 @@ mod dns;
 mod entity;
 mod evaluation;
 mod field_meta;
+mod file_restore;
 mod heartbeat;
 mod hop;
+mod import_draft;
 mod linked_account;
 mod mail_check;
 mod maintenance_window;
@@ -44,7 +46,7 @@ pub use api_token::ApiToken;
 pub use app::{App, AppFactory, Deployment, DeploymentFactory, Workload};
 pub use backup::{
     Access, BACKUP_TIMEOUT_HOURS, Backup, BackupDestination, BackupFile, BackupFiles, BackupPlace, BackupPlan,
-    BackupStatus, DestinationKind, Engine, Frequency, KEPT_AT_LEAST, Timing,
+    BackupSource, BackupStatus, DestinationKind, Engine, Frequency, KEPT_AT_LEAST, Timing,
 };
 pub use backup_copy::{BackupCopy, COPY_TRIES, CopyStatus};
 pub use backup_key::{BackupKey, CryptKey};
@@ -64,8 +66,10 @@ pub use evaluation::{
     EntityKeys, Evaluation, EvaluationStatus, Finding, FindingCategory, SuggestedAction, Suggestion, Suggestions,
 };
 pub use field_meta::{FieldMeta, FieldState};
+pub use file_restore::FileRestore;
 pub use heartbeat::{Heartbeat, Process};
 pub use hop::{Certificate, Hop, HopCategory, HopListener, HopRule, TlsMode};
+pub use import_draft::{CellChange, ImportDraft, Outcome, Reason, RowResult, Sheet, SheetColumn, SheetRow};
 pub use linked_account::{IgnoredDifference, LinkedAccount, Source, SyncFailure};
 pub use mail_check::MailCheck;
 pub use maintenance_window::{LONGEST_WINDOW_DAYS, MaintenanceWindow};
