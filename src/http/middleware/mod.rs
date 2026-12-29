@@ -21,7 +21,7 @@ pub use access::{authorize_access, authorize_storage};
 pub use handle_inertia_requests::HandleInertiaRequests;
 pub use requests::{answers_by_class, count_requests};
 pub use roles::authorize_role;
-pub use secret_urls::{forget_secret_intended, hide_secret_query, show_held_query};
+pub use secret_urls::{hide_secret_query, show_held_query};
 pub use setup::require_setup;
 pub use tokens::{ApiTokens, read_with_token};
 

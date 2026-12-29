@@ -9,31 +9,50 @@ use crate::support::secrets;
 struct HeldUri(String);
 
 fn secret_query_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    let base = lower.split('[').next().unwrap_or(&lower);
+
     secrets::is_secret_name(name)
         || matches!(
-            name,
+            base,
             "token" | "api_key" | "secret_access_key" | "client_secret" | "secret" | "code" | "recovery_code"
         )
 }
 
-fn query_name(pair: &str) -> &str {
-    pair.split('=').next().unwrap_or(pair)
+fn decoded_query_name(pair: &str) -> String {
+    let raw = pair.split('=').next().unwrap_or(pair);
+
+    url::form_urlencoded::parse(raw.as_bytes())
+        .next()
+        .map(|(name, _)| name.into_owned())
+        .unwrap_or_default()
 }
 
 fn without_secret_query(url: &str) -> String {
-    let Some((base, query)) = url.split_once('?') else {
+    let (without_fragment, fragment) = match url.split_once('#') {
+        Some((before, fragment)) => (before, Some(fragment)),
+        None => (url, None),
+    };
+    let Some((base, query)) = without_fragment.split_once('?') else {
         return url.to_owned();
     };
     let kept: Vec<&str> = query
         .split('&')
-        .filter(|pair| !pair.is_empty() && !secret_query_name(query_name(pair)))
+        .filter(|pair| !pair.is_empty() && !secret_query_name(&decoded_query_name(pair)))
         .collect();
 
-    if kept.is_empty() {
+    let mut cleaned = if kept.is_empty() {
         base.to_owned()
     } else {
         format!("{base}?{}", kept.join("&"))
+    };
+
+    if let Some(fragment) = fragment {
+        cleaned.push('#');
+        cleaned.push_str(fragment);
     }
+
+    cleaned
 }
 
 fn cleaned_path(path: &str, query: Option<&str>) -> Option<String> {
@@ -52,12 +71,14 @@ fn with_path_and_query(uri: &Uri, path_and_query: &str) -> Option<Uri> {
 
 #[middleware]
 pub async fn hide_secret_query(mut request: Request, next: Next) -> laravel::Result<Response> {
-    let uri = request.uri().clone();
-    if let Some(cleaned) = cleaned_path(uri.path(), uri.query())
-        && let Some(rewritten) = with_path_and_query(&uri, &cleaned)
     {
-        request.extensions_mut().insert(HeldUri(uri.to_string()));
-        request.extensions_mut().insert(OriginalUri(rewritten));
+        let uri = request.uri().clone();
+        if let Some(cleaned) = cleaned_path(uri.path(), uri.query())
+            && let Some(rewritten) = with_path_and_query(&uri, &cleaned)
+        {
+            request.extensions_mut().insert(HeldUri(uri.to_string()));
+            request.extensions_mut().insert(OriginalUri(rewritten));
+        }
     }
 
     Ok(next.run(request).await)
@@ -65,17 +86,14 @@ pub async fn hide_secret_query(mut request: Request, next: Next) -> laravel::Res
 
 #[middleware]
 pub async fn show_held_query(mut request: Request, next: Next) -> laravel::Result<Response> {
-    if let Some(HeldUri(uri)) = request.extension::<HeldUri>().cloned()
-        && let Ok(uri) = uri.parse()
     {
-        request.extensions_mut().insert(OriginalUri(uri));
+        if let Some(HeldUri(uri)) = request.extension::<HeldUri>().cloned()
+            && let Ok(uri) = uri.parse()
+        {
+            request.extensions_mut().insert(OriginalUri(uri));
+        }
     }
 
-    Ok(next.run(request).await)
-}
-
-#[middleware]
-pub async fn forget_secret_intended(request: Request, next: Next) -> laravel::Result<Response> {
     let session = request.session().ok().cloned();
     let response = next.run(request).await;
 

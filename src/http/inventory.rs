@@ -65,6 +65,7 @@ pub async fn page(entity_type: EntityType, table: Table, request: &Request) -> l
         .item
         .map(|id| entity_type.key(id))
         .filter(|key| graph.row(*key).is_some());
+    let open_item_listed = open.is_some_and(|key| listed.contains(&key));
     let keys: BTreeSet<EntityKey> = rows.clone().chain(open).collect();
 
     let mut shown = items(&graph, rows.chain(open), &paths, &problems);
@@ -100,6 +101,7 @@ pub async fn page(entity_type: EntityType, table: Table, request: &Request) -> l
             "type" => entity_type,
             items,
             open_item,
+            open_item_listed,
             "scope" => scope.map(|scope| scope.key),
             problems,
             selectable,

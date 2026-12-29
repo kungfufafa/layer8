@@ -168,6 +168,7 @@ async fn a_table_lists_everything_it_finds_one_page_at_a_time(app: Application) 
 async fn the_open_item_stays_open_on_any_page(app: Application) -> laravel::Result<()> {
     let admin = User::factory().create().await?;
     let (domains, _) = sixty_shops().await?;
+    let first = &domains[0];
     let last = &domains[59];
 
     app.get(format!("/domains?per_page=25&q=toko1&item={}", last.id))
@@ -176,12 +177,20 @@ async fn the_open_item_stays_open_on_any_page(app: Application) -> laravel::Resu
         .assert_inertia()
         .has_count("items.data", 11)
         .equals("open_item.id", last.id)
-        .equals("open_item.label", "toko60.example");
+        .equals("open_item.label", "toko60.example")
+        .equals("open_item_listed", false);
+    app.get(format!("/domains?per_page=25&q=toko1&item={}", first.id))
+        .acting_as(&admin)
+        .await
+        .assert_inertia()
+        .equals("open_item.id", first.id)
+        .equals("open_item_listed", true);
     app.get("/domains?item=999999")
         .acting_as(&admin)
         .await
         .assert_inertia()
-        .equals("open_item", Value::Null);
+        .equals("open_item", Value::Null)
+        .equals("open_item_listed", false);
 
     Ok(())
 }

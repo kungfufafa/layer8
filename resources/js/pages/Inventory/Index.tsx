@@ -48,6 +48,7 @@ interface Props {
     items: { data: Item[]; current_page: number; per_page: number; total: number };
     /** The item that is open, also when it is on another page or filtered out. */
     open_item: Item | null;
+    open_item_listed?: boolean;
     /** The client or project whose items alone are listed. */
     scope: EntityKey | null;
     problems: Problem[];
@@ -92,20 +93,25 @@ function worst(problems: Problem[]): Severity {
 
 function keptOnList(
     picked: Picked[],
-    items: Item[],
-    seenIds: Set<number>,
-    sameView: boolean,
+    onPage: Map<number, Item>,
+    openItem: Item | null,
+    isSinglePage: boolean,
+    droppedIds: Set<number>,
     asPicked: (item: Item) => Picked,
 ): Picked[] {
-    const onPage = new Map(items.map((item) => [item.id, item]));
-
     return picked.flatMap((one) => {
         const item = onPage.get(one.id);
         if (item) {
             return item.changeable ? [asPicked(item)] : [];
         }
+        if (isSinglePage || droppedIds.has(one.id)) {
+            return [];
+        }
+        if (openItem?.id === one.id) {
+            return openItem.changeable ? [asPicked(openItem)] : [];
+        }
 
-        return sameView && seenIds.has(one.id) ? [] : [one];
+        return [one];
     });
 }
 
@@ -113,7 +119,16 @@ export default function Index(props: Props) {
     return <Inventory key={props.type} {...props} />;
 }
 
-function Inventory({ type, items, open_item, scope: listedScope, problems, selectable, newest }: Props) {
+function Inventory({
+    type,
+    items,
+    open_item,
+    open_item_listed,
+    scope: listedScope,
+    problems,
+    selectable,
+    newest,
+}: Props) {
     const { icon: Icon, label, path, description, links } = entities[type];
     const { url } = usePage();
     const { find } = useDirectory();
@@ -135,7 +150,7 @@ function Inventory({ type, items, open_item, scope: listedScope, problems, selec
     const typing = useRef<ReturnType<typeof setTimeout>>(undefined);
     const queryRef = useRef(query);
     const textRef = useRef(text);
-    const appliedQ = useRef(q);
+    const requestedQ = useRef<string | null>(null);
     queryRef.current = query;
     textRef.current = text;
     const visible: string[] = query.has('status')
@@ -147,9 +162,18 @@ function Inventory({ type, items, open_item, scope: listedScope, problems, selec
     const sorting: SortingState = column ? [{ id: column, desc: query.get('desc') === '1' }] : [];
     const pagination: PaginationState = { pageIndex: items.current_page - 1, pageSize: items.per_page };
 
+    const itemId = Number(query.get('item'));
+    const openItem = items.data.find(({ id }) => id === itemId) ?? (open_item?.id === itemId ? open_item : undefined);
+    const openItemId = openItem?.id;
+    const isAdding = query.has('add');
+    const isEditing = canEdit && (isAdding || (openItem !== undefined && query.has('edit')));
+
     const [selection, setSelection] = useState<{ of: string; picked: Picked[] }>({ of: listed, picked: [] });
-    const view = `${listed} ${items.current_page} ${query.get('sort') ?? ''} ${column ?? ''} ${query.get('desc') ?? ''}`;
-    const seen = useRef({ view, ids: new Set(items.data.map((item) => item.id)) });
+    const prev = useRef<{ total: number; selectable: number; editingId: number | null }>({
+        total: items.total,
+        selectable,
+        editingId: isEditing && openItem ? openItem.id : null,
+    });
     const pickedOf = (item: Item): Picked => ({
         id: item.id,
         label: item.label,
@@ -157,17 +181,25 @@ function Inventory({ type, items, open_item, scope: listedScope, problems, selec
         dns_host: findDnsHost(item.values.subdomain_id, item.values.record_type) ?? null,
     });
     const onPage = new Map(items.data.map((item) => [item.id, item]));
+    const isSinglePage = items.current_page === 1 && items.data.length === items.total;
+    const droppedIds = new Set<number>();
+    if (open_item && (!open_item.changeable || open_item_listed === false)) {
+        droppedIds.add(open_item.id);
+    }
+    if (
+        open_item_listed !== true &&
+        prev.current.editingId !== null &&
+        (items.total < prev.current.total || selectable < prev.current.selectable) &&
+        !onPage.has(prev.current.editingId)
+    ) {
+        droppedIds.add(prev.current.editingId);
+    }
     const picked =
         selection.of === listed
-            ? keptOnList(selection.picked, items.data, seen.current.ids, seen.current.view === view, pickedOf)
+            ? keptOnList(selection.picked, onPage, open_item, isSinglePage, droppedIds, pickedOf)
             : [];
     const setPicked = (next: Picked[]) => setSelection({ of: listed, picked: next });
 
-    const itemId = Number(query.get('item'));
-    const openItem = items.data.find(({ id }) => id === itemId) ?? (open_item?.id === itemId ? open_item : undefined);
-    const openItemId = openItem?.id;
-    const isAdding = query.has('add');
-    const isEditing = canEdit && (isAdding || (openItem !== undefined && query.has('edit')));
     const back = useBackLink();
     const [firstItem] = useState(() => query.get('item'));
     /** Where the item came from that is open now. Any other item was opened here. */
@@ -193,7 +225,8 @@ function Inventory({ type, items, open_item, scope: listedScope, problems, selec
         () => Object.fromEntries(picked.map(({ id }) => [String(id), true])),
         [picked],
     );
-    const isPageSelected = items.data.every((item) => !item.changeable || rowSelection[item.id]);
+    const selectableOnPage = items.data.filter((item) => item.changeable);
+    const isPageSelected = selectableOnPage.length > 0 && selectableOnPage.every((item) => rowSelection[item.id]);
     const pickedItems = picked.map(({ id }) => ({ entity_type: type, id }));
 
     /** Lists the items again with these changes to the table, from its first page unless the page changes. */
@@ -214,7 +247,17 @@ function Inventory({ type, items, open_item, scope: listedScope, problems, selec
             }
         }
 
-        router.get(`${path}?${next}`, {}, { preserveState: true, preserveScroll: true, replace: true });
+        const requested = next.get('q') ?? '';
+        if (requested !== (current.get('q') ?? '')) {
+            requestedQ.current = requested;
+        }
+
+        const search = next.toString();
+        router.get(
+            search ? `${path}?${search}` : path,
+            {},
+            { preserveState: true, preserveScroll: true, replace: true },
+        );
     };
 
     useEffect(() => {
@@ -224,18 +267,24 @@ function Inventory({ type, items, open_item, scope: listedScope, problems, selec
     }, [scopeKey]);
 
     useEffect(() => {
-        if (textRef.current === appliedQ.current || textRef.current.trim() === appliedQ.current) {
-            clearTimeout(typing.current);
-            setText(q);
-            textRef.current = q;
+        if (requestedQ.current === q) {
+            requestedQ.current = null;
+            return;
         }
-        appliedQ.current = q;
+        requestedQ.current = null;
+        clearTimeout(typing.current);
+        setText(q);
+        textRef.current = q;
     }, [q]);
 
     useEffect(() => () => clearTimeout(typing.current), []);
 
     useEffect(() => {
-        seen.current = { view, ids: new Set(items.data.map((item) => item.id)) };
+        prev.current = {
+            total: items.total,
+            selectable,
+            editingId: isEditing && openItem ? openItem.id : null,
+        };
         if (selection.of !== listed) {
             if (selection.picked.length > 0) {
                 setSelection({ of: listed, picked: [] });
@@ -246,7 +295,7 @@ function Inventory({ type, items, open_item, scope: listedScope, problems, selec
         ) {
             setSelection({ of: listed, picked });
         }
-    }, [listed, view, items.data, picked, selection]);
+    }, [listed, items.total, selectable, isEditing, openItem, picked, selection]);
 
     const filter = (words: string) => {
         setText(words);
@@ -266,7 +315,21 @@ function Inventory({ type, items, open_item, scope: listedScope, problems, selec
         const dynamic = columnsOf(type);
 
         return [
-            ...(canEdit ? [createSelectColumn<Item>({ getLabel: (item) => item.label })] : []),
+            ...(canEdit
+                ? [
+                      createSelectColumn<Item>({
+                          getLabel: (item) => item.label,
+                          onToggleAll: (checked, table) => {
+                              if (!checked || !table.getRowModel().rows.some((row) => row.getCanSelect())) {
+                                  setSelection((current) => ({ ...current, picked: [] }));
+                                  return;
+                              }
+
+                              table.toggleAllRowsSelected(true);
+                          },
+                      }),
+                  ]
+                : []),
             {
                 id: 'name',
                 accessorFn: (item) => item.label,
@@ -432,15 +495,6 @@ function Inventory({ type, items, open_item, scope: listedScope, problems, selec
                 rowSelection={rowSelection}
                 onRowSelectionChange={(updater) => {
                     const next = typeof updater === 'function' ? updater(rowSelection) : updater;
-                    const pageIds = items.data.filter((item) => item.changeable).map((item) => String(item.id));
-                    const pageWasOn = pageIds.length > 0 && pageIds.every((id) => rowSelection[id]);
-                    const pageNowOff = pageIds.every((id) => !next[id]);
-
-                    if (pageWasOn && pageNowOff && picked.length === selectable) {
-                        setPicked([]);
-                        return;
-                    }
-
                     const known = new Map([
                         ...picked.map((one) => [one.id, one] as const),
                         ...items.data.map((item) => [item.id, pickedOf(item)] as const),

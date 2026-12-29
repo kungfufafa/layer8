@@ -35,6 +35,7 @@ import {
     sortFn_datetime,
     sortFn_text,
     type SortingState,
+    type Table as CoreTable,
     tableFeatures,
     useTable,
 } from '@tanstack/react-table';
@@ -329,8 +330,10 @@ export function DataTablePagination<TData extends RowData>({
 
 export function createSelectColumn<TData extends RowData>({
     getLabel,
+    onToggleAll,
 }: {
     getLabel: (row: TData) => string;
+    onToggleAll?: (checked: boolean, table: CoreTable<DataTableFeatures, TData>) => void;
 }): DataTableColumnDef<TData> {
     return {
         id: 'select',
@@ -354,7 +357,11 @@ export function createSelectColumn<TData extends RowData>({
                     aria-label="Pilih semua"
                     checked={allSelected}
                     indeterminate={someSelected && !allSelected}
-                    onCheckedChange={(checked) => table.toggleAllRowsSelected(Boolean(checked))}
+                    onCheckedChange={(checked) =>
+                        onToggleAll
+                            ? onToggleAll(Boolean(checked), table)
+                            : table.toggleAllRowsSelected(Boolean(checked))
+                    }
                 />
             );
         },

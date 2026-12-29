@@ -7,7 +7,7 @@ use laravel::inertia::{self, Page, props};
 use laravel::lang;
 use laravel::prelude::*;
 use laravel::rate_limit::{self, Limit};
-use laravel::validation::{ValidRequest, invalid};
+use laravel::validation::{ValidationError, invalid};
 
 use crate::actions::{RESET_LINK_MINUTES, find_reset_link, reset_password};
 use crate::http::handlers::login;
@@ -16,6 +16,11 @@ use crate::http::handlers::login;
 pub struct ResetLink {
     #[default]
     token: String,
+}
+
+#[laravel::input]
+struct SubmittedToken {
+    token: Option<String>,
 }
 
 #[laravel::input]
@@ -37,8 +42,27 @@ pub async fn edit(Query(link): Query<ResetLink>, request: Request) -> laravel::R
     ))
 }
 
-pub async fn update(input: ValidRequest<NewPassword>) -> laravel::Result<Redirect> {
-    throttle(input.request()).await?;
+pub async fn update(request: Request) -> laravel::Result<Redirect> {
+    throttle(&request).await?;
+
+    let input: NewPassword = match request.validate().await {
+        Ok(input) => input,
+        Err(ValidationError::Invalid(errors)) if !request.expects_json() => {
+            let token = request
+                .parse::<SubmittedToken>()
+                .ok()
+                .and_then(|submitted| submitted.token)
+                .filter(|token| !token.is_empty());
+
+            let target = match token {
+                Some(token) if find_reset_link(&token).await?.is_some() => redirect!(edit, token = token),
+                _ => Redirect::back(),
+            };
+
+            return Ok(target.with_errors(errors));
+        }
+        Err(error) => return Err(error.into()),
+    };
 
     let token = input.token.as_deref().unwrap_or_default();
 
