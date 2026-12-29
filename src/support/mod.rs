@@ -3,6 +3,7 @@ pub mod cidr;
 pub mod credentials;
 pub mod csv;
 pub mod ics;
+pub mod logging;
 pub mod mail_services;
 pub mod own_database;
 pub mod rclone;

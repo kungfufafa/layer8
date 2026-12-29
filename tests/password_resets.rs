@@ -77,6 +77,10 @@ async fn an_admin_makes_a_link_that_lets_someone_choose_a_new_password(app: Appl
         .component("PasswordReset/Edit")
         .equals("email", sari.email.as_str())
         .equals("token", token.as_str());
+    assert!(
+        stored_sessions().await?.iter().all(|stored| !stored.contains(&token)),
+        "opening a reset link must not store the token in _previous.url"
+    );
     choose(&app, &token, "kata sandi baru")
         .await
         .assert_redirect_to("/login")

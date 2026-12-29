@@ -356,3 +356,17 @@ async fn requests_are_counted_by_the_class_of_their_answer(app: Application) {
 
     assert!(scrape(&app).await[not_found] >= before + 3.0);
 }
+
+#[laravel::test(app = scraped)]
+async fn a_stale_lock_from_a_dead_process_does_not_hang_or_return_423(app: Application) -> laravel::Result<()> {
+    let stale = laravel::cache::lock("metrics:counting-problems", 1.minutes())?;
+    assert!(stale.acquire().await?);
+
+    let started = std::time::Instant::now();
+    let metrics = scrape(&app).await;
+
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    assert_eq!(metrics.get(r#"layer8_problems{severity="error"}"#), Some(&0.0));
+
+    Ok(())
+}

@@ -14,7 +14,7 @@ use crate::http::handlers::{
     subscriptions, syncs, teams, telegram_chats, telegram_messages, templates, topology, two_factor,
     two_factor_challenge, users, verifications, workloads, zone_checks, zone_edits,
 };
-use crate::http::middleware::{authorize_storage, reject_secrets, remember_author};
+use crate::http::middleware::{authorize_storage, reject_secrets, remember_author, restore_query_secrets};
 use crate::models::StorageAbility;
 
 pub fn routes(route: &mut Router) {
@@ -26,7 +26,11 @@ pub fn routes(route: &mut Router) {
         route.post("/login", login::store);
         route.get("/two-factor-challenge", two_factor_challenge::create);
         route.post("/two-factor-challenge", two_factor_challenge::store);
-        route.get("/reset-password", password_resets::edit);
+        route
+            .get("/reset-password", password_resets::edit)
+            .middleware(laravel::http::layer(laravel::axum::middleware::from_fn(
+                restore_query_secrets,
+            )));
         route.put("/reset-password", password_resets::update);
     });
 
@@ -56,14 +60,22 @@ pub fn routes(route: &mut Router) {
             "/backup-destinations/{backup_destination}/authorization",
             backup_destinations::authorization::create,
         );
-        route.get(
-            backup_destinations::authorization::GOOGLE_CALLBACK,
-            backup_destinations::authorization::store,
-        );
-        route.get(
-            backup_destinations::authorization::MICROSOFT_CALLBACK,
-            backup_destinations::authorization::store,
-        );
+        route
+            .get(
+                backup_destinations::authorization::GOOGLE_CALLBACK,
+                backup_destinations::authorization::store,
+            )
+            .middleware(laravel::http::layer(laravel::axum::middleware::from_fn(
+                restore_query_secrets,
+            )));
+        route
+            .get(
+                backup_destinations::authorization::MICROSOFT_CALLBACK,
+                backup_destinations::authorization::store,
+            )
+            .middleware(laravel::http::layer(laravel::axum::middleware::from_fn(
+                restore_query_secrets,
+            )));
         route.post(
             "/backup-destinations/{backup_destination}/check",
             backup_destinations::check::store,

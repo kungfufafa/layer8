@@ -61,6 +61,8 @@ async fn send_requests_that_carry_secrets(app: Application) -> laravel::Result<(
         .acting_as(&admin)
         .await;
     app.get(format!("/nowhere?token={token}")).await.assert_not_found();
+    app.get(format!("/reset-password/{token}")).await.assert_not_found();
+    app.get(format!("/nowhere/{token}")).await.assert_not_found();
     let calendar = app.post("/calendar-feed").acting_as(&sari).await.json()["url"]
         .as_str()
         .and_then(|url| url.split_once("token="))
@@ -131,6 +133,8 @@ fn no_line_that_a_request_logs_holds_its_secrets() {
             "POST /login 302",
             "GET /auth/google/callback 302",
             "GET /nowhere 404",
+            "GET /reset-password/[redacted] 404",
+            "GET /nowhere/[redacted] 404",
             "POST /calendar-feed 200",
             "GET /calendar.ics 200",
             "GET /calendar.ics 404",

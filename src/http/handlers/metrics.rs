@@ -11,6 +11,7 @@ use laravel::time::Timestamp;
 use laravel::{cache, db, queue};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
+use tokio::sync::Mutex;
 
 use crate::config::services::Metrics;
 use crate::graph::{Graph, Severity, admin_problems};
@@ -66,13 +67,37 @@ fn is_same(given: &str, token: &str) -> bool {
     Sha256::digest(given).ct_eq(&Sha256::digest(token)).into()
 }
 
-/// Kept for a minute, because it reads the whole inventory. Scrapes that come together wait for the first one
-/// instead of reading it too.
+static COUNTING: Mutex<()> = Mutex::const_new(());
+
+/// Kept for a minute, because it reads the whole inventory. Concurrent scrapes wait in-process, and a stale
+/// distributed lock left by a killed process falls back to counting directly instead of returning 423 HTML.
 async fn problems_by_severity() -> laravel::Result<[u64; 3]> {
-    cache::lock("metrics:counting-problems", 1.minutes())?
-        .block(30.seconds())
+    if let Some(counts) = cache::get("metrics:problems").await? {
+        return Ok(counts);
+    }
+
+    let _guard = COUNTING.lock().await;
+    if let Some(counts) = cache::get("metrics:problems").await? {
+        return Ok(counts);
+    }
+
+    let counted = cache::lock("metrics:counting-problems", 15.seconds())?
+        .block(2.seconds())
         .get(async || cache::remember("metrics:problems", 1.minutes(), count_problems).await)
-        .await
+        .await;
+
+    match counted {
+        Ok(counts) => Ok(counts),
+        Err(error) if error.is::<cache::LockTimeout>() => {
+            if let Some(counts) = cache::get("metrics:problems").await? {
+                return Ok(counts);
+            }
+            let counts = count_problems().await?;
+            cache::put("metrics:problems", counts, 1.minutes()).await?;
+            Ok(counts)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 async fn count_problems() -> laravel::Result<[u64; 3]> {
