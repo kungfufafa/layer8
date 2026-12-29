@@ -1,5 +1,5 @@
 import { Link } from '@inertiajs/react';
-import { IconPlus, IconTemplate } from '@tabler/icons-react';
+import { IconPlus, IconRoute, IconTemplate } from '@tabler/icons-react';
 
 import { Button } from '@/components/ui/button';
 import {
@@ -17,6 +17,7 @@ import { addLinkOf, connectLinks, type PageLink } from '@/lib/navigation';
 const automatic: PageLink[] = [connectLinks.account, connectLinks.server];
 
 const manual: PageLink[] = [
+    { label: 'Tambah jalur', href: '/paths/create', icon: IconRoute },
     ...(['domain', 'subdomain'] as const).map(addLinkOf),
     { label: 'Aplikasi dari template', href: '/templates', icon: IconTemplate },
     ...(['subscription', 'client', 'project'] as const).map(addLinkOf),
