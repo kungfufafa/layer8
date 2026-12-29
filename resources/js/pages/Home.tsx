@@ -6,6 +6,7 @@ import {
     IconHeartbeat,
     IconHome,
     IconRefresh,
+    IconTool,
     type Icon as TablerIcon,
 } from '@tabler/icons-react';
 import { cn } from 'cn';
@@ -15,6 +16,7 @@ import { isSetUp, type Setup, SetupSteps } from '@/components/home/setup-steps';
 import { Interruptions } from '@/components/interruptions';
 import { ProblemAction } from '@/components/inventory/problem-action';
 import { AdminProblems, SeverityIcon } from '@/components/inventory/problem-list';
+import { MutedNote } from '@/components/maintenance/muted-note';
 import { Empty, Page, Section, Sections } from '@/components/page';
 import { Card, CardContent, CardFooter } from '@/components/ui/card';
 import { useDirectory } from '@/hooks/use-directory';
@@ -24,10 +26,12 @@ import { useScope } from '@/hooks/use-scope';
 import { useSetupHidden } from '@/hooks/use-setup-hidden';
 import { hasStopped } from '@/lib/interruptions';
 import { formatDaysLeft, keyOf } from '@/lib/inventory';
+import { formatMoment, targetLabel } from '@/lib/maintenance';
 import { formatDuration, isStale } from '@/lib/monitors';
 import { describeProblem } from '@/lib/problems';
 import type { Interruption } from '@/types/interruptions';
 import type { AdminProblem, EntityKey, Problem } from '@/types/inventory';
+import type { MaintenanceWindow } from '@/types/maintenance';
 import type { Monitor } from '@/types/monitors';
 
 /** How many problems are listed, and how many of the same kind, so that one kind doesn't hide the others. */
@@ -50,9 +54,10 @@ interface Props {
     /** With the time of the one that was read the longest ago. */
     sync: { sources: number; failures: number; checked_at: string | null; differences: number };
     setup: Setup;
+    open_windows: MaintenanceWindow[];
 }
 
-export default function Home({ setup, ...props }: Props) {
+export default function Home({ setup, open_windows, ...props }: Props) {
     const { listings } = useDirectory();
     const isHidden = useSetupHidden();
     const { canEdit, isAdmin } = useRole();
@@ -77,6 +82,7 @@ export default function Home({ setup, ...props }: Props) {
                         </Card>
                     </Section>
                 )}
+                <OpenWindows windows={open_windows} />
                 {(hasInventory || props.admin_problems.length > 0) && <Overview {...props} />}
                 {showsSetup && <SetupSteps setup={setup} canHide={hasInventory} />}
                 {!hasInventory && !showsSetup && (
@@ -90,7 +96,50 @@ export default function Home({ setup, ...props }: Props) {
     );
 }
 
-function Overview({ problems, admin_problems, ...glances }: Omit<Props, 'setup'>) {
+/**
+ * The maintenance windows that mute alerts now, in the scope that is chosen. One for what the reader doesn't see is
+ * in every scope.
+ */
+function OpenWindows({ windows }: { windows: MaintenanceWindow[] }) {
+    const { includes } = useScope();
+    const isInScope = ({ target }: MaintenanceWindow) =>
+        target?.id == null || includes({ entity_type: target.entity_type, id: target.id });
+    const shown = windows.filter(isInScope);
+
+    return (
+        shown.length > 0 && (
+            <Section
+                title="Pemeliharaan berjalan"
+                description="Peringatan untuk yang dicakupnya ditahan sampai selesai."
+            >
+                <Card>
+                    <CardContent className="p-0">
+                        <ul className="divide-y">
+                            {shown.map((window) => (
+                                <li key={window.id} className="flex gap-2 px-3 py-2.5">
+                                    <IconTool aria-hidden className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+                                    <div className="min-w-0">
+                                        <p className="wrap-anywhere">{targetLabel(window)}</p>
+                                        <p className="text-xs text-muted-foreground">
+                                            Sampai {formatMoment(new Date(window.ends_at))}
+                                        </p>
+                                    </div>
+                                </li>
+                            ))}
+                        </ul>
+                    </CardContent>
+                    <CardFooter className="px-3">
+                        <Link href="/maintenance-windows" className="text-primary hover:underline">
+                            Buka Pemeliharaan
+                        </Link>
+                    </CardFooter>
+                </Card>
+            </Section>
+        )
+    );
+}
+
+function Overview({ problems, admin_problems, ...glances }: Omit<Props, 'setup' | 'open_windows'>) {
     const { scope, includes } = useScope();
     const inScope = problems.filter(({ entity }) => includes(entity));
     const apart = scope ? [] : admin_problems;
@@ -129,7 +178,7 @@ function Glances({
     backed_up,
     renewals,
     sync,
-}: Omit<Props, 'setup'>) {
+}: Omit<Props, 'setup' | 'open_windows'>) {
     const now = useNow();
     const { listings } = useDirectory();
     const { scope, includes } = useScope();
@@ -312,6 +361,7 @@ function Attention({ problems, apart, rest }: AttentionProps) {
                                     <div className="min-w-0 flex-1">
                                         <p className="wrap-anywhere">{title}</p>
                                         <p className="text-xs wrap-anywhere text-muted-foreground">{hint}</p>
+                                        <MutedNote subject={keyOf(problem.entity)} code={problem.code} />
                                     </div>
                                     <ProblemAction problem={problem} />
                                 </li>

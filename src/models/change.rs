@@ -8,7 +8,7 @@ use laravel::{context, crypt, lang};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::models::{BackupDestination, EntityKey, EntityType, NotificationChannel, Relation, User};
+use crate::models::{BackupDestination, EntityKey, EntityType, MaintenanceWindow, NotificationChannel, Relation, User};
 use crate::support::secrets;
 
 /// What happened to an entity of the inventory, or to something outside it, such as a storage.
@@ -71,6 +71,8 @@ pub enum SubjectType {
     Relation,
     /// Where alerts go, which only admins change.
     Channel,
+    /// A maintenance window, on the client, project, or server that it's for.
+    Window,
 }
 
 /// Where a change came from.
@@ -199,7 +201,7 @@ impl Change {
         let has_values = self.secret_diff.is_some() || self.fields().iter().any(|field| !field.hidden);
         let is_undoable = self.snapshot.is_some() || (is_edit && has_values);
 
-        is_undoable && self.restored_at.is_none()
+        is_undoable && self.restored_at.is_none() && self.subject_type != Some(SubjectType::Window)
     }
 
     pub async fn record(
@@ -288,6 +290,34 @@ impl Change {
             summary: summary.into(),
             changed_by: author(),
             changed_at: laravel::now().timestamp(),
+        })
+        .await
+    }
+
+    /// Records what happened to a maintenance window, on the item that it's for, so that whoever sees that item
+    /// reads it in its history. Its reason is free text, which stays out of the summary.
+    pub async fn record_window(
+        window: &MaintenanceWindow,
+        action: ChangeAction,
+        summary: impl Into<String>,
+        diff: Vec<FieldChange>,
+    ) -> laravel::Result<Self> {
+        let target = window.target();
+        let hidden: Vec<FieldChange> = diff.iter().filter_map(FieldChange::with_hidden_values).collect();
+        let secret_diff = (!hidden.is_empty()).then(|| crypt::encrypt(&hidden)).transpose()?;
+
+        create!(Self {
+            entity_type: target.map(|key| key.entity_type),
+            entity_id: target.map(|key| key.id),
+            subject_type: SubjectType::Window,
+            subject_id: window.id,
+            subject_name: String::new(),
+            action,
+            summary: summary.into(),
+            changed_by: author(),
+            changed_at: laravel::now().timestamp(),
+            diff: Some(Json(diff)),
+            secret_diff,
         })
         .await
     }
@@ -475,9 +505,9 @@ impl FieldChange {
     }
 }
 
-/// Free text that people write, which may hold anything.
+/// Free text that people write, which may hold anything, such as the reason of a maintenance window.
 fn is_free_text(field: &str) -> bool {
-    field == "notes" || field.ends_with(".notes") || field.starts_with("attributes.")
+    field == "notes" || field == "reason" || field.ends_with(".notes") || field.starts_with("attributes.")
 }
 
 impl From<&BackupDestination> for Subject {
