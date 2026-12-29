@@ -4,7 +4,7 @@ use laravel::prelude::*;
 use laravel::validation::{DatabaseRules, Rule, Rules};
 
 use crate::actions::{Details, parent_domain};
-use crate::http::inventory::{self, DeleteOptions};
+use crate::http::inventory::{self, DeleteOptions, Table};
 use crate::models::{EntityType, RelationType, Subdomain};
 use crate::rules::{HostName, HttpLink, UnderRegistrableDomain};
 
@@ -49,17 +49,22 @@ impl SubdomainInput {
     }
 }
 
-pub async fn index() -> laravel::Result<Page> {
-    inventory::page(EntityType::Subdomain).await
+pub async fn index(Query(table): Query<Table>, request: Request) -> laravel::Result<Page> {
+    inventory::page(EntityType::Subdomain, table, &request).await
+}
+
+async fn insert(input: &SubdomainInput) -> laravel::Result<Subdomain> {
+    let domain_id = input.domain_id().await?;
+
+    create!(Subdomain { domain_id, ..input }).await
+}
+
+pub(crate) async fn create_from(input: &SubdomainInput) -> laravel::Result<Subdomain> {
+    inventory::save_new_entity(&input.details, insert(input)).await
 }
 
 pub async fn store(Valid(input): Valid<SubdomainInput>) -> laravel::Result<Redirect> {
-    inventory::created(&input.details, async {
-        let domain_id = input.domain_id().await?;
-
-        create!(Subdomain { domain_id, ..&input }).await
-    })
-    .await
+    inventory::created(&input.details, insert(&input)).await
 }
 
 pub async fn update(mut subdomain: Subdomain, Valid(input): Valid<SubdomainInput>) -> laravel::Result<Redirect> {

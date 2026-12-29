@@ -3,6 +3,7 @@ import { IconClock, IconDotsVertical, IconHistory, IconPlayerPlay, IconRestore, 
 import { useState } from 'react';
 
 import { PlanForm } from '@/components/backups/plan-form';
+import { StorageLinks } from '@/components/backups/storage-links';
 import {
     AlertDialog,
     AlertDialogAction,
@@ -49,9 +50,8 @@ export function PlanRow({ plan, destinations, onOpen }: Props) {
     const newest = backups.find(({ status }) => status === 'succeeded');
     const { label, color } = planStatuses[statusOf(plan)];
     const destination = destinations.find(({ id }) => id === plan.backup_destination_id);
-    const storages = storagesOf(plan, destinations)
-        .map(({ name }) => name)
-        .join(' dan ');
+    const storages = storagesOf(plan, destinations);
+    const storageNames = storages.map(({ name }) => name).join(' dan ');
     const copyFailure = latest?.copy?.status === 'failed' && describeCopy(latest.copy, destinations);
     const canTestCopy = newest?.copy?.status === 'succeeded' && destination?.failure != null;
     const test = (side: 'first' | 'copy') =>
@@ -80,13 +80,19 @@ export function PlanRow({ plan, destinations, onOpen }: Props) {
                     <p className="text-xs whitespace-pre-line wrap-anywhere text-destructive">{copyFailure}</p>
                 )}
                 <p className="text-xs text-muted-foreground">
+                    {describeSchedule(plan)}
+                    {storages.length > 0 && (
+                        <>
+                            {' ke '}
+                            <StorageLinks storages={storages} />
+                        </>
+                    )}
                     {[
-                        `${describeSchedule(plan)}${storages && ` ke ${storages}`}`,
                         encryptionOf(plan, destinations),
                         last_succeeded_at && `terakhir berhasil ${formatDateTime(last_succeeded_at)}`,
                     ]
                         .filter(Boolean)
-                        .join(' · ')}
+                        .map((part) => ` · ${part}`)}
                 </p>
             </div>
             <div className="ml-auto flex items-center gap-3">
@@ -143,9 +149,9 @@ export function PlanRow({ plan, destinations, onOpen }: Props) {
                         <AlertDialogHeader>
                             <AlertDialogTitle>Berhenti mem-backup {name}?</AlertDialogTitle>
                             <AlertDialogDescription>
-                                File yang sudah tersimpan tetap ada di {storages || 'penyimpanannya'}, tapi daftarnya
-                                hilang dari Layer8. Kunci enkripsinya tetap disimpan, jadi file yang terenkripsi masih
-                                bisa dibuka dengan &ldquo;Tampilkan kunci&rdquo;.{' '}
+                                File yang sudah tersimpan tetap ada di {storageNames || 'penyimpanannya'}, tapi
+                                daftarnya hilang dari Layer8. Kunci enkripsinya tetap disimpan, jadi file yang
+                                terenkripsi masih bisa dibuka dengan &ldquo;Tampilkan kunci&rdquo;.{' '}
                                 {plan.source.kind === 'database'
                                     ? 'Databasenya sendiri tidak berubah.'
                                     : 'File di servernya sendiri tidak berubah.'}

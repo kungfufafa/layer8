@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use laravel::db::{self, col};
 use laravel::inertia::{self, Page, props};
 use laravel::lang;
+use laravel::model::update;
 use laravel::prelude::*;
 use laravel::validation::invalid;
 use serde_json::{Value, json};
@@ -34,14 +35,19 @@ pub struct ChosenClient {
     id: u64,
 }
 
-/// Everyone's own tokens, and for an admin everyone's.
+/// Everyone's own tokens, also those that someone else took back, and for an admin everyone's that still work.
 pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
     let graph = Graph::visible().await?;
     let mut tokens = ApiToken::query().order_by(ApiToken::id.desc());
     if user.role != Role::Admin {
         tokens = tokens.filter(ApiToken::user_id.eq(user.id));
     }
-    let tokens = tokens.get().await?;
+    let tokens: Vec<ApiToken> = tokens
+        .get()
+        .await?
+        .into_iter()
+        .filter(|token| token.user_id == user.id || token.revoked_at.is_none())
+        .collect();
     let owners: BTreeMap<u64, String> = User::query()
         .filter(User::id.is_in(tokens.iter().map(|token| token.user_id).collect::<Vec<_>>()))
         .get()
@@ -78,6 +84,8 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
                 "has_expired": token.has_expired(),
                 "last_used_at": token.last_used_at,
                 "created_at": token.created_at,
+                "revoked_at": token.revoked_at,
+                "revoked_by": token.revoked_by,
             })
         })
         .collect();
@@ -113,13 +121,29 @@ pub async fn store(
     Ok(show_once(json!({ "token": value })))
 }
 
-/// Its owner and any admin may take a token back. To anyone else it doesn't exist.
-pub async fn destroy(Authenticated(user): Authenticated<User>, api_token: ApiToken) -> laravel::Result<Redirect> {
-    laravel::abort_unless(api_token.user_id == user.id || user.role == Role::Admin, 404)?;
+/// Its owner and any admin may take a token back. To anyone else it doesn't exist. One that an admin took back
+/// stays in its owner's list with who did it, until the owner clears it.
+pub async fn destroy(Authenticated(user): Authenticated<User>, mut api_token: ApiToken) -> laravel::Result<Redirect> {
+    let is_own = api_token.user_id == user.id;
+    laravel::abort_unless(is_own || user.role == Role::Admin, 404)?;
+    if api_token.revoked_at.is_some() {
+        laravel::abort_unless(is_own, 404)?;
+        api_token.delete().await?;
+
+        return toast(&lang::get!("The token left your list."));
+    }
     let owner = User::find_or_fail(api_token.user_id).await?;
     let summary = lang::get!("API token \":name\" was taken back.", name = api_token.name);
 
-    api_token.delete().await?;
+    if is_own {
+        api_token.delete().await?;
+    } else {
+        update!(api_token {
+            revoked_at: laravel::now().timestamp(),
+            revoked_by: user.name.clone(),
+        })
+        .await?;
+    }
     Change::record_about(&owner, ChangeAction::Revoke, summary).await?;
 
     toast(&lang::get!(

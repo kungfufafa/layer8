@@ -16,7 +16,7 @@ use crate::graph::{
 };
 use crate::models::{
     Change, ChangeAction, Clearance, Domain, EntityKey, EntityType, Lifecycle, Limits, Network, Person, Project,
-    Provider, RelationType, SubjectType, Team,
+    Provider, RelationType, Role, SubjectType, Team,
 };
 
 /// The problems whose words name other items too, and that only the whole inventory finds as they are.
@@ -318,8 +318,10 @@ impl Graph {
     /// every client, so they never reach someone with limits: what happened is told again from what the
     /// change is about, by its name in this graph. What its diff points at that they don't see is told
     /// without naming it.
-    pub fn told(&self, mut change: Change, gone: &HashMap<EntityKey, String>) -> Change {
-        let Some(limited) = &self.limited else { return change };
+    pub fn told(&self, mut change: Change, gone: &HashMap<EntityKey, String>, access: &Clearance) -> Change {
+        let Some(limited) = &self.limited else {
+            return self.told_copy(change, access);
+        };
         let item = change.entity().filter(|key| self.row(*key).is_some());
         let hidden = self.hidden_names(limited);
 
@@ -347,6 +349,25 @@ impl Graph {
                 field.after = self.told_value(&field.after, hidden);
             }
         }
+
+        change
+    }
+
+    fn told_copy(&self, mut change: Change, access: &Clearance) -> Change {
+        if change.action != ChangeAction::Copy {
+            return change;
+        }
+        if access.role == Role::Admin {
+            return change;
+        }
+        let name = change
+            .subject_id
+            .and_then(|id| self.backup_destinations.get(&id))
+            .map(|(name, _)| name.clone())
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| change.subject_name.clone());
+        change.summary = said(ChangeAction::Copy, &name);
+        change.subject_name = name;
 
         change
     }
@@ -477,7 +498,8 @@ impl Graph {
         self.whole().row(key).is_none()
     }
 
-    pub(super) fn offered(&self) -> &[Listing] {
+    /// What the person may pick without seeing it, such as the projects of their clients.
+    pub fn offered(&self) -> &[Listing] {
         self.limited.as_ref().map_or(&[], |limited| &limited.offered)
     }
 

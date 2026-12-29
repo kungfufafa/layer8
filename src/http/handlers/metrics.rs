@@ -20,9 +20,10 @@ use crate::models::{
     Backup, BackupDestination, BackupPlan, BackupStatus, Heartbeat, Process, SelfBackup, SelfBackupPlan,
 };
 
-const PROCESSES: [(Process, &str); 3] = [
+const PROCESSES: [(Process, &str); 4] = [
     (Process::Scheduler, "scheduler"),
     (Process::Worker, "worker"),
+    (Process::Copier, "copier"),
     (Process::Web, "web"),
 ];
 

@@ -92,7 +92,7 @@ const CHANGED: [(&str, &str, &str); 4] = [
 /// Routes that show no page to somebody signed in: the setup that is gone once there is an account, and the ones
 /// that hand over to another service, send a file, tell an upload which names are taken, or show a file that only
 /// whoever read it has.
-const NOT_PAGES: [&str; 14] = [
+const NOT_PAGES: [&str; 16] = [
     "/setup",
     "/calendar.ics",
     "/{fallback}",
@@ -102,6 +102,8 @@ const NOT_PAGES: [&str; 14] = [
     "/backup-destinations/{backup_destination}/authorization",
     "/backup-destinations/{backup_destination}/files",
     "/backup-destinations/{backup_destination}/names",
+    "/backup-destinations/{backup_destination}/size",
+    "/backup-destinations/{backup_destination}/folders",
     "/auth/google/callback",
     "/auth/microsoft/callback",
     "/exports/{export}",
@@ -1984,7 +1986,7 @@ async fn answers(
 
 /// Each page answers each role without an error, and refuses the admin none. Each of them still finds what they
 /// found at fbbf5d94, where every role saw every item: all of them on Beranda, and every client and server on
-/// their pages, by name. Returns what the pages showed the admin.
+/// the pages of their tables, by name. Returns what the pages showed the admin.
 async fn assert_pages_answer(
     app: &Application,
     installed: &Installed,
@@ -1996,10 +1998,15 @@ async fn assert_pages_answer(
     let seen = [
         ("/", "directory", items, "Toko Maju"),
         ("/", "directory", items, "vps-1"),
-        ("/clients", "items", db::table("clients").count().await?, "Toko Maju"),
+        (
+            "/clients",
+            "items.data",
+            db::table("clients").count().await?,
+            "Toko Maju",
+        ),
         (
             "/compute-nodes",
-            "items",
+            "items.data",
             db::table("compute_nodes").count().await?,
             "vps-1",
         ),
@@ -2019,8 +2026,7 @@ async fn assert_pages_answer(
         }
 
         for (uri, prop, count, name) in seen {
-            let page = app.get(uri).acting_as(&user).await.assert_ok().assert_inertia();
-            let listed = page.prop(prop).and_then(Value::as_array).cloned().unwrap_or_default();
+            let listed = listed(app, &user, uri, prop).await;
             assert_eq!(listed.len() as u64, count, "{:?} sees all of {uri}", user.role);
             assert!(
                 listed.iter().any(|item| item["label"] == name),
@@ -2035,6 +2041,26 @@ async fn assert_pages_answer(
     }
 
     Ok(shown)
+}
+
+/// What a page lists in a prop, from every page of its table.
+async fn listed(app: &Application, user: &User, uri: &str, prop: &str) -> Vec<Value> {
+    let mut listed = Vec::new();
+    let mut page = 1;
+
+    loop {
+        let props = app
+            .get(format!("{uri}?page={page}&per_page=25"))
+            .acting_as(user)
+            .await
+            .assert_ok()
+            .assert_inertia();
+        listed.extend(props.prop(prop).and_then(Value::as_array).cloned().unwrap_or_default());
+        if page >= props.prop("items.last_page").and_then(Value::as_u64).unwrap_or(1) {
+            return listed;
+        }
+        page += 1;
+    }
 }
 
 /// The people from before still sign in with their password, and the admin also with a recovery code.

@@ -4,7 +4,7 @@ use laravel::prelude::*;
 use laravel::validation::{DatabaseRules, Rule, Rules};
 
 use crate::actions::Details;
-use crate::http::inventory::{self, DeleteOptions};
+use crate::http::inventory::{self, DeleteOptions, Table};
 use crate::models::{EntityType, Environment, EnvironmentClass};
 
 #[laravel::input(fills = Environment)]
@@ -31,8 +31,8 @@ impl EnvironmentInput {
     }
 }
 
-pub async fn index() -> laravel::Result<Page> {
-    inventory::page(EntityType::Environment).await
+pub async fn index(Query(table): Query<Table>, request: Request) -> laravel::Result<Page> {
+    inventory::page(EntityType::Environment, table, &request).await
 }
 
 pub async fn store(Valid(input): Valid<EnvironmentInput>) -> laravel::Result<Redirect> {

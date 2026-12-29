@@ -655,7 +655,7 @@ impl<'a> Comparing<'a> {
     }
 
     fn compare_address(&mut self, address: &str) {
-        match self.graph.ips.iter().find(|ip| ip.address == address) {
+        match self.graph.ips_at(address).next() {
             Some(ip) => {
                 self.recognized.insert(ip.into());
             }
@@ -1102,7 +1102,7 @@ impl<'a> ComparingServer<'a> {
     fn compare(&mut self, discovery: &ServerDiscovery, listener_ips: &[String]) {
         if !discovery.proxies.is_empty() {
             for address in listener_ips {
-                match self.graph.ips.iter().find(|ip| ip.address == *address) {
+                match self.graph.ips_at(address).next() {
                     Some(ip) => {
                         self.recognized.insert(ip.into());
                     }

@@ -136,8 +136,8 @@ async fn email_that_goes_straight_to_its_mailbox_is_fine(app: Application) -> la
         .acting_as(&user)
         .await
         .assert_inertia()
-        .equals("items.0.id", domain.id)
-        .equals("items.0.facts.mail.mailbox", "Google");
+        .equals("items.data.0.id", domain.id)
+        .equals("items.data.0.facts.mail.mailbox", "Google");
 
     Ok(())
 }

@@ -6,11 +6,12 @@ import {
     IconFiles,
     IconPlugConnected,
     IconPlus,
+    IconRoute,
     IconTag,
     IconTrash,
 } from '@tabler/icons-react';
-import type { RowSelectionState, SortingState } from '@tanstack/react-table';
-import { useMemo, useState } from 'react';
+import type { PaginationState, RowSelectionState, SortingState } from '@tanstack/react-table';
+import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { AssignProject } from '@/components/inventory/assign-project';
 import { columnsOf } from '@/components/inventory/attributes';
@@ -43,18 +44,30 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { useBackLink } from '@/hooks/use-back-link';
 import { useDirectory } from '@/hooks/use-directory';
+import { useDnsHost } from '@/hooks/use-dns-host';
 import { useRole } from '@/hooks/use-role';
 import { useScope } from '@/hooks/use-scope';
 import { useUnsavedChanges } from '@/hooks/use-unsaved-changes';
 import { entities } from '@/lib/entities';
-import { lifecycleKeys, lifecycles, splitTags } from '@/lib/inventory';
+import { keyOf, lifecycleKeys, lifecycles, splitTags } from '@/lib/inventory';
 import { connectLinks, queryOf } from '@/lib/navigation';
-import type { EntityType, Item, Kind, Problem, Severity } from '@/types/inventory';
+import type { EntityKey, EntityType, Item, Kind, Picked, Problem, Severity } from '@/types/inventory';
 
 interface Props {
     type: EntityType;
-    items: Item[];
+    /** The page of the items that the table lists by what the address says. */
+    items: { data: Item[]; current_page: number; per_page: number; total: number };
+    /** The item that is open, also when it is on another page or filtered out. */
+    open_item: Item | null;
+    open_item_listed?: boolean;
+    /** The client or project whose items alone are listed. */
+    scope: EntityKey | null;
     problems: Problem[];
+    /** How many of the listed items the person may select. */
+    selectable: number;
+    newest: number | null;
+    /** Every listed item that may be selected, once someone selects them all. */
+    selection?: Picked[];
     kinds: Kind[];
 }
 
@@ -75,19 +88,11 @@ const filledFrom: Partial<Record<EntityType, 'account' | 'server'>> = {
     data_resource: 'server',
 };
 
-const expiryOf = ({ values, facts }: Item) =>
-    facts?.care?.expires_on ?? (values.expires_on as string | null | undefined) ?? '9999';
+const sorts = { name: 'Nama', newest: 'Terbaru', lifecycle: 'Status', expiry: 'Tanggal habis' };
 
-const sorts = {
-    name: { label: 'Nama', compare: (a: Item, b: Item) => a.label.localeCompare(b.label, 'id', { numeric: true }) },
-    newest: { label: 'Terbaru', compare: (a: Item, b: Item) => b.id - a.id },
-    lifecycle: {
-        label: 'Status',
-        compare: (a: Item, b: Item) =>
-            lifecycleKeys.indexOf(a.values.lifecycle) - lifecycleKeys.indexOf(b.values.lifecycle),
-    },
-    expiry: { label: 'Tanggal habis', compare: (a: Item, b: Item) => expiryOf(a).localeCompare(expiryOf(b)) },
-};
+/** What the address says about the table. The server lists the items by it, and opening an item keeps it. */
+const tableParams = ['q', 'status', 'problems', 'sort', 'column', 'desc', 'page', 'per_page'];
+const listParams = ['q', 'status', 'problems'];
 
 function worst(problems: Problem[]): Severity {
     return problems.some(({ severity }) => severity === 'error')
@@ -97,35 +102,115 @@ function worst(problems: Problem[]): Severity {
           : 'info';
 }
 
-function matchesText({ label, values }: Item, text: string) {
-    return [label, values.tags, values.notes].some((value) => value.toLowerCase().includes(text.trim().toLowerCase()));
+function keptOnList(
+    picked: Picked[],
+    onPage: Map<number, Item>,
+    openItem: Item | null,
+    isSinglePage: boolean,
+    droppedIds: Set<number>,
+    asPicked: (item: Item) => Picked,
+): Picked[] {
+    return picked.flatMap((one) => {
+        const item = onPage.get(one.id);
+        if (item) {
+            return item.changeable ? [asPicked(item)] : [];
+        }
+        if (isSinglePage || droppedIds.has(one.id)) {
+            return [];
+        }
+        if (openItem?.id === one.id) {
+            return openItem.changeable ? [asPicked(openItem)] : [];
+        }
+
+        return [one];
+    });
 }
 
 export default function Index(props: Props) {
     return <Inventory key={props.type} {...props} />;
 }
 
-function Inventory({ type, items, problems }: Props) {
+function Inventory({
+    type,
+    items,
+    open_item,
+    open_item_listed,
+    scope: listedScope,
+    problems,
+    selectable,
+    newest,
+}: Props) {
     const { icon: Icon, label, path, description, links } = entities[type];
     const { url } = usePage();
     const { find } = useDirectory();
-    const { scope, includes } = useScope();
+    const { scope } = useScope();
+    const findDnsHost = useDnsHost();
     const { guard, setHasChanges, isAsking, discard, keepEditing } = useUnsavedChanges();
     const { canEdit, isAdmin, canOpen } = useRole();
-    const [text, setText] = useState('');
-    const [visible, setVisible] = useState(lifecycleKeys);
-    const [onlyProblems, setOnlyProblems] = useState(false);
-    const [sort, setSort] = useState<keyof typeof sorts>('name');
-    const [sorting, setSorting] = useState<SortingState>([]);
-    const [selected, setSelected] = useState<number[]>([]);
-    const [deleting, setDeleting] = useState<Item[]>([]);
+    const [deleting, setDeleting] = useState<Picked[]>([]);
     const [isConnecting, setIsConnecting] = useState(false);
 
     const query = queryOf(url);
-    const openItem = items.find(({ id }) => id === Number(query.get('item')));
+    const paramsOf = (names: string[]) => new URLSearchParams([...query].filter(([name]) => names.includes(name)));
+    const table = paramsOf(tableParams);
+    const scopeKey = scope ? keyOf(scope) : null;
+    const listedScopeKey = listedScope ? keyOf(listedScope) : null;
+    const listed = `${paramsOf(listParams)} ${listedScopeKey}`;
+    const q = query.get('q') ?? '';
+    const [text, setText] = useState(q);
+    const typing = useRef<ReturnType<typeof setTimeout>>(undefined);
+    const queryRef = useRef(query);
+    const textRef = useRef(text);
+    const requestedQ = useRef<string | null>(null);
+    queryRef.current = query;
+    textRef.current = text;
+    const visible: string[] = query.has('status')
+        ? (query.get('status') ?? '').split(',').filter((key) => key in lifecycles)
+        : lifecycleKeys;
+    const onlyProblems = query.get('problems') === '1';
+    const sort = (query.get('sort') ?? 'name') as keyof typeof sorts;
+    const column = query.get('column');
+    const sorting: SortingState = column ? [{ id: column, desc: query.get('desc') === '1' }] : [];
+    const pagination: PaginationState = { pageIndex: items.current_page - 1, pageSize: items.per_page };
+
+    const itemId = Number(query.get('item'));
+    const openItem = items.data.find(({ id }) => id === itemId) ?? (open_item?.id === itemId ? open_item : undefined);
     const openItemId = openItem?.id;
     const isAdding = query.has('add');
     const isEditing = canEdit && (isAdding || (openItem !== undefined && query.has('edit')));
+
+    const [selection, setSelection] = useState<{ of: string; picked: Picked[] }>({ of: listed, picked: [] });
+    const prev = useRef<{ total: number; selectable: number; editingId: number | null }>({
+        total: items.total,
+        selectable,
+        editingId: isEditing && openItem ? openItem.id : null,
+    });
+    const pickedOf = (item: Item): Picked => ({
+        id: item.id,
+        label: item.label,
+        confirmed: Boolean(item.confirmed),
+        dns_host: findDnsHost(item.values.subdomain_id, item.values.record_type) ?? null,
+    });
+    const onPage = new Map(items.data.map((item) => [item.id, item]));
+    const isSinglePage = items.current_page === 1 && items.data.length === items.total;
+    const droppedIds = new Set<number>();
+    if (open_item && (!open_item.changeable || open_item_listed === false)) {
+        droppedIds.add(open_item.id);
+    }
+    if (
+        open_item_listed !== true &&
+        prev.current.editingId !== null &&
+        (items.total < prev.current.total || selectable < prev.current.selectable) &&
+        !onPage.has(prev.current.editingId)
+    ) {
+        droppedIds.add(prev.current.editingId);
+    }
+    const picked =
+        selection.of === listed
+            ? keptOnList(selection.picked, onPage, open_item, isSinglePage, droppedIds, pickedOf)
+            : [];
+    const setPicked = (next: Picked[]) => setSelection({ of: listed, picked: next });
+
     const back = useBackLink();
     const [firstItem] = useState(() => query.get('item'));
     /** Where the item came from that is open now. Any other item was opened here. */
@@ -137,7 +222,7 @@ function Inventory({ type, items, problems }: Props) {
     const problemsByItem = useMemo(() => {
         const map = new Map<number, Problem[]>();
 
-        for (const item of items) {
+        for (const item of [...items.data, ...(open_item ? [open_item] : [])]) {
             map.set(item.id, [
                 ...problems.filter(({ entity }) => entity.id === item.id),
                 ...(item.facts?.trace?.findings.filter(({ entity }) => entity.entity_type !== type) ?? []),
@@ -145,34 +230,117 @@ function Inventory({ type, items, problems }: Props) {
         }
 
         return map;
-    }, [items, problems, type]);
+    }, [items, open_item, problems, type]);
 
-    const rows = useMemo(
-        () =>
-            items
-                .filter(
-                    (item) =>
-                        visible.includes(item.values.lifecycle) &&
-                        (!onlyProblems || (problemsByItem.get(item.id)?.length ?? 0) > 0) &&
-                        matchesText(item, text) &&
-                        includes({ entity_type: type, id: item.id }),
-                )
-                .sort(sorts[sort].compare),
-        [items, visible, onlyProblems, problemsByItem, text, includes, type, sort],
-    );
-
-    const selectedRows = rows.filter(({ id }) => selected.includes(id));
     const rowSelection = useMemo<RowSelectionState>(
-        () => Object.fromEntries(selected.map((id) => [String(id), true])),
-        [selected],
+        () => Object.fromEntries(picked.map(({ id }) => [String(id), true])),
+        [picked],
     );
+    const selectableOnPage = items.data.filter((item) => item.changeable);
+    const isPageSelected = selectableOnPage.length > 0 && selectableOnPage.every((item) => rowSelection[item.id]);
+    const pickedItems = picked.map(({ id }) => ({ entity_type: type, id }));
+
+    /** Lists the items again with these changes to the table, from its first page unless the page changes. */
+    const list = (changes: Record<string, string | null>) => {
+        clearTimeout(typing.current);
+        const current = queryRef.current;
+        const next = new URLSearchParams(current);
+        next.delete('page');
+        const pending = textRef.current.trim();
+        const withSearch =
+            'q' in changes || pending === (current.get('q') ?? '') ? changes : { ...changes, q: pending || null };
+
+        for (const [name, value] of Object.entries(withSearch)) {
+            if (value === null) {
+                next.delete(name);
+            } else {
+                next.set(name, value);
+            }
+        }
+
+        const requested = next.get('q') ?? '';
+        if (requested !== (current.get('q') ?? '')) {
+            requestedQ.current = requested;
+        }
+
+        const search = next.toString();
+        router.get(
+            search ? `${path}?${search}` : path,
+            {},
+            { preserveState: true, preserveScroll: true, replace: true },
+        );
+    };
+
+    useEffect(() => {
+        if (listedScopeKey !== scopeKey) {
+            list({});
+        }
+    }, [scopeKey]);
+
+    useEffect(() => {
+        if (requestedQ.current === q) {
+            requestedQ.current = null;
+            return;
+        }
+        requestedQ.current = null;
+        clearTimeout(typing.current);
+        setText(q);
+        textRef.current = q;
+    }, [q]);
+
+    useEffect(() => () => clearTimeout(typing.current), []);
+
+    useEffect(() => {
+        prev.current = {
+            total: items.total,
+            selectable,
+            editingId: isEditing && openItem ? openItem.id : null,
+        };
+        if (selection.of !== listed) {
+            if (selection.picked.length > 0) {
+                setSelection({ of: listed, picked: [] });
+            }
+        } else if (
+            picked.length !== selection.picked.length ||
+            picked.some((one, index) => one.id !== selection.picked[index]?.id)
+        ) {
+            setSelection({ of: listed, picked });
+        }
+    }, [listed, items.total, selectable, isEditing, openItem, picked, selection]);
+
+    const filter = (words: string) => {
+        setText(words);
+        textRef.current = words;
+        clearTimeout(typing.current);
+        typing.current = setTimeout(() => list({ q: words.trim() || null }), 300);
+    };
+
+    const selectAll = () =>
+        router.reload({
+            only: ['selection'],
+            onSuccess: ({ props }) => setPicked((props.selection as Picked[] | undefined) ?? []),
+        });
 
     const columns = useMemo<DataTableColumnDef<Item>[]>(() => {
         const findLabel = (key: { entity_type: EntityType; id: number }) => find(key)?.label;
         const dynamic = columnsOf(type);
 
         return [
-            ...(canEdit ? [createSelectColumn<Item>({ getLabel: (item) => item.label })] : []),
+            ...(canEdit
+                ? [
+                      createSelectColumn<Item>({
+                          getLabel: (item) => item.label,
+                          onToggleAll: (checked, table) => {
+                              if (!checked || !table.getRowModel().rows.some((row) => row.getCanSelect())) {
+                                  setSelection((current) => ({ ...current, picked: [] }));
+                                  return;
+                              }
+
+                              table.toggleAllRowsSelected(true);
+                          },
+                      }),
+                  ]
+                : []),
             {
                 id: 'name',
                 accessorFn: (item) => item.label,
@@ -236,29 +404,33 @@ function Inventory({ type, items, problems }: Props) {
         ];
     }, [type, label, Icon, find, problemsByItem, openItemId, canEdit]);
 
-    const show = (search: string) =>
-        router.push({ url: `${path}${search}`, preserveState: true, preserveScroll: true });
+    /** Opens an item or a form, or closes them, and keeps the table as it is. */
+    const show = (search: string) => {
+        const next = new URLSearchParams(table);
+        new URLSearchParams(search).forEach((value, name) => next.set(name, value));
+        const id = Number(next.get('item'));
+        const href = next.toString() ? `${path}?${next}` : path;
+
+        if (!id || items.data.some((item) => item.id === id) || open_item?.id === id) {
+            router.push({ url: href, preserveState: true, preserveScroll: true });
+        } else {
+            router.get(href, {}, { preserveState: true, preserveScroll: true });
+        }
+    };
     const leave = (search: string) => (backOf ? router.visit(backOf.href) : show(search));
     const close = () => guard(() => leave(''));
 
-    const showSaved = (saved: Item[]) => {
-        const id = openItem?.id ?? Math.max(...saved.map((item) => item.id));
-
+    const showSaved = (newestNow: number) => {
         setHasChanges(false);
-        leave(`?item=${id}`);
+        leave(`?item=${openItem?.id ?? newestNow}`);
     };
 
-    const handleSortMenu = (value: keyof typeof sorts) => {
-        setSort(value);
-
-        if (value === 'name') {
-            setSorting([{ id: 'name', desc: false }]);
-        } else if (value === 'lifecycle') {
-            setSorting([{ id: 'lifecycle', desc: false }]);
-        } else {
-            setSorting([]);
-        }
-    };
+    const handleSortMenu = (value: keyof typeof sorts) =>
+        list({
+            sort: value === 'name' ? null : value,
+            column: value === 'name' || value === 'lifecycle' ? value : null,
+            desc: null,
+        });
 
     /** The narrow header has no room for the whole label. */
     const addButtons = (labelClass?: string) => (
@@ -287,6 +459,12 @@ function Inventory({ type, items, problems }: Props) {
                     <span className={labelClass}>Hubungkan lewat SSH</span>
                 </Button>
             )}
+            {type === 'subdomain' && canEdit && (
+                <Button variant="outline" size="sm" nativeButton={false} render={<Link href="/paths/create" />}>
+                    <IconRoute />
+                    <span className={labelClass}>Tambah jalur</span>
+                </Button>
+            )}
             {canEdit && (
                 <Button size="sm" onClick={() => guard(() => show('?add'))}>
                     <IconPlus /> Tambah
@@ -304,7 +482,7 @@ function Inventory({ type, items, problems }: Props) {
             panel={
                 isEditing ? (
                     <ItemForm
-                        key={url}
+                        key={paramsOf([...query.keys()].filter((name) => !tableParams.includes(name))).toString()}
                         type={type}
                         item={openItem}
                         query={query}
@@ -320,7 +498,7 @@ function Inventory({ type, items, problems }: Props) {
                             item={openItem}
                             problems={problemsByItem.get(openItem.id) ?? []}
                             onEdit={() => show(`?item=${openItem.id}&edit`)}
-                            onDelete={() => setDeleting([openItem])}
+                            onDelete={() => setDeleting([pickedOf(openItem)])}
                             onClose={close}
                         />
                     )
@@ -329,49 +507,72 @@ function Inventory({ type, items, problems }: Props) {
         >
             <DataTable
                 columns={columns}
-                data={rows}
+                data={items.data}
                 getRowId={(item) => String(item.id)}
                 sorting={sorting}
-                onSortingChange={setSorting}
+                onSortingChange={(updater) => {
+                    const [next] = typeof updater === 'function' ? updater(sorting) : updater;
+
+                    list({ column: next?.id ?? null, desc: next?.desc ? '1' : null });
+                }}
+                server={{
+                    pagination,
+                    rowCount: items.total,
+                    onPaginationChange: (updater) => {
+                        const next = typeof updater === 'function' ? updater(pagination) : updater;
+
+                        list({
+                            page: String(next.pageIndex + 1),
+                            per_page: next.pageSize === 50 ? null : String(next.pageSize),
+                        });
+                    },
+                }}
                 rowSelection={rowSelection}
                 onRowSelectionChange={(updater) => {
                     const next = typeof updater === 'function' ? updater(rowSelection) : updater;
-                    setSelected(
+                    const known = new Map([
+                        ...picked.map((one) => [one.id, one] as const),
+                        ...items.data.map((item) => [item.id, pickedOf(item)] as const),
+                    ]);
+
+                    setPicked(
                         Object.keys(next)
                             .filter((id) => next[id])
-                            .map(Number),
+                            .flatMap((id) => known.get(Number(id)) ?? [])
+                            .filter((one) => onPage.get(one.id)?.changeable ?? true),
                     );
                 }}
                 canSelect={(item) => item.changeable}
                 isRowActive={(item) => openItemId === item.id}
                 onRowClick={(item) => guard(() => show(`?item=${item.id}`))}
                 toolbar={(table) => (
-                    <Toolbar label={scope ? scope.label : 'Semua'} count={rows.length}>
-                        {canEdit && selectedRows.length > 0 && (
-                            <span className="ml-2 flex items-center gap-2 text-xs font-normal text-primary">
-                                {selectedRows.length} dipilih
-                                {canHaveProject && (
-                                    <AssignProject
-                                        items={selectedRows.map(({ id }) => ({ entity_type: type, id }))}
-                                        onAssigned={() => setSelected([])}
-                                    />
+                    <Toolbar label={scope ? scope.label : 'Semua'} count={items.total}>
+                        {canEdit && picked.length > 0 && (
+                            <span className="ml-2 flex flex-wrap items-center gap-2 text-xs font-normal text-primary">
+                                {picked.length === selectable
+                                    ? `Semua ${picked.length} dipilih`
+                                    : `${picked.length} dipilih`}
+                                {isPageSelected && picked.length < selectable && (
+                                    <Button variant="link" size="sm" className="h-auto p-0 text-xs" onClick={selectAll}>
+                                        Pilih semua {selectable}
+                                    </Button>
                                 )}
-                                <MarkChecked
-                                    items={selectedRows.map(({ id }) => ({ entity_type: type, id }))}
-                                    onChecked={() => setSelected([])}
-                                />
+                                {canHaveProject && (
+                                    <AssignProject items={pickedItems} onAssigned={() => setPicked([])} />
+                                )}
+                                <MarkChecked items={pickedItems} onChecked={() => setPicked([])} />
                                 <Button
                                     variant="outline"
                                     size="sm"
                                     className="text-destructive"
-                                    onClick={() => guard(() => setDeleting(selectedRows))}
+                                    onClick={() => guard(() => setDeleting(picked))}
                                 >
                                     <IconTrash /> Hapus
                                 </Button>
                             </span>
                         )}
                         <div className="ml-auto flex items-center gap-1">
-                            <DataTableFilter value={text} onChange={setText} />
+                            <DataTableFilter value={text} onChange={filter} />
                             <DataTableViewOptions table={table} />
                             <DropdownMenu>
                                 <DropdownMenuTrigger render={<Button variant="ghost" size="sm" />}>
@@ -382,19 +583,27 @@ function Inventory({ type, items, problems }: Props) {
                                         <DropdownMenuCheckboxItem
                                             key={key}
                                             checked={visible.includes(key)}
-                                            onCheckedChange={(checked) =>
-                                                setVisible((current) =>
-                                                    checked
-                                                        ? [...current, key]
-                                                        : current.filter((other) => other !== key),
-                                                )
-                                            }
+                                            onCheckedChange={(checked) => {
+                                                const next = lifecycleKeys.filter((other) =>
+                                                    other === key ? checked : visible.includes(other),
+                                                );
+
+                                                list({
+                                                    status:
+                                                        next.length === lifecycleKeys.length
+                                                            ? null
+                                                            : next.join(',') || 'none',
+                                                });
+                                            }}
                                         >
                                             <Badge variant={lifecycles[key].color}>{lifecycles[key].label}</Badge>
                                         </DropdownMenuCheckboxItem>
                                     ))}
                                     <DropdownMenuSeparator />
-                                    <DropdownMenuCheckboxItem checked={onlyProblems} onCheckedChange={setOnlyProblems}>
+                                    <DropdownMenuCheckboxItem
+                                        checked={onlyProblems}
+                                        onCheckedChange={(checked) => list({ problems: checked ? '1' : null })}
+                                    >
                                         Hanya yang bermasalah
                                     </DropdownMenuCheckboxItem>
                                 </DropdownMenuContent>
@@ -410,9 +619,9 @@ function Inventory({ type, items, problems }: Props) {
                                     >
                                         {Object.entries(sorts)
                                             .filter(([key]) => key !== 'expiry' || hasExpiry)
-                                            .map(([key, option]) => (
+                                            .map(([key, sortLabel]) => (
                                                 <DropdownMenuRadioItem key={key} value={key}>
-                                                    {option.label}
+                                                    {sortLabel}
                                                 </DropdownMenuRadioItem>
                                             ))}
                                     </DropdownMenuRadioGroup>
@@ -423,7 +632,7 @@ function Inventory({ type, items, problems }: Props) {
                 )}
                 empty={
                     <Empty>
-                        {items.length === 0 ? (
+                        {newest === null ? (
                             <>
                                 <p className="max-w-sm">{description}</p>
                                 {addButtons()}
@@ -455,7 +664,7 @@ function Inventory({ type, items, problems }: Props) {
                         const deletedIds = deleting.map(({ id }) => id);
 
                         setDeleting([]);
-                        setSelected((current) => current.filter((id) => !deletedIds.includes(id)));
+                        setPicked(picked.filter(({ id }) => !deletedIds.includes(id)));
 
                         if (openItemId && deletedIds.includes(openItemId)) {
                             show('');

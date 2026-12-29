@@ -45,6 +45,7 @@ impl Interruption<'_> {
                 Process::Scheduler => "process:scheduler".to_owned(),
                 Process::Worker => "process:worker".to_owned(),
                 Process::Web => "process:web".to_owned(),
+                Process::Copier => "process:copier".to_owned(),
             },
             Part::Account { id, .. } => format!("linked_account:{id}"),
             Part::Server { id, .. } => EntityType::ComputeNode.key(id).to_string(),

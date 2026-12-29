@@ -24,7 +24,7 @@ const OWN: [&str; 8] = [
 
 /// What editors may change besides: the inventory, and what Layer8 finds out about it. None of it
 /// changes anything outside Layer8 or shows a login that Layer8 keeps.
-const INVENTORY: [&str; 43] = [
+const INVENTORY: [&str; 44] = [
     "/domains",
     "/subdomains",
     "/dns-records",
@@ -54,6 +54,7 @@ const INVENTORY: [&str; 43] = [
     "/changes/{change}/restoration",
     "/verifications",
     "/templates/{template}/applications",
+    "/paths",
     "/imports",
     "/imports/{import}/check",
     "/imports/{import}/confirmation",
@@ -71,8 +72,12 @@ const INVENTORY: [&str; 43] = [
 ];
 
 /// What editors may change at a storage that an admin let them manage, which `authorize_storage` decides
-/// for each storage.
-const STORAGE_FILES: [&str; 1] = ["/backup-destinations/{backup_destination}/files"];
+/// for each storage, and the copies into one, which their handlers decide.
+const STORAGE_FILES: [&str; 3] = [
+    "/backup-destinations/{backup_destination}/files",
+    "/storage-transfers",
+    "/storage-transfers/{storage_transfer}/retry",
+];
 
 /// What only admins may open, although it's read: a backup holds a whole database, a login at Google
 /// opens where backups are kept, and the people who can log in are managed there.
@@ -83,8 +88,8 @@ const ADMIN_PAGES: [&str; 4] = [
     "/users",
 ];
 
-/// What viewers may not open, although it's read: a file to import is only of use to someone who may save it.
-const EDITOR_PAGES: [&str; 1] = ["/imports"];
+/// What viewers may not open, although it's read: a file to import or a wizard to add a path is only of use to someone who may save it.
+const EDITOR_PAGES: [&str; 2] = ["/imports", "/paths"];
 
 /// What a token may read, for scripts, Ansible, and Terraform: the inventory as its owner sees it. A
 /// token opens no page and changes nothing, and a login opens none of these.

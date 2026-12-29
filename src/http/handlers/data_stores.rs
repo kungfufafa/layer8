@@ -4,7 +4,7 @@ use laravel::prelude::*;
 use laravel::time::civil::Date;
 
 use crate::actions::Details;
-use crate::http::inventory::{self, DeleteOptions};
+use crate::http::inventory::{self, DeleteOptions, Table};
 use crate::models::{DataStore, EntityType};
 use crate::rules::HttpLink;
 
@@ -30,8 +30,8 @@ pub struct DataStoreInput {
     details: Details,
 }
 
-pub async fn index() -> laravel::Result<Page> {
-    inventory::page(EntityType::DataStore).await
+pub async fn index(Query(table): Query<Table>, request: Request) -> laravel::Result<Page> {
+    inventory::page(EntityType::DataStore, table, &request).await
 }
 
 pub async fn store(Valid(input): Valid<DataStoreInput>) -> laravel::Result<Redirect> {

@@ -749,7 +749,7 @@ async fn nothing_of_another_client_can_be_changed_through_any_route(app: Applica
 /// as `<kind>_id`, `<kind>_ids`, `ids`, `entities`, `items`, `relations`, or `entity_type` with `id`.
 /// The walk refuses a route that is open to them and neither here nor in `ITEMS_ELSEWHERE`, so that
 /// whoever adds one decides.
-const USUAL_FIELDS: [&str; 47] = [
+const USUAL_FIELDS: [&str; 50] = [
     "/setup",
     "/logout",
     "/password",
@@ -760,6 +760,8 @@ const USUAL_FIELDS: [&str; 47] = [
     "/conversations",
     "/conversations/{conversation}/messages",
     "/backup-destinations/{backup_destination}/files",
+    "/storage-transfers",
+    "/storage-transfers/{storage_transfer}/retry",
     "/domains",
     "/subdomains",
     "/dns-records",
@@ -789,6 +791,7 @@ const USUAL_FIELDS: [&str; 47] = [
     "/changes/{change}/restoration",
     "/verifications",
     "/templates/{template}/applications",
+    "/paths",
     "/imports",
     "/imports/{import}/check",
     "/imports/{import}/confirmation",
@@ -4344,7 +4347,7 @@ fn labels(list: &Value) -> Vec<&str> {
 }
 
 fn item<'a>(props: &'a Value, label: &str) -> &'a Value {
-    let items = props["items"].as_array().expect("a list of items");
+    let items = props["items"]["data"].as_array().expect("a list of items");
 
     items
         .iter()
@@ -4860,7 +4863,7 @@ async fn steps_read(app: &Application, user: &User, host: &str) -> Vec<String> {
         }
     }
     let page = props_of(&app.get("/subdomains").acting_as(user).await);
-    let item = page["items"]
+    let item = page["items"]["data"]
         .as_array()
         .into_iter()
         .flatten()
@@ -5201,15 +5204,15 @@ async fn providers_and_people_of_other_clients_are_only_named(app: Application) 
     };
 
     let providers = props("/providers").await;
-    assert_eq!(labels(&providers["items"]), ["Contoh Registrar"]);
+    assert_eq!(labels(&providers["items"]["data"]), ["Contoh Registrar"]);
     let registrar = item(&providers, "Contoh Registrar").to_string();
     assert!(!registrar.contains("panel.example.com") && !registrar.contains("ns.example.com"));
     assert!(labels(&providers["directory"]).contains(&"Contoh Cloud"));
 
     let people = props("/people").await;
-    assert!(labels(&people["items"]).is_empty());
+    assert!(labels(&people["items"]["data"]).is_empty());
     assert!(labels(&people["directory"]).contains(&"Operator Contoh"));
-    assert_eq!(labels(&props("/teams").await["items"]), ["Platform"]);
+    assert_eq!(labels(&props("/teams").await["items"]["data"]), ["Platform"]);
 
     let isp = Provider::query()
         .filter(Provider::name.eq("Contoh ISP"))
@@ -6582,7 +6585,7 @@ async fn an_admin_made_an_editor_sees_no_client_until_one_is_chosen(app: Applica
     let limits = Clearance::of(&demoted).await?.limits.map(|limits| limits.clients);
     assert_eq!(limits, Some(BTreeSet::new()));
     let clients = props_of(&app.get("/clients").acting_as(&demoted).await);
-    assert!(labels(&clients["items"]).is_empty());
+    assert!(labels(&clients["items"]["data"]).is_empty());
 
     let viewer = User::find_or_fail(limited.id).await?;
     let limits = Clearance::of(&viewer).await?.limits.map(|limits| limits.clients);

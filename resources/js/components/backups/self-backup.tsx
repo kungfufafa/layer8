@@ -4,6 +4,7 @@ import { type SubmitEvent, useState } from 'react';
 
 import { EncryptionBadge } from '@/components/backups/encryption';
 import { defaultSchedule, ScheduleFields } from '@/components/backups/schedule-fields';
+import { StorageLinks } from '@/components/backups/storage-links';
 import {
     AlertDialog,
     AlertDialogAction,
@@ -67,15 +68,23 @@ export function SelfBackupCard({ selfBackup, destinations }: Props) {
                             </p>
                         )}
                         <p className="text-xs text-muted-foreground">
-                            {plan
-                                ? [
-                                      `${describeSchedule(plan)}${zoneOf(plan)} ke ${destination?.name}${second ? ` dan ${second.name}` : ''}`,
-                                      encryptionOf(plan, destinations),
-                                      lastSucceeded && `terakhir berhasil ${formatDateTime(lastSucceeded.started_at)}`,
-                                  ]
-                                      .filter(Boolean)
-                                      .join(' · ')
-                                : 'Belum di-backup terjadwal'}
+                            {plan ? (
+                                <>
+                                    {`${describeSchedule(plan)}${zoneOf(plan)} ke `}
+                                    <StorageLinks
+                                        storages={[destination, second].filter((storage) => storage !== undefined)}
+                                    />
+                                    {[
+                                        encryptionOf(plan, destinations),
+                                        lastSucceeded &&
+                                            `terakhir berhasil ${formatDateTime(lastSucceeded.started_at)}`,
+                                    ]
+                                        .filter(Boolean)
+                                        .map((part) => ` · ${part}`)}
+                                </>
+                            ) : (
+                                'Belum di-backup terjadwal'
+                            )}
                         </p>
                     </div>
                     <div className="ml-auto flex items-center gap-3">

@@ -1,5 +1,6 @@
 import { router } from '@inertiajs/react';
 import { IconPlus, IconSelector, IconX } from '@tabler/icons-react';
+import { defaultFilter } from 'cmdk';
 import { cn } from 'cn';
 import { type ReactElement, type ReactNode, useState } from 'react';
 import { toast } from 'sonner';
@@ -13,6 +14,9 @@ import { entities } from '@/lib/entities';
 import { hiddenLabel, keyOf } from '@/lib/inventory';
 import { blankItem, toPayload } from '@/lib/items';
 import type { EntityKey, EntityType, Listing } from '@/types/inventory';
+
+/** How many items of a kind a picker shows at once, so that it opens quickly among thousands. Typing finds the rest. */
+const shownAtOnce = 50;
 
 interface PickerProps {
     types: EntityType[];
@@ -46,9 +50,29 @@ export function PickerPopover({
 
     const text = search.trim();
     const addable = types.length === 1 && entities[types[0]].quickAdd;
-    const isListed = listings.some(
-        ({ entity_type, label }) => entity_type === types[0] && label.toLowerCase() === text.toLowerCase(),
-    );
+    const isListed =
+        isOpen &&
+        listings.some(
+            ({ entity_type, label }) => entity_type === types[0] && label.toLowerCase() === text.toLowerCase(),
+        );
+
+    /** The items of each kind that match what was typed, the best first, as the list of the picker ranked them. */
+    const matches = isOpen
+        ? types
+              .map((type) => {
+                  const options = listings
+                      .filter((listing) => listing.entity_type === type && isOffered(listing))
+                      .map((listing) => ({
+                          listing,
+                          score: text ? defaultFilter(`${listing.label} ${keyOf(listing)}`, text) : 1,
+                      }))
+                      .filter(({ score }) => score > 0)
+                      .sort((a, b) => b.score - a.score);
+
+                  return { type, options, best: options[0]?.score ?? 0 };
+              })
+              .sort((a, b) => b.best - a.best)
+        : [];
 
     const pick = (key: EntityKey) => {
         onPick(key);
@@ -82,29 +106,34 @@ export function PickerPopover({
         <Popover open={isOpen} onOpenChange={setIsOpen}>
             <PopoverTrigger render={trigger}>{children}</PopoverTrigger>
             <PopoverContent align="start" className="w-80 max-w-[90vw]">
-                <Command className="rounded-none!">
+                <Command className="rounded-none!" shouldFilter={false}>
                     <CommandInput placeholder="Cari..." value={search} onValueChange={setSearch} />
                     <CommandList>
                         {!addable && <CommandEmpty>Tidak ada yang cocok.</CommandEmpty>}
-                        {types.map((type) => {
+                        {matches.map(({ type, options }) => {
                             const { label, icon: Icon } = entities[type];
-                            const options = listings.filter(
-                                (listing) => listing.entity_type === type && isOffered(listing),
-                            );
+                            const rest = options.length - shownAtOnce;
 
                             return (
                                 options.length > 0 && (
                                     <CommandGroup key={type} heading={types.length > 1 ? label : undefined}>
-                                        {options.map((option) => (
+                                        {options.slice(0, shownAtOnce).map(({ listing }) => (
                                             <CommandItem
-                                                key={option.id}
-                                                value={`${option.label} ${keyOf(option)}`}
-                                                data-checked={picked.has(keyOf(option))}
-                                                onSelect={() => pick({ entity_type: type, id: option.id })}
+                                                key={listing.id}
+                                                value={`${listing.label} ${keyOf(listing)}`}
+                                                data-checked={picked.has(keyOf(listing))}
+                                                onSelect={() => pick({ entity_type: type, id: listing.id })}
                                             >
-                                                <Icon /> <span className="truncate">{option.label}</span>
+                                                <Icon /> <span className="truncate">{listing.label}</span>
                                             </CommandItem>
                                         ))}
+                                        {rest > 0 && (
+                                            <CommandItem disabled value={`lainnya ${type}`}>
+                                                <span className="text-foreground-light">
+                                                    {rest} lainnya. Ketik untuk mencarinya.
+                                                </span>
+                                            </CommandItem>
+                                        )}
                                     </CommandGroup>
                                 )
                             );

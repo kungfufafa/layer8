@@ -1,3 +1,5 @@
+use std::net::{IpAddr, Ipv4Addr};
+
 use laravel::http::client::{Client, PendingRequest};
 use laravel::task;
 use serde::Deserialize;
@@ -176,7 +178,8 @@ async fn inside(api: &PendingRequest, resource: &Resource) -> (Vec<String>, Opti
         let addresses = interfaces
             .into_iter()
             .filter(|interface| !is_inner_network(&interface.name))
-            .filter_map(|interface| Some(without_prefix(&interface.inet?)))
+            .filter_map(|interface| without_prefix(&interface.inet?).parse::<IpAddr>().ok())
+            .map(|address| address.to_string())
             .collect();
 
         return (addresses, None);
@@ -192,7 +195,8 @@ async fn inside(api: &PendingRequest, resource: &Resource) -> (Vec<String>, Opti
         .filter(|interface| !is_inner_network(&interface.name))
         .flat_map(|interface| interface.addresses)
         .filter(|address| address.kind == "ipv4")
-        .map(|address| address.address)
+        .filter_map(|address| address.address.parse::<Ipv4Addr>().ok())
+        .map(|address| address.to_string())
         .collect();
     let system: Option<AgentAnswer<AgentSystem>> = ask(api, resource, "agent/get-osinfo").await;
 

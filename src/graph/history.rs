@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use laravel::db::Condition;
+use laravel::db::{self, AssertSqlSafe, Condition};
 
 use crate::actions::snapshot::Snapshot;
 use crate::models::{Change, Clearance, EntityKey, EntityType, Role, SubjectType};
@@ -121,10 +121,20 @@ fn rows_of(items: &HashSet<EntityKey>, bulk: Vec<u64>) -> Condition {
         ids.entry(key.entity_type).or_default().push(key.id);
     }
 
-    ids.into_iter()
-        .fold(Change::id.is_in(bulk), |seen, (entity_type, ids)| {
-            seen | (Change::entity_type.eq(entity_type) & Change::entity_id.is_in(ids))
-        })
+    ids.into_iter().fold(listed("id", &bulk), |seen, (entity_type, ids)| {
+        seen | (Change::entity_type.eq(entity_type) & listed("entity_id", &ids))
+    })
+}
+
+/// A column that holds one of these ids. They are written into the statement instead of bound, because
+/// someone may see more items than a statement binds values: 32,766 on SQLite and 65,535 on the others.
+fn listed(column: &str, ids: &[u64]) -> Condition {
+    if ids.is_empty() {
+        return Change::id.is_in(Vec::<u64>::new());
+    }
+    let ids: Vec<String> = ids.iter().map(u64::to_string).collect();
+
+    db::raw!(AssertSqlSafe(format!("change_history.{column} in ({})", ids.join(",")))).into()
 }
 
 /// What someone reads of the history besides the items: a storage once it was given to them, and

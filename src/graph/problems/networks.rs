@@ -55,9 +55,9 @@ impl Findings<'_> {
                 .map(|project| project.client_id)
                 .min();
             let place = address_scope(&ip.address, ip.network_id, client);
-            let holder = graph.ips.iter().find(|other| {
-                other.address == ip.address && (other.network_scope, other.client_scope) == (place.0, Some(place.1))
-            });
+            let holder = graph
+                .ips_at(&ip.address)
+                .find(|other| (other.network_scope, other.client_scope) == (place.0, Some(place.1)));
 
             self.add(Severity::Warning, ProblemCode::IpUsedTwice, ip)
                 .with("other", Said::name(graph, holder.map(EntityKey::from)))

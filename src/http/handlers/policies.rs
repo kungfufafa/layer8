@@ -5,7 +5,7 @@ use laravel::prelude::*;
 use laravel::validation::invalid;
 
 use crate::actions::{Details, protect};
-use crate::http::inventory::{self, DeleteOptions};
+use crate::http::inventory::{self, DeleteOptions, Table};
 use crate::models::{EntityKey, EntityType, Policy};
 
 #[laravel::input(fills = Policy)]
@@ -35,8 +35,8 @@ impl PolicyInput {
     }
 }
 
-pub async fn index() -> laravel::Result<Page> {
-    inventory::page(EntityType::Policy).await
+pub async fn index(Query(table): Query<Table>, request: Request) -> laravel::Result<Page> {
+    inventory::page(EntityType::Policy, table, &request).await
 }
 
 pub async fn store(Valid(input): Valid<PolicyInput>) -> laravel::Result<Redirect> {

@@ -21,7 +21,11 @@ impl Graph {
     }
 
     pub fn ips_at<'a>(&'a self, address: &str) -> impl Iterator<Item = &'a Ip> {
-        self.ips.iter().filter(move |ip| ip.address == address)
+        self.addresses
+            .get(address)
+            .into_iter()
+            .flatten()
+            .filter_map(|&id| self.find::<Ip>(id))
     }
 
     /// The server that `near` means by an address: its own when it has that address, and otherwise the one

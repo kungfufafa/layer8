@@ -35,6 +35,7 @@ import {
     sortFn_datetime,
     sortFn_text,
     type SortingState,
+    type Table as CoreTable,
     tableFeatures,
     useTable,
 } from '@tanstack/react-table';
@@ -329,8 +330,10 @@ export function DataTablePagination<TData extends RowData>({
 
 export function createSelectColumn<TData extends RowData>({
     getLabel,
+    onToggleAll,
 }: {
     getLabel: (row: TData) => string;
+    onToggleAll?: (checked: boolean, table: CoreTable<DataTableFeatures, TData>) => void;
 }): DataTableColumnDef<TData> {
     return {
         id: 'select',
@@ -354,7 +357,11 @@ export function createSelectColumn<TData extends RowData>({
                     aria-label="Pilih semua"
                     checked={allSelected}
                     indeterminate={someSelected && !allSelected}
-                    onCheckedChange={(checked) => table.toggleAllRowsSelected(Boolean(checked))}
+                    onCheckedChange={(checked) =>
+                        onToggleAll
+                            ? onToggleAll(Boolean(checked), table)
+                            : table.toggleAllRowsSelected(Boolean(checked))
+                    }
                 />
             );
         },
@@ -419,6 +426,8 @@ interface DataTableProps<TData extends RowData> {
     footer?: (table: DataTableInstance<TData>) => ReactNode;
     /** Page controls for rows that the server pages, shown instead of paging them here. */
     pager?: ReactNode;
+    /** Rows that the server sorts and pages, of which `data` is the page that is shown. */
+    server?: { pagination: PaginationState; rowCount: number; onPaginationChange: OnChangeFn<PaginationState> };
     empty?: ReactNode;
 }
 
@@ -439,6 +448,7 @@ export function DataTable<TData extends RowData>({
     toolbar,
     footer,
     pager,
+    server,
     empty,
 }: DataTableProps<TData>) {
     'use no memo';
@@ -475,23 +485,28 @@ export function DataTable<TData extends RowData>({
         autoResetPageIndex: false,
         enableRowSelection: onRowSelectionChange ? (row) => canSelect?.(row.original) ?? true : false,
         columnResizeMode: 'onChange',
+        manualSorting: Boolean(server),
+        manualPagination: Boolean(server),
+        rowCount: server?.rowCount,
         state: {
             sorting: activeSorting,
-            pagination,
+            pagination: server?.pagination ?? pagination,
             ...(rowSelection !== undefined && { rowSelection }),
         },
         onSortingChange: handleSortingChange,
-        onPaginationChange: setPagination,
+        onPaginationChange: server?.onPaginationChange ?? setPagination,
         ...(onRowSelectionChange && { onRowSelectionChange }),
     });
 
     const isGrouped = Boolean(groups && activeSorting.length === 0);
     const allSortedRows = table.getSortedRowModel().rows;
-    const displayRows = isGrouped || pager ? allSortedRows : table.getPaginatedRowModel().rows;
-    const totalRows = allSortedRows.length;
+    const displayRows = isGrouped || pager || server ? allSortedRows : table.getPaginatedRowModel().rows;
+    const totalRows = server?.rowCount ?? allSortedRows.length;
     const visibleColumnCount = table.getVisibleLeafColumns().length;
     const isResized = Object.keys(table.state.columnSizing).length > 0;
-    const selectedCount = allSortedRows.filter((row) => row.getIsSelected()).length;
+    const selectedCount = server
+        ? Object.values(table.state.rowSelection).filter(Boolean).length
+        : allSortedRows.filter((row) => row.getIsSelected()).length;
 
     const toggleGroup = (key: string) =>
         setCollapsedGroups((current) =>
@@ -554,7 +569,7 @@ export function DataTable<TData extends RowData>({
     return (
         <>
             {toolbar?.(table)}
-            {totalRows === 0 ? (
+            {allSortedRows.length === 0 ? (
                 <div className={isEmbedded ? undefined : 'min-h-0 flex-1 overflow-y-auto'}>{empty}</div>
             ) : (
                 <>

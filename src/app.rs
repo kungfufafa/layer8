@@ -1,15 +1,18 @@
 use std::sync::{Arc, Mutex};
 
-use laravel::foundation::ApplicationBuilder;
+use laravel::cookie::EncryptCookies;
+use laravel::foundation::{ApplicationBuilder, Host};
 use laravel::http::client::Client;
 use laravel::prelude::*;
 use laravel::{inertia, model};
 
-use crate::actions::keep_watch;
+use crate::actions::{COPY_QUEUE, keep_watch};
 use crate::ai::wait_for_thinking;
 use crate::config::services::Smtp;
+use crate::http::SCOPE_COOKIE;
 use crate::http::middleware::{
-    HandleInertiaRequests, authorize_access, authorize_role, count_requests, require_setup, strip_query_secrets,
+    HandleInertiaRequests, authorize_access, authorize_role, count_requests, hide_secret_query, require_setup,
+    show_held_query,
 };
 use crate::models::{Process, User};
 use crate::routes;
@@ -66,10 +69,10 @@ pub fn configure() -> ApplicationBuilder {
         .with_middleware(|middleware, _| {
             middleware.trust_proxies(PROXIES);
             middleware.prepend(count_requests);
+            middleware.replace(EncryptCookies::except([SCOPE_COOKIE]));
             middleware.web(|web| {
-                web.prepend(laravel::http::layer(laravel::axum::middleware::from_fn(
-                    strip_query_secrets,
-                )));
+                web.prepend(hide_secret_query);
+                web.append(show_held_query);
                 web.append(inertia::middleware(HandleInertiaRequests));
                 web.append(require_setup);
                 web.append(authorize_role);
@@ -86,7 +89,12 @@ pub fn configure() -> ApplicationBuilder {
                 .every(1.minutes(), async || keep_watch(Process::Worker).await)
                 .name("watch-from-worker")
                 .immediately()
-                .when(|host| host.is_worker());
+                .when(|host| works_on(host, |queue| queue != COPY_QUEUE));
+            ticks
+                .every(1.minutes(), async || keep_watch(Process::Copier).await)
+                .name("watch-from-copier")
+                .immediately()
+                .when(|host| works_on(host, |queue| queue == COPY_QUEUE));
         })
         .with_errors(|errors, _| {
             errors.dont_flash([
@@ -105,4 +113,13 @@ pub fn configure() -> ApplicationBuilder {
 
 pub fn create() -> Application {
     configure().create()
+}
+
+/// Whether a worker works on a queue that `wanted` names. The worker of copies beats as a process of its own, so
+/// that a worker of backups that stopped isn't hidden by one of copies that runs.
+fn works_on(host: &Host, wanted: impl Fn(&str) -> bool) -> bool {
+    match host {
+        Host::Worker { queues, .. } => queues.iter().any(|queue| wanted(queue)),
+        _ => false,
+    }
 }

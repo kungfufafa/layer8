@@ -1,7 +1,7 @@
 /** Something that wasn't accepted, such as a form that isn't filled in well or a message with a password. */
 export class Refusal extends Error {}
 
-function readCookie(name: string) {
+export function readCookie(name: string) {
     const cookie = document.cookie.split('; ').find((part) => part.startsWith(`${name}=`));
 
     return cookie ? decodeURIComponent(cookie.slice(name.length + 1)) : '';

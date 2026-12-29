@@ -1,5 +1,5 @@
 import { router } from '@inertiajs/react';
-import { IconApi, IconPlus, IconTrash } from '@tabler/icons-react';
+import { IconApi, IconPlus, IconTrash, IconX } from '@tabler/icons-react';
 import { type SubmitEvent, useState } from 'react';
 
 import { CopyBlock } from '@/components/copy-block';
@@ -47,6 +47,9 @@ interface Token {
     has_expired: boolean;
     last_used_at: string | null;
     created_at: string;
+    /** When an admin took it back, which its owner sees until they clear it. */
+    revoked_at: string | null;
+    revoked_by: string | null;
 }
 
 const API_GUIDE = 'https://github.com/kungfufafa/layer8/blob/main/docs/api.md';
@@ -79,7 +82,7 @@ export default function Index({ tokens, clients }: { tokens: Token[]; clients: C
                 {others.length > 0 && (
                     <Section
                         title="Token orang lain"
-                        description="Sebagai admin, Anda bisa mencabut token siapa pun. Pemiliknya tidak diberi tahu."
+                        description="Sebagai admin, Anda bisa mencabut token siapa pun. Pemiliknya melihat siapa yang mencabutnya."
                     >
                         <TokenList tokens={others} empty="" />
                     </Section>
@@ -118,7 +121,7 @@ function TokenList({ tokens, empty }: { tokens: Token[]; empty: string }) {
 
 function TokenRow({ token }: { token: Token }) {
     const [isTakingBack, setIsTakingBack] = useState(false);
-    const { id, name, owner, is_own, clients, expires_at, has_expired, last_used_at } = token;
+    const { id, name, owner, is_own, clients, expires_at, has_expired, last_used_at, revoked_at, revoked_by } = token;
     const reads =
         clients === null ? 'Semua klien' : clients.map((client) => client.name).join(', ') || 'Tidak ada klien';
     const ends = has_expired ? null : expires_at ? `berakhir ${formatDateTime(expires_at)}` : 'tanpa batas waktu';
@@ -126,6 +129,26 @@ function TokenRow({ token }: { token: Token }) {
 
     const takeBack = () =>
         router.delete(`/api-tokens/${id}`, { preserveScroll: true, onFinish: () => setIsTakingBack(false) });
+
+    if (revoked_at) {
+        return (
+            <li aria-label={name} className="flex items-center gap-3 py-2.5 pr-2 pl-3">
+                <div className="min-w-0 flex-1">
+                    <p className="flex items-center gap-2 truncate font-medium text-muted-foreground">
+                        {name}
+                        <Badge variant="secondary">Dicabut</Badge>
+                    </p>
+                    <p className="text-xs text-muted-foreground">
+                        Dicabut oleh {revoked_by ?? 'admin'} pada {formatDateTime(revoked_at)}. Skrip yang memakainya
+                        tidak bisa membaca Layer8 lagi.
+                    </p>
+                </div>
+                <Button variant="ghost" size="icon-sm" aria-label={`Hapus ${name} dari daftar`} onClick={takeBack}>
+                    <IconX />
+                </Button>
+            </li>
+        );
+    }
 
     return (
         <li aria-label={name} className="flex items-center gap-3 py-2.5 pr-2 pl-3">

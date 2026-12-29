@@ -92,6 +92,190 @@ async fn an_admin_makes_a_link_that_lets_someone_choose_a_new_password(app: Appl
     Ok(())
 }
 
+#[laravel::test(app = with_stored_sessions)]
+async fn a_validation_error_or_reload_keeps_the_reset_form_open_without_storing_the_token(
+    app: Application,
+) -> laravel::Result<()> {
+    let sari = User::factory().viewer().create().await?;
+    let token = link_for(&sari).await?;
+
+    let opened = open(&app, &token).await;
+    opened.assert_ok();
+    let page = opened.assert_inertia();
+    let page_url = page.page().url.clone();
+    let version = page.page().version.clone();
+    assert_eq!(page_url, format!("/reset-password?token={token}"));
+    page.equals("email", sari.email.as_str())
+        .equals("token", token.as_str());
+    for payload in stored_sessions().await? {
+        assert!(!payload.contains(&token), "reset token rested in session: {payload}");
+    }
+
+    open(&app, &token)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("email", sari.email.as_str())
+        .equals("token", token.as_str());
+
+    let referer = format!("http://localhost{page_url}");
+    let submitted = app
+        .put("/reset-password")
+        .with_cookies_from(&opened)
+        .json(json!({
+            "token": token,
+            "password": "short",
+            "password_confirmation": "short",
+        }))
+        .header("Accept", "text/html, application/xhtml+xml")
+        .header("X-Inertia", "true")
+        .header("X-Inertia-Version", &version)
+        .header("Referer", &referer)
+        .await;
+    submitted.assert_status(303);
+    let location = submitted.header("location").expect("redirect location").to_owned();
+    assert!(
+        location.ends_with(&format!("/reset-password?token={token}")),
+        "{location}"
+    );
+
+    let back = app
+        .get(&location)
+        .with_cookies_from(&submitted)
+        .header("X-Inertia", "true")
+        .header("X-Inertia-Version", &version)
+        .await;
+    back.assert_ok();
+    back.assert_inertia()
+        .equals("email", sari.email.as_str())
+        .equals("token", token.as_str())
+        .has("errors.password");
+
+    let without_referer = app
+        .put("/reset-password")
+        .with_cookies_from(&back)
+        .json(json!({
+            "token": token,
+            "password": "kata sandi baru",
+            "password_confirmation": "tidak sama",
+        }))
+        .header("Accept", "text/html, application/xhtml+xml")
+        .header("X-Inertia", "true")
+        .header("X-Inertia-Version", &version)
+        .await;
+    without_referer.assert_status(303);
+    let location = without_referer
+        .header("location")
+        .expect("redirect location")
+        .to_owned();
+    assert!(
+        location.ends_with(&format!("/reset-password?token={token}")),
+        "{location}"
+    );
+
+    app.get(&location)
+        .with_cookies_from(&without_referer)
+        .header("X-Inertia", "true")
+        .header("X-Inertia-Version", &version)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("email", sari.email.as_str())
+        .equals("token", token.as_str())
+        .has("errors.password");
+
+    for payload in stored_sessions().await? {
+        assert!(!payload.contains(&token), "reset token rested in session: {payload}");
+    }
+
+    choose(&app, &token, "kata sandi baru")
+        .await
+        .assert_redirect_to("/login");
+
+    Ok(())
+}
+
+#[laravel::test(app = with_stored_sessions)]
+async fn encoded_and_uppercase_secret_query_names_never_rest_in_sessions(app: Application) -> laravel::Result<()> {
+    let admin = User::factory().create().await?;
+    let sari = User::factory().viewer().create().await?;
+    let reset_token = link_for(&sari).await?;
+
+    app.get(format!("/reset-password?%74oken={reset_token}"))
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("email", sari.email.as_str());
+
+    let renewals_secret = "l8_percent_encoded_secret_12345";
+    app.get(format!("/renewals?%74oken={renewals_secret}"))
+        .await
+        .assert_redirect();
+
+    let oauth_upper = "oauth_uppercase_code_98765";
+    let oauth_state = "oauth_state_667788";
+    app.get(format!("/auth/google/callback?CODE={oauth_upper}&state={oauth_state}"))
+        .await
+        .assert_redirect();
+
+    let oauth_logged_in = "oauth_secret_code_112233";
+    app.get(format!("/auth/google/callback?code={oauth_logged_in}&state=mystate"))
+        .acting_as(&admin)
+        .await
+        .assert_redirect();
+
+    let guest_legit = app.get("/domains?q=password&page=2&sort=newest").await;
+    guest_legit.assert_redirect_to("/login");
+    let logged_in_legit = app
+        .post("/login")
+        .with_cookies_from(&guest_legit)
+        .json(json!({ "email": admin.email, "password": "password" }))
+        .await;
+    let legit_location = logged_in_legit.header("location").unwrap_or_default().to_owned();
+    assert!(
+        legit_location.ends_with("/domains?q=password&page=2&sort=newest"),
+        "{legit_location}"
+    );
+
+    let mixed_secret = "l8_strip_me_777";
+    let guest_mixed = app
+        .get(format!(
+            "/domains?q=toko&token={mixed_secret}&key=key_value&signature=signed_value&sort=newest"
+        ))
+        .await;
+    guest_mixed.assert_redirect_to("/login");
+    let logged_in_mixed = app
+        .post("/login")
+        .with_cookies_from(&guest_mixed)
+        .json(json!({ "email": admin.email, "password": "password" }))
+        .await;
+    let mixed_location = logged_in_mixed.header("location").unwrap_or_default().to_owned();
+    assert!(
+        mixed_location.ends_with("/domains?q=toko&sort=newest"),
+        "{mixed_location}"
+    );
+
+    let sessions = stored_sessions().await?;
+    assert!(!sessions.is_empty());
+    for secret in [
+        reset_token.as_str(),
+        renewals_secret,
+        oauth_upper,
+        oauth_state,
+        oauth_logged_in,
+        mixed_secret,
+    ] {
+        for payload in &sessions {
+            assert!(
+                !payload.contains(secret),
+                "secret {secret} rested in session: {payload}"
+            );
+        }
+    }
+
+    Ok(())
+}
+
 #[laravel::test]
 async fn only_a_hash_of_the_link_is_kept(_app: Application) -> laravel::Result<()> {
     let sari = User::factory().viewer().create().await?;

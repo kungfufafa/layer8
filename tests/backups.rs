@@ -279,6 +279,41 @@ async fn anything_else_that_rclone_knows_works_unless_it_runs_programs(app: Appl
 }
 
 #[laravel::test]
+async fn settings_name_every_place_that_they_lead_to(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let processes = servers_and_files(&Files::default());
+    let input = |config: &str| json!({ "name": "Tersegel", "kind": "other", "folder": "", "config": config });
+
+    for config in [
+        "[layer8]\ntype = crypt\nremote = :sftp,host=nas.example,user=cadangan:arsip\npassword = x",
+        "[n]\ntype = sftp\nhost = nas.example\n\n[layer8]\ntype = crypt\nremote = n:arsip\npassword = x",
+        "[nas]\ntype = sftp\nhost = nas.example\n\n[layer8]\ntype = union\nupstreams = nas:a :sftp,host=nas.example:b",
+        "[layer8]\ntype = combine\nupstreams = arsip=:s3,provider=AWS:ember",
+    ] {
+        app.post("/backup-destinations")
+            .json(input(config))
+            .acting_as(&user)
+            .await
+            .assert_invalid_messages(&[(
+                "config",
+                "Tulis tempat yang dituju remote atau upstreams sebagai bagian tersendiri",
+            )]);
+    }
+    assert_eq!(BackupDestination::query().count().await?, 0);
+
+    app.post("/backup-destinations")
+        .json(input(
+            "[nas]\ntype = sftp\nhost = nas.example\n\n[layer8]\ntype = crypt\nremote = nas:arsip\npassword = x",
+        ))
+        .acting_as(&user)
+        .await
+        .assert_valid(&[]);
+    processes.assert_ran("rclone rcat layer8:.layer8-check");
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn databases_are_found_on_connected_servers(app: Application) -> laravel::Result<()> {
     let user = User::factory().create().await?;
     let _processes = servers_and_files(&Files::default());

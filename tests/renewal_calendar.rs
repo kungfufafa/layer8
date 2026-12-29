@@ -154,6 +154,21 @@ async fn an_address_never_rests_in_a_session(app: Application) -> laravel::Resul
     Ok(())
 }
 
+#[laravel::test(app = with_stored_sessions)]
+async fn a_guest_session_does_not_keep_a_query_token(app: Application) -> laravel::Result<()> {
+    let _user = User::factory().create().await?;
+    let secret = "l8_rahasia_intended_987654321";
+    app.get(format!("/renewals?token={secret}")).await.assert_redirect();
+
+    let sessions = stored_sessions().await?;
+    assert!(!sessions.is_empty(), "the guest visit kept no session to look into");
+    for payload in sessions {
+        assert!(!payload.contains(secret), "a query token rests in a session: {payload}");
+    }
+
+    Ok(())
+}
+
 #[laravel::test]
 async fn making_and_taking_back_an_address_is_in_the_history_with_its_author(app: Application) -> laravel::Result<()> {
     let admin = User::factory().create().await?;

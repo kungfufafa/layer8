@@ -9,12 +9,13 @@ use crate::http::handlers::{
     data_stores, deletions, deployments, dns_records, domains, environments, evaluations, exports, external_services,
     file_plans, findings, home, hop_listeners, hop_rules, hops, ignored_differences, imports, ips, kept_records, kinds,
     linked_accounts, login, mail_checks, maintenance_windows, monitors, networks, notification_channels, password,
-    password_resets, people, policies, problems, project_assignments, projects, providers, published_differences,
-    rclone_installation, removed_storage_keys, renewals, self_backup_plan, self_backups, server_connections, settings,
-    setup, subdomains, subscriptions, syncs, teams, telegram_chats, telegram_messages, templates, topology, two_factor,
-    two_factor_challenge, users, verifications, workloads, zone_checks, zone_edits,
+    password_resets, paths, people, policies, problems, project_assignments, projects, providers,
+    published_differences, rclone_installation, removed_storage_keys, renewals, self_backup_plan, self_backups,
+    server_connections, settings, setup, storage_transfers, subdomains, subscriptions, syncs, teams, telegram_chats,
+    telegram_messages, templates, topology, two_factor, two_factor_challenge, users, verifications, workloads,
+    zone_checks, zone_edits,
 };
-use crate::http::middleware::{authorize_storage, reject_secrets, remember_author, restore_query_secrets};
+use crate::http::middleware::{authorize_storage, reject_secrets, remember_author};
 use crate::models::StorageAbility;
 
 pub fn routes(route: &mut Router) {
@@ -26,11 +27,7 @@ pub fn routes(route: &mut Router) {
         route.post("/login", login::store);
         route.get("/two-factor-challenge", two_factor_challenge::create);
         route.post("/two-factor-challenge", two_factor_challenge::store);
-        route
-            .get("/reset-password", password_resets::edit)
-            .middleware(laravel::http::layer(laravel::axum::middleware::from_fn(
-                restore_query_secrets,
-            )));
+        route.get("/reset-password", password_resets::edit);
         route.put("/reset-password", password_resets::update);
     });
 
@@ -55,27 +52,27 @@ pub fn routes(route: &mut Router) {
         resource!(backup_destinations::names)
             .single()
             .middleware(authorize_storage(StorageAbility::Manage));
+        resource!(backup_destinations::size)
+            .single()
+            .middleware(authorize_storage(StorageAbility::View));
+        resource!(backup_destinations::folders)
+            .single()
+            .middleware(authorize_storage(StorageAbility::View));
+        resource!(storage_transfers::{store, destroy});
+        resource!(storage_transfers::retry).single();
         resource!(backup_destinations::access).single();
         route.get(
             "/backup-destinations/{backup_destination}/authorization",
             backup_destinations::authorization::create,
         );
-        route
-            .get(
-                backup_destinations::authorization::GOOGLE_CALLBACK,
-                backup_destinations::authorization::store,
-            )
-            .middleware(laravel::http::layer(laravel::axum::middleware::from_fn(
-                restore_query_secrets,
-            )));
-        route
-            .get(
-                backup_destinations::authorization::MICROSOFT_CALLBACK,
-                backup_destinations::authorization::store,
-            )
-            .middleware(laravel::http::layer(laravel::axum::middleware::from_fn(
-                restore_query_secrets,
-            )));
+        route.get(
+            backup_destinations::authorization::GOOGLE_CALLBACK,
+            backup_destinations::authorization::store,
+        );
+        route.get(
+            backup_destinations::authorization::MICROSOFT_CALLBACK,
+            backup_destinations::authorization::store,
+        );
         route.post(
             "/backup-destinations/{backup_destination}/check",
             backup_destinations::check::store,
@@ -174,6 +171,7 @@ pub fn routes(route: &mut Router) {
             resource!(verifications);
             resource!(templates);
             resource!(templates::applications);
+            resource!(paths::{create, store});
             resource!(exports);
             resource!(imports);
             resource!(imports::check).single();

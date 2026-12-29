@@ -4,7 +4,7 @@ use laravel::prelude::*;
 use serde_json::json;
 
 use crate::actions::Details;
-use crate::http::inventory::{self, DeleteOptions};
+use crate::http::inventory::{self, DeleteOptions, Table};
 use crate::models::{ComputeCategory, ComputeNode, EntityType, Environment, HostType, Ownership, Provider};
 use crate::rules::HttpLink;
 
@@ -40,23 +40,28 @@ pub struct ComputeNodeInput {
     details: Details,
 }
 
-pub async fn index() -> laravel::Result<Page> {
-    inventory::page(EntityType::ComputeNode).await
+pub async fn index(Query(table): Query<Table>, request: Request) -> laravel::Result<Page> {
+    inventory::page(EntityType::ComputeNode, table, &request).await
+}
+
+async fn insert(input: &ComputeNodeInput) -> laravel::Result<ComputeNode> {
+    create!(ComputeNode {
+        kind: input.kind.as_deref().unwrap_or_default(),
+        attributes: match &input.recorded_public_ip {
+            Some(address) => json!({ "recorded_public_ip": address }),
+            None => json!({}),
+        },
+        ..input
+    })
+    .await
+}
+
+pub(crate) async fn create_from(input: &ComputeNodeInput) -> laravel::Result<ComputeNode> {
+    inventory::save_new_entity(&input.details, insert(input)).await
 }
 
 pub async fn store(Valid(input): Valid<ComputeNodeInput>) -> laravel::Result<Redirect> {
-    inventory::created(&input.details, async {
-        create!(ComputeNode {
-            kind: input.kind.as_deref().unwrap_or_default(),
-            attributes: match &input.recorded_public_ip {
-                Some(address) => json!({ "recorded_public_ip": address }),
-                None => json!({}),
-            },
-            ..&input
-        })
-        .await
-    })
-    .await
+    inventory::created(&input.details, insert(&input)).await
 }
 
 pub async fn update(mut compute_node: ComputeNode, Valid(input): Valid<ComputeNodeInput>) -> laravel::Result<Redirect> {

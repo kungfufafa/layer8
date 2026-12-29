@@ -1,11 +1,11 @@
-use app::actions::{delete_entity, record_edit};
+use app::actions::{delete_entity, record_edit, relate};
 use app::http::handlers::changes::{ChangeFilters, history};
 use std::collections::{HashMap, HashSet};
 
 use app::graph::RENEWAL_FIELDS;
 use app::models::{
-    BackupDestination, Change, ChangeAction, ComputeCategory, ComputeNode, Deployment, DestinationKind, Domain,
-    EntityKey, EntityType, Environment, FieldChange, Hop, HopCategory, HopListener, HopRule, Policy, Provider,
+    BackupDestination, Change, ChangeAction, Client, ComputeCategory, ComputeNode, Deployment, DestinationKind, Domain,
+    EntityKey, EntityType, Environment, FieldChange, Hop, HopCategory, HopListener, HopRule, Policy, Project, Provider,
     Relation, RelationType, Role, StackTemplate, Subdomain, Subscription, User,
 };
 use app::support::secrets;
@@ -742,6 +742,70 @@ async fn the_history_is_paged(app: Application) -> laravel::Result<()> {
         .assert_inertia()
         .has_count("changes.data", 5)
         .equals("changes.data.4.summary", "1");
+
+    Ok(())
+}
+
+/// More items than any of the databases binds in one statement: 32,766 on SQLite, 65,535 on the others.
+#[laravel::test]
+async fn someone_who_sees_more_items_than_a_query_binds_reads_and_undoes_their_history(
+    app: Application,
+) -> laravel::Result<()> {
+    struct Row {
+        slug: String,
+        hostname: String,
+        domain_id: u64,
+    }
+    let client = create!(Client { name: "Klien Besar" }).await?;
+    let project = create!(Project {
+        client: &client,
+        name: "Proyek Besar"
+    })
+    .await?;
+    let domain = create!(Domain { name: "besar.example" }).await?;
+    relate(&domain, RelationType::BelongsToProject, &project).await?;
+    for chunk in 0..14 {
+        let rows: Vec<Row> = (0..5000)
+            .map(|number| Row {
+                slug: format!("besar-{chunk}-{number}"),
+                hostname: format!("h{chunk}-{number}.besar.example"),
+                domain_id: domain.id,
+            })
+            .collect();
+        db::query!("INSERT INTO subdomains (slug, hostname, domain_id) VALUES {...rows(slug, hostname, domain_id)}")
+            .insert()
+            .await?;
+    }
+    let subdomain = Subdomain::query().latest(Subdomain::id).first_or_fail().await?;
+    let id = subdomain.id;
+    let edit = record_edit(
+        EntityKey::from(&subdomain),
+        ChangeAction::Update,
+        async move {
+            let mut subdomain = Subdomain::find_or_fail(id).await?;
+            update!(subdomain { notes: "dipindah" }).await
+        },
+        |_, name| format!("{name} diubah."),
+    )
+    .await?
+    .expect("the notes changed");
+    let mut editor = User::factory().create().await?;
+    update!(editor {
+        role: Role::Editor,
+        sees_all_clients: false
+    })
+    .await?;
+    db::table("client_user")
+        .insert(db::values! { user_id: editor.id, client_id: client.id })
+        .await?;
+
+    app.get("/changes")
+        .acting_as(&editor)
+        .await
+        .assert_inertia()
+        .equals("changes.data.0.id", edit.id);
+    restore(&app, &editor, &edit).await.assert_redirect();
+    assert_eq!(Subdomain::find_or_fail(id).await?.notes, "");
 
     Ok(())
 }

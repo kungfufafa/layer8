@@ -3,6 +3,7 @@ import {
     IconAlertTriangle,
     IconChecks,
     IconCircleCheck,
+    IconCopy,
     IconExternalLink,
     IconHistory,
     IconInfoCircle,
@@ -292,6 +293,16 @@ export function ItemPanel({ type, item, problems, onEdit, onDelete, onClose }: P
                 )}
                 {isHttpUrl(item.values.incident_url) && (
                     <ExternalLink href={item.values.incident_url}>Insiden</ExternalLink>
+                )}
+                {type === 'subdomain' && mayEdit && (
+                    <Button
+                        variant="outline"
+                        size="sm"
+                        nativeButton={false}
+                        render={<Link href={`/paths/create?from=${item.id}`} />}
+                    >
+                        <IconCopy /> Duplikat jalur
+                    </Button>
                 )}
                 {care?.dns_url && <ExternalLink href={care.dns_url}>Atur DNS</ExternalLink>}
                 {care?.renewal_url && <ExternalLink href={care.renewal_url}>Perpanjang</ExternalLink>}

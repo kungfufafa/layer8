@@ -63,6 +63,18 @@ impl Graph {
         }
     }
 
+    /// What the directory calls an item, which is nothing for one that the person may neither see nor pick.
+    pub fn listed_label(&self, key: EntityKey) -> Option<String> {
+        if self.row(key).is_some() {
+            return Some(self.label(key));
+        }
+
+        self.offered()
+            .iter()
+            .find(|listing| listing.entity_type == key.entity_type && listing.id == key.id)
+            .map(|listing| listing.label.clone())
+    }
+
     pub fn connections(&self, key: EntityKey) -> Vec<Connection> {
         let outgoing = self.edges_from(key).map(|edge| Connection {
             via: edge.via,
