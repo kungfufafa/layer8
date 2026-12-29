@@ -42,6 +42,7 @@ pub fn configure() -> ApplicationBuilder {
             routing
                 .web(routes::web::routes)
                 .api(routes::api::routes)
+                .routes(routes::calendar::routes)
                 .channels(routes::channels::routes)
                 .routes(routes::metrics::routes)
                 .health("/up");
@@ -74,6 +75,8 @@ pub fn configure() -> ApplicationBuilder {
                 "api_key",
                 "secret_access_key",
                 "client_secret",
+                "secret",
+                "url",
                 "config",
                 "code",
                 "recovery_code",

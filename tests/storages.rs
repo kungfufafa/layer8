@@ -225,7 +225,7 @@ async fn rclone_is_installed_in_the_background_while_the_page_follows(app: Appli
     }
 
     queue.assert_pushed_times::<InstallRclone>(1);
-    app.get("/backups")
+    app.get("/backup-destinations")
         .acting_as(&admin)
         .await
         .assert_inertia()
@@ -264,7 +264,12 @@ async fn an_rclone_path_that_runs_nothing_is_named(app: Application) -> laravel:
 
 /// Why the installation that an admin started failed, as the page shows it.
 async fn installation(app: &Application, admin: &User) -> laravel::Result<String> {
-    let page = app.get("/backups").acting_as(admin).await.assert_ok().assert_inertia();
+    let page = app
+        .get("/backup-destinations")
+        .acting_as(admin)
+        .await
+        .assert_ok()
+        .assert_inertia();
     assert_eq!(page.prop("rclone_installation.state"), Some(&Value::from("failed")));
 
     Ok(page
@@ -475,7 +480,12 @@ async fn a_new_server_key_is_only_accepted_on_purpose(app: Application) -> larav
             storage.failure.as_deref(),
             Some("Kunci servernya berbeda dari sebelumnya.")
         );
-        let page = app.get("/backups").acting_as(&admin).await.assert_ok().assert_inertia();
+        let page = app
+            .get("/backup-destinations")
+            .acting_as(&admin)
+            .await
+            .assert_ok()
+            .assert_inertia();
         let changed = page
             .prop("new_host_keys")
             .and_then(Value::as_array)
@@ -512,7 +522,7 @@ async fn a_key_that_changed_before_the_update_can_be_accepted_too(app: Applicati
     })
     .await?;
 
-    app.get("/backups")
+    app.get("/backup-destinations")
         .acting_as(&admin)
         .await
         .assert_inertia()
@@ -1048,7 +1058,7 @@ async fn a_login_for_a_removed_storage_goes_back_quietly(app: Application) -> la
         .acting_as(&admin)
         .with_cookies_from(&started)
         .await
-        .assert_redirect_to("/backups");
+        .assert_redirect_to("/backup-destinations");
 
     Ok(())
 }
@@ -1118,7 +1128,7 @@ async fn onedrive_keeps_the_drive_that_microsoft_tells(app: Application) -> lara
         .acting_as(&admin)
         .with_cookies_from(&started)
         .await
-        .assert_redirect_to("/backups");
+        .assert_redirect_to("/backup-destinations");
 
     graph.assert_sent(|request| request.url().starts_with("https://graph.microsoft.com/v1.0/me/drive"));
     let storage = BackupDestination::query().first_or_fail().await?;

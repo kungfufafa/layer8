@@ -2,12 +2,13 @@ use laravel::cache::{self, Lock, LockTimeout};
 use laravel::model::{create, update};
 use laravel::prelude::*;
 use laravel::validation::invalid;
-use laravel::{crypt, lang};
+use laravel::{crypt, db, lang};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::actions::backup_plans::describe_plan;
-use crate::models::{Access, BackupDestination, BackupPlan, DestinationKind, SelfBackupPlan};
+use crate::actions::keep_copies_of;
+use crate::models::{Access, BackupDestination, BackupKey, BackupPlan, DestinationKind, SelfBackupPlan};
 use crate::support::rclone::{self, Storage, Usage, Visit};
 
 /// A place for backups, with settings for `rclone` in its own format.
@@ -224,9 +225,28 @@ pub async fn delete_destination(destination: BackupDestination) -> laravel::Resu
         invalid!(destination => lang::get!("Layer8 itself is backed up here. Choose another storage for it first."));
     }
 
-    destination.delete().await?;
+    let keeps_copies = BackupPlan::query()
+        .filter(BackupPlan::copy_destination_id.eq(destination.id))
+        .exists()
+        .await?
+        || SelfBackupPlan::current()
+            .await?
+            .is_some_and(|plan| plan.copy_destination_id == Some(destination.id));
 
-    Ok(())
+    if keeps_copies {
+        invalid!(destination => lang::get!("Second copies of backups are made here. Choose another second storage first."));
+    }
+
+    db::transaction(async |_| {
+        if !keep_copies_of(&destination).await? {
+            invalid!(destination => lang::get!("A backup is being copied from or to here. Try again once that's done."));
+        }
+        BackupKey::outlive(&destination).await?;
+        destination.delete().await?;
+
+        Ok(())
+    })
+    .await
 }
 
 /// A check whose settings were replaced while it ran, such as by a new login, is forgotten, and the settings

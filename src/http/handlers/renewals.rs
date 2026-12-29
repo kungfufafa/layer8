@@ -1,15 +1,18 @@
 use laravel::inertia::{self, Page, props};
+use laravel::prelude::*;
 use serde_json::{Value, json};
 
 use crate::graph::Graph;
-use crate::models::{Lifecycle, RelationType};
+use crate::models::{CalendarFeed, RelationType, Role, User};
 
-pub async fn index() -> laravel::Result<Page> {
+pub async fn index(Authenticated(me): Authenticated<User>) -> laravel::Result<Page> {
     let graph = Graph::visible().await?;
+    let renewals = graph.renewals();
 
-    let subscriptions: Vec<Value> = graph
-        .running_subscriptions()
-        .map(|subscription| {
+    let subscriptions: Vec<Value> = renewals
+        .subscriptions
+        .iter()
+        .map(|&(subscription, ref billing)| {
             let covers: Vec<_> = graph.related(subscription, RelationType::Covers).collect();
 
             json!({
@@ -22,16 +25,13 @@ pub async fn index() -> laravel::Result<Page> {
                 "price": subscription.price,
                 "currency": subscription.currency,
                 "covers": covers,
-                "billing": graph.billing(subscription),
+                "billing": billing,
             })
         })
         .collect();
-    let paths = graph.paths();
-    let certificates: Vec<Value> = graph
+    let certificates: Vec<Value> = renewals
         .certificates
         .iter()
-        .filter(|certificate| certificate.lifecycle != Lifecycle::Decommissioned)
-        .map(|certificate| (certificate, graph.certificate_expiry(certificate, &paths)))
         .filter(|(_, expiry)| expiry.watched_by.is_none())
         .map(|(certificate, expiry)| {
             json!({
@@ -43,17 +43,48 @@ pub async fn index() -> laravel::Result<Page> {
             })
         })
         .collect();
-    let rest = graph.cost_without_project();
-    let has_rest = !rest.monthly.is_empty() || !rest.unpriced.is_empty();
-    let costs: Vec<Value> = graph
-        .projects
+    let costs: Vec<Value> = renewals
+        .costs
         .iter()
-        .map(|project| json!({ "project_id": project.id, "cost": graph.project_cost(project.id) }))
-        .chain(has_rest.then(|| json!({ "project_id": null, "cost": rest })))
+        .map(|(project, cost)| json!({ "project_id": project.map(|project| project.id), "cost": cost }))
         .collect();
 
     Ok(inertia::render(
         "Renewals/Index",
-        props! { subscriptions, certificates, costs, "directory" => graph.directory() },
+        props! {
+            subscriptions,
+            certificates,
+            costs,
+            "calendar_feed" => CalendarFeed::query().filter(CalendarFeed::user_id.eq(me.id)).first().await?,
+            "calendar_feeds" => calendar_feeds(&me).await?,
+            "directory" => graph.directory(),
+        },
     ))
+}
+
+/// Who has a calendar address, which only an admin sees, to take one back.
+async fn calendar_feeds(me: &User) -> laravel::Result<Vec<Value>> {
+    if me.role != Role::Admin {
+        return Ok(Vec::new());
+    }
+
+    let feeds = CalendarFeed::query().order_by(CalendarFeed::created_at).get().await?;
+    let users = User::query()
+        .filter(User::id.is_in(feeds.iter().map(|feed| feed.user_id)))
+        .get()
+        .await?;
+
+    Ok(feeds
+        .iter()
+        .filter_map(|feed| {
+            let user = users.iter().find(|user| user.id == feed.user_id)?;
+
+            Some(json!({
+                "user_id": user.id,
+                "name": user.name,
+                "created_at": feed.created_at,
+                "read_at": feed.read_at,
+            }))
+        })
+        .collect())
 }

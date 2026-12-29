@@ -63,6 +63,7 @@ async fn list_database_backups(
             lang::get!("Made"),
             lang::get!("Size"),
             lang::get!("Key"),
+            lang::get!("Encrypted"),
         ],
         files.iter().rev().map(|file| {
             [
@@ -70,6 +71,10 @@ async fn list_database_backups(
                 file.made_at_utc(),
                 size(file.size),
                 key(&file.key_fingerprint),
+                match file.is_encrypted {
+                    true => lang::get!("Yes"),
+                    false => lang::get!("No"),
+                },
             ]
         }),
     );

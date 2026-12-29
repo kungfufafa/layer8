@@ -16,12 +16,12 @@ declare module '@inertiajs/core' {
                 closed: string[];
             } | null;
             directory?: Listing[];
+            /** Until when what the page lists is muted, by what it's about, such as `subscription:3`, and the problem. */
+            muted?: { subject: string; code: string | null; until: string }[];
             status?: string | null;
         };
         flashDataType: {
             toast?: { message: string; undo: number | null };
-            recovery_codes?: string[];
-            reset_link?: { user_id: number; url: string; is_emailed: boolean; minutes: number };
         };
     }
 }

@@ -13,7 +13,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use app::models::{Role, User};
+use app::models::{AlertSending, ApiToken, Outage, Role, User};
 use laravel::ai::Message;
 use laravel::crypt;
 use laravel::db::{self, AssertSqlSafe, Connection, Driver, Values, col, values};
@@ -66,7 +66,7 @@ const BEFORE: [&str; 30] = [
 const BEFORE_SHA256: &str = "d7d5094a55ba2765a040cd48de541bbfc531badc992a9e04f61ae89f27410f9c";
 
 /// The columns from before whose values a newer migration means to change.
-const CHANGED: [(&str, &str, &str); 2] = [
+const CHANGED: [(&str, &str, &str); 4] = [
     (
         "relations",
         "source",
@@ -77,19 +77,35 @@ const CHANGED: [(&str, &str, &str); 2] = [
         "changed_at",
         "2026_12_26_160000 writes the old times on SQLite the way the app binds them",
     ),
+    (
+        "backup_plans",
+        "engine",
+        "2026_12_27_110003 moves the engine of each plan into its source",
+    ),
+    (
+        "backup_plans",
+        "container",
+        "2026_12_27_110003 moves the container of each plan into its source",
+    ),
 ];
 
 /// Routes that show no page to somebody signed in: the setup that is gone once there is an account, and the ones
-/// that hand over to another service or send a file.
-const NOT_PAGES: [&str; 9] = [
+/// that hand over to another service, send a file, tell an upload which names are taken, or show a file that only
+/// whoever read it has.
+const NOT_PAGES: [&str; 14] = [
     "/setup",
+    "/calendar.ics",
     "/{fallback}",
     "/api/{fallback}",
     "/_workflow/resume",
     "/metrics",
     "/backup-destinations/{backup_destination}/authorization",
+    "/backup-destinations/{backup_destination}/files",
+    "/backup-destinations/{backup_destination}/names",
     "/auth/google/callback",
     "/auth/microsoft/callback",
+    "/exports/{export}",
+    "/imports/{import}",
     "/backups/{backup}/files/{file}",
 ];
 
@@ -1825,6 +1841,74 @@ async fn assert_destinations_narrow() -> laravel::Result<()> {
     Ok(())
 }
 
+/// fbbf5d94 only knew Telegram, so its channels stay Telegram channels with nothing else to read.
+async fn assert_channels_on_telegram() -> laravel::Result<()> {
+    let kinds: Vec<String> = db::table("notification_channels").pluck("kind").await?;
+    assert!(
+        !kinds.is_empty() && kinds.iter().all(|kind| kind == "telegram"),
+        "{kinds:?}"
+    );
+    let settings = db::table("notification_channels")
+        .filter(col("settings").is_not_null())
+        .count()
+        .await?;
+    assert_eq!(settings, 0);
+
+    Ok(())
+}
+
+async fn assert_ended_outages_from_before_leave_no_sending() -> laravel::Result<()> {
+    assert!(Outage::query().exists().await?);
+    assert_eq!(
+        Outage::query()
+            .filter(Outage::ended_at.is_not_null() & Outage::is_end_announced.eq(true))
+            .count()
+            .await?,
+        Outage::query().count().await?
+    );
+    assert_eq!(AlertSending::query().count().await?, 0);
+
+    Ok(())
+}
+
+/// The storages, plans, and backups from before stay unencrypted and without a second copy until an admin
+/// chooses one.
+async fn assert_nothing_encrypted_or_copied() -> laravel::Result<()> {
+    for (table, column) in [
+        ("backup_destinations", "encryption_key_id"),
+        ("backups", "encryption_key_id"),
+        ("backup_plans", "copy_destination_id"),
+        ("self_backup_plans", "copy_destination_id"),
+        ("self_backups", "encryption_key_id"),
+    ] {
+        let set: Vec<u64> = db::table(table).filter(col(column).is_not_null()).pluck("id").await?;
+        assert!(set.is_empty(), "{table}.{column} is set for {set:?}");
+    }
+    for table in ["backup_keys", "backup_copies"] {
+        assert_eq!(db::table(table).count().await?, 0, "{table}");
+    }
+
+    Ok(())
+}
+
+/// Every plan from before backs up the databases of the engine and the container that it had.
+async fn assert_sources_found(before: &BTreeMap<String, Rows>) -> laravel::Result<()> {
+    let sources: BTreeMap<u64, Value> = db::table("backup_plans")
+        .select(["id", "source"])
+        .get::<(u64, Value)>()
+        .await?
+        .into_iter()
+        .collect();
+
+    assert_eq!(sources.len(), before["backup_plans"].len());
+    for (id, plan) in &before["backup_plans"] {
+        let wanted = json!({ "kind": "database", "engine": plan["engine"], "container": plan["container"] });
+        assert_eq!(sources[&id.parse::<u64>()?], wanted, "backup_plans #{id}");
+    }
+
+    Ok(())
+}
+
 async fn assert_secrets_open(installed: &Installed) -> laravel::Result<()> {
     for (table, id, column, value) in &installed.secrets {
         let stored: String = db::table(*table)
@@ -1863,8 +1947,13 @@ fn filled(route: &str, conversation: &str) -> String {
         .join("/")
 }
 
-/// What each page answers someone: its status and what it shows.
-async fn answers(app: &Application, user: &User, conversation: &str) -> BTreeMap<String, (StatusCode, String)> {
+/// What each page answers someone: its status and what it shows. `/api/v1` answers a token of theirs instead of
+/// their login, the inventory on one page, and Terraform asks for one item.
+async fn answers(
+    app: &Application,
+    user: &User,
+    conversation: &str,
+) -> laravel::Result<BTreeMap<String, (StatusCode, String)>> {
     let mut answers = BTreeMap::new();
     for route in app
         .routes()
@@ -1872,12 +1961,25 @@ async fn answers(app: &Application, user: &User, conversation: &str) -> BTreeMap
         .filter(|route| route.methods.iter().any(|method| method == "GET"))
         .filter(|route| !NOT_PAGES.contains(&route.uri.as_str()))
     {
-        let uri = filled(&route.uri, conversation);
-        let response = app.get(&uri).acting_as(user).await;
+        let mut uri = filled(&route.uri, conversation);
+        if uri == "/api/v1/terraform" {
+            uri.push_str("?kind=client&id=1");
+        }
+        if uri == "/api/v1/inventory" {
+            uri.push_str("?per_page=1000");
+        }
+        let response = if uri.starts_with("/api/v1/") {
+            let (token, value) = ApiToken::issue(user, "upgrade", None, None).await?;
+            let response = app.get(&uri).token(&value).await;
+            token.delete().await?;
+            response
+        } else {
+            app.get(&uri).acting_as(user).await
+        };
         answers.insert(uri, (response.status(), response.text()));
     }
 
-    answers
+    Ok(answers)
 }
 
 /// Each page answers each role without an error, and refuses the admin none. Each of them still finds what they
@@ -1906,7 +2008,7 @@ async fn assert_pages_answer(
 
     for id in installed.users {
         let user = User::find_or_fail(id).await?;
-        let answers = answers(app, &user, installed.conversation).await;
+        let answers = answers(app, &user, installed.conversation).await?;
         for (uri, (status, _)) in &answers {
             let answered = status.is_success() || status.is_redirection();
             assert!(
@@ -1985,6 +2087,10 @@ async fn an_old_installation_upgrades_without_losing_anything(app: Application) 
     assert_makers_found(&installed).await?;
     assert_scopes_found(&installed).await?;
     assert_destinations_narrow().await?;
+    assert_channels_on_telegram().await?;
+    assert_ended_outages_from_before_leave_no_sending().await?;
+    assert_nothing_encrypted_or_copied().await?;
+    assert_sources_found(&before).await?;
     assert_secrets_open(&installed).await?;
     assert_history_times(&installed).await?;
     let shown = assert_pages_answer(&app, &installed).await?;
@@ -1996,7 +2102,7 @@ async fn an_old_installation_upgrades_without_losing_anything(app: Application) 
     app.command("migrate --force").await.assert_successful();
     assert_same(&everything().await?, &answered);
     let admin = User::find_or_fail(installed.users[0]).await?;
-    assert_eq!(answers(&app, &admin, installed.conversation).await, shown);
+    assert_eq!(answers(&app, &admin, installed.conversation).await?, shown);
 
     // A group of migrations can run after newer ones, when its pull request is merged later. Each group, from
     // the last one to the first, runs by itself on the same rows, so the framework has to run the ones with
@@ -2037,6 +2143,73 @@ async fn an_old_installation_upgrades_without_losing_anything(app: Application) 
         .await;
     app.assert_database_has("policy_attachments", json!({ "id": 900, "target_id": 1002 }))
         .await;
+
+    Ok(())
+}
+
+fn app_from_before_keys_and_copies() -> Application {
+    app::testing::on_own_database("before_keys_and_copies", env!("CARGO_TARGET_TMPDIR"))
+}
+
+/// Layer8's own backups came before encryption and second copies. Those that it made then stay where they are,
+/// unencrypted, without a copy, and the schedule copies nowhere until an admin chooses a second storage.
+#[laravel::test(app = app_from_before_keys_and_copies)]
+async fn layer8s_own_backups_from_before_stay_plain_and_uncopied(app: Application) -> laravel::Result<()> {
+    let keys_and_copies: Vec<String> = newer()
+        .into_iter()
+        .filter(|name| ("2026_12_27_110000".."2026_12_27_110003").contains(&name.as_str()))
+        .collect();
+    assert_eq!(keys_and_copies.len(), 3, "{keys_and_copies:?}");
+    app.command("migrate:fresh --force --schema-only")
+        .await
+        .assert_successful();
+    db::default_connection()?
+        .schema()
+        .create("migrations", |table| {
+            table.increments("id");
+            table.string("migration");
+            table.integer("batch");
+        })
+        .await?;
+    pretend_ran(&keys_and_copies).await?;
+    app.command("migrate --force").await.assert_successful();
+    forget(&keys_and_copies).await?;
+
+    let storage = add(
+        "backup_destinations",
+        values! {
+            name: "Drive kantor", kind: "drive", config: crypt::encrypt_string("[layer8]\ntype = drive\n")?,
+            folder: "layer8", access: "backups_only", checked_at: at("2026-12-26T01:00:00Z"),
+        },
+    )
+    .await?;
+    add(
+        "self_backup_plans",
+        values! { backup_destination_id: storage, frequency: "daily", hour: 2, timezone: "Asia/Jakarta", keep_days: 14 },
+    )
+    .await?;
+    let backup = add(
+        "self_backups",
+        values! {
+            backup_destination_id: storage, status: "succeeded", path: "layer8/layer8-20261226T190000Z-1a2b3c4d5e6f-k3x9q2.sql.gz",
+            size: 2048, key_fingerprint: "1a2b3c4d5e6f", started_at: at("2026-12-26T19:00:00Z"),
+            finished_at: at("2026-12-26T19:01:00Z"),
+        },
+    )
+    .await?;
+
+    app.command("migrate --force").await.assert_successful();
+    let plans: Vec<(u64, Option<u64>)> = db::table("self_backup_plans")
+        .select(["backup_destination_id", "copy_destination_id"])
+        .get()
+        .await?;
+    assert_eq!(plans, [(storage, None)]);
+    let backups: Vec<(u64, u64, Option<u64>)> = db::table("self_backups")
+        .select(["id", "backup_destination_id", "encryption_key_id"])
+        .get()
+        .await?;
+    assert_eq!(backups, [(backup, storage, None)]);
+    assert_nothing_encrypted_or_copied().await?;
 
     Ok(())
 }

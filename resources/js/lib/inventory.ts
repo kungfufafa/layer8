@@ -128,6 +128,13 @@ export function formatDateTime(time: string) {
     return dateTimeFormat.format(new Date(time));
 }
 
+/** The short name of the reader's time zone, such as WIB, which every time on a page is in. */
+export function zoneName() {
+    const parts = new Intl.DateTimeFormat('id', { timeZoneName: 'short' }).formatToParts(new Date());
+
+    return parts.find(({ type }) => type === 'timeZoneName')?.value ?? '';
+}
+
 export function formatMoney(amount: string, currency = 'IDR') {
     try {
         return new Intl.NumberFormat('id', {
@@ -157,6 +164,10 @@ const sizeUnits = ['KB', 'MB', 'GB', 'TB', 'PB'];
 
 /** Writes a size in bytes the way that providers sell it. */
 export function formatSize(bytes: number) {
+    if (bytes < 1024) {
+        return `${bytes} B`;
+    }
+
     let size = bytes / 1024;
     let unit = 0;
 

@@ -71,6 +71,9 @@ pub struct Outage {
     pub is_announced: bool,
     #[default]
     pub is_end_announced: bool,
+    /// Whether it began in a maintenance window.
+    #[default]
+    pub is_planned: bool,
 }
 
 impl Monitor {
