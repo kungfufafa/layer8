@@ -12,6 +12,7 @@ import {
 import { cn } from 'cn';
 import { useMemo, useState } from 'react';
 
+import { OperationalLinks } from '@/components/inventory/operational-links';
 import { MonitorForm } from '@/components/monitors/monitor-form';
 import { MonitorMenu } from '@/components/monitors/monitor-menu';
 import { MonitorStatus } from '@/components/monitors/monitor-status';
@@ -96,15 +97,20 @@ function columnsAt(now: number, openId?: number): DataTableColumnDef<WatchedMoni
                 cellClassName: 'min-w-28 max-w-80 whitespace-normal md:min-w-40',
             },
             cell: ({ row }) => {
-                const reason = reasonOf(row.original, now);
+                const monitor = row.original;
+                const reason = reasonOf(monitor, now);
+                const hasLinks = Boolean(monitor.runbook_url || monitor.incident_url);
 
-                return reason ? (
+                return reason || hasLinks ? (
                     <div className="flex flex-col items-start gap-1 py-1.5">
-                        <MonitorStatus monitor={row.original} />
-                        <span className="text-xs whitespace-pre-line wrap-anywhere text-destructive">{reason}</span>
+                        <MonitorStatus monitor={monitor} />
+                        {reason && (
+                            <span className="text-xs whitespace-pre-line wrap-anywhere text-destructive">{reason}</span>
+                        )}
+                        <OperationalLinks runbookUrl={monitor.runbook_url} incidentUrl={monitor.incident_url} compact />
                     </div>
                 ) : (
-                    <MonitorStatus monitor={row.original} />
+                    <MonitorStatus monitor={monitor} />
                 );
             },
         },

@@ -38,6 +38,8 @@ pub async fn index(request: Request) -> laravel::Result<Json<Value>> {
             api::pointer(&graph, problem.entity),
             words,
             since,
+            problem.runbook_url.as_deref(),
+            problem.incident_url.as_deref(),
         )
     });
     let of_installation = installation.iter().map(|problem| {
@@ -49,6 +51,8 @@ pub async fn index(request: Request) -> laravel::Result<Json<Value>> {
             Value::Null,
             words,
             problem.values.get("since"),
+            None,
+            None,
         )
     });
 
@@ -62,7 +66,15 @@ pub fn code_name(code: ProblemCode) -> String {
     json!(code).as_str().unwrap_or_default().to_owned()
 }
 
-fn told(code: ProblemCode, severity: Severity, item: Value, words: words::Words, since: Option<&Value>) -> Value {
+fn told(
+    code: ProblemCode,
+    severity: Severity,
+    item: Value,
+    words: words::Words,
+    since: Option<&Value>,
+    runbook_url: Option<&str>,
+    incident_url: Option<&str>,
+) -> Value {
     json!({
         "code": code,
         "severity": severity,
@@ -71,22 +83,42 @@ fn told(code: ProblemCode, severity: Severity, item: Value, words: words::Words,
         "text": words.text,
         "since": since.filter(|since| since.is_string()),
         "runbook": format!("{RUNBOOK}#{}", code_name(code)),
+        "runbook_url": runbook_url,
+        "incident_url": incident_url,
     })
 }
 
 fn interruption(graph: &Graph, cut: &Interruption) -> Value {
-    let (about, name, item, source, failure) = match cut.part {
-        Part::Process { process } => ("process", json!(process), Value::Null, Value::Null, Value::Null),
+    let (about, name, item, source, failure, links) = match cut.part {
+        Part::Process { process } => (
+            "process",
+            json!(process),
+            Value::Null,
+            Value::Null,
+            Value::Null,
+            Default::default(),
+        ),
         Part::Account {
             name, source, failure, ..
-        } => ("account", json!(name), Value::Null, json!(source), json!(failure)),
-        Part::Server { id, name, failure } => (
-            "server",
+        } => (
+            "account",
             json!(name),
-            api::pointer(graph, EntityType::ComputeNode.key(id)),
             Value::Null,
+            json!(source),
             json!(failure),
+            Default::default(),
         ),
+        Part::Server { id, name, failure } => {
+            let key = EntityType::ComputeNode.key(id);
+            (
+                "server",
+                json!(name),
+                api::pointer(graph, key),
+                Value::Null,
+                json!(failure),
+                graph.operational_links(key),
+            )
+        }
     };
 
     json!({
@@ -96,5 +128,7 @@ fn interruption(graph: &Graph, cut: &Interruption) -> Value {
         "source": source,
         "failure": failure,
         "since": cut.since,
+        "runbook_url": links.runbook_url,
+        "incident_url": links.incident_url,
     })
 }

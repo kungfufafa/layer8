@@ -13,6 +13,7 @@ import { cn } from 'cn';
 import { AddMenu } from '@/components/home/add-menu';
 import { isSetUp, type Setup, SetupSteps } from '@/components/home/setup-steps';
 import { Interruptions } from '@/components/interruptions';
+import { OperationalLinks } from '@/components/inventory/operational-links';
 import { ProblemAction } from '@/components/inventory/problem-action';
 import { AdminProblems, SeverityIcon } from '@/components/inventory/problem-list';
 import { Empty, Page, Section, Sections } from '@/components/page';
@@ -312,6 +313,12 @@ function Attention({ problems, apart, rest }: AttentionProps) {
                                     <div className="min-w-0 flex-1">
                                         <p className="wrap-anywhere">{title}</p>
                                         <p className="text-xs wrap-anywhere text-muted-foreground">{hint}</p>
+                                        <OperationalLinks
+                                            runbookUrl={problem.runbook_url}
+                                            incidentUrl={problem.incident_url}
+                                            compact
+                                            className="mt-1"
+                                        />
                                     </div>
                                     <ProblemAction problem={problem} />
                                 </li>

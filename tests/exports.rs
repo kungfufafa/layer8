@@ -47,9 +47,9 @@ async fn exports_one_kind_with_the_words_of_its_form(app: Application) -> larave
         lines,
         [
             "Domain;Terdaftar sejak;Habis pada;Perpanjang otomatis;Harga per tahun (IDR);Link perpanjang;\
-             Nameserver;Pemilik akun;Cara perpanjang;Registrar;DNS diatur di;Hosting;Kotak surat di;Project;\
-             Status;Tag;Catatan",
-            "contoh.example;;;;;;;\"'=HYPERLINK(\"\"http://x.example\"\")\";;Contoh Registrar;;;;;Aktif;;\
+             Nameserver;Pemilik akun;Cara perpanjang;Link runbook;Link insiden;Registrar;DNS diatur di;Hosting;\
+             Kotak surat di;Project;Status;Tag;Catatan",
+            "contoh.example;;;;;;;\"'=HYPERLINK(\"\"http://x.example\"\")\";;;;Contoh Registrar;;;;;Aktif;;\
              \"Dibayar kantor.\nTagihan ke keuangan.\"",
             "",
         ]
@@ -91,6 +91,8 @@ async fn exports_every_item_in_the_words_of_the_api(app: Application) -> laravel
                 "nameservers": [],
                 "owner": "=HYPERLINK(\"http://x.example\")",
                 "renewal_method": null,
+                "runbook_url": null,
+                "incident_url": null,
             },
             "links": [{
                 "relation": "registered_at",

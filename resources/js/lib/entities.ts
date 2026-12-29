@@ -186,6 +186,20 @@ export const entities: Record<EntityType, EntityConfig> = {
             },
             { name: 'owner', label: 'Pemilik akun', type: 'text' },
             { name: 'auto_renew_method', label: 'Cara perpanjang', type: 'text' },
+            {
+                name: 'runbook_url',
+                label: 'Link runbook',
+                type: 'url',
+                placeholder: 'https://wiki.example.com/runbook',
+                hint: 'Diawali http:// atau https://, tanpa username/password.',
+            },
+            {
+                name: 'incident_url',
+                label: 'Link insiden',
+                type: 'url',
+                placeholder: 'https://insiden.example.com/tiket',
+                hint: 'Halaman tiket atau catatan insiden, tanpa username/password.',
+            },
         ],
         links: [
             { rel: 'registered_at', label: 'Registrar', to: ['provider'], single: true, tracked: true },
@@ -223,6 +237,20 @@ export const entities: Record<EntityType, EntityConfig> = {
                 required: true,
                 placeholder: 'app.example.com',
                 hint: 'Domain induknya dicari atau dibuat otomatis dari nama ini.',
+            },
+            {
+                name: 'runbook_url',
+                label: 'Link runbook',
+                type: 'url',
+                placeholder: 'https://wiki.example.com/runbook',
+                hint: 'Diawali http:// atau https://, tanpa username/password.',
+            },
+            {
+                name: 'incident_url',
+                label: 'Link insiden',
+                type: 'url',
+                placeholder: 'https://insiden.example.com/tiket',
+                hint: 'Halaman tiket atau catatan insiden, tanpa username/password.',
             },
         ],
         links: [project],
@@ -305,6 +333,20 @@ export const entities: Record<EntityType, EntityConfig> = {
                 placeholder: '/etc/nginx/sites-enabled',
             },
             { name: 'managed_by', label: 'Dikelola oleh', type: 'text' },
+            {
+                name: 'runbook_url',
+                label: 'Link runbook',
+                type: 'url',
+                placeholder: 'https://wiki.example.com/runbook',
+                hint: 'Diawali http:// atau https://, tanpa username/password.',
+            },
+            {
+                name: 'incident_url',
+                label: 'Link insiden',
+                type: 'url',
+                placeholder: 'https://insiden.example.com/tiket',
+                hint: 'Halaman tiket atau catatan insiden, tanpa username/password.',
+            },
         ],
         links: [
             {
@@ -454,6 +496,20 @@ export const entities: Record<EntityType, EntityConfig> = {
                 type: 'text',
                 placeholder: '192.0.2.10',
             },
+            {
+                name: 'runbook_url',
+                label: 'Link runbook',
+                type: 'url',
+                placeholder: 'https://wiki.example.com/runbook',
+                hint: 'Diawali http:// atau https://, tanpa username/password.',
+            },
+            {
+                name: 'incident_url',
+                label: 'Link insiden',
+                type: 'url',
+                placeholder: 'https://insiden.example.com/tiket',
+                hint: 'Halaman tiket atau catatan insiden, tanpa username/password.',
+            },
         ],
         links: [
             {
@@ -492,6 +548,20 @@ export const entities: Record<EntityType, EntityConfig> = {
             },
             { name: 'framework_kind', label: 'Framework', type: 'kind', category: 'framework' },
             { name: 'service_version', label: 'Versi', type: 'text' },
+            {
+                name: 'runbook_url',
+                label: 'Link runbook',
+                type: 'url',
+                placeholder: 'https://wiki.example.com/runbook',
+                hint: 'Diawali http:// atau https://, tanpa username/password.',
+            },
+            {
+                name: 'incident_url',
+                label: 'Link insiden',
+                type: 'url',
+                placeholder: 'https://insiden.example.com/tiket',
+                hint: 'Halaman tiket atau catatan insiden, tanpa username/password.',
+            },
         ],
         links: [project],
         columns: ['framework_kind', 'tier', 'belongs_to_project'],
@@ -556,6 +626,20 @@ export const entities: Record<EntityType, EntityConfig> = {
                 hint: 'Isi batasnya kalau jumlah instance naik turun sendiri (autoscaling).',
             },
             { name: 'max_instances', label: 'Batas atas instance', type: 'number' },
+            {
+                name: 'runbook_url',
+                label: 'Link runbook',
+                type: 'url',
+                placeholder: 'https://wiki.example.com/runbook',
+                hint: 'Diawali http:// atau https://, tanpa username/password.',
+            },
+            {
+                name: 'incident_url',
+                label: 'Link insiden',
+                type: 'url',
+                placeholder: 'https://insiden.example.com/tiket',
+                hint: 'Halaman tiket atau catatan insiden, tanpa username/password.',
+            },
         ],
         links: [
             {
@@ -588,6 +672,20 @@ export const entities: Record<EntityType, EntityConfig> = {
             },
             { name: 'backup_target', label: 'Disimpan ke', type: 'text', tracked: true },
             { name: 'last_restore_test', label: 'Uji restore terakhir', type: 'date', tracked: true },
+            {
+                name: 'runbook_url',
+                label: 'Link runbook',
+                type: 'url',
+                placeholder: 'https://wiki.example.com/runbook',
+                hint: 'Diawali http:// atau https://, tanpa username/password.',
+            },
+            {
+                name: 'incident_url',
+                label: 'Link insiden',
+                type: 'url',
+                placeholder: 'https://insiden.example.com/tiket',
+                hint: 'Halaman tiket atau catatan insiden, tanpa username/password.',
+            },
         ],
         links: [
             {

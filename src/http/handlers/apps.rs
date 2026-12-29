@@ -5,6 +5,7 @@ use laravel::prelude::*;
 use crate::actions::Details;
 use crate::http::inventory::{self, DeleteOptions};
 use crate::models::{App, EntityType};
+use crate::rules::HttpLink;
 
 #[laravel::input(fills = App)]
 #[validate(authenticated)]
@@ -17,6 +18,10 @@ pub struct AppInput {
     tier: Option<u8>,
     #[validate(max_length(100), label = "framework")]
     framework_kind: Option<String>,
+    #[validate(max_length(2000), HttpLink, label = "runbook link")]
+    runbook_url: Option<String>,
+    #[validate(max_length(2000), HttpLink, label = "incident link")]
+    incident_url: Option<String>,
     #[fill(skip)]
     details: Details,
 }

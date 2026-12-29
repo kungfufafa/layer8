@@ -34,7 +34,7 @@ use std::sync::Arc;
 use laravel::db;
 use laravel::time::Timestamp;
 use laravel::time::civil::Date;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::models::{
@@ -77,6 +77,14 @@ pub trait Entity: Sized + 'static {
     fn id(&self) -> u64;
 
     fn all(graph: &Graph) -> &[Self];
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OperationalLinks {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runbook_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub incident_url: Option<String>,
 }
 
 /// One entity pointing at another, through a foreign key, a relation, or a matching address.
@@ -294,6 +302,45 @@ impl Graph {
 
     pub fn lifecycle(&self, key: EntityKey) -> Option<&str> {
         self.row(key)?["lifecycle"].as_str()
+    }
+
+    pub fn operational_links(&self, key: EntityKey) -> OperationalLinks {
+        let (runbook_url, incident_url) = match key.entity_type {
+            EntityType::Domain => self
+                .find::<Domain>(key.id)
+                .map(|item| (item.runbook_url.clone(), item.incident_url.clone()))
+                .unwrap_or_default(),
+            EntityType::Subdomain => self
+                .find::<Subdomain>(key.id)
+                .map(|item| (item.runbook_url.clone(), item.incident_url.clone()))
+                .unwrap_or_default(),
+            EntityType::ComputeNode => self
+                .find::<ComputeNode>(key.id)
+                .map(|item| (item.runbook_url.clone(), item.incident_url.clone()))
+                .unwrap_or_default(),
+            EntityType::App => self
+                .find::<App>(key.id)
+                .map(|item| (item.runbook_url.clone(), item.incident_url.clone()))
+                .unwrap_or_default(),
+            EntityType::Workload => self
+                .find::<Workload>(key.id)
+                .map(|item| (item.runbook_url.clone(), item.incident_url.clone()))
+                .unwrap_or_default(),
+            EntityType::DataStore => self
+                .find::<DataStore>(key.id)
+                .map(|item| (item.runbook_url.clone(), item.incident_url.clone()))
+                .unwrap_or_default(),
+            EntityType::Hop => self
+                .find::<Hop>(key.id)
+                .map(|item| (item.runbook_url.clone(), item.incident_url.clone()))
+                .unwrap_or_default(),
+            _ => (None, None),
+        };
+
+        OperationalLinks {
+            runbook_url,
+            incident_url,
+        }
     }
 
     pub fn edges_from(&self, key: EntityKey) -> impl Iterator<Item = &Edge> {

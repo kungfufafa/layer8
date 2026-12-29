@@ -114,6 +114,7 @@ pub fn describe_kind(graph: &Graph, kind: &FieldKind) -> Value {
 
     match kind {
         FieldKind::Text => json!("text"),
+        FieldKind::HttpLink => json!("http:// or https:// URL without username or password"),
         FieldKind::Number(range) => json!(format!("number from {} to {}", range.start(), range.end())),
         FieldKind::Amount => json!("amount without a currency, such as 150000"),
         FieldKind::Date => json!("date, such as 2027-01-31"),
@@ -230,14 +231,23 @@ pub fn describe_path(path: &Path) -> Value {
 }
 
 pub fn describe_problem(problem: &Problem) -> Value {
-    json!({
-        "code": problem.code,
-        "severity": problem.severity,
-        "item": problem.entity.to_string(),
-        "name": problem.label,
-        "host": problem.host,
-        "about": problem.values,
-    })
+    let mut described = Map::from_iter([
+        ("code".to_owned(), json!(problem.code)),
+        ("severity".to_owned(), json!(problem.severity)),
+        ("item".to_owned(), json!(problem.entity.to_string())),
+        ("name".to_owned(), json!(problem.label)),
+        ("host".to_owned(), json!(problem.host)),
+        ("about".to_owned(), json!(problem.values)),
+    ]);
+
+    if let Some(url) = &problem.runbook_url {
+        described.insert("runbook_url".to_owned(), json!(url));
+    }
+    if let Some(url) = &problem.incident_url {
+        described.insert("incident_url".to_owned(), json!(url));
+    }
+
+    Value::Object(described)
 }
 
 /// What is wrong with something that isn't an item of the inventory: Layer8's own backups, or a place for

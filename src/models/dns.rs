@@ -16,6 +16,8 @@ pub struct Domain {
     pub auto_renew_method: Option<String>,
     pub nameservers: Option<String>,
     pub owner: Option<String>,
+    pub runbook_url: Option<String>,
+    pub incident_url: Option<String>,
     #[default]
     pub lifecycle: Lifecycle,
     #[default]
@@ -41,6 +43,8 @@ pub struct Subdomain {
     pub slug: String,
     pub hostname: String,
     pub domain_id: Option<u64>,
+    pub runbook_url: Option<String>,
+    pub incident_url: Option<String>,
     #[default]
     pub lifecycle: Lifecycle,
     #[default]

@@ -284,6 +284,15 @@ pub async fn list_monitors(assistant: &Assistant) -> laravel::Result<Value> {
             let mut monitor = health(assistant, target.monitor);
             monitor["name"] = json!(target.name);
             monitor["item"] = json!(target.entity.map(|key| key.to_string()));
+            if let Some(key) = target.entity.or_else(|| graph.watched_by(target.monitor)) {
+                let links = graph.operational_links(key);
+                if let Some(url) = links.runbook_url {
+                    monitor["runbook_url"] = json!(url);
+                }
+                if let Some(url) = links.incident_url {
+                    monitor["incident_url"] = json!(url);
+                }
+            }
 
             monitor
         })

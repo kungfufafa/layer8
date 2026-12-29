@@ -72,7 +72,7 @@ Alamat dan secret-nya disimpan terenkripsi dengan `APP_KEY`. Halaman Status hany
 | `title` | Yang dikabarkan, misalnya nama subdomain, atau "3 langganan hampir habis" kalau isinya beberapa |
 | `reason` | Sebabnya. Kosong kalau isinya beberapa, karena tiap item punya `detail` sendiri |
 | `text` | Kabarnya dalam kalimat biasa, siap diteruskan apa adanya |
-| `items` | Semua yang dikabarkan. `subject` berbentuk `jenis:id` dan tetap sama untuk item yang sama. `clients` berisi nama klien item itu, kosong kalau tidak ada |
+| `items` | Semua yang dikabarkan. `subject` berbentuk `jenis:id` dan tetap sama untuk item yang sama. `clients` berisi nama klien item itu, kosong kalau tidak ada. `runbook_url` dan `incident_url` ikut dikirim kalau diisi pada item tersebut |
 | `place` | Untuk `down`, `up`, dan `certificate`: server tempat semuanya berada, kalau ada |
 | `since`, `until` | Untuk `down` dan `up`: kapan mati dan kapan nyala lagi, dalam RFC 3339 UTC |
 | `link` | Halaman di Layer8 tempat masalahnya dibereskan |

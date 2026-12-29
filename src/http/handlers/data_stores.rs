@@ -6,6 +6,7 @@ use laravel::time::civil::Date;
 use crate::actions::Details;
 use crate::http::inventory::{self, DeleteOptions};
 use crate::models::{DataStore, EntityType};
+use crate::rules::HttpLink;
 
 #[laravel::input(fills = DataStore)]
 #[validate(authenticated)]
@@ -21,6 +22,10 @@ pub struct DataStoreInput {
     backup_target: Option<String>,
     #[validate(today_or_before)]
     last_restore_test: Option<Date>,
+    #[validate(max_length(2000), HttpLink, label = "runbook link")]
+    runbook_url: Option<String>,
+    #[validate(max_length(2000), HttpLink, label = "incident link")]
+    incident_url: Option<String>,
     #[fill(skip)]
     details: Details,
 }

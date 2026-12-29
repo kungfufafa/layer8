@@ -70,13 +70,17 @@ async fn every_kind() -> laravel::Result<()> {
         auto_renew_method: "kartu kredit",
         nameservers: "ns1.example.com, ns2.example.com",
         owner: "Tim infrastruktur",
+        runbook_url: "https://wiki.example.com/runbook/contoh-id",
+        incident_url: "https://insiden.example.com/contoh-id",
         tags: "produksi, utama",
         notes: "Domain utama Portal.",
     })
     .await?;
     let subdomain = create!(Subdomain {
         hostname: "app.contoh.id",
-        domain: &domain
+        domain: &domain,
+        runbook_url: "https://wiki.example.com/runbook/app-contoh-id",
+        incident_url: "https://insiden.example.com/app-contoh-id",
     })
     .await?;
     let network = create!(Network {
@@ -110,6 +114,8 @@ async fn every_kind() -> laravel::Result<()> {
         location: "Jakarta",
         site: "Ruang server kantor",
         ownership: Ownership::Paid,
+        runbook_url: "https://wiki.example.com/runbook/web-1",
+        incident_url: "https://insiden.example.com/web-1",
         attributes: json!({ "recorded_public_ip": "203.0.113.10" }),
     })
     .await?;
@@ -149,6 +155,8 @@ async fn every_kind() -> laravel::Result<()> {
         tls_mode: TlsMode::Terminate,
         config_location: "/etc/nginx/sites-enabled/portal",
         managed_by: "Tim ops",
+        runbook_url: "https://wiki.example.com/runbook/nginx",
+        incident_url: "https://insiden.example.com/nginx",
     })
     .await?;
     let edge = create!(Hop {
@@ -168,7 +176,9 @@ async fn every_kind() -> laravel::Result<()> {
         service_name: "Portal",
         service_version: "2.4",
         tier: 1u8,
-        framework_kind: "laravel"
+        framework_kind: "laravel",
+        runbook_url: "https://wiki.example.com/runbook/portal",
+        incident_url: "https://insiden.example.com/portal",
     })
     .await?;
     let deployment = create!(Deployment {
@@ -189,6 +199,8 @@ async fn every_kind() -> laravel::Result<()> {
         instance_count: 2u32,
         min_instances: 1u32,
         max_instances: 4u32,
+        runbook_url: "https://wiki.example.com/runbook/portal-web",
+        incident_url: "https://insiden.example.com/portal-web",
     })
     .await?;
     create!(HopRule {
@@ -216,6 +228,8 @@ async fn every_kind() -> laravel::Result<()> {
         backup_schedule: "Setiap hari 02.00",
         backup_target: "S3 kantor",
         last_restore_test: day("2026-12-01")?,
+        runbook_url: "https://wiki.example.com/runbook/postgres",
+        incident_url: "https://insiden.example.com/postgres",
     })
     .await?;
     let resource = create!(DataResource {

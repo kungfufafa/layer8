@@ -18,6 +18,7 @@ use crate::models::{
 #[derive(Clone, Debug, PartialEq)]
 pub enum FieldKind {
     Text,
+    HttpLink,
     Number(RangeInclusive<u16>),
     Amount,
     Date,
@@ -82,7 +83,7 @@ impl EntityType {
     /// The fields that an AI may suggest another value for. DNS records aren't here, because those are
     /// changed at their provider.
     pub fn suggestible_fields(self) -> Vec<(&'static str, FieldKind)> {
-        use FieldKind::{Amount, Date, Entity, Kind, Number, Text, YesNo};
+        use FieldKind::{Amount, Date, Entity, HttpLink, Kind, Number, Text, YesNo};
 
         const PORTS: RangeInclusive<u16> = 1..=u16::MAX;
 
@@ -96,8 +97,14 @@ impl EntityType {
                 ("nameservers", Text),
                 ("owner", Text),
                 ("auto_renew_method", Text),
+                ("runbook_url", HttpLink),
+                ("incident_url", HttpLink),
             ],
-            Self::Subdomain => vec![("hostname", Text)],
+            Self::Subdomain => vec![
+                ("hostname", Text),
+                ("runbook_url", HttpLink),
+                ("incident_url", HttpLink),
+            ],
             Self::Network => vec![("name", Text), ("cidr", Text), ("gateway", Text), ("vlan", Text)],
             Self::Ip => vec![
                 ("address", Text),
@@ -111,6 +118,8 @@ impl EntityType {
                 ("tls_mode", choice::<TlsMode>()),
                 ("config_location", Text),
                 ("managed_by", Text),
+                ("runbook_url", HttpLink),
+                ("incident_url", HttpLink),
             ],
             Self::HopListener => vec![
                 ("hop_id", Entity(Self::Hop)),
@@ -144,12 +153,16 @@ impl EntityType {
                 ("location", Text),
                 ("site", Text),
                 ("recorded_public_ip", Text),
+                ("runbook_url", HttpLink),
+                ("incident_url", HttpLink),
             ],
             Self::App => vec![
                 ("service_name", Text),
                 ("tier", Number(1..=5)),
                 ("framework_kind", Kind("framework")),
                 ("service_version", Text),
+                ("runbook_url", HttpLink),
+                ("incident_url", HttpLink),
             ],
             Self::Deployment => vec![
                 ("app_id", Entity(Self::App)),
@@ -166,6 +179,8 @@ impl EntityType {
                 ("instance_count", Number(0..=u16::MAX)),
                 ("min_instances", Number(0..=u16::MAX)),
                 ("max_instances", Number(0..=u16::MAX)),
+                ("runbook_url", HttpLink),
+                ("incident_url", HttpLink),
             ],
             Self::DataStore => vec![
                 ("name", Text),
@@ -173,6 +188,8 @@ impl EntityType {
                 ("backup_schedule", Text),
                 ("backup_target", Text),
                 ("last_restore_test", Date),
+                ("runbook_url", HttpLink),
+                ("incident_url", HttpLink),
             ],
             Self::DataResource => vec![
                 ("store_id", Entity(Self::DataStore)),

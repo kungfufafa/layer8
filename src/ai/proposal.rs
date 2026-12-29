@@ -11,6 +11,7 @@ use crate::ai::agents::ProposedChange;
 use crate::ai::briefing::describe_kind;
 use crate::graph::{Draft, DraftValue, FieldKind, Graph, Link, Report, Reports, amount, link_of};
 use crate::models::{EntityKey, EntityType, RelationType, SuggestedAction, Suggestion};
+use crate::support::urls;
 
 /// What the name of a new item begins with where another one points at it.
 const NEW: &str = "new:";
@@ -313,6 +314,7 @@ impl<'a> Proposal<'a> {
             .ok_or(Rejection::NoSuchField(entity_type))?;
         let value = match &kind {
             FieldKind::Text => (!text.is_empty()).then(|| json!(text)),
+            FieldKind::HttpLink => urls::parse_http_link(text).ok().map(|url| json!(url)),
             FieldKind::Number(range) => {
                 let number = text.parse().ok().filter(|number| range.contains(number));
 

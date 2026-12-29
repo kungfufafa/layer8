@@ -25,7 +25,9 @@
             "fields": {
                 "nameservers": ["ns1.example.com", "ns2.example.com"],
                 "owner": "Tim infrastruktur",
-                "renewal_method": "kartu kredit"
+                "renewal_method": "kartu kredit",
+                "runbook_url": "https://wiki.example.com/runbook/contoh-id",
+                "incident_url": "https://insiden.example.com/contoh-id"
             },
             "links": [
                 {
@@ -74,7 +76,9 @@
                     "kind": "domain",
                     "id": 1,
                     "name": "contoh.id"
-                }
+                },
+                "runbook_url": "https://wiki.example.com/runbook/app-contoh-id",
+                "incident_url": "https://insiden.example.com/app-contoh-id"
             },
             "links": []
         },
@@ -210,7 +214,9 @@
                 "type": "nginx",
                 "tls_mode": "terminate",
                 "config_location": "/etc/nginx/sites-enabled/portal",
-                "managed_by": "Tim ops"
+                "managed_by": "Tim ops",
+                "runbook_url": "https://wiki.example.com/runbook/nginx",
+                "incident_url": "https://insiden.example.com/nginx"
             },
             "links": [
                 {
@@ -250,7 +256,9 @@
                 "type": "cloudflare",
                 "tls_mode": null,
                 "config_location": null,
-                "managed_by": null
+                "managed_by": null,
+                "runbook_url": null,
+                "incident_url": null
             },
             "links": []
         },
@@ -421,7 +429,9 @@
                         "id": 1,
                         "name": "Portal"
                     }
-                ]
+                ],
+                "runbook_url": "https://wiki.example.com/runbook/web-1",
+                "incident_url": "https://insiden.example.com/web-1"
             },
             "links": []
         },
@@ -446,7 +456,9 @@
                 "site": null,
                 "ownership": null,
                 "addresses": [],
-                "apps": []
+                "apps": [],
+                "runbook_url": null,
+                "incident_url": null
             },
             "links": []
         },
@@ -475,7 +487,9 @@
                 "site": null,
                 "ownership": null,
                 "addresses": ["10.0.0.5"],
-                "apps": []
+                "apps": [],
+                "runbook_url": null,
+                "incident_url": null
             },
             "links": []
         },
@@ -504,7 +518,9 @@
             "fields": {
                 "version": "2.4",
                 "tier": 1,
-                "framework": "laravel"
+                "framework": "laravel",
+                "runbook_url": "https://wiki.example.com/runbook/portal",
+                "incident_url": "https://insiden.example.com/portal"
             },
             "links": []
         },
@@ -607,7 +623,9 @@
                 "socket": "/run/php/php-fpm.sock",
                 "instances": 2,
                 "min_instances": 1,
-                "max_instances": 4
+                "max_instances": 4,
+                "runbook_url": "https://wiki.example.com/runbook/portal-web",
+                "incident_url": "https://insiden.example.com/portal-web"
             },
             "links": [
                 {
@@ -655,7 +673,9 @@
                 "type": "postgresql",
                 "backup_schedule": "Setiap hari 02.00",
                 "backup_target": "S3 kantor",
-                "last_restore_test": "2026-12-01"
+                "last_restore_test": "2026-12-01",
+                "runbook_url": "https://wiki.example.com/runbook/postgres",
+                "incident_url": "https://insiden.example.com/postgres"
             },
             "links": [
                 {

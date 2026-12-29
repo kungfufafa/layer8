@@ -21,6 +21,8 @@ pub struct DataStore {
     pub backup_schedule: Option<String>,
     pub backup_target: Option<String>,
     pub last_restore_test: Option<Date>,
+    pub runbook_url: Option<String>,
+    pub incident_url: Option<String>,
     #[default]
     pub lifecycle: Lifecycle,
     #[default]

@@ -67,10 +67,16 @@ pub async fn index() -> laravel::Result<Page> {
                  ..
              }| {
                 let own = outages.iter().filter(|outage| outage.monitor_id == monitor.id);
+                let links = entity
+                    .or_else(|| graph.watched_by(monitor))
+                    .map(|key| graph.operational_links(key))
+                    .unwrap_or_default();
                 let mut item = json!(monitor);
                 item["name"] = json!(name);
                 item["entity"] = json!(entity);
                 item["place"] = json!(place);
+                item["runbook_url"] = json!(links.runbook_url);
+                item["incident_url"] = json!(links.incident_url);
                 item["changeable"] = json!(graph.watched_by(monitor).is_none_or(|key| graph.may_change(key)));
                 item["hours"] = json!(timeline(&hours, monitor.id, HOURS));
                 item["days"] = json!(timeline(&days, monitor.id, DAYS));

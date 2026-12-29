@@ -21,6 +21,8 @@ pub struct Hop {
     pub tls_mode: Option<TlsMode>,
     pub config_location: Option<String>,
     pub managed_by: Option<String>,
+    pub runbook_url: Option<String>,
+    pub incident_url: Option<String>,
     #[default]
     pub lifecycle: Lifecycle,
     #[default]

@@ -120,7 +120,9 @@ Setiap item di inventaris punya bentuk yang sama. File JSON dari **File → Undu
         "site": "Ruang server kantor",
         "ownership": "paid",
         "addresses": ["203.0.113.10"],
-        "apps": [{"kind": "app", "id": 1, "name": "Portal"}]
+        "apps": [{"kind": "app", "id": 1, "name": "Portal"}],
+        "runbook_url": "https://wiki.example.com/runbook/web-1",
+        "incident_url": "https://insiden.example.com/web-1"
       },
       "links": []
     }
@@ -147,20 +149,20 @@ Kolom yang menunjuk satu item lain berisi item itu, atau `null`.
 
 | Jenis | Kolom di `fields` |
 | --- | --- |
-| `domain` | `nameservers` (daftar), `owner`, `renewal_method` |
-| `subdomain` | `hostname`, `domain` |
+| `domain` | `nameservers` (daftar), `owner`, `renewal_method`, `runbook_url`, `incident_url` |
+| `subdomain` | `hostname`, `domain`, `runbook_url`, `incident_url` |
 | `dns_record` | `subdomain`, `type` (misalnya `A` atau `CNAME`), `value`, `proxied` (lewat proxy Cloudflare) |
 | `ip` | `address`, `network`, `exposure`: `public`, `internal`, atau `partner` |
 | `network` | `cidr`, `gateway`, `vlan` |
-| `hop` | `category`: `forwarding` atau `proxy`; `type` (misalnya `nginx`); `tls_mode`: `terminate`, `passthrough`, atau `reencrypt`; `config_location`; `managed_by` |
+| `hop` | `category`: `forwarding` atau `proxy`; `type` (misalnya `nginx`); `tls_mode`: `terminate`, `passthrough`, atau `reencrypt`; `config_location`; `managed_by`; `runbook_url`; `incident_url` |
 | `hop_listener` | `hop`, `ip`, `port`, `protocol` |
 | `hop_rule` | `listener`, `match_host`, `match_path`, `target_hop`, `target_workload`, `target_port` |
 | `certificate` | `listener`, `hostnames` (daftar), `issuer`, `auto_renew`, `renewal_method`, `expires_on` (yang tercatat; yang dibaca monitor ada di `/api/v1/renewals`) |
-| `compute_node` | `category`: `host`, `cluster`, atau `managed_platform`; `purpose` (kegunaannya, misalnya `web`); `host_type`: `vps`, `vm`, `bare_metal`, `cloud_instance`, atau `container_host`; `environment`; `provider`; `provider_ref` (nomornya di penyedia); `region`; `site`; `ownership`: `paid` atau `self_owned`; `addresses` (semua alamat yang diketahui); `apps` (aplikasi yang berjalan langsung di server ini) |
-| `app` | `version`, `tier` (angka, 1 paling penting), `framework` |
+| `compute_node` | `category`: `host`, `cluster`, atau `managed_platform`; `purpose` (kegunaannya, misalnya `web`); `host_type`: `vps`, `vm`, `bare_metal`, `cloud_instance`, atau `container_host`; `environment`; `provider`; `provider_ref` (nomornya di penyedia); `region`; `site`; `ownership`: `paid` atau `self_owned`; `addresses` (semua alamat yang diketahui); `apps` (aplikasi yang berjalan langsung di server ini); `runbook_url`; `incident_url` |
+| `app` | `version`, `tier` (angka, 1 paling penting), `framework`, `runbook_url`, `incident_url` |
 | `deployment` | `app`, `environment`, `location`, `environment_name` (nama environment di aplikasinya sendiri) |
-| `workload` | `deployment`, `role`, `runtime_category`, `runtime`, `listen_address`, `listen_port`, `socket`, `instances`, `min_instances`, `max_instances` |
-| `data_store` | `category`, `type` (misalnya `postgresql`), `backup_schedule`, `backup_target`, `last_restore_test` (tanggal) |
+| `workload` | `deployment`, `role`, `runtime_category`, `runtime`, `listen_address`, `listen_port`, `socket`, `instances`, `min_instances`, `max_instances`, `runbook_url`, `incident_url` |
+| `data_store` | `category`, `type` (misalnya `postgresql`), `backup_schedule`, `backup_target`, `last_restore_test` (tanggal), `runbook_url`, `incident_url` |
 | `data_resource` | `data_store`, `type` |
 | `external_service` | `type` |
 | `policy` | `category`, `type` |
@@ -239,7 +241,9 @@ Yang ditampilkan halaman Masalah, dengan kata-kata yang sama.
       "title": "Portal (Production, /srv/portal) web: hanya satu instance",
       "text": "Aplikasi tier 1 ikut mati kalau instance ini mati.",
       "since": null,
-      "runbook": "https://github.com/kungfufafa/layer8/blob/main/docs/masalah.md#spof_instance"
+      "runbook": "https://github.com/kungfufafa/layer8/blob/main/docs/masalah.md#spof_instance",
+      "runbook_url": "https://wiki.example.com/runbook/portal-web",
+      "incident_url": "https://insiden.example.com/portal-web"
     }
   ],
   "interruptions": [
@@ -249,7 +253,9 @@ Yang ditampilkan halaman Masalah, dengan kata-kata yang sama.
       "item": {"kind": "compute_node", "id": 3, "name": "db-1"},
       "source": null,
       "failure": "unauthorized",
-      "since": "2027-01-10T08:00:00Z"
+      "since": "2027-01-10T08:00:00Z",
+      "runbook_url": null,
+      "incident_url": null
     }
   ]
 }
@@ -265,6 +271,7 @@ Yang ditampilkan halaman Masalah, dengan kata-kata yang sama.
 | `title`, `text` | Judul dan petunjuknya, seperti tertulis di halaman Masalah untuk orang yang hanya melihat. Waktu di dalamnya ditulis dalam UTC. |
 | `since` | Sejak kapan masalahnya ada, kalau Layer8 tahu, atau `null`. |
 | `runbook` | Tautan ke penjelasan kodenya. |
+| `runbook_url`, `incident_url` | Link runbook dan insiden milik item-nya, atau `null` kalau belum diisi atau tidak berlaku. |
 
 Masalah yang disebabkan item klien lain, yang tidak dilihat token, tetap muncul di item yang terlihat tanpa menyebut item penyebabnya. Judulnya “<nama>: ada masalah karena item klien lain”, dan `since` bernilai `null`.
 
@@ -278,6 +285,7 @@ Masalah yang disebabkan item klien lain, yang tidak dilihat token, tetap muncul 
 | `source` | Untuk `account`, penyedianya: `hostinger`, `cloudflare`, `proxmox`, `cpanel`, `whm`, `digitalocean`, `vultr`, `linode`, `hetzner`, `contabo`, `idcloudhost`, `namecheap`, `godaddy`, `porkbun`, `mikrotik`, `opnsense`, `pfsense`, `coolify`, `dokploy`, `portainer`, atau `kubernetes`. Selain itu `null`. |
 | `failure` | Kenapa gagal: `unauthorized` (login-nya ditolak), `unreachable` (tidak bisa dihubungi), `untrusted` (sertifikat atau host key-nya tidak cocok), `unexpected` (jawabannya tidak dimengerti), atau `null`. |
 | `since` | Kapan terakhir berhasil, atau `null` kalau belum pernah. |
+| `runbook_url`, `incident_url` | Link runbook dan insiden milik server-nya, atau `null`. |
 
 ### `GET /api/v1/topology`
 

@@ -113,6 +113,8 @@ fn fields<'a>(graph: &'a Graph, key: EntityKey) -> Option<(Own<'a>, Value)> {
                 "nameservers": domain.nameservers.as_deref().map(split_list).unwrap_or_default(),
                 "owner": domain.owner,
                 "renewal_method": domain.auto_renew_method,
+                "runbook_url": domain.runbook_url,
+                "incident_url": domain.incident_url,
             });
             (own!(domain), fields)
         }
@@ -121,6 +123,8 @@ fn fields<'a>(graph: &'a Graph, key: EntityKey) -> Option<(Own<'a>, Value)> {
             let fields = json!({
                 "hostname": subdomain.hostname,
                 "domain": at(EntityType::Domain, subdomain.domain_id),
+                "runbook_url": subdomain.runbook_url,
+                "incident_url": subdomain.incident_url,
             });
             (own!(subdomain), fields)
         }
@@ -156,6 +160,8 @@ fn fields<'a>(graph: &'a Graph, key: EntityKey) -> Option<(Own<'a>, Value)> {
                 "tls_mode": hop.tls_mode,
                 "config_location": hop.config_location,
                 "managed_by": hop.managed_by,
+                "runbook_url": hop.runbook_url,
+                "incident_url": hop.incident_url,
             });
             (own!(hop), fields)
         }
@@ -207,6 +213,8 @@ fn fields<'a>(graph: &'a Graph, key: EntityKey) -> Option<(Own<'a>, Value)> {
                 "ownership": server.ownership,
                 "addresses": graph.known_addresses(server),
                 "apps": apps_on(graph, server),
+                "runbook_url": server.runbook_url,
+                "incident_url": server.incident_url,
             });
             (own!(server), fields)
         }
@@ -216,6 +224,8 @@ fn fields<'a>(graph: &'a Graph, key: EntityKey) -> Option<(Own<'a>, Value)> {
                 "version": app.service_version,
                 "tier": app.tier,
                 "framework": app.framework_kind,
+                "runbook_url": app.runbook_url,
+                "incident_url": app.incident_url,
             });
             (own!(app), fields)
         }
@@ -242,6 +252,8 @@ fn fields<'a>(graph: &'a Graph, key: EntityKey) -> Option<(Own<'a>, Value)> {
                 "instances": workload.instance_count,
                 "min_instances": workload.min_instances,
                 "max_instances": workload.max_instances,
+                "runbook_url": workload.runbook_url,
+                "incident_url": workload.incident_url,
             });
             (own!(workload), fields)
         }
@@ -253,6 +265,8 @@ fn fields<'a>(graph: &'a Graph, key: EntityKey) -> Option<(Own<'a>, Value)> {
                 "backup_schedule": store.backup_schedule,
                 "backup_target": store.backup_target,
                 "last_restore_test": store.last_restore_test,
+                "runbook_url": store.runbook_url,
+                "incident_url": store.incident_url,
             });
             (own!(store), fields)
         }

@@ -212,6 +212,27 @@ impl ValidationRule for WebAddress {
     }
 }
 
+/// Accepts only an `http://` or `https://` link without embedded credentials.
+pub struct HttpLink;
+
+impl ValidationRule for HttpLink {
+    async fn validate(&self, field: &Field<'_>) -> Result<(), RuleError> {
+        let Some(address) = text(field) else {
+            return Ok(());
+        };
+
+        match urls::parse_http_link(address) {
+            Ok(_) => Ok(()),
+            Err(urls::LinkError::HasCredentials) => {
+                Err(field.reject("Do not include a username or password in the link."))
+            }
+            Err(urls::LinkError::Invalid) => {
+                Err(field.reject("Enter an address that starts with http:// or https://."))
+            }
+        }
+    }
+}
+
 /// Rejects a payment method that holds a card or account number instead of a label.
 pub struct NoCardNumber;
 
