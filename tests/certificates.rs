@@ -196,7 +196,7 @@ async fn the_expiry_is_entered_on_the_form(app: Application) -> laravel::Result<
         .acting_as(&user)
         .await
         .assert_inertia()
-        .equals("items.0.facts.expiry.days_left", 45);
+        .equals("items.data.0.facts.expiry.days_left", 45);
 
     app.put(format!("/certificates/{}", certificate.id))
         .acting_as(&user)

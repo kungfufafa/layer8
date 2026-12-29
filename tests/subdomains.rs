@@ -29,8 +29,8 @@ async fn the_index_lists_subdomains_with_their_path_and_domain(app: Application)
         .assert_inertia()
         .component("Inventory/Index")
         .equals("type", "subdomain")
-        .has_count("items", 1)
-        .first("items", |item| {
+        .has_count("items.data", 1)
+        .first("items.data", |item| {
             item.equals("label", "api.example.com")
                 .equals("facts.trace.status", "error")
                 .equals("facts.trace.steps.0.label", "192.0.2.10")

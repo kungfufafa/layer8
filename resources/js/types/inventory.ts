@@ -55,6 +55,15 @@ export interface Listing extends EntityKey {
     client_id: number | null;
 }
 
+/** What a bulk action needs to know about each item that it acts on. */
+export interface Picked {
+    id: number;
+    label: string;
+    confirmed: boolean;
+    /** The account where a DNS record could be deleted too. */
+    dns_host: string | null;
+}
+
 export interface LinkTarget extends EntityKey {
     share_pct: string | null;
     strength: string | null;

@@ -601,17 +601,14 @@ impl Findings<'_> {
 
     fn check_dns(&mut self, paths: &[Path]) {
         let graph = self.graph;
+        let with_records: HashSet<u64> = graph.dns_records.iter().map(|record| record.subdomain_id).collect();
         for subdomain in &self.graph.subdomains {
             if subdomain.domain_id.is_none() {
                 self.add(Severity::Error, ProblemCode::SubdomainOrphan, subdomain)
                     .on(Said::label(graph, subdomain));
             }
 
-            let has_dns = self
-                .graph
-                .dns_records
-                .iter()
-                .any(|record| record.subdomain_id == subdomain.id);
+            let has_dns = with_records.contains(&subdomain.id);
             let has_app = self
                 .graph
                 .apps

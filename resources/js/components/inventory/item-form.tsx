@@ -144,7 +144,8 @@ interface Props {
     item?: Item;
     query: URLSearchParams;
     onCancel: () => void;
-    onSaved: (items: Item[]) => void;
+    /** Gets the id of the newest item of the kind, which is the new one after an item was added. */
+    onSaved: (newest: number) => void;
     onHasChanges: (hasChanges: boolean) => void;
 }
 
@@ -213,7 +214,7 @@ export function ItemForm({ type, item, query, onCancel, onSaved, onHasChanges }:
         );
         form.submit(item ? 'put' : 'post', item ? `${path}/${item.id}` : path, {
             preserveScroll: true,
-            onSuccess: ({ props }) => onSaved(props.items as Item[]),
+            onSuccess: ({ props }) => onSaved(props.newest as number),
             onError: () =>
                 requestAnimationFrame(() =>
                     formElement.current?.querySelector<HTMLElement>('[aria-invalid="true"], [role="alert"]')?.focus(),

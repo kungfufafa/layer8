@@ -4,7 +4,7 @@ use laravel::prelude::*;
 use laravel::validation::{DatabaseRules, Rule, Rules};
 
 use crate::actions::{Details, parent_domain};
-use crate::http::inventory::{self, DeleteOptions};
+use crate::http::inventory::{self, DeleteOptions, Table};
 use crate::models::{EntityType, RelationType, Subdomain};
 use crate::rules::{HostName, UnderRegistrableDomain};
 
@@ -45,8 +45,8 @@ impl SubdomainInput {
     }
 }
 
-pub async fn index() -> laravel::Result<Page> {
-    inventory::page(EntityType::Subdomain).await
+pub async fn index(Query(table): Query<Table>, request: Request) -> laravel::Result<Page> {
+    inventory::page(EntityType::Subdomain, table, &request).await
 }
 
 async fn insert(input: &SubdomainInput) -> laravel::Result<Subdomain> {

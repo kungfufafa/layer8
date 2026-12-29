@@ -30,8 +30,8 @@ export const changeActions = {
     apply_template: { label: 'Template dipakai', color: 'purple' },
     revert: { label: 'Dibatalkan', color: 'orange' },
     verify: { label: 'Dicek', color: 'turquoise' },
-    grant: { label: 'Akses diberikan', color: 'blue' },
-    revoke: { label: 'Akses dicabut', color: 'red' },
+    grant: { label: 'Diberikan', color: 'blue' },
+    revoke: { label: 'Dicabut', color: 'red' },
     upload: { label: 'Diunggah', color: 'green' },
     copy: { label: 'Disalin', color: 'sky' },
 } as const satisfies Record<ChangeAction, unknown>;

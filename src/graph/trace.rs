@@ -18,6 +18,18 @@ pub struct Trace {
     pub findings: Vec<Problem>,
 }
 
+/// The problems along a path that its trace tells: those of its hostname, and tunnels down on the way.
+pub fn findings<'a>(path: &'a Path, problems: &'a [Problem]) -> impl Iterator<Item = &'a Problem> {
+    problems
+        .iter()
+        .filter(|problem| {
+            let is_on_the_way = problem.code == ProblemCode::TunnelDown && path.reached.contains(&problem.entity);
+
+            problem.severity != Severity::Info && (problem.host() == Some(path.host.as_str()) || is_on_the_way)
+        })
+        .take(MAX_FINDINGS)
+}
+
 impl Graph {
     pub fn trace(&self, path: Path, problems: &[Problem]) -> Trace {
         let workload = path.workload_id.and_then(|id| self.find::<Workload>(id));
@@ -30,16 +42,7 @@ impl Graph {
             .copied()
             .collect();
         let subscriptions = self.subscriptions_of(&path).into_iter().map(EntityKey::from).collect();
-        let findings = problems
-            .iter()
-            .filter(|problem| {
-                let is_on_the_way = problem.code == ProblemCode::TunnelDown && path.reached.contains(&problem.entity);
-
-                problem.severity != Severity::Info && (problem.host() == Some(path.host.as_str()) || is_on_the_way)
-            })
-            .take(MAX_FINDINGS)
-            .cloned()
-            .collect();
+        let findings = findings(&path, problems).cloned().collect();
 
         Trace {
             environment: workload

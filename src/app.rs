@@ -1,3 +1,4 @@
+use laravel::cookie::EncryptCookies;
 use laravel::foundation::{ApplicationBuilder, Host};
 use laravel::http::client::Client;
 use laravel::prelude::*;
@@ -6,7 +7,11 @@ use laravel::{inertia, model};
 use crate::actions::{COPY_QUEUE, keep_watch};
 use crate::ai::wait_for_thinking;
 use crate::config::services::Smtp;
-use crate::http::middleware::{HandleInertiaRequests, authorize_access, authorize_role, count_requests, require_setup};
+use crate::http::SCOPE_COOKIE;
+use crate::http::middleware::{
+    HandleInertiaRequests, authorize_access, authorize_role, count_requests, hide_secret_query, require_setup,
+    show_held_query,
+};
 use crate::models::{Process, User};
 use crate::routes;
 use crate::support::smtp::SmtpTransport;
@@ -50,7 +55,10 @@ pub fn configure() -> ApplicationBuilder {
         .with_middleware(|middleware, _| {
             middleware.trust_proxies(PROXIES);
             middleware.prepend(count_requests);
+            middleware.replace(EncryptCookies::except([SCOPE_COOKIE]));
             middleware.web(|web| {
+                web.prepend(hide_secret_query);
+                web.append(show_held_query);
                 web.append(inertia::middleware(HandleInertiaRequests));
                 web.append(require_setup);
                 web.append(authorize_role);

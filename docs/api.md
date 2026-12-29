@@ -20,7 +20,7 @@ Daftar token menunjukkan kapan tiap token terakhir dipakai. Waktunya diperbarui 
 
 ### Mencabut token
 
-Tombol cabut ada di baris token, dan token langsung berhenti bekerja. Pemiliknya dan admin bisa mencabut. Admin melihat token semua orang di bagian **Token orang lain**. Pembuatan dan pencabutan tercatat di Riwayat, dengan nama yang melakukannya.
+Tombol cabut ada di baris token, dan token langsung berhenti bekerja. Pemiliknya dan admin bisa mencabut. Admin melihat token semua orang di bagian **Token orang lain**. Token yang dicabut admin tetap ada di daftar pemiliknya, dengan nama admin yang mencabutnya dan kapan, sampai pemiliknya menghapusnya dari daftar. Pembuatan dan pencabutan juga tercatat di Riwayat, dengan nama yang melakukannya.
 
 Token tidak ikut berakhir saat password diganti. Kalau login Anda pernah dipakai orang lain, ganti password, lalu buka **Token API** dan cabut semua token yang tidak Anda kenali.
 
@@ -29,7 +29,7 @@ Token tidak ikut berakhir saat password diganti. Kalau login Anda pernah dipakai
 Token membaca persis yang dilihat pemiliknya saat permintaan datang:
 
 - Kalau akses pemiliknya dikurangi, perannya diturunkan, atau akunnya dihapus, tokennya ikut saat itu juga.
-- Token untuk klien tertentu membaca seperti orang yang hanya boleh melihat klien itu, dan tetap tidak melebihi pemiliknya. Klien yang tidak lagi dilihat pemiliknya ikut hilang dari token itu. Token seperti ini juga tidak melihat masalah instalasi Layer8.
+- Token untuk klien tertentu membaca seperti orang yang hanya boleh melihat klien itu, dan tetap tidak melebihi pemiliknya. Klien yang tidak lagi dilihat pemiliknya ikut hilang dari token itu. Klien yang dihapus juga hilang dari token, dan tidak kembali walaupun penghapusannya dibatalkan, jadi buat token baru untuk klien itu. Token seperti ini juga tidak melihat masalah instalasi Layer8.
 - Yang disembunyikan halaman juga tidak ada di API: login, password, kunci, token akun penyedia, dan pengaturan rclone.
 
 Alamat kalender di Segera habis punya token sendiri. Token API tidak membuka kalender, dan alamat kalender tidak membuka `/api/v1`.
@@ -409,7 +409,7 @@ JSON yang dicetak `ansible-inventory --list`, untuk [inventory script](https://d
 - Server yang namanya tidak menyisakan apa pun menjadi `server--<id>`.
 - Nama kelompok selalu berisi `_` dan nama host tidak pernah, jadi keduanya tidak tertukar. Kelompok yang namanya sama, atau tidak menyisakan apa pun, mendapat `__<id>` dengan cara yang sama.
 
-Nama host dan kelompok bisa berubah kalau server lain diberi nama yang sama. Pakai `layer8_item.id` untuk menunjuk server yang sama dari waktu ke waktu.
+Jadi nama host bisa berubah tanpa server itu sendiri diubah: `web-1` menjadi `web-1--4` begitu server kedua diberi nama `web-1`. Nama kelompok mengikuti nama klien, project, dan environment, jadi ikut berubah kalau namanya diganti. Yang tetap hanya `layer8_item.id`, jadi pakai itu untuk menunjuk server yang sama dari waktu ke waktu.
 
 **Alamat.** `ansible_host` adalah alamat yang dipakai Layer8 sendiri untuk login lewat SSH, atau alamat pertama yang diketahui kalau server itu tidak dihubungkan lewat SSH. Yang dipakai hanya alamat IP atau nama host. Server tanpa alamat seperti itu tidak masuk sebagai host, tetapi disebut di `layer8_without_address`, di `vars` milik kelompok `all`, supaya bisa dilengkapi. `children` milik `all` berisi semua kelompok.
 
@@ -481,7 +481,10 @@ Mencetak nama semua server, halaman demi halaman, dengan [jq](https://jqlang.org
 set -eu
 url="$LAYER8_URL/api/v1/inventory?kind=compute_node&per_page=1000"
 while [ -n "$url" ]; do
-    page=$(curl --silent --show-error --fail-with-body -H "Authorization: Bearer $LAYER8_TOKEN" "$url")
+    if ! page=$(curl --silent --show-error --fail-with-body -H "Authorization: Bearer $LAYER8_TOKEN" "$url"); then
+        printf 'Layer8: %s\n' "$page" >&2
+        exit 1
+    fi
     printf '%s\n' "$page" | jq -r '.data[].name'
     url=$(printf '%s\n' "$page" | jq -r '.next_page_url // empty')
 done

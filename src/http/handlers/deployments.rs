@@ -5,7 +5,7 @@ use laravel::prelude::*;
 use laravel::validation::invalid;
 
 use crate::actions::Details;
-use crate::http::inventory::{self, DeleteOptions};
+use crate::http::inventory::{self, DeleteOptions, Table};
 use crate::models::{App, Deployment, EntityType, Environment};
 
 #[laravel::input(fills = Deployment)]
@@ -42,8 +42,8 @@ impl DeploymentInput {
     }
 }
 
-pub async fn index() -> laravel::Result<Page> {
-    inventory::page(EntityType::Deployment).await
+pub async fn index(Query(table): Query<Table>, request: Request) -> laravel::Result<Page> {
+    inventory::page(EntityType::Deployment, table, &request).await
 }
 
 pub(crate) async fn create_from(input: &DeploymentInput) -> laravel::Result<Deployment> {

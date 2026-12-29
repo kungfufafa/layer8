@@ -70,7 +70,7 @@ pub use projects::EffectiveProjects;
 pub use renewals::Renewals;
 pub use said::{Said, Source, Words};
 pub use suggestions::{CheckedDraft, CheckedSuggestion, Draft, DraftValue, FieldKind, Link, amount, link_of};
-pub use trace::Trace;
+pub use trace::{Trace, findings};
 pub use zones::{IssueKind, ZoneIssue, ZoneReview};
 
 pub trait Entity: Sized + 'static {
@@ -144,6 +144,11 @@ macro_rules! graph {
             edges: Vec<Edge>,
             outgoing: HashMap<EntityKey, Vec<usize>>,
             incoming: HashMap<EntityKey, Vec<usize>>,
+            /// The ids of the addresses that have each value, and of the subdomain that each name leads to.
+            addresses: HashMap<String, Vec<u64>>,
+            hostnames: HashMap<String, u64>,
+            /// The first monitor of each part of the inventory.
+            monitor_at: HashMap<EntityKey, usize>,
             /// What a graph that only holds what one person sees knows besides.
             limited: Option<Arc<access::Limited>>,
         }
@@ -229,6 +234,9 @@ macro_rules! graph {
                     edges: Vec::new(),
                     outgoing: HashMap::new(),
                     incoming: HashMap::new(),
+                    addresses: HashMap::new(),
+                    hostnames: HashMap::new(),
+                    monitor_at: HashMap::new(),
                     limited: None,
                 };
                 graph.connect();
@@ -365,6 +373,23 @@ impl Graph {
     }
 
     fn connect(&mut self) {
+        self.addresses.clear();
+        for ip in &self.ips {
+            self.addresses.entry(ip.address.clone()).or_default().push(ip.id);
+        }
+        self.hostnames.clear();
+        for subdomain in &self.subdomains {
+            self.hostnames
+                .entry(subdomain.hostname.to_ascii_lowercase())
+                .or_insert(subdomain.id);
+        }
+        self.monitor_at.clear();
+        for (index, monitor) in self.monitors.iter().enumerate() {
+            if let Some(entity) = monitor.entity() {
+                self.monitor_at.entry(entity).or_insert(index);
+            }
+        }
+
         for parent in EntityType::all() {
             for child in parent.children() {
                 for row in self.rows.get(&child.entity_type).into_iter().flatten() {

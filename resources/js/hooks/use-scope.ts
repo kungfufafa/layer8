@@ -1,10 +1,13 @@
 import { useSyncExternalStore } from 'react';
 
 import { useDirectory } from '@/hooks/use-directory';
+import { readCookie } from '@/lib/http';
 import { keyOf } from '@/lib/inventory';
 import type { EntityKey, EntityType } from '@/types/inventory';
 
-const storageKey = 'layer8:scope';
+/** A cookie, so that the server lists the items of a page within the scope too. */
+const cookieName = 'layer8_scope';
+const fourHundredDays = 400 * 24 * 60 * 60;
 const listeners = new Set<() => void>();
 const shared: EntityType[] = ['environment', 'team', 'person'];
 
@@ -15,11 +18,8 @@ function subscribe(listener: () => void) {
 }
 
 function setScope(scope: EntityKey | null) {
-    if (scope) {
-        localStorage.setItem(storageKey, keyOf(scope));
-    } else {
-        localStorage.removeItem(storageKey);
-    }
+    const value = scope ? keyOf(scope) : '';
+    document.cookie = `${cookieName}=${value}; path=/; max-age=${scope ? fourHundredDays : 0}; samesite=lax`;
 
     listeners.forEach((listener) => listener());
 }
@@ -29,7 +29,7 @@ export function useScope() {
     const { listings, find } = useDirectory();
     const stored = useSyncExternalStore(
         subscribe,
-        () => localStorage.getItem(storageKey),
+        () => readCookie(cookieName) || null,
         () => null,
     );
     const [entity_type, id] = stored?.split(':') ?? [];

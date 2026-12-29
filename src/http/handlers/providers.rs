@@ -3,7 +3,7 @@ use laravel::model::{create, update};
 use laravel::prelude::*;
 
 use crate::actions::Details;
-use crate::http::inventory::{self, DeleteOptions};
+use crate::http::inventory::{self, DeleteOptions, Table};
 use crate::models::{EntityType, Provider};
 use crate::rules::WebAddress;
 use crate::support::urls;
@@ -31,8 +31,8 @@ pub struct ProviderInput {
     details: Details,
 }
 
-pub async fn index() -> laravel::Result<Page> {
-    inventory::page(EntityType::Provider).await
+pub async fn index(Query(table): Query<Table>, request: Request) -> laravel::Result<Page> {
+    inventory::page(EntityType::Provider, table, &request).await
 }
 
 pub async fn store(Valid(input): Valid<ProviderInput>) -> laravel::Result<Redirect> {

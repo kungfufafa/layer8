@@ -4,7 +4,7 @@ use laravel::prelude::*;
 use laravel::validation::{Rule, Rules};
 
 use crate::actions::Details;
-use crate::http::inventory::{self, DeleteOptions};
+use crate::http::inventory::{self, DeleteOptions, Table};
 use crate::models::{Deployment, EntityType, Workload};
 
 #[laravel::input(fills = Workload)]
@@ -42,8 +42,8 @@ impl WorkloadInput {
     }
 }
 
-pub async fn index() -> laravel::Result<Page> {
-    inventory::page(EntityType::Workload).await
+pub async fn index(Query(table): Query<Table>, request: Request) -> laravel::Result<Page> {
+    inventory::page(EntityType::Workload, table, &request).await
 }
 
 async fn insert(input: &WorkloadInput) -> laravel::Result<Workload> {

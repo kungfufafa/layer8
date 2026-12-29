@@ -3,7 +3,7 @@ use laravel::model::{create, update};
 use laravel::prelude::*;
 
 use crate::actions::Details;
-use crate::http::inventory::{self, DeleteOptions};
+use crate::http::inventory::{self, DeleteOptions, Table};
 use crate::models::{EntityType, Hop, HopCategory, TlsMode};
 
 #[laravel::input(fills = Hop)]
@@ -24,8 +24,8 @@ pub struct HopInput {
     details: Details,
 }
 
-pub async fn index() -> laravel::Result<Page> {
-    inventory::page(EntityType::Hop).await
+pub async fn index(Query(table): Query<Table>, request: Request) -> laravel::Result<Page> {
+    inventory::page(EntityType::Hop, table, &request).await
 }
 
 async fn insert(input: &HopInput) -> laravel::Result<Hop> {
