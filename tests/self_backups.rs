@@ -6,7 +6,7 @@ use std::path::Path;
 use app::actions::{begin_self_backup, send_alerts, start_due_self_backup};
 use app::graph::{Graph, ProblemCode, SelfBackupState};
 use app::models::{
-    Access, BackupDestination, BackupStatus, DestinationKind, Frequency, Heartbeat, Process, SelfBackup,
+    Access, BackupDestination, BackupPlace, BackupStatus, DestinationKind, Frequency, Heartbeat, Process, SelfBackup,
     SelfBackupPlan, User,
 };
 use app::support::credentials;
@@ -453,6 +453,13 @@ async fn a_schedule_starts_the_first_backup_with_the_fingerprint_of_the_key(app:
         "{path}"
     );
     assert_eq!(backup.size, Some(120));
+    let remembered: Vec<_> = BackupPlace::query()
+        .get()
+        .await?
+        .into_iter()
+        .map(|place| (place.backup_destination_id, place.path))
+        .collect();
+    assert_eq!(remembered, [(storage.id, "layer8".to_owned())]);
 
     app.delete("/self-backup-plan")
         .acting_as(&admin)
@@ -476,7 +483,7 @@ async fn a_backup_now_needs_a_schedule_and_waits_for_the_running_one(app: Applic
         .assert_invalid(&["backup"]);
 
     plan(&storage).await?;
-    SelfBackup::start(storage.id, "0123456789ab").await?;
+    SelfBackup::start(&storage, "0123456789ab").await?;
     app.post("/self-backups")
         .acting_as(&admin)
         .await
@@ -493,7 +500,7 @@ async fn a_backup_that_was_killed_blocks_nothing_once_it_ran_too_long(app: Appli
     plan(&storage).await?;
     let _programs = working_programs();
     app.travel_to(at("2026-12-24T03:00:00Z"));
-    let killed = SelfBackup::start(storage.id, "0123456789ab").await?;
+    let killed = SelfBackup::start(&storage, "0123456789ab").await?;
 
     app.travel_to(at("2026-12-24T14:00:00Z"));
     app.command("db:backup")
@@ -872,7 +879,7 @@ async fn a_backup_needs_a_storage(app: Application) -> laravel::Result<()> {
     app.command("db:backup")
         .await
         .assert_exit_code(1)
-        .assert_error_output_contains("Belum ada penyimpanan");
+        .assert_error_output_contains("Belum ada penyimpanan. Tambahkan dulu di halaman Penyimpanan.");
 
     storage("Lokal").await?;
     storage("R2").await?;
@@ -1090,6 +1097,17 @@ async fn a_restore_waits_until_web_queue_and_scheduler_have_stopped(app: Applica
     app.command_args(["db:restore", &file, "--ignore-heartbeats"])
         .await
         .assert_error_output_missing("masih berjalan");
+
+    // A server database is copied by its dump program, which doesn't run here, so each restore stopped before
+    // it replaced anything and kept nothing...
+    let kept = laravel::config().app.storage_path("app/restore");
+    for moment in ["20261226T030000Z", "20261226T030500Z"] {
+        let file = kept.join(format!("layer8-before-restore-{moment}.{}", engine.extension()));
+        match engine {
+            Engine::Sqlite => fs::remove_file(file)?,
+            _ => assert!(!file.exists(), "{}", file.display()),
+        }
+    }
 
     Ok(())
 }

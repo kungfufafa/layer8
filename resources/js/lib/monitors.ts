@@ -1,4 +1,5 @@
-import type { AlertKind, Monitor, Period, WatchedMonitor } from '@/types/monitors';
+import { formatDateTime, zoneName } from '@/lib/inventory';
+import type { AlertKind, Channel, Monitor, Period, WatchedMonitor } from '@/types/monitors';
 
 /** After this long without a check, checking has stopped. */
 const STALE_AFTER = 3 * 60_000;
@@ -28,6 +29,20 @@ export function sortMonitors(monitors: WatchedMonitor[]) {
     return monitors.toSorted(
         (a, b) => order.indexOf(stateOf(a)) - order.indexOf(stateOf(b)) || a.name.localeCompare(b.name),
     );
+}
+
+/** How many monitors are in which state, how often they are checked, and in which time zone the page tells times. */
+export function describeCounts(monitors: WatchedMonitor[]) {
+    const count = (...states: string[]) => monitors.filter((monitor) => states.includes(stateOf(monitor))).length;
+    const counts = [
+        [count('up', 'checking'), 'nyala'],
+        [count('pending'), 'belum pernah nyala'],
+        [count('paused'), 'dijeda'],
+    ]
+        .filter(([count]) => count)
+        .map(([count, label]) => `${count} ${label}`);
+
+    return [...counts, 'dicek tiap menit', `jam dalam ${zoneName()}`].join(' · ');
 }
 
 export function isStale(checkedAt: string | null, now: number) {
@@ -69,6 +84,31 @@ export function formatDuration(milliseconds: number) {
 }
 
 export const daysUntil = (time: string, now: number) => Math.floor((Date.parse(time) - now) / 86_400_000);
+
+const timeFormat = new Intl.DateTimeFormat('id', { timeStyle: 'short' });
+
+/** A channel fails while something waits for it that it didn't take. Once nothing waits, its last try is history. */
+export function isFailing({ failure, is_paused, is_waiting }: Channel) {
+    return Boolean(failure) && is_waiting && !is_paused;
+}
+
+/** Since when a channel fails, when what failed is tried again, and why the last try failed. */
+export function describeFailure(channel: Channel) {
+    const { failure, failed_at, failing_since, retry_at } = channel;
+    if (!isFailing(channel)) {
+        return failed_at ? `Terakhir gagal ${formatDateTime(failed_at)}. ${failure}` : failure;
+    }
+
+    const since = failing_since ?? failed_at;
+    const when = [
+        since && `Gagal sejak ${formatDateTime(since)}`,
+        retry_at && `dicoba lagi pukul ${timeFormat.format(new Date(retry_at))}`,
+    ]
+        .filter(Boolean)
+        .join(', ');
+
+    return when ? `${when}. ${failure}` : failure;
+}
 
 /** What is checked, in words if it isn't an address that can be opened. */
 export function subjectOf({ address, entity, name }: WatchedMonitor) {

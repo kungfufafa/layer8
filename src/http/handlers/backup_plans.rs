@@ -5,7 +5,7 @@ use laravel::prelude::*;
 use crate::actions::{Schedule, add_backup_plan, describe_plan, remove_backup_plan};
 use crate::http::inventory::toast;
 use crate::models::{BackupDestination, BackupPlan, ComputeNode, DataStore, Engine, Frequency};
-use crate::rules::KnownTimezone;
+use crate::rules::{ElsewhereThan, KnownTimezone};
 use crate::sources::Place;
 
 #[laravel::input]
@@ -33,6 +33,14 @@ pub struct StoreInput {
 pub struct ScheduleInput {
     #[validate(exists(BackupDestination::id), label = "destination")]
     backup_destination_id: u64,
+    #[validate(
+        bail,
+        exists(BackupDestination::id),
+        different(backup_destination_id).message("The second storage has to differ from the first."),
+        ElsewhereThan("backup_destination_id"),
+        label = "second storage"
+    )]
+    copy_destination_id: Option<u64>,
     frequency: Frequency,
     #[validate(min_value(0), max_value(23), label = "hour")]
     hour: i8,
@@ -63,6 +71,7 @@ pub async fn update(mut backup_plan: BackupPlan, Valid(input): Valid<ScheduleInp
 
     update!(backup_plan {
         backup_destination_id: schedule.backup_destination_id,
+        copy_destination_id: schedule.copy_destination_id,
         frequency: schedule.frequency,
         hour: schedule.hour,
         timezone: schedule.timezone,
@@ -86,6 +95,7 @@ impl From<ScheduleInput> for Schedule {
     fn from(input: ScheduleInput) -> Self {
         Self {
             backup_destination_id: input.backup_destination_id,
+            copy_destination_id: input.copy_destination_id,
             frequency: input.frequency,
             hour: input.hour,
             timezone: input.timezone,

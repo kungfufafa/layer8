@@ -8,9 +8,12 @@ use laravel::prelude::*;
 use laravel::validation::invalid;
 use serde_json::{Value, json};
 
+use crate::actions::held_until;
 use crate::graph::{Graph, Target};
 use crate::http::inventory::toast;
-use crate::models::{Clearance, EntityKey, Monitor, NotificationChannel, Outage, start_of_hour};
+use crate::models::{
+    AlertSending, Clearance, EntityKey, Monitor, NotificationChannel, Outage, SendingState, start_of_hour,
+};
 use crate::support::urls;
 
 const HOURS: i64 = 24;
@@ -81,10 +84,13 @@ pub async fn index() -> laravel::Result<Page> {
     // Where alerts go is the same for every client, so someone with limits isn't shown it...
     let channels = match graph.sees_everything() {
         true => {
-            NotificationChannel::query()
-                .order_by(NotificationChannel::name)
-                .get()
-                .await?
+            with_retries(
+                NotificationChannel::query()
+                    .order_by(NotificationChannel::name)
+                    .get()
+                    .await?,
+            )
+            .await?
         }
         false => Vec::new(),
     };
@@ -94,10 +100,44 @@ pub async fn index() -> laravel::Result<Page> {
         props! {
             monitors,
             channels,
+            "can_email" => laravel::config().mail.default != "log",
             "checked_at" => graph.monitors.iter().filter_map(|monitor| monitor.checked_at).max(),
             "directory" => graph.directory(),
         },
     ))
+}
+
+/// The channels, each with whether anything waits for it, and when it's tried again after it failed, which is no
+/// sooner than the window that holds it back ends.
+async fn with_retries(channels: Vec<NotificationChannel>) -> laravel::Result<Vec<Value>> {
+    let waiting = AlertSending::query()
+        .filter(AlertSending::state.is_in([SendingState::Queued, SendingState::Sending]))
+        .get()
+        .await?;
+    let held = held_until(&waiting, laravel::now().timestamp()).await?;
+
+    Ok(channels
+        .into_iter()
+        .map(|channel| {
+            let theirs: Vec<&AlertSending> = waiting
+                .iter()
+                .filter(|sending| sending.notification_channel_id == channel.id)
+                .collect();
+            let retry_at = theirs
+                .iter()
+                .filter(|sending| sending.state == SendingState::Queued && sending.attempts > 0)
+                .map(|sending| {
+                    held.get(&sending.id)
+                        .map_or(sending.next_try_at, |until| sending.next_try_at.max(*until))
+                })
+                .min();
+            let mut shown = json!(channel);
+            shown["is_waiting"] = json!(!theirs.is_empty());
+            shown["retry_at"] = json!(retry_at);
+
+            shown
+        })
+        .collect())
 }
 
 pub async fn store(Valid(input): Valid<NewMonitorInput>) -> laravel::Result<Redirect> {

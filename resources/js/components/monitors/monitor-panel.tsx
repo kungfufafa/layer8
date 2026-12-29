@@ -133,7 +133,7 @@ export function MonitorPanel({ monitor, now, onClose }: Props) {
                 <Section title="Riwayat mati">
                     {outages.length > 0 ? (
                         <ul className="divide-y">
-                            {outages.map(({ id, reason, started_at, ended_at }) => (
+                            {outages.map(({ id, reason, started_at, ended_at, is_planned }) => (
                                 <li key={id} className="flex flex-col py-2 first:pt-0">
                                     <p className="flex justify-between gap-3">
                                         {formatDateTime(started_at)}
@@ -143,7 +143,9 @@ export function MonitorPanel({ monitor, now, onClose }: Props) {
                                                 : 'Masih mati'}
                                         </span>
                                     </p>
-                                    <p className="text-xs text-muted-foreground">{reason}</p>
+                                    <p className="text-xs text-muted-foreground">
+                                        {is_planned ? `Saat pemeliharaan. ${reason}` : reason}
+                                    </p>
                                 </li>
                             ))}
                         </ul>

@@ -3,13 +3,15 @@ use laravel::model::{create, model};
 use laravel::prelude::*;
 use laravel::time::Timestamp;
 
-use crate::models::{BACKUP_TIMEOUT_HOURS, BackupStatus, Frequency, Timing};
+use crate::models::{BACKUP_TIMEOUT_HOURS, BackupDestination, BackupStatus, Frequency, Timing};
 
 /// When Layer8 backs up its own database, and where to. There is one at most.
 #[model]
 pub struct SelfBackupPlan {
     pub id: u64,
     pub backup_destination_id: u64,
+    /// Where every backup that succeeded is copied to besides.
+    pub copy_destination_id: Option<u64>,
     pub frequency: Frequency,
     /// The hour of the day in `timezone`.
     pub hour: i8,
@@ -35,6 +37,8 @@ pub struct SelfBackup {
     pub is_inherited: bool,
     pub started_at: Timestamp,
     pub finished_at: Option<Timestamp>,
+    /// What it's encrypted with, or `None` when it's kept as it is.
+    pub encryption_key_id: Option<u64>,
 }
 
 impl SelfBackupPlan {
@@ -66,7 +70,7 @@ impl SelfBackupPlan {
 
 impl SelfBackup {
     pub async fn latest() -> laravel::Result<Option<Self>> {
-        Self::query().latest(Self::started_at).first().await
+        Self::query().latest(Self::started_at).latest(Self::id).first().await
     }
 
     /// The latest backup that is over.
@@ -74,16 +78,19 @@ impl SelfBackup {
         Self::query()
             .filter(Self::status.ne(BackupStatus::Running))
             .latest(Self::started_at)
+            .latest(Self::id)
             .first()
             .await
     }
 
-    pub async fn start(backup_destination_id: u64, key_fingerprint: &str) -> laravel::Result<Self> {
+    /// Records that a backup begins, with what its storage encrypts new backups with now.
+    pub async fn start(destination: &BackupDestination, key_fingerprint: &str) -> laravel::Result<Self> {
         create!(Self {
-            backup_destination_id,
+            backup_destination_id: destination.id,
             status: BackupStatus::Running,
             key_fingerprint,
             started_at: laravel::now().timestamp(),
+            encryption_key_id: destination.encryption_key_id,
         })
         .await
     }

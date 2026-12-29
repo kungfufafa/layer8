@@ -38,11 +38,14 @@ ssh-key = { version = "0.7", default-features = false, features = ["ed25519", "g
 subtle = "2"
 tempfile = "3"
 thiserror = "2"
-tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt", "sync"] }
+tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt", "sync", "time"] }
 tokio-rustls = { version = "0.26", default-features = false }
 tracing = "0.1"
 url = "2"
 x509-cert = { version = "0.2", default-features = false }
+
+[dev-dependencies]
+ical = { version = "0.11", default-features = false, features = ["ical"] }
 
 # macOS warns that debug builds are large, which is harmless.
 [lints.rust]

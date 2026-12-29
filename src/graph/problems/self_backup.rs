@@ -3,7 +3,7 @@ use serde_json::{Map, Value, json};
 
 use super::AdminProblem;
 use crate::graph::{Graph, ProblemCode, Severity};
-use crate::models::{BackupStatus, SelfBackup, SelfBackupPlan};
+use crate::models::{BackupCopy, BackupStatus, CopyStatus, SelfBackup, SelfBackupPlan};
 
 /// Where the backups of Layer8 itself stand, which are no part of the inventory.
 pub struct SelfBackupState {
@@ -11,6 +11,8 @@ pub struct SelfBackupState {
     latest: Option<SelfBackup>,
     /// The latest one that is over.
     finished: Option<SelfBackup>,
+    /// The latest second copy that is over.
+    copy: Option<BackupCopy>,
 }
 
 impl SelfBackupState {
@@ -19,6 +21,7 @@ impl SelfBackupState {
             plan: SelfBackupPlan::current().await?,
             latest: SelfBackup::latest().await?,
             finished: SelfBackup::latest_finished().await?,
+            copy: BackupCopy::latest_finished_of_layer8().await?,
         })
     }
 
@@ -36,6 +39,23 @@ impl SelfBackupState {
             problems.push(problem(
                 ProblemCode::BackupFailed,
                 Map::from_iter([("reason".to_owned(), json!(failure))]),
+            ));
+        }
+
+        let failed_copy = self
+            .copy
+            .as_ref()
+            .filter(|copy| copy.status == CopyStatus::Failed)
+            .filter(|_| {
+                self.plan
+                    .as_ref()
+                    .is_some_and(|plan| plan.copy_destination_id.is_some())
+            });
+
+        if let Some(copy) = failed_copy {
+            problems.push(problem(
+                ProblemCode::BackupCopyFailed,
+                Map::from_iter([("reason".to_owned(), json!(copy.failure))]),
             ));
         }
 
