@@ -70,7 +70,7 @@ export default function Index({ plans, destinations, servers, self_backup }: Pro
             <Sections>
                 <Section
                     title="Database dan file"
-                    description="Disalin langsung dari servernya ke penyimpanan Anda, sesuai jadwal."
+                    description="Disalin langsung dari servernya ke penyimpanan Anda, sesuai jadwal. Enkripsi dan kuncinya diatur di halaman tiap penyimpanan."
                 >
                     <Plans plans={plans} destinations={destinations} servers={servers} onOpen={setOpenId} />
                 </Section>

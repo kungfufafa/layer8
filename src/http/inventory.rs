@@ -257,7 +257,7 @@ pub async fn told(change: Change) -> laravel::Result<String> {
         false => now,
     };
 
-    Ok(graph.told(change, &HashMap::new()).summary)
+    Ok(graph.told(change, &HashMap::new(), &Clearance::current()?).summary)
 }
 
 pub fn toast(message: &str) -> laravel::Result<Redirect> {
