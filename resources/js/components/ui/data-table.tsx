@@ -90,6 +90,9 @@ export type DataTableInstance<TData extends RowData> = ReactTable<DataTableFeatu
 export interface DataTableGroup<TData> {
     key: string;
     label: string;
+    icon?: ReactNode;
+    /** Until the reader opens it. */
+    startsClosed?: boolean;
     match: (row: TData) => boolean;
 }
 
@@ -456,7 +459,7 @@ export function DataTable<TData extends RowData>({
     const [internalSorting, setInternalSorting] = useState<SortingState>([]);
     const [pagination, setPagination] = useState<PaginationState>({ pageIndex: 0, pageSize: initialPageSize });
     const [pagedCount, setPagedCount] = useState(data.length);
-    const [collapsedGroups, setCollapsedGroups] = useState<string[]>([]);
+    const [closedByReader, setClosedByReader] = useState<Record<string, boolean>>({});
 
     const activeSorting = sorting ?? internalSorting;
     const showFirstPage = () => setPagination((current) => ({ ...current, pageIndex: 0 }));
@@ -507,11 +510,6 @@ export function DataTable<TData extends RowData>({
     const selectedCount = server
         ? Object.values(table.state.rowSelection).filter(Boolean).length
         : allSortedRows.filter((row) => row.getIsSelected()).length;
-
-    const toggleGroup = (key: string) =>
-        setCollapsedGroups((current) =>
-            current.includes(key) ? current.filter((other) => other !== key) : [...current, key],
-        );
 
     /** Starts from the widths on the screen, because the browser picks those until a column is resized. */
     const startResizing = (
@@ -630,7 +628,7 @@ export function DataTable<TData extends RowData>({
                                             return null;
                                         }
 
-                                        const isCollapsed = collapsedGroups.includes(group.key);
+                                        const isCollapsed = closedByReader[group.key] ?? group.startsClosed ?? false;
 
                                         return (
                                             <Fragment key={group.key}>
@@ -642,7 +640,12 @@ export function DataTable<TData extends RowData>({
                                                         <button
                                                             type="button"
                                                             aria-expanded={!isCollapsed}
-                                                            onClick={() => toggleGroup(group.key)}
+                                                            onClick={() =>
+                                                                setClosedByReader((current) => ({
+                                                                    ...current,
+                                                                    [group.key]: !isCollapsed,
+                                                                }))
+                                                            }
                                                             className="flex h-8 w-full cursor-pointer items-center gap-1.5 px-3 text-left text-xs font-medium text-foreground-secondary hover:bg-accent-lighter"
                                                         >
                                                             {isCollapsed ? (
@@ -650,6 +653,7 @@ export function DataTable<TData extends RowData>({
                                                             ) : (
                                                                 <IconChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
                                                             )}
+                                                            {group.icon}
                                                             <span>{group.label}</span>
                                                             <span className="text-foreground-light">
                                                                 · {groupRows.length}

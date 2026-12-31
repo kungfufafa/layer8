@@ -16,6 +16,7 @@ import { cn } from 'cn';
 import { useMemo, useState } from 'react';
 
 import { EntityChip } from '@/components/inventory/entity-chip';
+import { EntityIcon } from '@/components/inventory/entity-icon';
 import { PublishDifference } from '@/components/inventory/publish-difference';
 import { Empty, Toolbar } from '@/components/page';
 import { Badge } from '@/components/ui/badge';
@@ -79,13 +80,13 @@ const columns: DataTableColumnDef<Difference>[] = [
         meta: { label: 'Item', icon: IconBox, cellClassName: 'max-w-64 max-md:max-w-44' },
         cell: ({ row }) => {
             const { entity, entity_type, label } = row.original;
-            const { icon: Icon, label: type } = entities[entity_type];
+            const { label: type } = entities[entity_type];
 
             return entity ? (
                 <EntityChip entity={entity} />
             ) : (
                 <Badge variant="secondary" title={`${type}: ${label}`}>
-                    <Icon /> <span className="truncate">{label}</span>
+                    <EntityIcon type={entity_type} label={label} /> <span className="truncate">{label}</span>
                 </Badge>
             );
         },

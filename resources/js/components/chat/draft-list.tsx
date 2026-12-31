@@ -5,6 +5,7 @@ import { ShortList } from '@/components/evaluations/short-list';
 import { Done, ProposalRow } from '@/components/evaluations/suggestion-list';
 import { SuggestionValue } from '@/components/evaluations/suggestion-value';
 import { EntityChip } from '@/components/inventory/entity-chip';
+import { EntityIcon } from '@/components/inventory/entity-icon';
 import { Button } from '@/components/ui/button';
 import { labelOfField } from '@/lib/differences';
 import { entities } from '@/lib/entities';
@@ -30,7 +31,7 @@ export function DraftList({ drafts, isSaving, onSave }: Props) {
 
 function DraftRow({ draft, isSaving, onSave }: { draft: Draft; isSaving: boolean; onSave: () => void }) {
     const { entity_type: type, values, saved } = draft;
-    const { label, icon: Icon } = entities[type];
+    const { label } = entities[type];
     const name = nameOf(draft);
     const form = <Link href={hrefOfDraft(draft)} />;
 
@@ -63,7 +64,7 @@ function DraftRow({ draft, isSaving, onSave }: { draft: Draft; isSaving: boolean
             }
         >
             <span className="flex items-center gap-1.5 text-muted-foreground">
-                <Icon className="size-4 shrink-0" /> {label} baru{name && ':'}
+                <EntityIcon type={type} size="md" /> {label} baru{name && ':'}
             </span>
             {saved ? (
                 <EntityChip entity={saved} />

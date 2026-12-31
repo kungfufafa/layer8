@@ -5,6 +5,7 @@ import { cn } from 'cn';
 import { type ReactElement, type ReactNode, useState } from 'react';
 import { toast } from 'sonner';
 
+import { EntityIcon } from '@/components/inventory/entity-icon';
 import { Button } from '@/components/ui/button';
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from '@/components/ui/command';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
@@ -111,7 +112,7 @@ export function PickerPopover({
                     <CommandList>
                         {!addable && <CommandEmpty>Tidak ada yang cocok.</CommandEmpty>}
                         {matches.map(({ type, options }) => {
-                            const { label, icon: Icon } = entities[type];
+                            const { label } = entities[type];
                             const rest = options.length - shownAtOnce;
 
                             return (
@@ -124,7 +125,8 @@ export function PickerPopover({
                                                 data-checked={picked.has(keyOf(listing))}
                                                 onSelect={() => pick({ entity_type: type, id: listing.id })}
                                             >
-                                                <Icon /> <span className="truncate">{listing.label}</span>
+                                                <EntityIcon type={type} label={listing.label} size="md" />{' '}
+                                                <span className="truncate">{listing.label}</span>
                                             </CommandItem>
                                         ))}
                                         {rest > 0 && (
@@ -174,7 +176,7 @@ interface EntitySelectProps {
 export function EntitySelect({ id, type, value, exclude, isInvalid, onChange }: EntitySelectProps) {
     const { find } = useDirectory();
     const { seesEveryClient } = useRole();
-    const { icon: Icon, label } = entities[type];
+    const { label } = entities[type];
     const selected = value ? [{ entity_type: type, id: value }] : [];
 
     return (
@@ -196,7 +198,7 @@ export function EntitySelect({ id, type, value, exclude, isInvalid, onChange }: 
                     />
                 }
             >
-                <Icon className="text-foreground-secondary" />
+                <EntityIcon type={type} label={selected.length > 0 ? find(selected[0])?.label : undefined} size="md" />
                 <span className="truncate">
                     {selected.length > 0
                         ? (find(selected[0])?.label ?? (seesEveryClient ? `#${value}` : hiddenLabel))

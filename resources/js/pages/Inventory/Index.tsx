@@ -17,8 +17,10 @@ import { AssignProject } from '@/components/inventory/assign-project';
 import { columnsOf } from '@/components/inventory/attributes';
 import { DeleteItems } from '@/components/inventory/delete-items';
 import { DiscardChanges } from '@/components/inventory/discard-changes';
+import { EntityIcon } from '@/components/inventory/entity-icon';
 import { ItemForm } from '@/components/inventory/item-form';
 import { ItemPanel } from '@/components/inventory/item-panel';
+import { LifecycleStatus } from '@/components/inventory/lifecycle-status';
 import { MarkChecked } from '@/components/inventory/mark-checked';
 import { SeverityIcon } from '@/components/inventory/problem-list';
 import { ServerConnectionForm } from '@/components/inventory/server-connection-form';
@@ -358,7 +360,8 @@ function Inventory({
                                 title={item.label}
                                 render={<button type="button" aria-expanded={openItemId === item.id} />}
                             >
-                                <Icon /> <span className="truncate">{item.label}</span>
+                                <EntityIcon type={type} label={item.label} />{' '}
+                                <span className="truncate">{item.label}</span>
                             </Badge>
                             {found.length > 0 && (
                                 <span title={`${found.length} masalah`}>
@@ -383,11 +386,7 @@ function Inventory({
                 id: 'lifecycle',
                 accessorFn: (item) => lifecycleKeys.indexOf(item.values.lifecycle),
                 meta: { label: 'Status', icon: IconCircleDot },
-                cell: ({ row }) => {
-                    const lifecycle = lifecycles[row.original.values.lifecycle];
-
-                    return <Badge variant={lifecycle.color}>{lifecycle.label}</Badge>;
-                },
+                cell: ({ row }) => <LifecycleStatus lifecycle={row.original.values.lifecycle} />,
             },
             {
                 id: 'tags',
@@ -596,7 +595,7 @@ function Inventory({
                                                 });
                                             }}
                                         >
-                                            <Badge variant={lifecycles[key].color}>{lifecycles[key].label}</Badge>
+                                            <LifecycleStatus lifecycle={key} />
                                         </DropdownMenuCheckboxItem>
                                     ))}
                                     <DropdownMenuSeparator />

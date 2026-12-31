@@ -12,6 +12,7 @@ import {
 import { cn } from 'cn';
 import { useMemo, useState } from 'react';
 
+import { EntityIcon } from '@/components/inventory/entity-icon';
 import { OperationalLinks } from '@/components/inventory/operational-links';
 import { MonitorForm } from '@/components/monitors/monitor-form';
 import { MonitorMenu } from '@/components/monitors/monitor-menu';
@@ -29,7 +30,6 @@ import {
     DataTableViewOptions,
 } from '@/components/ui/data-table';
 import { useRole } from '@/hooks/use-role';
-import { entities } from '@/lib/entities';
 import { formatDaysLeft } from '@/lib/inventory';
 import {
     daysUntil,
@@ -75,7 +75,6 @@ function columnsAt(now: number, openId?: number): DataTableColumnDef<WatchedMoni
             meta: { label: 'Nama', icon: IconHeartbeat, cellClassName: 'max-w-64 max-md:max-w-44' },
             cell: ({ row }) => {
                 const { id, name, entity } = row.original;
-                const Icon = entity ? entities[entity.entity_type].icon : IconLink;
 
                 return (
                     <Badge
@@ -83,7 +82,8 @@ function columnsAt(now: number, openId?: number): DataTableColumnDef<WatchedMoni
                         title={name}
                         render={<button type="button" aria-expanded={openId === id} />}
                     >
-                        <Icon /> <span className="truncate">{name}</span>
+                        {entity ? <EntityIcon type={entity.entity_type} /> : <IconLink />}{' '}
+                        <span className="truncate">{name}</span>
                     </Badge>
                 );
             },

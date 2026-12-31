@@ -36,3 +36,13 @@ test('problems are told in the words that scripts read', async () => {
 
     expect(told).toEqual(written);
 }, 30_000);
+
+test('every kind of problem has a name for the list that groups them', async () => {
+    const { kindNameOf } = await import('@/lib/problems');
+    const written: Example[] = JSON.parse(fs.readFileSync(examples, 'utf8'));
+    const codes = new Set(written.map(({ problem, admin }) => (problem ?? admin)!.code));
+
+    for (const code of codes) {
+        expect(kindNameOf(code), code).not.toBe(code);
+    }
+});

@@ -4,6 +4,7 @@ import { useTheme } from 'next-themes';
 import { useMemo } from 'react';
 
 import { IconBox } from '@/components/icon-box';
+import { EntityIcon } from '@/components/inventory/entity-icon';
 import { SidePanel } from '@/components/side-panel';
 import {
     Command,
@@ -18,7 +19,7 @@ import { useDirectory } from '@/hooks/use-directory';
 import { useRole } from '@/hooks/use-role';
 import { entities } from '@/lib/entities';
 import { keyOf } from '@/lib/inventory';
-import { addLinkOf, connectLinks, hrefOf, pages } from '@/lib/navigation';
+import { addLinkOf, connectLinks, hrefOf, menuItemOf, pages, pathOf } from '@/lib/navigation';
 import type { EntityType } from '@/types/inventory';
 
 const themes = [
@@ -49,8 +50,8 @@ export function SearchPanel({ onClose }: { onClose: () => void }) {
             listings.map((listing) => ({
                 key: keyOf(listing),
                 label: listing.label,
+                entity_type: listing.entity_type,
                 type: entities[listing.entity_type].label,
-                icon: entities[listing.entity_type].icon,
                 href: hrefOf(listing),
             })),
         [listings],
@@ -71,20 +72,20 @@ export function SearchPanel({ onClose }: { onClose: () => void }) {
                             .filter(({ href }) => canOpen(href))
                             .map(({ label, href, icon }) => (
                                 <CommandItem key={href} value={`halaman ${label}`} onSelect={() => visit(href)}>
-                                    <IconBox icon={icon} />
+                                    <IconBox icon={icon} hue={menuItemOf(href)?.hue} />
                                     {label}
                                 </CommandItem>
                             ))}
                     </CommandGroup>
                     <CommandGroup heading="Inventaris">
-                        {items.map(({ key, label, type, icon, href }) => (
+                        {items.map(({ key, label, entity_type, type, href }) => (
                             <CommandItem
                                 key={key}
                                 value={`${label} ${key}`}
                                 keywords={[type]}
                                 onSelect={() => visit(href)}
                             >
-                                <IconBox icon={icon} />
+                                <EntityIcon type={entity_type} label={label} size="lg" />
                                 <span className="truncate">{label}</span>
                                 <CommandShortcut className="shrink-0">{type}</CommandShortcut>
                             </CommandItem>
@@ -95,7 +96,7 @@ export function SearchPanel({ onClose }: { onClose: () => void }) {
                             .filter(({ href }) => canOpen(href))
                             .map(({ label, href, icon }) => (
                                 <CommandItem key={href} value={label} onSelect={() => visit(href)}>
-                                    <IconBox icon={icon} />
+                                    <IconBox icon={icon} hue={menuItemOf(pathOf(href))?.hue} />
                                     {label}
                                 </CommandItem>
                             ))}

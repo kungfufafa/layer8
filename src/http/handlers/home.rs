@@ -64,18 +64,18 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
     ))
 }
 
-/// The subscriptions that someone has to renew soon, with the first one to end at the top.
+/// What runs out within a year, for the months ahead, with what someone has to renew soon marked.
 fn renewals(graph: &Graph) -> Vec<Value> {
-    let mut ending: Vec<_> = graph
-        .running_subscriptions()
-        .filter_map(|subscription| Some((graph.days_left_to_renew(subscription)?, subscription)))
-        .collect();
-    ending.sort_by_key(|(days, _)| *days);
-
-    ending
+    graph
+        .subscriptions_ending()
         .into_iter()
-        .map(|(days, subscription)| {
-            json!({ "id": subscription.id, "label": graph.label(subscription.into()), "days_left": days })
+        .map(|ending| {
+            json!({
+                "id": ending.subscription.id,
+                "label": graph.label(ending.subscription.into()),
+                "days_left": ending.days_left,
+                "is_due": ending.is_due,
+            })
         })
         .collect()
 }

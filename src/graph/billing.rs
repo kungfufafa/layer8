@@ -69,6 +69,13 @@ pub struct ProjectCost {
     pub nearest_expiry: Option<Date>,
 }
 
+pub struct Ending<'a> {
+    pub subscription: &'a Subscription,
+    pub days_left: i64,
+    /// Whether someone has to renew it soon, because it doesn't renew by itself.
+    pub is_due: bool,
+}
+
 /// Who looks after a domain, and where to renew it or change its DNS.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct DomainCare {
@@ -99,6 +106,27 @@ impl Graph {
         let needs_renewing = days <= self.expiry_warn_days && !renews_by_itself && !subscription.skips_expiry();
 
         needs_renewing.then_some(days)
+    }
+
+    /// The subscriptions that run out within a year or already did, with the first one to end at the top. One
+    /// that is paid by use or free never runs out.
+    pub fn subscriptions_ending(&self) -> Vec<Ending<'_>> {
+        let mut ending: Vec<_> = self
+            .running_subscriptions()
+            .filter(|subscription| !subscription.skips_expiry())
+            .filter_map(|subscription| {
+                let days_left = self.days_left(subscription.expires_on?);
+
+                (days_left <= 365).then(|| Ending {
+                    subscription,
+                    days_left,
+                    is_due: self.days_left_to_renew(subscription).is_some(),
+                })
+            })
+            .collect();
+        ending.sort_by_key(|ending| ending.days_left);
+
+        ending
     }
 
     pub fn subscriptions_covering(&self, entity: impl Into<EntityKey>) -> impl Iterator<Item = &Subscription> {

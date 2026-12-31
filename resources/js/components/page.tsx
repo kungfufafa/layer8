@@ -1,7 +1,7 @@
 import { Head, Link, usePage } from '@inertiajs/react';
 import { IconArrowLeft, IconSearch, IconSparkles, type Icon as TablerIcon } from '@tabler/icons-react';
 import { cn } from 'cn';
-import { type ReactNode, useEffect } from 'react';
+import { type ReactNode, type Ref, useEffect } from 'react';
 
 import { PageTabs } from '@/components/page-tabs';
 import { SearchPanel } from '@/components/search-panel';
@@ -12,6 +12,7 @@ import { useBackLink } from '@/hooks/use-back-link';
 import { useChatPanel } from '@/hooks/use-chat-panel';
 import { useSearch } from '@/hooks/use-search';
 import { menuItemOf, pathOf } from '@/lib/navigation';
+import { hues } from '@/lib/sections';
 
 interface Props {
     icon: TablerIcon;
@@ -64,7 +65,8 @@ export function Page({ icon: Icon, title, parents = [], actions, panel, onCloseP
                 )}
                 <Icon
                     className={cn(
-                        'size-4 shrink-0 text-foreground-secondary',
+                        'size-4 shrink-0',
+                        menuItem?.hue ? hues[menuItem.hue].text : 'text-foreground-secondary',
                         (parents.length > 0 || hasTabs) && 'md:hidden',
                         back && hasTabs && 'max-md:hidden',
                     )}
@@ -151,13 +153,15 @@ export function Empty({ children }: { children: ReactNode }) {
 interface SectionsProps {
     /** Leaves room for tables with many columns. */
     isWide?: boolean;
+    /** The part that scrolls. */
+    ref?: Ref<HTMLDivElement>;
     children: ReactNode;
 }
 
 /** A centered column of sections, for pages that are read from top to bottom instead of scanned as one table. */
-export function Sections({ isWide = false, children }: SectionsProps) {
+export function Sections({ isWide = false, ref, children }: SectionsProps) {
     return (
-        <div className="min-h-0 flex-1 overflow-y-auto">
+        <div ref={ref} className="min-h-0 flex-1 overflow-y-auto">
             <div
                 className={cn(
                     'mx-auto flex flex-col gap-10 px-4 py-6 md:px-5 md:py-8',

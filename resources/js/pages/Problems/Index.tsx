@@ -1,4 +1,5 @@
-import { IconAlertTriangle, IconCategory, IconCircleCheck, IconLink } from '@tabler/icons-react';
+import { router, usePage } from '@inertiajs/react';
+import { IconAlertTriangle, IconCategory, IconCircleCheck, IconLink, IconX } from '@tabler/icons-react';
 import { useMemo, useState } from 'react';
 
 import { OperationalLinks } from '@/components/inventory/operational-links';
@@ -8,19 +9,31 @@ import { AdminProblems, SeverityIcon } from '@/components/inventory/problem-list
 import { Interruptions } from '@/components/interruptions';
 import { MutedNote } from '@/components/maintenance/muted-note';
 import { Empty, Page, Toolbar } from '@/components/page';
-import { DataTable, type DataTableColumnDef, DataTableFilter, DataTableViewOptions } from '@/components/ui/data-table';
+import { Badge } from '@/components/ui/badge';
+import {
+    DataTable,
+    type DataTableColumnDef,
+    DataTableFilter,
+    type DataTableGroup,
+    DataTableViewOptions,
+} from '@/components/ui/data-table';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useDirectory } from '@/hooks/use-directory';
 import { useAbilities } from '@/hooks/use-role';
 import { useScope } from '@/hooks/use-scope';
 import { entities } from '@/lib/entities';
 import { keyOf, severities } from '@/lib/inventory';
-import { describeAdminProblem, describeProblem } from '@/lib/problems';
+import { queryOf } from '@/lib/navigation';
+import { kindsOf } from '@/lib/overview';
+import { describeAdminProblem, describeProblem, kindNameOf } from '@/lib/problems';
 import type { Interruption } from '@/types/interruptions';
 import type { AdminProblem, Problem, Severity } from '@/types/inventory';
 
 const matches = (needle: string, texts: string[]) =>
     !needle || texts.some((value) => value.toLowerCase().includes(needle));
+
+/** Kinds with more problems than this start closed, so the others still show without scrolling. */
+const OPEN_KIND = 10;
 
 const severityOrder: Record<Severity, number> = {
     error: 0,
@@ -41,9 +54,16 @@ export default function Index({ problems, interruptions, admin_problems }: Props
     const abilities = useAbilities();
     const [shown, setShown] = useState<Severity | 'all'>('all');
     const [text, setText] = useState('');
+    const kind = queryOf(usePage().url).get('kind');
 
-    const inScope = useMemo(() => problems.filter(({ entity }) => includes(entity)), [problems, includes]);
-    const apart = useMemo(() => (scope ? [] : admin_problems), [scope, admin_problems]);
+    const inScope = useMemo(
+        () => problems.filter(({ code, entity }) => (!kind || code === kind) && includes(entity)),
+        [problems, kind, includes],
+    );
+    const apart = useMemo(
+        () => (scope ? [] : admin_problems.filter(({ code }) => !kind || code === kind)),
+        [scope, admin_problems, kind],
+    );
     const [rows, apartShown] = useMemo(() => {
         const needle = text.trim().toLowerCase();
         const isShown = (severity: Severity) => shown === 'all' || severity === shown;
@@ -63,6 +83,18 @@ export default function Index({ problems, interruptions, admin_problems }: Props
 
         return [rows, apartShown];
     }, [inScope, apart, shown, text, find, abilities]);
+    const isFiltered = Boolean(kind || text.trim() || shown !== 'all');
+    const groups = useMemo(
+        () =>
+            kindsOf(rows).map(({ code, severity, problems: ofKind }): DataTableGroup<Problem> => ({
+                key: code,
+                label: kindNameOf(code),
+                icon: <SeverityIcon severity={severity} />,
+                startsClosed: !isFiltered && ofKind.length > OPEN_KIND,
+                match: (problem) => problem.code === code,
+            })),
+        [rows, isFiltered],
+    );
     const count = (severity: Severity) =>
         [...inScope, ...apart].filter((problem) => problem.severity === severity).length;
 
@@ -130,8 +162,23 @@ export default function Index({ problems, interruptions, admin_problems }: Props
             <DataTable
                 columns={columns}
                 data={rows}
+                groups={groups}
                 toolbar={(table) => (
                     <Toolbar label={scope ? scope.label : 'Semua'} count={rows.length + apartShown.length}>
+                        {kind && (
+                            <Badge variant="secondary" className="ml-1">
+                                {kindNameOf(kind)}
+                                <button
+                                    type="button"
+                                    aria-label="Tampilkan semua jenis masalah"
+                                    onClick={() =>
+                                        router.get('/problems', {}, { preserveState: true, preserveScroll: true })
+                                    }
+                                >
+                                    <IconX className="size-3" />
+                                </button>
+                            </Badge>
+                        )}
                         <div className="ml-auto flex flex-wrap items-center gap-1.5">
                             <DataTableFilter value={text} onChange={setText} />
                             <DataTableViewOptions table={table} />

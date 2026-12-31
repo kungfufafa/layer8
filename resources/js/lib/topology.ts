@@ -1,3 +1,4 @@
+import { type Hue, hues } from '@/lib/sections';
 import type { TopologyItem, TopologyLayer } from '@/types/topology';
 
 export const layers = {
@@ -14,6 +15,26 @@ export const layers = {
 } as const satisfies Record<TopologyLayer, string>;
 
 export const layerKeys = Object.keys(layers) as TopologyLayer[];
+
+/** Each layer in the tint of the section of the inventory that its items are in. What is outside stays grey. */
+const layerHues: Record<TopologyLayer, Hue | null> = {
+    internet: null,
+    dns: 'blue',
+    edge: 'pink',
+    ip: 'purple',
+    nat: 'pink',
+    proxy: 'pink',
+    compute: 'purple',
+    app: 'turquoise',
+    data: 'sky',
+    external: null,
+};
+
+export const layerColorOf = (layer: TopologyLayer) => {
+    const hue = layerHues[layer];
+
+    return hue ? hues[hue].text : 'text-foreground-secondary';
+};
 
 /** The project of an item that belongs to none. */
 export const noProject = '—';

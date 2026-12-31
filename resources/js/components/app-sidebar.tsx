@@ -9,6 +9,7 @@ import {
     IconSparkles,
     IconUserCircle,
 } from '@tabler/icons-react';
+import { cn } from 'cn';
 import { useTheme } from 'next-themes';
 
 import { LogoMark } from '@/components/logo';
@@ -40,6 +41,7 @@ import { useChatPanel } from '@/hooks/use-chat-panel';
 import { useRole } from '@/hooks/use-role';
 import { useSearch } from '@/hooks/use-search';
 import { holds, menu, pathOf } from '@/lib/navigation';
+import { hues } from '@/lib/sections';
 
 export function AppSidebar() {
     const { theme, setTheme } = useTheme();
@@ -115,7 +117,18 @@ export function AppSidebar() {
                                                 <Link href={item.pages[0].href} onClick={() => setOpenMobile(false)} />
                                             }
                                         >
-                                            <item.icon />
+                                            {item.hue ? (
+                                                <span
+                                                    className={cn(
+                                                        'flex size-5 shrink-0 items-center justify-center rounded-[5px] corner-round',
+                                                        hues[item.hue].tile,
+                                                    )}
+                                                >
+                                                    <item.icon className="size-3.5!" />
+                                                </span>
+                                            ) : (
+                                                <item.icon />
+                                            )}
                                             {item.label}
                                         </SidebarMenuButton>
                                     </SidebarMenuItem>

@@ -23,6 +23,7 @@ import {
 } from '@tabler/icons-react';
 
 import { entities } from '@/lib/entities';
+import { type Hue, iconOfSection, type SectionKey, sections } from '@/lib/sections';
 import type { EntityKey, EntityType } from '@/types/inventory';
 
 export interface PageLink {
@@ -33,14 +34,13 @@ export interface PageLink {
     isForEveryClient?: boolean;
 }
 
-const entityPages = (...types: EntityType[]): PageLink[] =>
-    types.map((type) => ({ label: entities[type].label, href: entities[type].path, icon: entities[type].icon }));
-
 /** What the sidebar links to. The first page opens, and the others are tabs next to it. */
 export interface MenuItem {
     label: string;
     icon: TablerIcon;
     pages: PageLink[];
+    /** The tint of the section of the inventory that it is. */
+    hue?: Hue;
     /** Shown only to admins, because nobody else may use it. */
     isForAdmins?: boolean;
     isForEveryClient?: boolean;
@@ -51,6 +51,18 @@ const single = (label: string, href: string, icon: TablerIcon): MenuItem => ({
     icon,
     pages: [{ label, href, icon }],
 });
+
+/** A section of the inventory: the lists of its kinds of items, with the pages that go around them. */
+function section(key: SectionKey, { before = [], after = [] }: { before?: PageLink[]; after?: PageLink[] } = {}) {
+    const { label, hue, types } = sections[key];
+    const lists = types.map((type: EntityType) => ({
+        label: entities[type].label,
+        href: entities[type].path,
+        icon: entities[type].icon,
+    }));
+
+    return { label, hue, icon: iconOfSection(key), pages: [...before, ...lists, ...after] } satisfies MenuItem;
+}
 
 export const menu: { label?: string; items: MenuItem[] }[] = [
     {
@@ -72,60 +84,28 @@ export const menu: { label?: string; items: MenuItem[] }[] = [
     {
         label: 'Inventaris',
         items: [
-            {
-                label: 'Domain & email',
-                icon: entities.domain.icon,
-                pages: [
-                    ...entityPages('domain', 'subdomain', 'dns_record'),
+            section('domains', {
+                after: [
                     { label: 'Rapikan DNS', href: '/zone-checks', icon: IconWand },
                     { label: 'Email', href: '/mail-checks', icon: IconMail },
                 ],
-            },
-            {
-                label: 'Server & jaringan',
-                icon: entities.compute_node.icon,
-                pages: entityPages('compute_node', 'ip', 'network', 'policy'),
-            },
-            {
-                label: 'Proxy & firewall',
-                icon: entities.hop.icon,
-                pages: entityPages('hop', 'hop_listener', 'hop_rule', 'certificate'),
-            },
-            {
-                label: 'Aplikasi',
-                icon: entities.app.icon,
-                pages: [
-                    ...entityPages('app', 'deployment', 'workload', 'environment', 'external_service'),
-                    { label: 'Template', href: '/templates', icon: IconTemplate },
-                ],
-            },
-            {
-                label: 'Database & backup',
-                icon: entities.data_store.icon,
-                pages: [
-                    ...entityPages('data_store', 'data_resource'),
+            }),
+            section('servers'),
+            section('proxies'),
+            section('apps', { after: [{ label: 'Template', href: '/templates', icon: IconTemplate }] }),
+            section('data', {
+                after: [
                     { label: 'Backup', href: '/backups', icon: IconDatabaseExport },
                     { label: 'Penyimpanan', href: '/backup-destinations', icon: IconCloud },
                 ],
-            },
+            }),
         ],
     },
     {
         label: 'Bisnis',
         items: [
-            {
-                label: 'Klien & project',
-                icon: entities.client.icon,
-                pages: entityPages('client', 'project', 'team', 'person'),
-            },
-            {
-                label: 'Langganan & biaya',
-                icon: entities.subscription.icon,
-                pages: [
-                    { label: 'Segera habis', href: '/renewals', icon: IconCalendarDue },
-                    ...entityPages('subscription', 'provider'),
-                ],
-            },
+            section('clients'),
+            section('billing', { before: [{ label: 'Segera habis', href: '/renewals', icon: IconCalendarDue }] }),
         ],
     },
     {

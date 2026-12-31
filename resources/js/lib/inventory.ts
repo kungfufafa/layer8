@@ -2,8 +2,10 @@ import type {
     ChangeAction,
     Coverage,
     EntityKey,
+    EntityType,
     ExpiryBucket,
     Lifecycle,
+    Listing,
     PathStatus,
     Severity,
     StepKind,
@@ -115,6 +117,39 @@ export const hiddenLabel = 'Item klien lain';
 
 export function keyOf({ entity_type, id }: EntityKey) {
     return `${entity_type}:${id}`;
+}
+
+/** Kinds that every client uses, so that they are in every scope. */
+export const sharedTypes: EntityType[] = ['environment', 'team', 'person'];
+
+/** Whether an item is in a client or project. What that takes is gathered once, so that each answer is quick. */
+export function scopeTest(
+    listings: Listing[],
+    find: (key: EntityKey) => Listing | undefined,
+    scope: Listing | undefined,
+): (key: EntityKey) => boolean {
+    if (!scope) {
+        return () => true;
+    }
+
+    const client = scope.entity_type === 'client' ? scope.id : scope.client_id;
+    const projects = new Set(
+        scope.entity_type === 'project'
+            ? [scope.id]
+            : listings.filter((listing) => listing.client_id === scope.id).map((listing) => listing.id),
+    );
+
+    return (key) => {
+        if (sharedTypes.includes(key.entity_type)) {
+            return true;
+        }
+
+        if (key.entity_type === 'client') {
+            return key.id === client;
+        }
+
+        return find(key)?.projects.some((project) => projects.has(project)) ?? false;
+    };
 }
 
 const dateFormat = new Intl.DateTimeFormat('id', { dateStyle: 'medium', timeZone: 'UTC' });

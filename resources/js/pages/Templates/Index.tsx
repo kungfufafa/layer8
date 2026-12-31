@@ -6,6 +6,7 @@ import { type SubmitEvent, useState } from 'react';
 import { CardRow } from '@/components/card-row';
 import { FormField } from '@/components/form-field';
 import { DiscardChanges } from '@/components/inventory/discard-changes';
+import { EntityIcon } from '@/components/inventory/entity-icon';
 import { EntitySelect } from '@/components/inventory/entity-picker';
 import { Page, Section, Sections } from '@/components/page';
 import { SidePanel } from '@/components/side-panel';
@@ -41,11 +42,9 @@ function Creates({ template }: { template: Template }) {
     return (
         <span className="flex flex-wrap gap-1">
             {added.map(([type, label]) => {
-                const { icon: Icon } = entities[type];
-
                 return (
                     <Badge key={label} variant="secondary">
-                        <Icon /> {label}
+                        <EntityIcon type={type} /> {label}
                     </Badge>
                 );
             })}

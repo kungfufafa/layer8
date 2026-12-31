@@ -2,6 +2,7 @@ import { Link } from '@inertiajs/react';
 import { IconLock } from '@tabler/icons-react';
 import { cn } from 'cn';
 
+import { EntityIcon } from '@/components/inventory/entity-icon';
 import { Badge } from '@/components/ui/badge';
 import { useDirectory } from '@/hooks/use-directory';
 import { useRole } from '@/hooks/use-role';
@@ -13,7 +14,7 @@ import type { EntityKey } from '@/types/inventory';
 export function EntityChip({ entity, className }: { entity: EntityKey; className?: string }) {
     const { find } = useDirectory();
     const { seesEveryClient } = useRole();
-    const { icon: Icon, label: type } = entities[entity.entity_type];
+    const { label: type } = entities[entity.entity_type];
     const listing = find(entity);
     const label = listing?.label ?? `#${entity.id}`;
 
@@ -28,7 +29,7 @@ export function EntityChip({ entity, className }: { entity: EntityKey; className
             className={className}
             render={<Link href={hrefOf(entity)} onClick={(event) => event.stopPropagation()} />}
         >
-            <Icon />
+            <EntityIcon type={entity.entity_type} label={listing?.label} />
             <span className={cn('truncate', listing?.lifecycle === 'decommissioned' && 'line-through')}>{label}</span>
         </Badge>
     );
