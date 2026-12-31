@@ -1153,7 +1153,10 @@ impl Findings<'_> {
                 continue;
             };
 
-            if let Some(server) = records.servers.iter().find(|server| server.addresses.is_empty()) {
+            // Senders try the next server when one has no address, so email only stays out when none has...
+            if records.servers.iter().all(|server| server.addresses.is_empty())
+                && let Some(server) = records.servers.first()
+            {
                 self.add(Severity::Error, ProblemCode::MailUndeliverable, domain)
                     .with("host", Said::read(server.host.as_str()));
             }

@@ -185,6 +185,13 @@ async fn email_that_cannot_arrive_is_reported(_app: Application) -> laravel::Res
     let without_address = healthy_except(vec![("smtp.google.com", A, "")]);
     assert_eq!(codes_with(without_address).await?, [ProblemCode::MailUndeliverable]);
 
+    // Google asks for a server that doesn't exist, as proof of who owns the domain...
+    let with_proof = healthy_except(vec![
+        ("example.com", MX, "1 smtp.google.com."),
+        ("example.com", MX, "15 abc123.mx-verification.google.com."),
+    ]);
+    assert!(codes_with(with_proof).await?.is_empty());
+
     let with_leftovers = healthy_except(vec![
         ("example.com", MX, "1 smtp.google.com."),
         ("example.com", MX, "10 srv1.hosting.example."),
