@@ -81,13 +81,13 @@
     --tag-red: color(display-p3 0.985 0.925 0.925);
     --tag-red-foreground: color(display-p3 0.744 0.234 0.222);
     --tag-orange: color(display-p3 0.989 0.938 0.85);
-    --tag-orange-foreground: color(display-p3 0.76 0.34 0);
+    --tag-orange-foreground: color(display-p3 0.68 0.3 0);
     --tag-yellow: color(display-p3 0.997 0.982 0.749);
-    --tag-yellow-foreground: color(display-p3 0.6 0.44 0);
+    --tag-yellow-foreground: color(display-p3 0.55 0.4 0);
     --tag-green: color(display-p3 0.913 0.964 0.925);
-    --tag-green-foreground: color(display-p3 0.19 0.5 0.32);
+    --tag-green-foreground: color(display-p3 0.17 0.47 0.3);
     --tag-turquoise: color(display-p3 0.895 0.971 0.952);
-    --tag-turquoise-foreground: color(display-p3 0.08 0.5 0.43);
+    --tag-turquoise-foreground: color(display-p3 0.06 0.465 0.4);
     --tag-sky: color(display-p3 0.899 0.963 0.989);
     --tag-sky-foreground: color(display-p3 0.193 0.448 0.605);
     --tag-blue: color(display-p3 0.933 0.948 0.992);

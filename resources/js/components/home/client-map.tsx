@@ -10,6 +10,7 @@ import { useDirectory } from '@/hooks/use-directory';
 import { useScope } from '@/hooks/use-scope';
 import { entities } from '@/lib/entities';
 import { type Cell, type ClientRow, clientMap, type Ending, toneOf } from '@/lib/overview';
+import { problemsHref } from '@/lib/problem-filter';
 import { hues, iconOfSection, type SectionKey, sections } from '@/lib/sections';
 import type { Listing, Problem } from '@/types/inventory';
 
@@ -35,18 +36,18 @@ export function ClientMap({ urgent, endings }: Props) {
             title="Peta klien"
             description="Masalah mendesak tiap klien per bagian. Pilih klien untuk membuka halamannya."
         >
-            <Card className="overflow-hidden">
+            <Card className="@container">
                 <table className="w-full table-fixed text-sm">
                     <thead>
                         <tr className="border-b text-xs text-muted-foreground">
-                            <th scope="col" className="px-3 py-2 text-left font-medium">
+                            <th scope="col" className="py-2 pr-1 pl-3 text-left font-medium @sm:pr-3">
                                 Klien
                             </th>
                             {columns.map((section) => (
                                 <ColumnHead key={section} section={section} />
                             ))}
-                            <th scope="col" className="w-20 px-3 py-2 text-right font-medium max-sm:hidden">
-                                Habis
+                            <th scope="col" className="w-2 py-2 text-right font-medium @xl:w-20 @xl:px-3">
+                                <span className="@max-xl:sr-only">Habis</span>
                             </th>
                         </tr>
                     </thead>
@@ -77,12 +78,12 @@ function ColumnHead({ section }: { section: SectionKey }) {
     const { label, hue } = sections[section];
 
     return (
-        <th scope="col" className="w-10 px-0.5 py-2 font-medium sm:w-17">
+        <th scope="col" className="w-8 py-2 font-medium @sm:w-10 @xl:w-14">
             <span className="flex flex-col items-center gap-1" title={label}>
                 <span className={cn('flex size-5 items-center justify-center rounded-[5px]', hues[hue].tile)}>
                     <Icon aria-hidden className="size-3.5" />
                 </span>
-                <span className="w-full truncate max-sm:sr-only">{label.split(' ')[0]}</span>
+                <span className="text-2xs @max-xl:sr-only">{label.split(' ')[0]}</span>
             </span>
         </th>
     );
@@ -93,15 +94,17 @@ function Row({ row: { client, cells, ending }, columns }: { row: ClientRow; colu
 
     return (
         <tr className="hover:bg-background-secondary">
-            <th scope="row" className="px-3 py-1.5 text-left font-normal">
+            <th scope="row" className="py-1.5 pr-1 pl-3 text-left font-normal @sm:pr-3">
                 <button
                     type="button"
                     title={`Buka halaman ${client.label}`}
                     className="flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-md text-left hover:underline focus-visible:outline-2 focus-visible:outline-ring"
                     onClick={() => setScope(client)}
                 >
-                    <Monogram name={client.label} size="lg" />
-                    <span className="truncate font-medium">{client.label}</span>
+                    <Monogram name={client.label} size="lg" className="@max-sm:hidden" />
+                    <span dir="auto" className="line-clamp-2 font-medium wrap-anywhere">
+                        {client.label}
+                    </span>
                 </button>
             </th>
             {columns.map((section) => (
@@ -113,9 +116,9 @@ function Row({ row: { client, cells, ending }, columns }: { row: ClientRow; colu
                     )}
                 </td>
             ))}
-            <td className="px-3 py-1.5 text-right text-xs whitespace-nowrap tabular-nums max-sm:hidden">
+            <td className="text-right text-xs whitespace-nowrap tabular-nums @xl:px-3">
                 {ending && (
-                    <span className={endingColors[toneOf(ending)]} title={ending.label}>
+                    <span className={cn('@max-xl:sr-only', endingColors[toneOf(ending)])} title={ending.label}>
                         {ending.days_left < 0 ? `Lewat ${-ending.days_left} hari` : `${ending.days_left} hari`}
                     </span>
                 )}
@@ -130,7 +133,7 @@ function CellLink({ client, section, cell }: { client: Listing; section: Section
 
     return (
         <Link
-            href={count > 0 ? '/problems' : entities[cell.first].path}
+            href={count > 0 ? problemsHref({ section, urgent: true }) : entities[cell.first].path}
             aria-label={`${client.label}, ${sections[section].label}: ${count > 0 ? `${count} masalah` : 'tidak ada yang mendesak'}`}
             onClick={() => setScope(client)}
             className={cn(
@@ -139,7 +142,7 @@ function CellLink({ client, section, cell }: { client: Listing; section: Section
                     ? 'bg-tag-red font-medium text-tag-red-foreground hover:brightness-95'
                     : cell.warnings > 0
                       ? 'bg-tag-orange font-medium text-tag-orange-foreground hover:brightness-95'
-                      : 'text-tag-green-foreground/70 hover:bg-tag-green',
+                      : 'text-tag-green-foreground/80 hover:bg-tag-green',
             )}
         >
             {count > 0 ? count : <IconCheck aria-hidden className="size-3.5" />}

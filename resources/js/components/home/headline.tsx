@@ -1,6 +1,6 @@
 import { Link } from '@inertiajs/react';
 import { IconX } from '@tabler/icons-react';
-import { Fragment } from 'react';
+import { Fragment, useRef } from 'react';
 
 import { EntityIcon } from '@/components/inventory/entity-icon';
 import { Button } from '@/components/ui/button';
@@ -41,6 +41,7 @@ interface Props {
 export function Headline({ urgent, apart }: Props) {
     const { listings } = useDirectory();
     const { scope, setScope, includes } = useScope();
+    const summary = useRef<HTMLElement>(null);
     const counts = countsOf(listings, includes, Boolean(scope));
     const shown = counted.filter(
         (type) =>
@@ -48,14 +49,23 @@ export function Headline({ urgent, apart }: Props) {
     );
 
     return (
-        <section aria-label="Ringkasan" className="flex flex-col gap-2">
+        <section ref={summary} tabIndex={-1} aria-label="Ringkasan" className="flex flex-col gap-2 outline-none">
             {scope && (
                 <div className="flex items-center gap-2">
                     <EntityIcon type={scope.entity_type} label={scope.label} size="lg" />
-                    <span className="min-w-0 truncate font-medium" title={scope.label}>
+                    <span dir="auto" className="min-w-0 truncate font-medium" title={scope.label}>
                         {scope.label}
                     </span>
-                    <Button variant="outline" size="sm" className="ml-auto" onClick={() => setScope(null)}>
+                    <Button
+                        variant="outline"
+                        size="sm"
+                        className="ml-auto"
+                        onClick={() => {
+                            // This button goes away with the scope, and would take the focus along.
+                            summary.current?.focus();
+                            setScope(null);
+                        }}
+                    >
                         <IconX /> Tampilkan semua
                     </Button>
                 </div>

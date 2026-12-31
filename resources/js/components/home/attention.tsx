@@ -17,6 +17,7 @@ import { useAbilities } from '@/hooks/use-role';
 import { useScope } from '@/hooks/use-scope';
 import { keyOf, severities } from '@/lib/inventory';
 import { clientsOf, kindsOf, type ProblemKind } from '@/lib/overview';
+import { problemsHref } from '@/lib/problem-filter';
 import { type Abilities, describeProblem, kindNameOf } from '@/lib/problems';
 import type { AdminProblem, Problem } from '@/types/inventory';
 
@@ -146,7 +147,10 @@ function KindRow({ kind, showsClients }: { kind: ProblemKind; showsClients: bool
                 </ul>
                 {kind.problems.length > listed.length && (
                     <p className="border-t border-border-light py-2 pl-13 text-xs">
-                        <Link href={`/problems?kind=${kind.code}`} className="text-primary hover:underline">
+                        <Link
+                            href={problemsHref({ kind: kind.code, urgent: true })}
+                            className="text-primary hover:underline"
+                        >
                             Lihat semua {kind.problems.length}
                         </Link>
                     </p>

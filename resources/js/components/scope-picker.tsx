@@ -1,5 +1,5 @@
 import { IconFilter, IconSelector, IconX } from '@tabler/icons-react';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 
 import { EntityIcon } from '@/components/inventory/entity-icon';
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from '@/components/ui/command';
@@ -13,6 +13,7 @@ import type { EntityKey, Listing } from '@/types/inventory';
 
 export function ScopePicker() {
     const [isOpen, setIsOpen] = useState(false);
+    const trigger = useRef<HTMLButtonElement>(null);
     const { listings } = useDirectory();
     const { scope, setScope } = useScope();
     const { seesEveryClient } = useRole();
@@ -41,7 +42,7 @@ export function ScopePicker() {
     return (
         <SidebarMenuItem>
             <Popover open={isOpen} onOpenChange={setIsOpen}>
-                <PopoverTrigger render={<SidebarMenuButton isActive={Boolean(scope)} />}>
+                <PopoverTrigger ref={trigger} render={<SidebarMenuButton isActive={Boolean(scope)} />}>
                     {scope ? <EntityIcon type={scope.entity_type} label={scope.label} /> : <IconFilter />}
                     <span className="truncate">{scope?.label ?? everything}</span>
                     {!scope && <IconSelector className="ml-auto text-muted-foreground" />}
@@ -80,7 +81,11 @@ export function ScopePicker() {
                 <SidebarMenuAction
                     aria-label={seesEveryClient ? 'Tampilkan semua klien' : `Tampilkan ${everything.toLowerCase()}`}
                     title={seesEveryClient ? 'Tampilkan semua klien' : `Tampilkan ${everything.toLowerCase()}`}
-                    onClick={() => setScope(null)}
+                    onClick={() => {
+                        // This button goes away with the scope, and would take the focus along.
+                        trigger.current?.focus();
+                        setScope(null);
+                    }}
                 >
                     <IconX />
                 </SidebarMenuAction>

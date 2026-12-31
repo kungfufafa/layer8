@@ -156,6 +156,14 @@ export function whereIs(url: string): { page: string; item: EntityKey | null } {
     };
 }
 
+/** The page that `back` in a link leads back to, narrowed down as it was. Only a page of the menu counts. */
+export function backLinkOf(url: string): PageLink | undefined {
+    const back = queryOf(url).get('back') ?? '';
+    const page = pages.find(({ href }) => href === pathOf(back));
+
+    return page && { ...page, href: back };
+}
+
 /** Links to the form for a new entity. */
 export function addLinkOf(type: EntityType): PageLink {
     const { label, path, icon } = entities[type];

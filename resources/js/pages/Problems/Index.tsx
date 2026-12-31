@@ -1,6 +1,6 @@
 import { router, usePage } from '@inertiajs/react';
 import { IconAlertTriangle, IconCategory, IconCircleCheck, IconLink, IconX } from '@tabler/icons-react';
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 
 import { OperationalLinks } from '@/components/inventory/operational-links';
 import { ProblemAction } from '@/components/inventory/problem-action';
@@ -23,9 +23,10 @@ import { useAbilities } from '@/hooks/use-role';
 import { useScope } from '@/hooks/use-scope';
 import { entities } from '@/lib/entities';
 import { keyOf, severities } from '@/lib/inventory';
-import { queryOf } from '@/lib/navigation';
 import { kindsOf } from '@/lib/overview';
+import { passes, problemFilterOf, type ProblemFilter, problemsHref } from '@/lib/problem-filter';
 import { describeAdminProblem, describeProblem, kindNameOf } from '@/lib/problems';
+import { sections } from '@/lib/sections';
 import type { Interruption } from '@/types/interruptions';
 import type { AdminProblem, Problem, Severity } from '@/types/inventory';
 
@@ -54,15 +55,16 @@ export default function Index({ problems, interruptions, admin_problems }: Props
     const abilities = useAbilities();
     const [shown, setShown] = useState<Severity | 'all'>('all');
     const [text, setText] = useState('');
-    const kind = queryOf(usePage().url).get('kind');
+    const { url } = usePage();
+    const filter = useMemo(() => problemFilterOf(url), [url]);
 
     const inScope = useMemo(
-        () => problems.filter(({ code, entity }) => (!kind || code === kind) && includes(entity)),
-        [problems, kind, includes],
+        () => problems.filter((problem) => passes(filter, problem) && includes(problem.entity)),
+        [problems, filter, includes],
     );
     const apart = useMemo(
-        () => (scope ? [] : admin_problems.filter(({ code }) => !kind || code === kind)),
-        [scope, admin_problems, kind],
+        () => (scope ? [] : admin_problems.filter((problem) => passes(filter, problem))),
+        [scope, admin_problems, filter],
     );
     const [rows, apartShown] = useMemo(() => {
         const needle = text.trim().toLowerCase();
@@ -83,7 +85,7 @@ export default function Index({ problems, interruptions, admin_problems }: Props
 
         return [rows, apartShown];
     }, [inScope, apart, shown, text, find, abilities]);
-    const isFiltered = Boolean(kind || text.trim() || shown !== 'all');
+    const isFiltered = Boolean(filter.kind || filter.section || text.trim() || shown !== 'all');
     const groups = useMemo(
         () =>
             kindsOf(rows).map(({ code, severity, problems: ofKind }): DataTableGroup<Problem> => ({
@@ -165,20 +167,7 @@ export default function Index({ problems, interruptions, admin_problems }: Props
                 groups={groups}
                 toolbar={(table) => (
                     <Toolbar label={scope ? scope.label : 'Semua'} count={rows.length + apartShown.length}>
-                        {kind && (
-                            <Badge variant="secondary" className="ml-1">
-                                {kindNameOf(kind)}
-                                <button
-                                    type="button"
-                                    aria-label="Tampilkan semua jenis masalah"
-                                    onClick={() =>
-                                        router.get('/problems', {}, { preserveState: true, preserveScroll: true })
-                                    }
-                                >
-                                    <IconX className="size-3" />
-                                </button>
-                            </Badge>
-                        )}
+                        <FilterChips filter={filter} />
                         <div className="ml-auto flex flex-wrap items-center gap-1.5">
                             <DataTableFilter value={text} onChange={setText} />
                             <DataTableViewOptions table={table} />
@@ -206,5 +195,34 @@ export default function Index({ problems, interruptions, admin_problems }: Props
                 }
             />
         </Page>
+    );
+}
+
+/** What the link narrowed the list down to, each to take off by itself. */
+function FilterChips({ filter }: { filter: ProblemFilter }) {
+    const chips = useRef<HTMLDivElement>(null);
+    const remove = (key: keyof ProblemFilter) => {
+        // The chip goes away, and would take the focus along.
+        chips.current?.focus();
+        router.get(problemsHref({ ...filter, [key]: undefined }), {}, { preserveState: true, preserveScroll: true });
+    };
+
+    return (
+        <div ref={chips} tabIndex={-1} className="flex flex-wrap items-center gap-1 outline-none">
+            {filter.section && <FilterChip label={sections[filter.section].label} onRemove={() => remove('section')} />}
+            {filter.kind && <FilterChip label={kindNameOf(filter.kind)} onRemove={() => remove('kind')} />}
+            {filter.urgent && <FilterChip label="Tanpa info" onRemove={() => remove('urgent')} />}
+        </div>
+    );
+}
+
+function FilterChip({ label, onRemove }: { label: string; onRemove: () => void }) {
+    return (
+        <Badge variant="secondary">
+            {label}
+            <button type="button" aria-label={`Hapus filter ${label}`} onClick={onRemove}>
+                <IconX className="size-3" />
+            </button>
+        </Badge>
     );
 }

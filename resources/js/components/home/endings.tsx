@@ -24,7 +24,7 @@ type Tone = ReturnType<typeof toneOf>;
 const blocks: Record<Tone, string> = {
     red: 'bg-tag-red-foreground',
     orange: 'bg-tag-orange-foreground',
-    green: 'bg-tag-green-foreground/40',
+    green: 'bg-tag-green-foreground/75 dark:bg-tag-green-foreground/50',
 };
 
 const toneOrder: Record<Tone, number> = { red: 0, orange: 1, green: 2 };
@@ -56,7 +56,7 @@ function Calendar({ endings }: { endings: Ending[] }) {
 
     return (
         <>
-            <CardContent className="p-3">
+            <CardContent className="@container p-3">
                 <ol aria-label="Habis per bulan" className="grid grid-cols-13 gap-0.5 sm:gap-1">
                     {months.map(({ start, endings: ofMonth }) => {
                         const due = ofMonth.filter(({ is_due }) => is_due).length;
@@ -67,7 +67,7 @@ function Calendar({ endings }: { endings: Ending[] }) {
                             <li
                                 key={start.toISOString()}
                                 aria-label={`${longMonth.format(start)}: ${ofMonth.length} langganan${due > 0 ? `, ${due} harus diperpanjang sendiri` : ''}`}
-                                className="flex min-w-0 flex-col items-stretch gap-1"
+                                className="group/month flex min-w-0 flex-col items-stretch gap-1"
                             >
                                 <div aria-hidden className="flex h-20 flex-col-reverse gap-0.5 overflow-hidden">
                                     {(hidden ? stacked.slice(0, STACKED - 1) : stacked).map((ending) => (
@@ -83,7 +83,10 @@ function Calendar({ endings }: { endings: Ending[] }) {
                                         </span>
                                     )}
                                 </div>
-                                <span aria-hidden className="truncate text-center text-2xs text-muted-foreground">
+                                <span
+                                    aria-hidden
+                                    className="flex justify-center text-2xs whitespace-nowrap text-muted-foreground @max-[17rem]:group-even/month:invisible"
+                                >
                                     {shortMonth.format(start)}
                                 </span>
                             </li>
