@@ -5,9 +5,10 @@ import { type ReactNode, type SubmitEvent, useEffect, useRef, useState } from 'r
 import { Choice, FormField } from '@/components/form-field';
 import { useKinds } from '@/components/inventory/attributes';
 import { EntityChip } from '@/components/inventory/entity-chip';
+import { EntityIcon } from '@/components/inventory/entity-icon';
 import { EntitySelect, PickerPopover } from '@/components/inventory/entity-picker';
+import { LifecycleStatus } from '@/components/inventory/lifecycle-status';
 import { SidePanel } from '@/components/side-panel';
-import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
@@ -15,7 +16,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { useDnsHost } from '@/hooks/use-dns-host';
 import { useRole } from '@/hooks/use-role';
 import { entities, type Field, type LinkField } from '@/lib/entities';
-import { formatMoney, keyOf, lifecycleKeys, lifecycles } from '@/lib/inventory';
+import { formatMoney, keyOf, lifecycleKeys } from '@/lib/inventory';
 import {
     editableItem,
     type FormValue,
@@ -150,7 +151,7 @@ interface Props {
 }
 
 export function ItemForm({ type, item, query, onCancel, onSaved, onHasChanges }: Props) {
-    const { label, path, icon: Icon, description, fields, links, gaps = {} } = entities[type];
+    const { label, path, description, fields, links, gaps = {} } = entities[type];
     const formElement = useRef<HTMLFormElement>(null);
     const form = useForm(() => (item ? editableItem(type, item) : prefilledItem(type, query)));
     const { data, setData, isDirty, processing } = form;
@@ -408,7 +409,7 @@ export function ItemForm({ type, item, query, onCancel, onSaved, onHasChanges }:
             onClose={onCancel}
             header={
                 <>
-                    <Icon className="size-4 shrink-0 text-foreground-secondary" />
+                    <EntityIcon type={type} label={item?.label} size="md" />
                     <h2 className="truncate text-sm font-medium">{title}</h2>
                 </>
             }
@@ -491,12 +492,7 @@ export function ItemForm({ type, item, query, onCancel, onSaved, onHasChanges }:
                                 id="lifecycle"
                                 value={data.lifecycle}
                                 choices={Object.fromEntries(
-                                    lifecycleKeys.map((key) => [
-                                        key,
-                                        <Badge key={key} variant={lifecycles[key].color}>
-                                            {lifecycles[key].label}
-                                        </Badge>,
-                                    ]),
+                                    lifecycleKeys.map((key) => [key, <LifecycleStatus key={key} lifecycle={key} />]),
                                 )}
                                 onChange={(lifecycle) => setData('lifecycle', lifecycle as Lifecycle)}
                             />

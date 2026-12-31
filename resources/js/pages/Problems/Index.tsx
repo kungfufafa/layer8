@@ -1,5 +1,6 @@
-import { IconAlertTriangle, IconCategory, IconCircleCheck, IconLink } from '@tabler/icons-react';
-import { useMemo, useState } from 'react';
+import { router, usePage } from '@inertiajs/react';
+import { IconAlertTriangle, IconCategory, IconCircleCheck, IconLink, IconX } from '@tabler/icons-react';
+import { useMemo, useRef, useState } from 'react';
 
 import { OperationalLinks } from '@/components/inventory/operational-links';
 import { ProblemAction } from '@/components/inventory/problem-action';
@@ -8,19 +9,32 @@ import { AdminProblems, SeverityIcon } from '@/components/inventory/problem-list
 import { Interruptions } from '@/components/interruptions';
 import { MutedNote } from '@/components/maintenance/muted-note';
 import { Empty, Page, Toolbar } from '@/components/page';
-import { DataTable, type DataTableColumnDef, DataTableFilter, DataTableViewOptions } from '@/components/ui/data-table';
+import { Badge } from '@/components/ui/badge';
+import {
+    DataTable,
+    type DataTableColumnDef,
+    DataTableFilter,
+    type DataTableGroup,
+    DataTableViewOptions,
+} from '@/components/ui/data-table';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useDirectory } from '@/hooks/use-directory';
 import { useAbilities } from '@/hooks/use-role';
 import { useScope } from '@/hooks/use-scope';
 import { entities } from '@/lib/entities';
 import { keyOf, severities } from '@/lib/inventory';
-import { describeAdminProblem, describeProblem } from '@/lib/problems';
+import { kindsOf } from '@/lib/overview';
+import { passes, problemFilterOf, type ProblemFilter, problemsHref } from '@/lib/problem-filter';
+import { describeAdminProblem, describeProblem, kindNameOf } from '@/lib/problems';
+import { sections } from '@/lib/sections';
 import type { Interruption } from '@/types/interruptions';
 import type { AdminProblem, Problem, Severity } from '@/types/inventory';
 
 const matches = (needle: string, texts: string[]) =>
     !needle || texts.some((value) => value.toLowerCase().includes(needle));
+
+/** Kinds with more problems than this start closed, so the others still show without scrolling. */
+const OPEN_KIND = 10;
 
 const severityOrder: Record<Severity, number> = {
     error: 0,
@@ -41,9 +55,17 @@ export default function Index({ problems, interruptions, admin_problems }: Props
     const abilities = useAbilities();
     const [shown, setShown] = useState<Severity | 'all'>('all');
     const [text, setText] = useState('');
+    const { url } = usePage();
+    const filter = useMemo(() => problemFilterOf(url), [url]);
 
-    const inScope = useMemo(() => problems.filter(({ entity }) => includes(entity)), [problems, includes]);
-    const apart = useMemo(() => (scope ? [] : admin_problems), [scope, admin_problems]);
+    const inScope = useMemo(
+        () => problems.filter((problem) => passes(filter, problem) && includes(problem.entity)),
+        [problems, filter, includes],
+    );
+    const apart = useMemo(
+        () => (scope ? [] : admin_problems.filter((problem) => passes(filter, problem))),
+        [scope, admin_problems, filter],
+    );
     const [rows, apartShown] = useMemo(() => {
         const needle = text.trim().toLowerCase();
         const isShown = (severity: Severity) => shown === 'all' || severity === shown;
@@ -63,6 +85,18 @@ export default function Index({ problems, interruptions, admin_problems }: Props
 
         return [rows, apartShown];
     }, [inScope, apart, shown, text, find, abilities]);
+    const isFiltered = Boolean(filter.kind || filter.section || text.trim() || shown !== 'all');
+    const groups = useMemo(
+        () =>
+            kindsOf(rows).map(({ code, severity, problems: ofKind }): DataTableGroup<Problem> => ({
+                key: code,
+                label: kindNameOf(code),
+                icon: <SeverityIcon severity={severity} />,
+                startsClosed: !isFiltered && ofKind.length > OPEN_KIND,
+                match: (problem) => problem.code === code,
+            })),
+        [rows, isFiltered],
+    );
     const count = (severity: Severity) =>
         [...inScope, ...apart].filter((problem) => problem.severity === severity).length;
 
@@ -130,8 +164,10 @@ export default function Index({ problems, interruptions, admin_problems }: Props
             <DataTable
                 columns={columns}
                 data={rows}
+                groups={groups}
                 toolbar={(table) => (
                     <Toolbar label={scope ? scope.label : 'Semua'} count={rows.length + apartShown.length}>
+                        <FilterChips filter={filter} />
                         <div className="ml-auto flex flex-wrap items-center gap-1.5">
                             <DataTableFilter value={text} onChange={setText} />
                             <DataTableViewOptions table={table} />
@@ -159,5 +195,34 @@ export default function Index({ problems, interruptions, admin_problems }: Props
                 }
             />
         </Page>
+    );
+}
+
+/** What the link narrowed the list down to, each to take off by itself. */
+function FilterChips({ filter }: { filter: ProblemFilter }) {
+    const chips = useRef<HTMLDivElement>(null);
+    const remove = (key: keyof ProblemFilter) => {
+        // The chip goes away, and would take the focus along.
+        chips.current?.focus();
+        router.get(problemsHref({ ...filter, [key]: undefined }), {}, { preserveState: true, preserveScroll: true });
+    };
+
+    return (
+        <div ref={chips} tabIndex={-1} className="flex flex-wrap items-center gap-1 outline-none">
+            {filter.section && <FilterChip label={sections[filter.section].label} onRemove={() => remove('section')} />}
+            {filter.kind && <FilterChip label={kindNameOf(filter.kind)} onRemove={() => remove('kind')} />}
+            {filter.urgent && <FilterChip label="Tanpa info" onRemove={() => remove('urgent')} />}
+        </div>
+    );
+}
+
+function FilterChip({ label, onRemove }: { label: string; onRemove: () => void }) {
+    return (
+        <Badge variant="secondary">
+            {label}
+            <button type="button" aria-label={`Hapus filter ${label}`} onClick={onRemove}>
+                <IconX className="size-3" />
+            </button>
+        </Badge>
     );
 }

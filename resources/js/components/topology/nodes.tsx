@@ -7,7 +7,7 @@ import { createContext, useContext } from 'react';
 import { TopologyIcon } from '@/components/topology/icons';
 import { Badge } from '@/components/ui/badge';
 import { hrefOf } from '@/lib/navigation';
-import { noProject } from '@/lib/topology';
+import { layerColorOf, noProject } from '@/lib/topology';
 import type { TopologyItem } from '@/types/topology';
 
 export type TopologyNode = Node<{ item: TopologyItem; isOpen: boolean; isDimmed: boolean }, 'item' | 'box'>;
@@ -87,9 +87,9 @@ export function ItemNode({ data: { item, isDimmed } }: NodeProps<TopologyNode>) 
                 )}
             >
                 <span className="flex w-full items-center gap-1">
-                    <TopologyIcon name={item.icon} className="size-4 shrink-0 text-foreground-secondary" />
+                    <TopologyIcon name={item.icon} className={cn('size-4 shrink-0', layerColorOf(item.layer))} />
                     {item.project !== noProject && (
-                        <Badge variant="blue" className="ml-auto h-4 min-w-0 shrink px-1 text-2xs">
+                        <Badge variant="gray" className="ml-auto h-4 min-w-0 shrink px-1 text-2xs">
                             <span className="truncate">{item.project}</span>
                         </Badge>
                     )}
@@ -132,7 +132,7 @@ export function GroupNode({ data: { item, isOpen, isDimmed } }: NodeProps<Topolo
                     isOpen ? 'h-10' : 'h-full',
                 )}
             >
-                <TopologyIcon name={item.icon} className="size-4 shrink-0 text-foreground-secondary" />
+                <TopologyIcon name={item.icon} className={cn('size-4 shrink-0', layerColorOf(item.layer))} />
                 <span className="flex min-w-0 flex-1 flex-col">
                     <span className="flex items-center gap-1 text-xs font-medium">
                         <span className="truncate">{item.title}</span>
@@ -142,7 +142,7 @@ export function GroupNode({ data: { item, isOpen, isDimmed } }: NodeProps<Topolo
                     <span className="flex min-w-0 items-center gap-1 text-2xs text-muted-foreground">
                         <span className={cn('truncate', item.mono && 'font-mono')}>{item.subtitle}</span>
                         {item.project !== noProject && (
-                            <Badge variant="blue" className="h-4 min-w-0 shrink px-1 text-2xs">
+                            <Badge variant="gray" className="h-4 min-w-0 shrink px-1 text-2xs">
                                 <span className="truncate">{item.project}</span>
                             </Badge>
                         )}

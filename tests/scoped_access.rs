@@ -6379,13 +6379,13 @@ async fn a_person_or_team_that_another_client_uses_too_is_only_named(app: Applic
         .await?;
     let contact = create!(Person {
         name: "Kontak Beta",
-        notes: "kode pintu 4471",
+        notes: "kode pintu lama",
         tags: "vip-beta",
     })
     .await?;
     let team = create!(Team {
         name: "Tim Beta",
-        notes: "jaga malam 0813",
+        notes: "jaga malam",
         tags: "regu-b",
     })
     .await?;
@@ -6409,15 +6409,16 @@ async fn a_person_or_team_that_another_client_uses_too_is_only_named(app: Applic
         .assert_valid(&[]);
     app.put(format!("/people/{}", contact.id))
         .acting_as(&admin)
-        .json(json!({ "name": "Kontak Beta", "active": true, "details": { "lifecycle": "active", "notes": "kode pintu 9902" } }))
+        .json(json!({ "name": "Kontak Beta", "active": true, "details": { "lifecycle": "active", "notes": "kode pintu baru" } }))
         .await
         .assert_valid(&[]);
 
     for user in [&viewer, &editor] {
+        // Words, because digits could turn up in a timestamp...
         for (page, name) in [("/people", "Kontak Beta"), ("/teams", "Tim Beta")] {
             let props = props_of(&app.get(page).acting_as(user).await);
             assert_eq!(item(&props, name)["changeable"], json!(false));
-            for secret in ["4471", "9902", "vip-beta", "0813", "regu-b"] {
+            for secret in ["kode pintu", "vip-beta", "jaga malam", "regu-b"] {
                 assert!(
                     !props.to_string().contains(secret),
                     "{page} tells {:?} {secret}",
@@ -6427,7 +6428,7 @@ async fn a_person_or_team_that_another_client_uses_too_is_only_named(app: Applic
         }
         let changes = props_of(&app.get("/changes").acting_as(user).await)["changes"].to_string();
         assert!(changes.contains("Kontak Beta"));
-        assert!(!changes.contains("9902") && !changes.contains("4471"), "{changes}");
+        assert!(!changes.contains("kode pintu"), "{changes}");
     }
 
     Ok(())

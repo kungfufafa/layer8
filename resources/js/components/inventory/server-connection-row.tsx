@@ -1,10 +1,10 @@
 import { Link } from '@inertiajs/react';
 
 import { summaryOf } from '@/components/inventory/attributes';
+import { EntityIcon } from '@/components/inventory/entity-icon';
 import { Status } from '@/components/ui/status';
 import { useDirectory } from '@/hooks/use-directory';
 import { connectionFailures } from '@/lib/differences';
-import { entities } from '@/lib/entities';
 import { formatDateTime } from '@/lib/inventory';
 import { hrefOf } from '@/lib/navigation';
 import type { EntityKey, ServerConnection } from '@/types/inventory';
@@ -12,7 +12,6 @@ import type { EntityKey, ServerConnection } from '@/types/inventory';
 export function ServerConnectionRow({ connection }: { connection: ServerConnection }) {
     const { compute_node_id, host, specs, discovery, read_at, failure } = connection;
     const { find } = useDirectory();
-    const { icon: Icon } = entities.compute_node;
     const server: EntityKey = { entity_type: 'compute_node', id: compute_node_id };
     const facts = [
         summaryOf(specs),
@@ -24,7 +23,7 @@ export function ServerConnectionRow({ connection }: { connection: ServerConnecti
 
     return (
         <li className="flex items-center gap-3 py-2.5 pr-3 pl-3">
-            <Icon className="size-5 shrink-0 text-foreground-secondary" />
+            <EntityIcon type="compute_node" className="size-5" />
             <div className="min-w-0 flex-1">
                 <Link href={hrefOf(server)} className="block truncate font-medium hover:underline">
                     {find(server)?.label ?? host}

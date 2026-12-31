@@ -1,4 +1,5 @@
 import { IconStack2 } from '@tabler/icons-react';
+import { cn } from 'cn';
 
 import { Button } from '@/components/ui/button';
 import {
@@ -7,7 +8,7 @@ import {
     DropdownMenuContent,
     DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { layerKeys, layers } from '@/lib/topology';
+import { layerColorOf, layerKeys, layers } from '@/lib/topology';
 import type { TopologyLayer } from '@/types/topology';
 
 interface Props {
@@ -35,6 +36,10 @@ export function LayerPicker({ hidden, onChange }: Props) {
                             onChange(isShown ? hidden.filter((other) => other !== layer) : [...hidden, layer])
                         }
                     >
+                        <span
+                            aria-hidden
+                            className={cn('size-2 shrink-0 rounded-full bg-current', layerColorOf(layer))}
+                        />
                         {layers[layer]}
                     </DropdownMenuCheckboxItem>
                 ))}

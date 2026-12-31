@@ -1,11 +1,12 @@
 use app::models::{
-    AiConnection, AiProvider, BackupDestination, ComputeCategory, ComputeNode, DestinationKind, Heartbeat,
-    LinkedAccount, Monitor, Process, ServerConnection, Subdomain, SyncFailure, User,
+    AiConnection, AiProvider, BackupDestination, BillingCycle, ComputeCategory, ComputeNode, DestinationKind,
+    Heartbeat, LinkedAccount, Monitor, Process, ServerConnection, ServiceKind, Subdomain, Subscription, SyncFailure,
+    User,
 };
 use app::seeders;
 use laravel::model::create;
 use laravel::testing::prelude::*;
-use laravel::time::Timestamp;
+use laravel::time::{Timestamp, ToSpan};
 
 #[laravel::test]
 async fn a_fresh_install_starts_with_everything_left_to_set_up(app: Application) -> laravel::Result<()> {
@@ -193,12 +194,54 @@ async fn the_home_page_sums_up_the_inventory(app: Application) -> laravel::Resul
         .assert_ok()
         .assert_inertia()
         .has_count("problems", 11)
-        .has_count("renewals", 1)
-        .equals("renewals.0.label", "Domain example.net")
-        .equals("renewals.0.days_left", 21)
+        .has_count("renewals", 5)
+        .equals("renewals.0.label", "VPS 4 GB")
+        .equals("renewals.0.days_left", 5)
+        .equals("renewals.0.is_due", false)
+        .equals("renewals.1.label", "Domain example.net")
+        .equals("renewals.1.days_left", 21)
+        .equals("renewals.1.is_due", true)
         .equals("monitors.0.entity.entity_type", "subdomain")
         .equals("monitors.0.status", "pending")
         .has_count("backed_up", 0);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_home_page_shows_what_runs_out_within_a_year(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+
+    for (name, days, auto_renew, billing_cycle) in [
+        ("Lewat", -3, None, BillingCycle::Yearly),
+        ("Otomatis", 4, Some(true), BillingCycle::Monthly),
+        ("Setahun lagi", 365, Some(false), BillingCycle::Yearly),
+        ("Lebih dari setahun", 366, Some(false), BillingCycle::Yearly),
+        ("Sesuai pemakaian", 10, None, BillingCycle::UsageBased),
+    ] {
+        create!(Subscription {
+            service_kind: ServiceKind::Vps,
+            plan_name: name,
+            billing_cycle,
+            expires_on: laravel::now().date().checked_add(days.days())?,
+            auto_renew,
+        })
+        .await?;
+    }
+
+    app.get("/")
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .has_count("renewals", 3)
+        .equals("renewals.0.label", "Lewat")
+        .equals("renewals.0.days_left", -3)
+        .equals("renewals.0.is_due", true)
+        .equals("renewals.1.label", "Otomatis")
+        .equals("renewals.1.is_due", false)
+        .equals("renewals.2.label", "Setahun lagi")
+        .equals("renewals.2.days_left", 365)
+        .equals("renewals.2.is_due", false);
 
     Ok(())
 }

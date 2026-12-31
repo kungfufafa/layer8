@@ -35,7 +35,6 @@ export function ProblemAction({ problem, className }: { problem: Problem; classN
 
     const next = (canEdit || code === 'links_stale') && !problem.has_hidden_cause ? nextStepOf(problem) : undefined;
     const { label, href } = next && canOpen(next.href) ? next : { label: 'Buka', href: hrefOf(entity) };
-    const path = pathOf(url);
     const { item } = whereIs(url);
     const isOpen = item?.id === entity.id && item.entity_type === entity.entity_type;
 
@@ -43,7 +42,7 @@ export function ProblemAction({ problem, className }: { problem: Problem; classN
         return null;
     }
 
-    const back = lists.includes(path) ? `${href.includes('?') ? '&' : '?'}back=${path}` : '';
+    const back = lists.includes(pathOf(url)) ? `${href.includes('?') ? '&' : '?'}back=${encodeURIComponent(url)}` : '';
 
     return (
         <Button

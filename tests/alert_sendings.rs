@@ -506,7 +506,7 @@ async fn the_scheduler_takes_over_although_new_alerts_keep_coming(app: Applicati
         }
     }
 
-    let first = AlertSending::query().first_or_fail().await?;
+    let first = AlertSending::query().order_by(AlertSending::id).first_or_fail().await?;
     assert_eq!(receiver.heard().first(), Some(&first.id));
     assert!(receiver.heard().len() >= 12, "{} of 15 arrived", receiver.heard().len());
 

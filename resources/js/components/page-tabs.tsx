@@ -4,9 +4,10 @@ import { useEffect, useRef } from 'react';
 
 import { useRole } from '@/hooks/use-role';
 import { type MenuItem, pathOf } from '@/lib/navigation';
+import { hues } from '@/lib/sections';
 
 /** The pages under one menu item, as tabs. */
-export function PageTabs({ item: { label, pages }, className }: { item: MenuItem; className?: string }) {
+export function PageTabs({ item: { label, pages, hue }, className }: { item: MenuItem; className?: string }) {
     const path = pathOf(usePage().url);
     const active = useRef<HTMLAnchorElement>(null);
     const { seesEveryClient } = useRole();
@@ -25,7 +26,10 @@ export function PageTabs({ item: { label, pages }, className }: { item: MenuItem
                         ref={href === path ? active : undefined}
                         href={href}
                         aria-current={href === path ? 'page' : undefined}
-                        className="flex h-7 shrink-0 items-center rounded-md px-2 text-sm font-medium text-foreground-secondary hover:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring aria-[current]:bg-accent-medium aria-[current]:text-foreground"
+                        className={cn(
+                            'flex h-7 shrink-0 items-center rounded-md px-2 text-sm font-medium text-foreground-secondary hover:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring',
+                            hue ? hues[hue].current : 'aria-[current]:bg-accent-medium aria-[current]:text-foreground',
+                        )}
                     >
                         {label}
                     </Link>

@@ -2,6 +2,7 @@ import { Link } from '@inertiajs/react';
 import { IconExternalLink, IconLink } from '@tabler/icons-react';
 import type { ReactNode } from 'react';
 
+import { EntityIcon } from '@/components/inventory/entity-icon';
 import { Facts, Row } from '@/components/inventory/facts';
 import { isHttpUrl, OperationalLinks } from '@/components/inventory/operational-links';
 import { MonitorMenu } from '@/components/monitors/monitor-menu';
@@ -9,7 +10,6 @@ import { MonitorStatus } from '@/components/monitors/monitor-status';
 import { ResponseChart } from '@/components/monitors/response-chart';
 import { UptimeBars } from '@/components/monitors/uptime-bars';
 import { SidePanel } from '@/components/side-panel';
-import { entities } from '@/lib/entities';
 import { formatDateTime } from '@/lib/inventory';
 import {
     daysUntil,
@@ -69,7 +69,6 @@ export function MonitorPanel({ monitor, now, onClose }: Props) {
         outages,
     } = monitor;
     const { certificate_expires_at: expiry } = monitor;
-    const Icon = entity ? entities[entity.entity_type].icon : IconLink;
     const state = stateOf(monitor);
     const subject = subjectOf(monitor);
 
@@ -79,7 +78,11 @@ export function MonitorPanel({ monitor, now, onClose }: Props) {
             onClose={onClose}
             header={
                 <>
-                    <Icon className="size-4 shrink-0 text-foreground-secondary" />
+                    {entity ? (
+                        <EntityIcon type={entity.entity_type} size="md" />
+                    ) : (
+                        <IconLink className="size-4 shrink-0 text-foreground-secondary" />
+                    )}
                     {entity ? (
                         <Link href={hrefOf(entity)} className="truncate font-medium hover:underline">
                             {name}

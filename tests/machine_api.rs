@@ -1041,6 +1041,7 @@ async fn only_its_owner_and_an_admin_take_a_token_back(app: Application) -> lara
 
     let taken_back: Vec<(Option<u64>, String)> = Change::query()
         .filter(Change::action.eq(ChangeAction::Revoke))
+        .order_by(Change::id)
         .get()
         .await?
         .into_iter()

@@ -1,10 +1,11 @@
-import { Link, usePage } from '@inertiajs/react';
+import { Link, router, usePage } from '@inertiajs/react';
 import {
     IconAlertTriangle,
     IconChecks,
     IconCircleCheck,
     IconCopy,
     IconExternalLink,
+    IconFocus2,
     IconHistory,
     IconInfoCircle,
     IconPencil,
@@ -16,8 +17,10 @@ import {
 
 import { AttributeValue, iconOf } from '@/components/inventory/attributes';
 import { EntityChip, EntityChips } from '@/components/inventory/entity-chip';
+import { EntityIcon } from '@/components/inventory/entity-icon';
 import { Row } from '@/components/inventory/facts';
 import { ItemFacts } from '@/components/inventory/item-facts';
+import { LifecycleStatus } from '@/components/inventory/lifecycle-status';
 import { MarkChecked } from '@/components/inventory/mark-checked';
 import { isHttpUrl } from '@/components/inventory/operational-links';
 import { PathSteps } from '@/components/inventory/path-steps';
@@ -28,8 +31,9 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useRole } from '@/hooks/use-role';
+import { useScope } from '@/hooks/use-scope';
 import { connections, entities } from '@/lib/entities';
-import { formatDate, formatDateTime, keyOf, lifecycles, splitTags } from '@/lib/inventory';
+import { formatDate, formatDateTime, keyOf, splitTags } from '@/lib/inventory';
 import { isShown, valueOf } from '@/lib/items';
 import type { EntityKey, EntityType, Item, Problem } from '@/types/inventory';
 
@@ -81,8 +85,7 @@ export function ItemPanel({ type, item, problems, onEdit, onDelete, onClose }: P
     const canEdit = mayEdit && item.changeable;
     const { url } = usePage();
     const tab = new URLSearchParams(url.split('?')[1]).get('tab');
-    const { icon: Icon, label, fields, links, children = {} } = entities[type];
-    const lifecycle = lifecycles[item.values.lifecycle];
+    const { label, fields, links, children = {} } = entities[type];
     const related = groupRelated(type, item);
     const relatedCount = related.reduce((count, [, keys]) => count + keys.length, 0);
     const tags = splitTags(item.values.tags);
@@ -105,13 +108,13 @@ export function ItemPanel({ type, item, problems, onEdit, onDelete, onClose }: P
             onClose={onClose}
             header={
                 <>
-                    <Icon aria-label={label} className="size-4 shrink-0 text-foreground-secondary" />
+                    <span role="img" aria-label={label} className="flex shrink-0">
+                        <EntityIcon type={type} label={item.label} size="md" />
+                    </span>
                     <h2 className="truncate text-sm font-medium" title={item.label}>
                         {item.label}
                     </h2>
-                    <Badge variant={lifecycle.color} className="ml-auto">
-                        {lifecycle.label}
-                    </Badge>
+                    <LifecycleStatus lifecycle={item.values.lifecycle} className="ml-auto" />
                 </>
             }
         >
@@ -294,6 +297,7 @@ export function ItemPanel({ type, item, problems, onEdit, onDelete, onClose }: P
                 {isHttpUrl(item.values.incident_url) && (
                     <ExternalLink href={item.values.incident_url}>Insiden</ExternalLink>
                 )}
+                {(type === 'client' || type === 'project') && <FocusButton type={type} id={item.id} />}
                 {type === 'subdomain' && mayEdit && (
                     <Button
                         variant="outline"
@@ -319,5 +323,25 @@ export function ItemPanel({ type, item, problems, onEdit, onDelete, onClose }: P
                 )}
             </div>
         </SidePanel>
+    );
+}
+
+/** Narrows everything down to a client or project, and opens what is happening there. */
+function FocusButton({ type, id }: { type: 'client' | 'project'; id: number }) {
+    const { scope, setScope } = useScope();
+
+    if (scope?.entity_type === type && scope.id === id) {
+        return null;
+    }
+
+    return (
+        <Button
+            variant="outline"
+            size="sm"
+            // Only once Beranda is open, because the inventory lists itself again for a new scope, which would cancel this visit.
+            onClick={() => router.visit('/', { onSuccess: () => setScope({ entity_type: type, id }) })}
+        >
+            <IconFocus2 /> {type === 'client' ? 'Fokus ke klien ini' : 'Fokus ke project ini'}
+        </Button>
     );
 }
