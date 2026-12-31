@@ -24,7 +24,7 @@ laravel-rust = { version = "0.5", features = [
     "redis",
     "sqs",
 ] }
-mimalloc = "0.1"
+mimalloc = "3.7"
 percent-encoding = "2"
 psl = "2"
 qrcode = { version = "0.15", default-features = false, features = ["svg"] }
