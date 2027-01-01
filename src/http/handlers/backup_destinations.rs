@@ -76,7 +76,10 @@ pub struct DestinationInput {
     secret_access_key: Option<String>,
     #[validate(max_length(255), regex(r"\A[A-Za-z0-9][A-Za-z0-9.:_-]*\z"), label = "address")]
     host: Option<String>,
-    #[validate(min_value(1), label = "port")]
+    #[validate(
+        min_value(1).message("Enter a port between 1 and 65535."),
+        invalid = "Enter a port between 1 and 65535."
+    )]
     port: Option<u16>,
     #[validate(max_length(255), regex(r"\A[^\r\n]*\z"), label = "username")]
     username: Option<String>,

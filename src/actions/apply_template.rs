@@ -26,7 +26,10 @@ pub struct TemplateInput {
     compute_node_id: Option<u64>,
     #[validate(exists(HopListener::id), label = "listener")]
     listener_id: Option<u64>,
-    #[validate(min_value(1), label = "port")]
+    #[validate(
+        min_value(1).message("Enter a port between 1 and 65535."),
+        invalid = "Enter a port between 1 and 65535."
+    )]
     listen_port: Option<u16>,
 }
 

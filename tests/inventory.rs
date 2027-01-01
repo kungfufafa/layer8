@@ -4,7 +4,7 @@ use app::actions::{delete_entity, relate};
 use app::graph::Graph;
 use app::models::{
     App, ComputeCategory, ComputeNode, DataStore, Deployment, Domain, EntityType, Environment, FieldMeta, FieldState,
-    Hop, HopCategory, OnDelete, Provider, Relation, RelationType, Subscription, Team, User,
+    Hop, HopCategory, HopListener, OnDelete, Provider, Relation, RelationType, StackTemplate, Subscription, Team, User,
 };
 use app::seeders;
 use app::support::urls;
@@ -787,6 +787,83 @@ async fn workload_listen_ports_must_be_between_1_and_65535(app: Application) -> 
         json!({ "deployment_id": deployment.id, "listen_port": null }),
     )
     .await;
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn template_hop_rule_storage_and_connection_ports_must_be_between_1_and_65535(
+    app: Application,
+) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let environment = create!(Environment::factory() { name: "Production" }).await?;
+    let hop = create!(Hop {
+        name: "proxy",
+        category: HopCategory::Proxy
+    })
+    .await?;
+    let listener = create!(HopListener {
+        hop: &hop,
+        port: 443u16
+    })
+    .await?;
+    let template = StackTemplate::query()
+        .filter(StackTemplate::slug.eq("laravel-shared-nginx"))
+        .first_or_fail()
+        .await?;
+    let server = create!(ComputeNode {
+        name: "srv-1",
+        category: ComputeCategory::Host,
+        kind: "vps"
+    })
+    .await?;
+
+    for port in [json!(0), json!(65536), json!(-1), json!("abc")] {
+        app.post(format!("/templates/{}/applications", template.id))
+            .acting_as(&user)
+            .json(json!({
+                "service_name": "app.example.com",
+                "environment_id": environment.id,
+                "listener_id": listener.id,
+                "listen_port": port,
+            }))
+            .await
+            .assert_invalid_messages(&[("listen_port", "Isi port antara 1 dan 65535.")]);
+
+        app.post("/hop-rules")
+            .acting_as(&user)
+            .json(json!({
+                "listener_id": listener.id,
+                "target_hop_id": hop.id,
+                "target_port": port,
+                "details": { "lifecycle": "active" },
+            }))
+            .await
+            .assert_invalid_messages(&[("target_port", "Isi port antara 1 dan 65535.")]);
+
+        app.post("/backup-destinations")
+            .acting_as(&user)
+            .json(json!({
+                "name": "sftp-test",
+                "kind": "sftp",
+                "host": "backup.example.com",
+                "port": port,
+                "username": "backup",
+            }))
+            .await
+            .assert_invalid_messages(&[("port", "Isi port antara 1 dan 65535.")]);
+
+        app.post("/server-connections")
+            .acting_as(&user)
+            .json(json!({
+                "compute_node_id": server.id,
+                "host": "192.0.2.10",
+                "port": port,
+                "username": "root",
+            }))
+            .await
+            .assert_invalid_messages(&[("port", "Isi port antara 1 dan 65535.")]);
+    }
 
     Ok(())
 }

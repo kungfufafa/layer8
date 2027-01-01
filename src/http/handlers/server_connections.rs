@@ -14,7 +14,10 @@ pub struct ServerConnectionInput {
     provider_id: Option<u64>,
     #[validate(max_length(255), regex(r"\A[A-Za-z0-9][A-Za-z0-9.:_-]*\z"), label = "address")]
     host: String,
-    #[validate(min_value(1), label = "port")]
+    #[validate(
+        min_value(1).message("Enter a port between 1 and 65535."),
+        invalid = "Enter a port between 1 and 65535."
+    )]
     port: u16,
     #[validate(max_length(64), regex(r"\A[A-Za-z_][A-Za-z0-9_.-]*\z"), label = "username")]
     username: String,

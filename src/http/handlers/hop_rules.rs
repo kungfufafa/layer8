@@ -22,7 +22,10 @@ pub struct HopRuleInput {
     target_hop_id: Option<u64>,
     #[validate(exists(Workload::id), label = "target workload")]
     target_workload_id: Option<u64>,
-    #[validate(min_value(1), label = "target port")]
+    #[validate(
+        min_value(1).message("Enter a port between 1 and 65535."),
+        invalid = "Enter a port between 1 and 65535."
+    )]
     target_port: Option<u16>,
     #[fill(skip)]
     details: Details,

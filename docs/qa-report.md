@@ -32,7 +32,7 @@ This pass found validation and UI bugs. Clear, low-risk ones are fixed in this b
 | QA-15 | Inventory UI | Low | Fixed | Open a row panel at 1280 width. | Table remains usable beside the panel. | The table stays usable beside the open panel. |
 | QA-16 | Topology | Low | Fixed | Open topology with no subdomains, with scope **Semua**. | Empty copy that does not mention a project. | Empty state with scope **Semua** says `Belum ada subdomain.` |
 | QA-17 | Subdomains | Low | Fixed | Open `/subdomains` with no monitors configured. | Hide **Kondisi**, or show a clear empty/unknown state. | **Kondisi** shows **Belum dipantau** when a subdomain has no monitor. |
-| QA-18 | API | Low | Open | `POST /clients` with malformed JSON and `Accept: application/json`. | JSON 400. | HTML 400 page. Status is 400, not 500. |
+| QA-18 | API | Low | Fixed | `POST /clients` with malformed JSON and `Accept: application/json`. | JSON 400. | Malformed JSON requests return a JSON 400 response. |
 | QA-19 | Listeners | Low | Fixed | Submit listener port `65536`. | Message that matches the real rule (`1..=65535`). | Out-of-range, zero, negative, and non-numeric ports report that the port must be between 1 and 65535. |
 | QA-20 | Setup / Login | Low | Open | Look at setup and login labels. | Comfortable contrast. | Labels and helper text are small and light grey. Layout itself is fine at 1280 and 1440. |
 
@@ -103,7 +103,6 @@ Regression coverage: `tests/inventory.rs`, `tests/setup.rs`, `tests/seeding.rs`,
 - Default topology zoom (QA-08).
 - Browser Back cache after login/logout (QA-09). Inertia already clears history on logout; the leftover page looks like bfcache.
 - Empty domain panel fields (QA-14).
-- Malformed JSON API requests returning HTML (QA-18).
-- Setup and login label contrast (QA-20).
+- Setup and login helper and intro text contrast (QA-20).
 
 Existing invalid domain rows created before QA-01 are still in a QA database until they are edited or deleted. New writes are rejected.
