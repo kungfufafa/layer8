@@ -25,7 +25,7 @@ export function FormField({ id, label, hint, error, action, children }: FieldPro
                     {error}
                 </p>
             ) : (
-                hint && <p className="text-xs text-foreground-light">{hint}</p>
+                hint && <p className="text-xs text-foreground-secondary">{hint}</p>
             )}
         </div>
     );

@@ -116,12 +116,13 @@ export function Page({ icon: Icon, title, parents = [], actions, panel, onCloseP
                             className={besidesSidebar}
                             onClick={() => setIsChatting(true)}
                         >
-                            <IconSparkles /> <span className="max-md:sr-only">Tanya AI</span>
+                            <IconSparkles /> <span className="max-md:sr-only">Tanya AI</span>{' '}
+                            <Kbd className="max-md:hidden">⌘J</Kbd>
                         </Button>
                     )}
                 </div>
             </header>
-            <div className="relative flex min-h-0 flex-1 gap-2">
+            <div className="@container/page relative flex min-h-0 flex-1 gap-2">
                 <section className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-lg border bg-background">
                     {children}
                 </section>

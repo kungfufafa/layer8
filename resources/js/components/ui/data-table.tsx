@@ -40,7 +40,7 @@ import {
     useTable,
 } from '@tanstack/react-table';
 import { cn } from 'cn';
-import { Fragment, type MouseEvent, type ReactNode, type TouchEvent, useState } from 'react';
+import { Fragment, type MouseEvent, type ReactNode, type TouchEvent, useEffect, useRef, useState } from 'react';
 
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -55,6 +55,7 @@ import {
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { isFilterShortcut } from '@/lib/shortcuts';
 
 export interface DataTableMeta {
     label?: string;
@@ -168,13 +169,38 @@ export function DataTableColumnHeader<TData extends RowData, TValue>({
 
 /** Narrows a table down while typing. */
 export function DataTableFilter({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+    const input = useRef<HTMLInputElement>(null);
+
+    useEffect(() => {
+        const onKeyDown = (event: KeyboardEvent) => {
+            if (isFilterShortcut(event)) {
+                event.preventDefault();
+                input.current?.focus();
+            }
+        };
+
+        document.addEventListener('keydown', onKeyDown);
+
+        return () => document.removeEventListener('keydown', onKeyDown);
+    }, []);
+
     return (
         <Input
+            ref={input}
             aria-label="Saring"
+            aria-keyshortcuts="/"
+            title="Tekan / untuk menyaring"
             placeholder="Saring..."
             className="h-6 w-36 max-md:w-24"
             value={value}
             onChange={(event) => onChange(event.target.value)}
+            onKeyDown={(event) => {
+                // Handled here, so that the same key doesn't close the panel next to the table too.
+                if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
+                    event.preventDefault();
+                    event.currentTarget.blur();
+                }
+            }}
         />
     );
 }

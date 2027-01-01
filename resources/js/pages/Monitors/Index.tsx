@@ -63,7 +63,7 @@ export default function Index({ monitors, channels, can_email, checked_at }: Pro
                 </Section>
                 <Section
                     title="Notifikasi"
-                    description="Dikirim ke Telegram, webhook, atau email saat ada yang mati, nyala lagi, atau SSL-nya hampir habis, juga saat langganan hampir habis, backup gagal atau terlambat, penyimpanan hampir penuh atau tidak bisa dihubungi, tunnel kehilangan sambungan, akun atau server tidak bisa dibaca, atau Layer8 sendiri berhenti bekerja. Kalau satu server mati, pesannya cuma satu. Kalau satu saluran gagal, yang lain tetap dikabari, dan yang gagal dicoba lagi selama kabarnya masih benar."
+                    description="Kabar dikirim saat ada yang mati, nyala lagi, atau perlu segera diurus, seperti SSL, langganan, dan backup. Satu server mati cukup satu pesan, dan yang gagal terkirim dicoba lagi."
                 >
                     <Channels channels={channels} canEmail={can_email} />
                 </Section>

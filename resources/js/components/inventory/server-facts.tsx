@@ -3,6 +3,7 @@ import { IconPencil, IconPlugConnected, IconUnlink } from '@tabler/icons-react';
 import { cn } from 'cn';
 import { useState } from 'react';
 
+import { CopyButton } from '@/components/copy-block';
 import { Facts, Row } from '@/components/inventory/facts';
 import { ServerConnectionForm } from '@/components/inventory/server-connection-form';
 import { Badge } from '@/components/ui/badge';
@@ -72,7 +73,18 @@ export function SpecFacts({ specs }: { specs: KnownSpecs }) {
                     </Row>
                 ))}
                 {system && <Row label="Sistem operasi">{system}</Row>}
-                {addresses.length > 0 && <Row label="Alamat IP">{addresses.join(', ')}</Row>}
+                {addresses.length > 0 && (
+                    <Row label="Alamat IP">
+                        <ul className="flex min-w-0 flex-wrap gap-x-3">
+                            {[...new Set(addresses)].map((address) => (
+                                <li key={address} className="flex min-w-0 items-center gap-0.5">
+                                    {address}
+                                    <CopyButton label={`Salin ${address}`} text={address} />
+                                </li>
+                            ))}
+                        </ul>
+                    </Row>
+                )}
                 {started_at && <Row label="Menyala sejak">{formatDateTime(started_at)}</Row>}
             </Facts>
             <p className="text-xs text-muted-foreground">
@@ -81,6 +93,9 @@ export function SpecFacts({ specs }: { specs: KnownSpecs }) {
         </div>
     );
 }
+
+const sshCommandOf = ({ host, port, username }: ServerConnection) =>
+    `ssh ${port === 22 ? '' : `-p ${port} `}${username}@${host}`;
 
 function ConnectionFacts({ connection, onEdit }: { connection: ServerConnection; onEdit: () => void }) {
     const { id, host, port, username, failure } = connection;
@@ -92,6 +107,7 @@ function ConnectionFacts({ connection, onEdit }: { connection: ServerConnection;
                 <Row label="Alamat">
                     {username}@{host}
                     {port !== 22 && <span className="text-muted-foreground">port {port}</span>}
+                    <CopyButton label="Salin perintah SSH" text={sshCommandOf(connection)} />
                 </Row>
                 <Row label="Sambungan">
                     <Badge variant={failure ? 'red' : 'green'}>{failure ? 'Gagal dibaca' : 'Terhubung'}</Badge>

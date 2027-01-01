@@ -29,7 +29,7 @@ export default function Login() {
                 onSubmit={logIn}
                 className="flex w-full max-w-90 flex-col gap-4 rounded-lg border bg-background p-6"
             >
-                {status && <p className="text-muted-foreground">{status}</p>}
+                {status && <p className="text-foreground-secondary">{status}</p>}
                 <FormField id="email" label="Email" error={errors.email}>
                     <Input
                         id="email"
@@ -50,7 +50,7 @@ export default function Login() {
                         onChange={(event) => setData('password', event.target.value)}
                     />
                 </FormField>
-                <label className="flex w-fit cursor-pointer items-center gap-2 text-muted-foreground">
+                <label className="flex w-fit cursor-pointer items-center gap-2 text-foreground-secondary">
                     <Checkbox checked={data.remember} onCheckedChange={(checked) => setData('remember', checked)} />
                     Ingat saya di perangkat ini
                 </label>
@@ -58,7 +58,7 @@ export default function Login() {
                     Masuk
                 </Button>
             </form>
-            <p className="max-w-90 text-center text-xs text-muted-foreground">
+            <p className="max-w-90 text-center text-xs text-foreground-secondary">
                 Lupa password? Minta admin membuatkan link untuk menggantinya.
             </p>
         </main>

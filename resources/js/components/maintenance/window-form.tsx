@@ -22,13 +22,15 @@ const kinds: Record<WindowTargetType, string> = { client: 'Klien', project: 'Pro
 interface Props {
     /** The window to change, or nothing to add one. */
     changing?: MaintenanceWindow;
+    /** What a link fills in for a new one. */
+    suggested?: { target?: string; reason?: string };
     targets: WindowTargets;
     canMuteEverything: boolean;
     longestDays: number;
     onClose: () => void;
 }
 
-export function WindowForm({ changing, targets, canMuteEverything, longestDays, onClose }: Props) {
+export function WindowForm({ changing, suggested, targets, canMuteEverything, longestDays, onClose }: Props) {
     const choices: Record<string, string> = {
         ...(canMuteEverything && { everything: 'Semua' }),
         ...Object.fromEntries(
@@ -39,11 +41,11 @@ export function WindowForm({ changing, targets, canMuteEverything, longestDays, 
     };
     const hasStarted = changing ? Date.parse(changing.starts_at) <= Date.now() : false;
     const { data, setData, transform, post, put, processing, errors } = useForm(() => ({
-        target: '',
+        target: suggested?.target && Object.hasOwn(choices, suggested.target) ? suggested.target : '',
         starts_now: !changing,
         starts_at: localValue(changing ? new Date(changing.starts_at) : new Date()),
         ends_at: localValue(changing ? new Date(changing.ends_at) : new Date(Date.now() + 2 * 3_600_000)),
-        reason: changing?.reason ?? '',
+        reason: changing?.reason ?? suggested?.reason ?? '',
     }));
     const starts = momentOf(data.starts_at);
     const ends = momentOf(data.ends_at);

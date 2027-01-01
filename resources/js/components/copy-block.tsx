@@ -4,17 +4,27 @@ import { toast } from 'sonner';
 
 import { Button } from '@/components/ui/button';
 
+/** Puts a text on the clipboard, and says so when the browser doesn't allow that. */
+export async function copyText(text: string) {
+    try {
+        await navigator.clipboard.writeText(text);
+
+        return true;
+    } catch {
+        toast.error('Tidak bisa menyalin otomatis. Buka Layer8 lewat HTTPS, lalu coba lagi.');
+
+        return false;
+    }
+}
+
 /** Copies a text that someone may not be able to see whole, such as on a phone. */
 export function CopyButton({ label = 'Salin', text }: { label?: string; text?: string }) {
     const [isCopied, setIsCopied] = useState(false);
 
     const copy = async () => {
-        try {
-            await navigator.clipboard.writeText(text ?? '');
+        if (await copyText(text ?? '')) {
             setIsCopied(true);
             setTimeout(() => setIsCopied(false), 2000);
-        } catch {
-            toast.error('Tidak bisa menyalin otomatis. Blok teksnya, lalu salin sendiri.');
         }
     };
 
