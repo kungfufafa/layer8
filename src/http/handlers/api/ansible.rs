@@ -1,13 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::IpAddr;
 
 use laravel::prelude::*;
 use serde_json::{Map, Value, json};
 
+use super::hosts::{address_of, host_name, unique};
 use crate::graph::Graph;
 use crate::http::handlers::api::{self, Params};
-use crate::models::{Client, ComputeNode, EntityType, Environment, Lifecycle, Project};
-use crate::rules::is_host_name;
+use crate::models::{Client, EntityType, Environment, Lifecycle, Project};
 
 /// The JSON that `ansible-inventory --list` prints, for Ansible's script inventory: every server in use,
 /// in groups by client, project, environment, and category.
@@ -138,69 +137,6 @@ fn inventory(graph: &Graph) -> Value {
     }
 
     Value::Object(answer)
-}
-
-/// Where Ansible reaches a server: how Layer8 itself does, or else the first address it is known at. A
-/// machine can report anything as its address, also an option that `ssh` would follow on the computer of
-/// whoever runs the playbook.
-fn address_of<'a>(graph: &'a Graph, server: &'a ComputeNode) -> Option<&'a str> {
-    graph
-        .connection(server)
-        .map(|connection| connection.host.as_str())
-        .filter(|host| !host.trim().is_empty())
-        .or_else(|| {
-            graph
-                .known_addresses(server)
-                .into_iter()
-                .find(|address| address.parse::<IpAddr>().is_ok() || is_host_name(address))
-        })
-}
-
-/// One name for each id. A name that two would share, that Ansible keeps for itself, or that has nothing
-/// of its own left gets its id after `mark`, which no name that a person wrote can hold.
-fn unique(names: impl Iterator<Item = (u64, (String, bool))>, mark: &str) -> BTreeMap<u64, String> {
-    let names: Vec<(u64, (String, bool))> = names.collect();
-    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
-    for (_, (name, _)) in &names {
-        *counts.entry(name.as_str()).or_default() += 1;
-    }
-
-    names
-        .iter()
-        .map(|(id, (name, is_empty))| {
-            let is_taken =
-                *is_empty || counts[name.as_str()] > 1 || ["all", "ungrouped", "localhost"].contains(&name.as_str());
-            match is_taken {
-                true => (*id, format!("{name}{mark}{id}")),
-                false => (*id, name.clone()),
-            }
-        })
-        .collect()
-}
-
-/// A server's name as a host that Ansible's patterns can name: letters, digits, dots, and single dashes,
-/// and never an underscore, which every group has.
-fn host_name(name: &str) -> (String, bool) {
-    let mut host = String::new();
-    let mut gap: Option<char> = None;
-    for char in name.chars() {
-        if char.is_ascii_alphanumeric() {
-            if let Some(gap) = gap.take().filter(|_| !host.is_empty()) {
-                host.push(gap);
-            }
-            host.push(char);
-        } else {
-            gap = match (gap, char) {
-                (None | Some('.'), '.') => Some('.'),
-                _ => Some('-'),
-            };
-        }
-    }
-
-    match host.is_empty() {
-        true => ("server".to_owned(), true),
-        false => (host, false),
-    }
 }
 
 /// A group in the only letters that Ansible takes in one: `a` to `z`, digits, and single underscores.

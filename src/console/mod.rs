@@ -1,5 +1,6 @@
 mod back_up_database;
 mod create_user;
+mod doctor;
 mod install_rclone;
 mod list_database_backups;
 mod reencrypt_credentials;

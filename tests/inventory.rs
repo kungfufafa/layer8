@@ -3,8 +3,9 @@ use std::collections::HashMap;
 use app::actions::{delete_entity, relate};
 use app::graph::Graph;
 use app::models::{
-    App, ComputeCategory, ComputeNode, DataStore, Deployment, Domain, EntityType, Environment, FieldMeta, FieldState,
-    Hop, HopCategory, HopListener, OnDelete, Provider, Relation, RelationType, StackTemplate, Subscription, Team, User,
+    App, Client, ComputeCategory, ComputeNode, DataStore, Deployment, Domain, EntityType, Environment, FieldMeta,
+    FieldState, Hop, HopCategory, HopListener, OnDelete, Provider, Relation, RelationType, StackTemplate, Subscription,
+    Team, User,
 };
 use app::seeders;
 use app::support::urls;
@@ -479,6 +480,29 @@ async fn wrong_input_is_rejected_with_a_message_on_its_field(app: Application) -
             .await
             .assert_invalid(&[field]);
     }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn json_that_cannot_be_read_is_refused_as_json(app: Application) -> laravel::Result<()> {
+    for user in [
+        User::factory().create().await?,
+        User::factory().editor().create().await?,
+    ] {
+        let response = app
+            .post("/clients")
+            .header("accept", "application/json")
+            .header("content-type", "application/json")
+            .body("{")
+            .acting_as(&user)
+            .await;
+        response.assert_status(400);
+        let kind = response.header("content-type").unwrap_or_default().to_owned();
+        assert!(kind.starts_with("application/json"), "{:?} got {kind}", user.role);
+        assert!(response.json()["message"].is_string(), "{}", response.text());
+    }
+    assert_eq!(Client::query().count().await?, 0);
 
     Ok(())
 }

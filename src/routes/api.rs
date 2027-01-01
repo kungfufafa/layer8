@@ -18,5 +18,7 @@ pub fn routes(route: &mut Router) {
             route.get("/renewals", api::renewals::index);
             route.get("/ansible", api::ansible::index);
             route.get("/terraform", api::terraform::show);
+            route.get("/ssh-config", api::ssh_config::index);
+            route.get("/prometheus-targets", api::prometheus_targets::index);
         });
 }

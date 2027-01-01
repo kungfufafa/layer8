@@ -149,6 +149,9 @@ pub fn routes(route: &mut Router) {
             resource!(kept_records);
             resource!(monitors);
             resource!(monitors::pause).single();
+            route
+                .post("/monitors/{monitor}/check", monitors::check::store)
+                .middleware(Timeout::after(2.minutes()));
             resource!(maintenance_windows);
 
             resource!(clients);
