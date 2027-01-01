@@ -2,7 +2,7 @@
 
 Skrip, Ansible, dan Terraform bisa membaca inventaris Layer8 lewat `/api/v1` dengan token milik sendiri. Token hanya membaca. Token tidak bisa mengubah apa pun, tidak membuka halaman Layer8, dan tidak pernah melihat lebih dari pemiliknya saat itu juga.
 
-Contoh jawaban di dokumen ini diambil dari jawaban sungguhan. Jawaban lengkapnya ada di [docs/api](api), satu berkas per alamat, dan sebuah test memastikan Layer8 tetap menjawab dengan bentuk yang sama.
+Contoh jawaban di dokumen ini diambil dari jawaban sungguhan. Jawaban JSON lengkapnya ada di [docs/api](api), satu berkas per alamat, dan sebuah test memastikan Layer8 tetap menjawab dengan bentuk yang sama.
 
 ## Token
 
@@ -469,6 +469,57 @@ Bentuknya mengikuti item di atas, dengan semua nilai sebagai teks:
 
 `external` hanya menerima map datar berisi teks, jadi alamat ini untuk `external`. Untuk daftar atau bentuk bertingkat, pakai data source `http` dengan `jsondecode` di alamat lain, seperti contoh di bawah.
 
+### `GET /api/v1/ssh-config`
+
+Potongan [konfigurasi SSH](https://man.openbsd.org/ssh_config) berisi semua server yang belum `decommissioned` dan punya alamat. Jawabannya teks biasa (`text/plain`), bukan JSON.
+
+```text
+Host db-1
+    HostName 10.0.0.5
+    Port 22
+    User layer8
+
+Host web-1
+    HostName 203.0.113.10
+    Port 22
+    User deploy
+```
+
+- `Host` adalah nama server dengan aturan nama host [Ansible](#get-apiv1ansible), ditulis dengan huruf kecil semua. Nama yang sama mendapat `--<id>` dengan cara yang sama. Urutannya menurut nama itu.
+- `HostName` adalah alamat yang dipakai Layer8 sendiri untuk login lewat SSH, atau alamat pertama yang diketahui.
+- `Port` dan `User` hanya ada untuk server yang dihubungkan lewat SSH di Layer8. `User` adalah akun yang dipakai Layer8 untuk membaca server itu.
+- Server yang alamat, akun, atau port-nya berisi tanda yang punya arti lain bagi `ssh`, seperti spasi, `*`, atau `%`, tidak ikut ditulis.
+- Kunci SSH, host key, dan password tidak pernah ikut.
+
+### `GET /api/v1/prometheus-targets`
+
+Semua yang dipantau di halaman Status, dalam bentuk yang diterima [`file_sd_configs`](https://prometheus.io/docs/prometheus/latest/configuration/configuration/#file_sd_config) dan `http_sd_configs` Prometheus. Yang dijeda tidak ikut. Urutannya menurut nomor pemantauannya.
+
+<!-- example: prometheus-targets -->
+```json
+[
+  {
+    "targets": ["app.contoh.id:443"],
+    "labels": {
+      "layer8_entity_id": "1",
+      "layer8_entity_type": "subdomain",
+      "layer8_kind": "host",
+      "layer8_monitor_id": "1"
+    }
+  }
+]
+```
+
+| Kunci | Isinya |
+| --- | --- |
+| `targets` | Satu host dan port, misalnya `app.contoh.id:443` atau `[2001:db8::1]:22`. Path dan query dari alamat yang dipantau tidak ikut. |
+| `labels` | Label di bawah, semuanya teks. |
+| `layer8_monitor_id` | Nomor pemantauannya. |
+| `layer8_kind` | `host` untuk subdomain, `site` untuk alamat web yang diisi sendiri, atau `port` untuk host dan port, misalnya SSH sebuah server. |
+| `layer8_entity_type`, `layer8_entity_id` | Jenis dan nomor item-nya di inventaris. Tidak ada untuk alamat yang ditambahkan sendiri. |
+
+Database yang dicek lewat SSH tidak ikut, karena tidak punya alamat yang bisa dijangkau Prometheus. Alamat yang berisi login juga tidak ikut. Nama, alasan gagal, dan alamat lengkapnya tidak pernah ditulis.
+
 ## Contoh
 
 Contoh di bawah memakai dua variabel lingkungan:
@@ -620,4 +671,36 @@ locals {
 output "server_names" {
   value = [for server in local.servers : server.name]
 }
+```
+
+### SSH
+
+Simpan jawabannya ke berkas sendiri, lalu sebut berkas itu saat memanggil `ssh`:
+
+```shell
+curl --silent --show-error --fail-with-body -H "Authorization: Bearer $LAYER8_TOKEN" "$LAYER8_URL/api/v1/ssh-config" > ~/.ssh/layer8.conf
+ssh -F ~/.ssh/layer8.conf web-1
+```
+
+### Prometheus
+
+Prometheus bisa membacanya langsung. Target dari Layer8 menyebut apa yang dijangkau, bukan halaman metrik, jadi pakai lewat [Blackbox exporter](https://github.com/prometheus/blackbox_exporter):
+
+```yaml
+scrape_configs:
+  - job_name: layer8
+    metrics_path: /probe
+    params:
+      module: [tcp_connect]
+    http_sd_configs:
+      - url: https://layer8.example.com/api/v1/prometheus-targets
+        authorization:
+          credentials_file: /etc/prometheus/layer8_token
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: 127.0.0.1:9115
 ```

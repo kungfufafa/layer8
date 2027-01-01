@@ -587,6 +587,8 @@ async fn pages_to_walk(app: &Application, alfa: &Alfa) -> laravel::Result<Vec<St
         format!("/api/v1/topology?client={}", alfa.client.id),
         format!("/api/v1/renewals?client={}", ids["client"]),
         format!("/api/v1/ansible?client={}", alfa.client.id),
+        format!("/api/v1/ssh-config?client={}", alfa.client.id),
+        format!("/api/v1/prometheus-targets?client={}", alfa.client.id),
         "/api/v1/terraform?kind=compute_node&name=alfa-vm".to_owned(),
         format!("/api/v1/terraform?kind=client&id={}", ids["client"]),
     ]);
@@ -749,7 +751,7 @@ async fn nothing_of_another_client_can_be_changed_through_any_route(app: Applica
 /// as `<kind>_id`, `<kind>_ids`, `ids`, `entities`, `items`, `relations`, or `entity_type` with `id`.
 /// The walk refuses a route that is open to them and neither here nor in `ITEMS_ELSEWHERE`, so that
 /// whoever adds one decides.
-const USUAL_FIELDS: [&str; 50] = [
+const USUAL_FIELDS: [&str; 51] = [
     "/setup",
     "/logout",
     "/password",
@@ -799,6 +801,7 @@ const USUAL_FIELDS: [&str; 50] = [
     "/zone-checks",
     "/monitors",
     "/monitors/{monitor}/pause",
+    "/monitors/{monitor}/check",
     "/maintenance-windows",
 ];
 
@@ -5329,6 +5332,60 @@ async fn their_checks_and_monitors_reach_only_their_items(app: Application) -> l
         .json(json!({ "name": "Lain", "address": "https://www.example.com" }))
         .await
         .assert_invalid(&["address"]);
+
+    let other = create!(Monitor {
+        name: "Lain",
+        address: "https://www.example.com"
+    })
+    .await?;
+    app.post(format!("/monitors/{}/check", other.id))
+        .acting_as(&editor)
+        .await
+        .assert_not_found();
+    assert_eq!(Monitor::find_or_fail(other.id).await?.checked_at, None);
+    http.assert_not_sent(|request| request.url().contains("www.example.com"));
+    app.post(format!("/monitors/{}/check", monitor.id))
+        .acting_as(&editor)
+        .await
+        .assert_redirect();
+    assert_eq!(Monitor::find_or_fail(monitor.id).await?.status, MonitorStatus::Up);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn outages_of_another_client_crowd_out_none_of_theirs_for_the_ai(app: Application) -> laravel::Result<()> {
+    let alfa = two_clients().await?;
+    let viewer = limited_to(&alfa.client, Role::Viewer).await?;
+    let theirs = create!(Monitor {
+        name: "Alfa sehat",
+        address: "https://www.alfa.example/health"
+    })
+    .await?;
+    let other = create!(Monitor {
+        name: "Lain",
+        address: "https://www.example.com"
+    })
+    .await?;
+    let now = laravel::now().timestamp();
+    create!(Outage {
+        monitor_id: theirs.id,
+        reason: "Pernah mati lama",
+        started_at: now - 48.hours(),
+    })
+    .await?;
+    for hours in 1..=60 {
+        create!(Outage {
+            monitor_id: other.id,
+            reason: "Milik klien lain",
+            started_at: now - hours.minutes(),
+        })
+        .await?;
+    }
+
+    let answer = tool_answer(&app, &viewer, "list_monitors", json!({})).await?;
+    assert!(answer.contains("Pernah mati lama"), "{answer}");
+    assert!(!answer.contains("Milik klien lain"), "{answer}");
 
     Ok(())
 }

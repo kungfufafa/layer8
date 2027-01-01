@@ -3,7 +3,8 @@ use std::collections::HashSet;
 use laravel::model::{create, update};
 use laravel::prelude::*;
 use laravel::time::Timestamp;
-use laravel::{db, task};
+use laravel::validation::invalid;
+use laravel::{db, lang, task};
 
 use crate::actions::drop_what_is_over;
 use crate::graph::{Graph, Target, Windows};
@@ -27,7 +28,7 @@ enum Verdict {
 
 struct Check<'a> {
     target: &'a Target<'a>,
-    verdict: Verdict,
+    finding: Finding,
     certificate_expires_at: Option<Timestamp>,
 }
 
@@ -40,24 +41,17 @@ pub async fn check_monitors() -> laravel::Result<()> {
     let mut targets = graph.targets();
     targets.retain(|target| !target.monitor.is_paused);
 
-    let has_databases = targets.iter().any(|target| matches!(target.probe, Probe::Database(..)));
-    let private_key = match has_databases {
-        true => Some(SshKey::current().await?.decrypted()?),
-        false => None,
-    };
-    let prober = Prober::new(private_key);
+    let prober = prober_for(&targets).await?;
     let checks = task::map(&targets, CONCURRENCY, async |target| -> laravel::Result<_> {
-        let finding = prober.check(&target.probe).await;
-
-        Ok(Check {
-            target,
-            verdict: judge(target.monitor, finding, now),
-            certificate_expires_at: prober.certificate_expiry(&target.probe),
-        })
+        Ok(probe(&prober, target).await)
     })
     .await?;
 
-    if checks.iter().any(Check::is_new_failure) && !prober.is_online().await {
+    if checks
+        .iter()
+        .any(|check| check.verdict(now).is_new_failure(check.target.monitor))
+        && !prober.is_online().await
+    {
         tracing::warn!("nothing was recorded, because this computer has no internet");
 
         return Ok(());
@@ -66,7 +60,7 @@ pub async fn check_monitors() -> laravel::Result<()> {
     let windows = Windows::ending_after(now - 24.hours()).await?;
     let fallen_places: HashSet<&str> = checks
         .iter()
-        .filter(|check| check.is_confirmed(now))
+        .filter(|check| check.verdict(now).is_confirmed(check.target.monitor, now))
         .filter_map(|check| check.target.place.as_deref())
         .collect();
 
@@ -78,17 +72,34 @@ pub async fn check_monitors() -> laravel::Result<()> {
             .as_deref()
             .is_some_and(|place| fallen_places.contains(place));
 
-        let is_planned = match &check.verdict {
-            Verdict::Failing { since, .. } => {
-                graph.is_muted(&windows, &[graph.watched_by(check.target.monitor)], *since)
-            }
-            _ => false,
-        };
-
-        record(check, now, check.is_confirmed(now) || has_fallen_neighbor, is_planned).await?;
+        record(check, &graph, &windows, now, has_fallen_neighbor).await?;
     }
 
     Ok(())
+}
+
+/// Checks one monitor now, as the schedule would, and returns whether that told how it does. Alerts are left to
+/// the schedule, which decides them from what is recorded here.
+pub async fn check_monitor(monitor: &Monitor) -> laravel::Result<bool> {
+    let now = laravel::now().timestamp();
+    let graph = Graph::load().await?;
+    let mut targets = graph.targets();
+    targets.retain(|target| target.monitor.id == monitor.id);
+    let Some(target) = targets.first() else {
+        invalid!(monitor => lang::get!("There is nothing left to check here."));
+    };
+    if target.monitor.is_paused {
+        invalid!(monitor => lang::get!("This check is paused. Resume it first."));
+    }
+
+    let prober = prober_for(&targets).await?;
+    let check = probe(&prober, target).await;
+    if matches!(check.verdict(now), Verdict::Failing { .. }) && !prober.is_online().await {
+        return Ok(false);
+    }
+    let windows = Windows::ending_after(now - 24.hours()).await?;
+
+    record(&check, &graph, &windows, now, false).await
 }
 
 pub async fn forget_old_checks() -> laravel::Result<()> {
@@ -122,7 +133,25 @@ pub async fn add_monitors() -> laravel::Result<()> {
     Ok(())
 }
 
-fn judge(monitor: &Monitor, finding: Finding, now: Timestamp) -> Verdict {
+async fn prober_for(targets: &[Target<'_>]) -> laravel::Result<Prober> {
+    let has_databases = targets.iter().any(|target| matches!(target.probe, Probe::Database(..)));
+    let private_key = match has_databases {
+        true => Some(SshKey::current().await?.decrypted()?),
+        false => None,
+    };
+
+    Ok(Prober::new(private_key))
+}
+
+async fn probe<'a>(prober: &Prober, target: &'a Target<'a>) -> Check<'a> {
+    Check {
+        target,
+        finding: prober.check(&target.probe).await,
+        certificate_expires_at: prober.certificate_expiry(&target.probe),
+    }
+}
+
+fn judge(monitor: &Monitor, finding: &Finding, now: Timestamp) -> Verdict {
     let reason = match finding {
         Finding::Answered(answer) => match answer.status {
             Some(status) if !monitor.accepts(status) => explain_status(status),
@@ -133,7 +162,7 @@ fn judge(monitor: &Monitor, finding: Finding, now: Timestamp) -> Verdict {
                 };
             }
         },
-        Finding::Silent(reason) => reason,
+        Finding::Silent(reason) => reason.clone(),
         Finding::Unclear => return Verdict::Unclear,
     };
 
@@ -147,87 +176,112 @@ fn judge(monitor: &Monitor, finding: Finding, now: Timestamp) -> Verdict {
 }
 
 impl Check<'_> {
-    fn is_new_failure(&self) -> bool {
-        self.target.monitor.status == MonitorStatus::Up && matches!(self.verdict, Verdict::Failing { .. })
-    }
-
-    fn is_confirmed(&self, now: Timestamp) -> bool {
-        self.is_new_failure()
-            && matches!(&self.verdict, Verdict::Failing { since, .. } if *since + CONFIRM_AFTER_SECONDS.seconds() <= now)
+    fn verdict(&self, now: Timestamp) -> Verdict {
+        judge(self.target.monitor, &self.finding, now)
     }
 }
 
-/// An outage that begins in a maintenance window is planned.
-async fn record(check: &Check<'_>, now: Timestamp, is_down: bool, is_planned: bool) -> laravel::Result<()> {
-    let mut monitor = check.target.monitor.clone();
-    let certificate_expires_at = check.certificate_expires_at.or(monitor.certificate_expires_at);
-
-    match &check.verdict {
-        Verdict::Unclear => {}
-        Verdict::Working { status, response_ms } => {
-            let is_change = monitor.status != MonitorStatus::Up;
-            let usual_status = status.filter(|status| *status >= 400);
-
-            MonitorHour::count(monitor.id, now, Some(*response_ms)).await?;
-
-            if monitor.status == MonitorStatus::Down {
-                let ongoing = Outage::query()
-                    .filter(Outage::monitor_id.eq(monitor.id))
-                    .filter(Outage::ended_at.is_null());
-
-                db::transaction(async move |_| {
-                    update!(ongoing { ended_at: now }).await?;
-                    drop_what_is_over().await
-                })
-                .await?;
-            }
-
-            update!(monitor {
-                status: MonitorStatus::Up,
-                usual_status,
-                changed_at: if is_change { Some(now) } else { monitor.changed_at },
-                checked_at: now,
-                failing_since: None,
-                failure: None,
-                response_ms: *response_ms,
-                certificate_expires_at,
-            })
-            .await?;
-        }
-        Verdict::Failing { reason, since } => {
-            let is_change = monitor.status == MonitorStatus::Up && is_down;
-
-            if monitor.status != MonitorStatus::Pending {
-                MonitorHour::count(monitor.id, now, None).await?;
-            }
-
-            if is_change {
-                let monitor_id = monitor.id;
-                db::transaction(async move |_| {
-                    create!(Outage {
-                        monitor_id,
-                        reason,
-                        started_at: *since,
-                        is_planned,
-                    })
-                    .await?;
-                    drop_what_is_over().await
-                })
-                .await?;
-            }
-
-            update!(monitor {
-                status: if is_change { MonitorStatus::Down } else { monitor.status },
-                changed_at: if is_change { Some(*since) } else { monitor.changed_at },
-                checked_at: now,
-                failing_since: *since,
-                failure: reason,
-                response_ms: None,
-                certificate_expires_at,
-            })
-            .await?;
-        }
+impl Verdict {
+    fn is_new_failure(&self, monitor: &Monitor) -> bool {
+        monitor.status == MonitorStatus::Up && matches!(self, Self::Failing { .. })
     }
 
-    Ok(())
+    fn is_confirmed(&self, monitor: &Monitor, now: Timestamp) -> bool {
+        self.is_new_failure(monitor)
+            && matches!(self, Self::Failing { since, .. } if *since + CONFIRM_AFTER_SECONDS.seconds() <= now)
+    }
+}
+
+/// Records what a check found and returns whether it told how the monitor does. The monitor is read again under
+/// a lock and judged as it is then, so that two checks at once don't both begin or end an outage. What was
+/// paused, removed, or pointed elsewhere meanwhile keeps its state, and so does what a later check recorded.
+async fn record(
+    check: &Check<'_>,
+    graph: &Graph,
+    windows: &Windows,
+    now: Timestamp,
+    has_fallen_neighbor: bool,
+) -> laravel::Result<bool> {
+    let seen = check.target.monitor;
+
+    db::transaction(async |_| {
+        let current = Monitor::query()
+            .filter(Monitor::id.eq(seen.id))
+            .lock_for_update()
+            .first()
+            .await?;
+        let Some(mut monitor) = current.filter(|monitor| !monitor.is_paused && monitor.address == seen.address) else {
+            return Ok(false);
+        };
+        if monitor.checked_at != seen.checked_at && monitor.checked_at.is_some_and(|checked_at| checked_at > now) {
+            return Ok(true);
+        }
+        let certificate_expires_at = check.certificate_expires_at.or(monitor.certificate_expires_at);
+        let verdict = judge(&monitor, &check.finding, now);
+        let is_down = verdict.is_confirmed(&monitor, now) || has_fallen_neighbor;
+
+        match verdict {
+            Verdict::Unclear => return Ok(false),
+            Verdict::Working { status, response_ms } => {
+                let is_change = monitor.status != MonitorStatus::Up;
+                let usual_status = status.filter(|status| *status >= 400);
+
+                MonitorHour::count(monitor.id, now, Some(response_ms)).await?;
+
+                if monitor.status == MonitorStatus::Down {
+                    let ongoing = Outage::query()
+                        .filter(Outage::monitor_id.eq(monitor.id))
+                        .filter(Outage::ended_at.is_null());
+
+                    update!(ongoing { ended_at: now }).await?;
+                    drop_what_is_over().await?;
+                }
+
+                update!(monitor {
+                    status: MonitorStatus::Up,
+                    usual_status,
+                    changed_at: if is_change { Some(now) } else { monitor.changed_at },
+                    checked_at: now,
+                    failing_since: None,
+                    failure: None,
+                    response_ms,
+                    certificate_expires_at,
+                })
+                .await?;
+            }
+            Verdict::Failing { reason, since } => {
+                let is_change = monitor.status == MonitorStatus::Up && is_down;
+
+                if monitor.status != MonitorStatus::Pending {
+                    MonitorHour::count(monitor.id, now, None).await?;
+                }
+
+                if is_change {
+                    create!(Outage {
+                        monitor_id: monitor.id,
+                        reason: &reason,
+                        started_at: since,
+                        // One that begins in a maintenance window is planned...
+                        is_planned: graph.is_muted(windows, &[graph.watched_by(&monitor)], since),
+                    })
+                    .await?;
+                    drop_what_is_over().await?;
+                }
+
+                update!(monitor {
+                    status: if is_change { MonitorStatus::Down } else { monitor.status },
+                    changed_at: if is_change { Some(since) } else { monitor.changed_at },
+                    checked_at: now,
+                    failing_since: since,
+                    failure: reason,
+                    response_ms: None,
+                    certificate_expires_at,
+                })
+                .await?;
+            }
+        }
+
+        Ok(true)
+    })
+    .await
 }

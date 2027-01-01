@@ -1,0 +1,27 @@
+[
+    {
+        "targets": ["app.contoh.id:443"],
+        "labels": {
+            "layer8_entity_id": "1",
+            "layer8_entity_type": "subdomain",
+            "layer8_kind": "host",
+            "layer8_monitor_id": "1"
+        }
+    },
+    {
+        "targets": ["203.0.113.10:22"],
+        "labels": {
+            "layer8_entity_id": "1",
+            "layer8_entity_type": "compute_node",
+            "layer8_kind": "port",
+            "layer8_monitor_id": "2"
+        }
+    },
+    {
+        "targets": ["status.example.com:443"],
+        "labels": {
+            "layer8_kind": "site",
+            "layer8_monitor_id": "3"
+        }
+    }
+]

@@ -24,7 +24,7 @@ const OWN: [&str; 8] = [
 
 /// What editors may change besides: the inventory, and what Layer8 finds out about it. None of it
 /// changes anything outside Layer8 or shows a login that Layer8 keeps.
-const INVENTORY: [&str; 44] = [
+const INVENTORY: [&str; 45] = [
     "/domains",
     "/subdomains",
     "/dns-records",
@@ -66,6 +66,7 @@ const INVENTORY: [&str; 44] = [
     "/zone-checks",
     "/monitors",
     "/monitors/{monitor}/pause",
+    "/monitors/{monitor}/check",
     "/maintenance-windows",
     "/evaluations",
     "/findings/{finding}/dismissal",
@@ -93,13 +94,15 @@ const EDITOR_PAGES: [&str; 2] = ["/imports", "/paths"];
 
 /// What a token may read, for scripts, Ansible, and Terraform: the inventory as its owner sees it. A
 /// token opens no page and changes nothing, and a login opens none of these.
-pub(super) const WITH_A_TOKEN: [&str; 6] = [
+pub(super) const WITH_A_TOKEN: [&str; 8] = [
     "/api/v1/inventory",
     "/api/v1/problems",
     "/api/v1/topology",
     "/api/v1/renewals",
     "/api/v1/ansible",
     "/api/v1/terraform",
+    "/api/v1/ssh-config",
+    "/api/v1/prometheus-targets",
 ];
 
 #[laravel::input]

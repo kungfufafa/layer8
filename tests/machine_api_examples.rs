@@ -11,7 +11,7 @@ use app::http::handlers::api::relation_name;
 use app::models::{
     ApiToken, App, BillingCycle, Certificate, Client, ComputeCategory, ComputeNode, DataResource, DataStore,
     Deployment, DnsRecord, Domain, EntityKey, EntityType, Environment, EnvironmentClass, Exposure, ExternalService,
-    Hop, HopCategory, HopListener, HopRule, HostType, Ip, Lifecycle, Network, Ownership, Person, Policy,
+    Hop, HopCategory, HopListener, HopRule, HostType, Ip, Lifecycle, Monitor, Network, Ownership, Person, Policy,
     PolicyAttachment, Process, Project, Provider, RelationType, ServerConnection, ServiceKind, Source, Subdomain,
     Subscription, SyncFailure, Team, TlsMode, User, Workload,
 };
@@ -24,13 +24,14 @@ use laravel::time::civil::Date;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-const ANSWERS: [(&str, &str); 6] = [
+const ANSWERS: [(&str, &str); 7] = [
     ("inventory", "/api/v1/inventory?per_page=1000"),
     ("problems", "/api/v1/problems"),
     ("topology", "/api/v1/topology"),
     ("renewals", "/api/v1/renewals"),
     ("ansible", "/api/v1/ansible"),
     ("terraform", "/api/v1/terraform?kind=compute_node&name=web-1"),
+    ("prometheus-targets", "/api/v1/prometheus-targets"),
 ];
 
 fn day(text: &str) -> laravel::Result<Date> {
@@ -307,6 +308,19 @@ async fn every_kind() -> laravel::Result<()> {
     relate(&domain, RelationType::DnsHostedAt, &provider).await?;
     relate(&subscription, RelationType::Covers, &server).await?;
     relate(&subscription, RelationType::Covers, &certificate).await?;
+    create!(Monitor {
+        subdomain_id: subdomain.id
+    })
+    .await?;
+    create!(Monitor {
+        compute_node_id: server.id
+    })
+    .await?;
+    create!(Monitor {
+        name: "Halaman status",
+        address: "https://status.example.com/up",
+    })
+    .await?;
 
     Ok(())
 }
@@ -479,7 +493,7 @@ fn the_snippets_of_the_document_fit_its_examples() -> laravel::Result<()> {
         );
         checked += 1;
     }
-    assert!(checked >= 6, "{checked}");
+    assert!(checked >= 7, "{checked}");
     Ok(())
 }
 
