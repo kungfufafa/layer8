@@ -16,6 +16,7 @@ import {
     DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from '@/components/ui/input-group';
+import { useChatPanel } from '@/hooks/use-chat-panel';
 import { useRole } from '@/hooks/use-role';
 import type { AiConnection } from '@/types/evaluations';
 
@@ -32,17 +33,29 @@ interface Props {
     onStop: () => void;
 }
 
+const addBelow = (typed: string, text: string) => (typed.trim() ? `${typed.trimEnd()}\n\n${text}` : text);
+
 export function ChatComposer({ isOpen, connections, connection, isAnswering, onPick, onSetUp, onSend, onStop }: Props) {
     const [text, setText] = useState('');
     const [refusal, setRefusal] = useState<string | null>(null);
+    const { draft } = useChatPanel();
+    const [takenDraft, setTakenDraft] = useState<typeof draft>(null);
     const input = useRef<HTMLTextAreaElement>(null);
     const canSend = !isAnswering && text.trim() !== '';
 
+    if (draft && draft !== takenDraft) {
+        setTakenDraft(draft);
+        setText(addBelow(text, draft.text));
+    }
+
     useEffect(() => {
-        if (isOpen) {
-            input.current?.focus();
+        const field = input.current;
+
+        if (isOpen && field) {
+            field.focus();
+            field.setSelectionRange(field.value.length, field.value.length);
         }
-    }, [isOpen]);
+    }, [isOpen, draft]);
 
     const send = async () => {
         if (!canSend) {

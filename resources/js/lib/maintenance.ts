@@ -1,4 +1,6 @@
-import type { MaintenanceWindow, WindowState } from '@/types/maintenance';
+import { keyOf } from '@/lib/inventory';
+import type { EntityKey, Listing } from '@/types/inventory';
+import type { MaintenanceWindow, WindowState, WindowTargetType } from '@/types/maintenance';
 
 const pad = (number: number) => String(number).padStart(2, '0');
 
@@ -65,3 +67,37 @@ const momentFormat = new Intl.DateTimeFormat('id', {
 
 /** A moment with its day and the name of its time zone, which tells an hour that happens twice apart. */
 export const formatMoment = (at: Date) => momentFormat.format(at);
+
+const targetTypes: WindowTargetType[] = ['client', 'project', 'compute_node'];
+
+/**
+ * What a window for an item is for: the item itself where that is possible, or else the only project that it's in.
+ * Otherwise it's left open, because a guess would mute the wrong things.
+ */
+export function windowTargetOf(entity: EntityKey | null, find: (key: EntityKey) => Listing | undefined) {
+    if (!entity) {
+        return undefined;
+    }
+    if (targetTypes.some((type) => type === entity.entity_type)) {
+        return keyOf(entity);
+    }
+
+    const projects = find(entity)?.projects ?? [];
+
+    return projects.length === 1 ? keyOf({ entity_type: 'project', id: projects[0] }) : undefined;
+}
+
+/** How long the server lets a reason be. */
+const LONGEST_REASON = 500;
+
+/** Links to the form for a new window, filled in, with the way back to where it was asked for. */
+export function windowHref({ target, reason, back }: { target?: string; reason: string; back: string }) {
+    const query = new URLSearchParams({
+        ...(target && { target }),
+        // By character, so that an emoji at the end isn't cut in half.
+        reason: Array.from(reason).slice(0, LONGEST_REASON).join(''),
+        back,
+    });
+
+    return `/maintenance-windows?add&${query}`;
+}

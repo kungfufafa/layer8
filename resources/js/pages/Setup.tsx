@@ -34,7 +34,7 @@ export default function Setup() {
             >
                 <div className="flex flex-col gap-1">
                     <h2 className="font-medium">Buat akun pertama</h2>
-                    <p className="text-sm text-muted-foreground">
+                    <p className="text-sm text-foreground-secondary">
                         Layer8 belum punya akun. Isi data di bawah untuk mulai memakai aplikasi ini.
                     </p>
                 </div>

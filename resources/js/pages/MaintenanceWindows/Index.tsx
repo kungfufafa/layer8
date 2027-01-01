@@ -1,6 +1,6 @@
-import { router } from '@inertiajs/react';
+import { router, usePage } from '@inertiajs/react';
 import { IconDotsVertical, IconPencil, IconPlayerStop, IconPlus, IconTool, IconTrash } from '@tabler/icons-react';
-import { useState } from 'react';
+import { type ComponentProps, useEffect, useState } from 'react';
 
 import { WindowForm } from '@/components/maintenance/window-form';
 import { Page, Section, Sections } from '@/components/page';
@@ -17,6 +17,7 @@ import { useNow } from '@/hooks/use-now';
 import { useRole } from '@/hooks/use-role';
 import { formatDateTime, zoneName } from '@/lib/inventory';
 import { reachNote, stateOf, targetLabel } from '@/lib/maintenance';
+import { pathOf, queryOf } from '@/lib/navigation';
 import type { MaintenanceWindow, WindowState, WindowTargets } from '@/types/maintenance';
 
 interface Props {
@@ -28,15 +29,35 @@ interface Props {
 
 const kinds = { client: 'Klien', project: 'Project', compute_node: 'Server' };
 
+/** What the form is open for: a window to change, or else a new one, which a link may have filled in. */
+type OpenForm = Pick<ComponentProps<typeof WindowForm>, 'changing' | 'suggested'>;
+
+/** The form that a link such as `?add&target=project:3&reason=...` opens. */
+function askedFor(url: string): OpenForm | null {
+    const query = queryOf(url);
+
+    return query.has('add')
+        ? { suggested: { target: query.get('target') ?? undefined, reason: query.get('reason') ?? undefined } }
+        : null;
+}
+
 export default function Index({ windows, targets, can_mute_everything, longest_days }: Props) {
     const now = useNow();
     const { canEdit } = useRole();
-    const [editing, setEditing] = useState<MaintenanceWindow | 'new' | null>(null);
+    const { url } = usePage();
     const canAdd = can_mute_everything || Object.values(targets).some((choices) => choices.length > 0);
+    const [form, setForm] = useState(() => (canAdd ? askedFor(url) : null));
     const inState = (state: WindowState) => windows.filter((window) => stateOf(window, now) === state);
     const list = (state: WindowState, empty: string) => (
-        <WindowList windows={inState(state)} state={state} empty={empty} onEdit={setEditing} />
+        <WindowList windows={inState(state)} state={state} empty={empty} onEdit={(changing) => setForm({ changing })} />
     );
+
+    // Otherwise the form would open again after going back or reloading...
+    useEffect(() => {
+        if (form) {
+            router.replace({ url: pathOf(url), preserveState: true, preserveScroll: true });
+        }
+    }, []);
 
     return (
         <Page
@@ -44,7 +65,7 @@ export default function Index({ windows, targets, can_mute_everything, longest_d
             title="Pemeliharaan"
             actions={
                 canAdd && (
-                    <Button size="sm" onClick={() => setEditing('new')}>
+                    <Button size="sm" onClick={() => setForm({})}>
                         <IconPlus /> Tambah
                     </Button>
                 )
@@ -64,13 +85,13 @@ export default function Index({ windows, targets, can_mute_everything, longest_d
                     {list('over', 'Belum ada yang selesai.')}
                 </Section>
             </Sections>
-            {editing && (
+            {form && (
                 <WindowForm
-                    changing={editing === 'new' ? undefined : editing}
+                    {...form}
                     targets={targets}
                     canMuteEverything={can_mute_everything}
                     longestDays={longest_days}
-                    onClose={() => setEditing(null)}
+                    onClose={() => setForm(null)}
                 />
             )}
         </Page>

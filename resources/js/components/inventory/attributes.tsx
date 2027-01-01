@@ -121,6 +121,7 @@ function FieldText({ field, item }: { field: Field; item: Item }) {
 interface AttributeProps {
     item: Item;
     attribute: Attribute;
+    /** How many links a table cell has room for. A panel shows them all, and a dash for what is blank. */
     limit?: number;
 }
 
@@ -149,7 +150,11 @@ export function AttributeValue({ item, attribute, limit }: AttributeProps) {
         return <Unknown>Tidak berlaku</Unknown>;
     }
 
-    return attribute.tracked && <Unknown />;
+    if (attribute.tracked) {
+        return <Unknown />;
+    }
+
+    return limit === undefined && '-';
 }
 
 export function CostText({ cost: { monthly, unpriced } }: { cost: Cost }) {

@@ -97,6 +97,7 @@ export function AppSidebar() {
                             >
                                 <IconSparkles />
                                 Tanya AI
+                                <Kbd className="ml-auto">⌘J</Kbd>
                             </SidebarMenuButton>
                         </SidebarMenuItem>
                         <ScopePicker />

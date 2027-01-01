@@ -15,6 +15,7 @@ import {
     IconTrash,
 } from '@tabler/icons-react';
 
+import { CopyButton } from '@/components/copy-block';
 import { AttributeValue, iconOf } from '@/components/inventory/attributes';
 import { EntityChip, EntityChips } from '@/components/inventory/entity-chip';
 import { EntityIcon } from '@/components/inventory/entity-icon';
@@ -34,8 +35,11 @@ import { useRole } from '@/hooks/use-role';
 import { useScope } from '@/hooks/use-scope';
 import { connections, entities } from '@/lib/entities';
 import { formatDate, formatDateTime, keyOf, splitTags } from '@/lib/inventory';
-import { isShown, valueOf } from '@/lib/items';
+import { isShown, textOf, valueOf } from '@/lib/items';
 import type { EntityKey, EntityType, Item, Problem } from '@/types/inventory';
+
+/** The field that holds the title without what a list adds to it, such as the network of an IP. */
+const copiedTitles: Partial<Record<EntityType, string>> = { domain: 'name', subdomain: 'hostname', ip: 'address' };
 
 function groupRelated(type: EntityType, item: Item) {
     const { fields, links } = entities[type];
@@ -90,7 +94,9 @@ export function ItemPanel({ type, item, problems, onEdit, onDelete, onClose }: P
     const relatedCount = related.reduce((count, [, keys]) => count + keys.length, 0);
     const tags = splitTags(item.values.tags);
     const values = Object.fromEntries(fields.map((field) => [field.name, valueOf(item, field)]));
-    const { trace, care, specs } = item.facts ?? {};
+    const { trace, care, specs, connection } = item.facts ?? {};
+    const copiedTitle = textOf(values[copiedTitles[type] ?? '']);
+    const publicIp = connection ? '' : textOf(values.recorded_public_ip);
 
     const additions = [
         ...Object.entries(children).map(([child, field]) => ({
@@ -114,6 +120,7 @@ export function ItemPanel({ type, item, problems, onEdit, onDelete, onClose }: P
                     <h2 className="truncate text-sm font-medium" title={item.label}>
                         {item.label}
                     </h2>
+                    {copiedTitle && <CopyButton label={`Salin ${copiedTitle}`} text={copiedTitle} />}
                     <LifecycleStatus lifecycle={item.values.lifecycle} className="ml-auto" />
                 </>
             }
@@ -163,6 +170,9 @@ export function ItemPanel({ type, item, problems, onEdit, onDelete, onClose }: P
                                     }
                                 >
                                     <AttributeValue item={item} attribute={attribute} />
+                                    {publicIp && 'name' in attribute && attribute.name === 'recorded_public_ip' && (
+                                        <CopyButton label="Salin IP publik" text={publicIp} />
+                                    )}
                                 </Row>
                             );
                         })}

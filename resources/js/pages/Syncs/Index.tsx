@@ -153,9 +153,13 @@ function Connections({ connections }: { connections: ServerConnection[] }) {
 }
 
 function AllSettled({ wasRead }: { wasRead: boolean }) {
+    const { canEdit } = useRole();
+
     if (!wasRead) {
         return (
-            <p className="text-center text-muted-foreground">Belum pernah dicek. Klik “Cek sekarang” untuk mulai.</p>
+            <p className="text-center text-muted-foreground">
+                Belum pernah dicek. {canEdit ? 'Klik “Cek sekarang” untuk mulai.' : 'Nanti dicek otomatis tiap jam.'}
+            </p>
         );
     }
 

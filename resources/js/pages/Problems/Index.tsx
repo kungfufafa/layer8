@@ -4,6 +4,7 @@ import { useMemo, useRef, useState } from 'react';
 
 import { OperationalLinks } from '@/components/inventory/operational-links';
 import { ProblemAction } from '@/components/inventory/problem-action';
+import { ProblemMenu } from '@/components/inventory/problem-menu';
 import { EntityChip } from '@/components/inventory/entity-chip';
 import { AdminProblems, SeverityIcon } from '@/components/inventory/problem-list';
 import { Interruptions } from '@/components/interruptions';
@@ -132,7 +133,10 @@ export default function Index({ problems, interruptions, admin_problems }: Props
                                     className="mt-1"
                                 />
                             </div>
-                            <ProblemAction problem={problem} className="ml-auto" />
+                            <div className="ml-auto flex shrink-0 items-start gap-1">
+                                <ProblemAction problem={problem} />
+                                <ProblemMenu problem={problem} />
+                            </div>
                         </div>
                     );
                 },
