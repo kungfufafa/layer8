@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 
 import { DataTableFilter } from '@/components/ui/data-table';
+import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 
 function Filter() {
     const [text, setText] = useState('');
@@ -20,6 +21,22 @@ describe('DataTableFilter', () => {
         expect(fireEvent.keyDown(document.body, { key: '/' })).toBe(false);
         expect(document.activeElement).toBe(input);
         expect(input.getAttribute('aria-keyshortcuts')).toBe('/');
+    });
+
+    it('stays as it is behind an open dialog', () => {
+        render(
+            <>
+                <Filter />
+                <Dialog open>
+                    <DialogContent>
+                        <DialogTitle>Ubah monitor</DialogTitle>
+                    </DialogContent>
+                </Dialog>
+            </>,
+        );
+
+        expect(fireEvent.keyDown(document.body, { key: '/' })).toBe(true);
+        expect(document.activeElement).not.toBe(screen.getByLabelText('Saring'));
     });
 
     it('lets a slash be typed once it has the focus', () => {

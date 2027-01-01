@@ -49,15 +49,14 @@ export function incidentOfProblem(
     };
 }
 
-/** What is wrong with a monitor, or nothing when its last check went well. */
+/** What is wrong with a monitor, or nothing while it is up or paused, when an old failure can still be there. */
 export function incidentOfMonitor(monitor: WatchedMonitor): Incident | null {
     const { id, name, place, failure, failing_since, runbook_url, incident_url } = monitor;
+    const state = stateOf(monitor);
 
-    if (!failure) {
+    if (!failure || state === 'paused' || state === 'up') {
         return null;
     }
-
-    const state = stateOf(monitor);
 
     return {
         mark: marks[state === 'down' ? 'error' : 'warning'],

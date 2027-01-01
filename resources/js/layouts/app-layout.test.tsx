@@ -1,9 +1,11 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 
+import { ChatComposer } from '@/components/chat/chat-composer';
 import { IncidentItems } from '@/components/incident-items';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { AppLayout } from '@/layouts/app-layout';
+import type { AiConnection } from '@/types/evaluations';
 
 const mock = vi.hoisted(() => ({ send: vi.fn() }));
 
@@ -12,9 +14,8 @@ vi.mock('@inertiajs/react', async (original) => ({
     usePage: () => ({ url: '/monitors', props: { user: { role: 'viewer', closed: [] } } }),
 }));
 vi.mock('@/components/app-sidebar', () => ({ AppSidebar: () => null }));
-vi.mock('@/components/chat/chat-panel', async () => {
-    const { ChatComposer } = await import('@/components/chat/chat-composer');
-    const connection = { id: 1, name: 'Claude', model: 'claude' } as Parameters<typeof ChatComposer>[0]['connection'];
+vi.mock('@/components/chat/chat-panel', () => {
+    const connection = { id: 1, name: 'Claude', model: 'claude' } as AiConnection;
 
     return {
         default: ({ isOpen }: { isOpen: boolean }) => (
@@ -48,7 +49,7 @@ afterEach(() => {
     vi.unstubAllGlobals();
 });
 
-function Layout() {
+function Layout({ hasDialog = false }: { hasDialog?: boolean }) {
     return (
         <AppLayout>
             {['app.example.com mati', 'db-1 mati'].map((question) => (
@@ -59,9 +60,11 @@ function Layout() {
                     </DropdownMenuContent>
                 </DropdownMenu>
             ))}
-            <div role="dialog">
-                <button type="button">Simpan</button>
-            </div>
+            {hasDialog && (
+                <div role="dialog">
+                    <button type="button">Simpan</button>
+                </div>
+            )}
         </AppLayout>
     );
 }
@@ -121,15 +124,12 @@ describe('the shortcut for the chat', () => {
         expect(message.closest('aside')!.hidden).toBe(true);
     });
 
-    it('leaves the chat closed when a dialog is in use', () => {
-        render(<Layout />);
+    it('leaves the chat closed when a dialog is open, wherever the focus is', () => {
+        render(<Layout hasDialog />);
 
-        const isLeftAlone = fireEvent.keyDown(screen.getByRole('button', { name: 'Simpan' }), {
-            key: 'j',
-            ctrlKey: true,
-        });
-
-        expect(isLeftAlone).toBe(true);
+        for (const target of [screen.getByRole('button', { name: 'Simpan' }), document.body]) {
+            expect(fireEvent.keyDown(target, { key: 'j', ctrlKey: true })).toBe(true);
+        }
         expect(screen.queryByLabelText('Pesan')).toBeNull();
     });
 });

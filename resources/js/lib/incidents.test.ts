@@ -86,6 +86,13 @@ describe('incidentOfMonitor', () => {
         expect(incidentOfMonitor({ ...monitor, status: 'up', failing_since: null, failure: null })).toBeNull();
     });
 
+    it('is nothing while it is paused, or after it, when the failure from before is still there', () => {
+        const stale = { ...monitor, failing_since: null };
+
+        expect(incidentOfMonitor({ ...stale, is_paused: true })).toBeNull();
+        expect(incidentOfMonitor({ ...stale, status: 'up' })).toBeNull();
+    });
+
     it('does not call something down that is still being checked again', () => {
         const incident = incidentOfMonitor({ ...monitor, status: 'up' })!;
 

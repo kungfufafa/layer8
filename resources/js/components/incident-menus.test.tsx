@@ -177,6 +177,18 @@ describe('MonitorMenu', () => {
         ]);
     });
 
+    it.each([
+        ['paused', { ...down, is_paused: true, failing_since: null }],
+        ['up again', { ...down, status: 'up', failing_since: null }],
+    ] as [string, WatchedMonitor][])('leaves an old failure out of one that is %s', async (_state, monitor) => {
+        expect(await itemsOf(<MonitorMenu monitor={monitor} />)).not.toContain('Salin ringkasan');
+        const query = queryOf(item('Buat pemeliharaan').getAttribute('href')!);
+        expect(query.get('reason')).toBe('Pemeliharaan app.example.com');
+
+        fireEvent.click(item('Tanya AI'));
+        expect(mock.askAbout).toHaveBeenCalledWith('Seberapa sering app.example.com mati belakangan ini?');
+    });
+
     it('asks the AI about what is wrong, without sending it', async () => {
         await itemsOf(<MonitorMenu monitor={down} />);
         fireEvent.click(item('Tanya AI'));
@@ -211,6 +223,41 @@ describe('MonitorMenu', () => {
             options.onFinish();
         });
         expect(trigger().getAttribute('aria-busy')).toBe('false');
+    });
+
+    it('checks once at a time when it is both in the list and in the panel', async () => {
+        render(
+            <>
+                <MonitorMenu monitor={up} />
+                <MonitorMenu monitor={up} />
+                <MonitorMenu monitor={{ ...up, id: 10, name: 'db-1' }} />
+            </>,
+        );
+        const [inList, inPanel] = screen.getAllByRole('button', { name: 'Aksi untuk app.example.com' });
+        const another = screen.getByRole('button', { name: 'Aksi untuk db-1' });
+        const clickCheck = async (menu: HTMLElement) => {
+            fireEvent.click(menu);
+            fireEvent.click(await screen.findByRole('menuitem', { name: /^(Cek sekarang|Mengecek\.\.\.)$/ }));
+        };
+
+        await clickCheck(inList);
+        const { onStart, onFinish } = mock.post.mock.calls[0][2];
+        act(() => {
+            onStart();
+        });
+        expect(inList.getAttribute('aria-busy')).toBe('true');
+        expect(inPanel.getAttribute('aria-busy')).toBe('true');
+        expect(another.getAttribute('aria-busy')).toBe('false');
+
+        await clickCheck(inPanel);
+        expect(mock.post).toHaveBeenCalledTimes(1);
+
+        act(() => {
+            onFinish();
+        });
+        expect(inPanel.getAttribute('aria-busy')).toBe('false');
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Cek sekarang' }));
+        expect(mock.post).toHaveBeenCalledTimes(2);
     });
 
     it('says why the server refused to check', async () => {

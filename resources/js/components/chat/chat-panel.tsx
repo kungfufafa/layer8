@@ -5,6 +5,7 @@ import { Fragment, useEffect, useState } from 'react';
 
 import { ChatComposer } from '@/components/chat/chat-composer';
 import { ChatAnswer, ChatQuestion } from '@/components/chat/chat-turn';
+import { CopyBlock } from '@/components/copy-block';
 import { ConnectionForm } from '@/components/evaluations/connection-form';
 import {
     AlertDialog,
@@ -33,6 +34,7 @@ import {
     MessageScrollerViewport,
 } from '@/components/ui/message-scroller';
 import { useChat } from '@/hooks/use-chat';
+import { useChatPanel } from '@/hooks/use-chat-panel';
 import { useDirectory } from '@/hooks/use-directory';
 import { useRole } from '@/hooks/use-role';
 import { formatDateTime } from '@/lib/inventory';
@@ -278,6 +280,7 @@ function aboutItem({ entity_type }: EntityKey, name: string) {
 
 function NotConnected({ onConnect }: { onConnect: () => void }) {
     const { isAdmin } = useRole();
+    const { draft } = useChatPanel();
 
     return (
         <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
@@ -291,6 +294,12 @@ function NotConnected({ onConnect }: { onConnect: () => void }) {
                 <Button size="sm" onClick={onConnect}>
                     Hubungkan AI
                 </Button>
+            )}
+            {draft && (
+                <div className="flex w-full flex-col gap-1.5 text-left">
+                    <p className="text-xs text-muted-foreground">Pertanyaan Anda belum terkirim</p>
+                    <CopyBlock label="Pertanyaan Anda" text={draft.text} />
+                </div>
             )}
         </div>
     );

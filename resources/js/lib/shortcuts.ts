@@ -1,14 +1,17 @@
 const dialogs = '[role="dialog"], [role="alertdialog"]';
 
 /** Where a key types or picks something, so that it can't be a shortcut. */
-const takesKeys = `input, textarea, select, [contenteditable]:not([contenteditable="false"]), ${dialogs}, [role="menu"], [role="listbox"], [cmdk-root]`;
+const takesKeys =
+    'input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="menu"], [role="listbox"], [cmdk-root]';
 
-const isInside = ({ target }: KeyboardEvent, selector: string) =>
-    target instanceof Element && target.closest(selector) !== null;
+const isTaken = ({ target }: KeyboardEvent) => target instanceof Element && target.closest(takesKeys) !== null;
+
+/** Looks at the whole page, because the focus can be outside the dialog that covers it. */
+const hasOpenDialog = () => typeof document !== 'undefined' && document.querySelector(dialogs) !== null;
 
 /** Whether a key opens or closes the chat: ⌘J or Ctrl+J, unless a list already moved down with it. */
 export function isChatShortcut(event: KeyboardEvent) {
-    const { key, metaKey, ctrlKey, shiftKey, altKey, repeat, defaultPrevented } = event;
+    const { key, metaKey, ctrlKey, shiftKey, altKey, repeat, isComposing, defaultPrevented } = event;
 
     return (
         key.toLowerCase() === 'j' &&
@@ -16,8 +19,9 @@ export function isChatShortcut(event: KeyboardEvent) {
         !shiftKey &&
         !altKey &&
         !repeat &&
+        !isComposing &&
         !defaultPrevented &&
-        !isInside(event, dialogs)
+        !hasOpenDialog()
     );
 }
 
@@ -32,6 +36,7 @@ export function isFilterShortcut(event: KeyboardEvent) {
         !altKey &&
         !isComposing &&
         !defaultPrevented &&
-        !isInside(event, takesKeys)
+        !isTaken(event) &&
+        !hasOpenDialog()
     );
 }

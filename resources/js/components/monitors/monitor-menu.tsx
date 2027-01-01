@@ -9,7 +9,6 @@ import {
 } from '@tabler/icons-react';
 import { cn } from 'cn';
 import { useState } from 'react';
-import { toast } from 'sonner';
 
 import { IncidentItems } from '@/components/incident-items';
 import { MonitorForm } from '@/components/monitors/monitor-form';
@@ -32,6 +31,7 @@ import {
     DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { useDirectory } from '@/hooks/use-directory';
+import { useMonitorCheck } from '@/hooks/use-monitor-check';
 import { useRole } from '@/hooks/use-role';
 import { incidentOfMonitor, questionAbout } from '@/lib/incidents';
 import { windowHref, windowTargetOf } from '@/lib/maintenance';
@@ -39,27 +39,14 @@ import type { WatchedMonitor } from '@/types/monitors';
 
 export function MonitorMenu({ monitor }: { monitor: WatchedMonitor }) {
     const [action, setAction] = useState<'edit' | 'remove' | null>(null);
-    const [isChecking, setIsChecking] = useState(false);
     const { id, name, entity, is_paused, changeable } = monitor;
+    const { isChecking, check } = useMonitorCheck(id);
     const close = () => setAction(null);
     const { url } = usePage();
     const { find } = useDirectory();
     const { canEdit } = useRole();
     const mayChange = canEdit && changeable;
     const incident = incidentOfMonitor(monitor);
-
-    const check = () =>
-        router.post(
-            `/monitors/${id}/check`,
-            {},
-            {
-                preserveScroll: true,
-                only: ['monitors', 'checked_at'],
-                onStart: () => setIsChecking(true),
-                onFinish: () => setIsChecking(false),
-                onError: (errors) => toast.error(Object.values(errors).join(' ') || 'Gagal mengecek sekarang.'),
-            },
-        );
 
     const togglePause = () => {
         const url = `/monitors/${id}/pause`;
