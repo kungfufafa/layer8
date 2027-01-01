@@ -51,14 +51,21 @@ export default function Edit({ email, token, minutes }: Props) {
                             autoComplete="new-password"
                             value={data.password}
                             aria-invalid={Boolean(errors.password)}
+                            aria-describedby={errors.password ? 'password-error' : undefined}
                             onChange={(event) => setData('password', event.target.value)}
                         />
                     </FormField>
-                    <FormField id="password_confirmation" label="Ulangi password baru">
+                    <FormField
+                        id="password_confirmation"
+                        label="Ulangi password baru"
+                        error={errors.password_confirmation}
+                    >
                         <PasswordInput
                             id="password_confirmation"
                             autoComplete="new-password"
                             value={data.password_confirmation}
+                            aria-invalid={Boolean(errors.password_confirmation)}
+                            aria-describedby={errors.password_confirmation ? 'password_confirmation-error' : undefined}
                             onChange={(event) => setData('password_confirmation', event.target.value)}
                         />
                     </FormField>
