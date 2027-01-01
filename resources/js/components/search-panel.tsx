@@ -1,5 +1,5 @@
 import { router } from '@inertiajs/react';
-import { IconDeviceDesktop, IconMoon, IconSun } from '@tabler/icons-react';
+import { IconDeviceDesktop, IconMoon, IconRoute, IconSun } from '@tabler/icons-react';
 import { useTheme } from 'next-themes';
 import { useMemo } from 'react';
 
@@ -18,7 +18,7 @@ import {
 import { useDirectory } from '@/hooks/use-directory';
 import { useRole } from '@/hooks/use-role';
 import { entities } from '@/lib/entities';
-import { keyOf } from '@/lib/inventory';
+import { keyOf, splitTags } from '@/lib/inventory';
 import { addLinkOf, connectLinks, hrefOf, menuItemOf, pages, pathOf } from '@/lib/navigation';
 import type { EntityType } from '@/types/inventory';
 
@@ -29,6 +29,7 @@ const themes = [
 ];
 
 const actions = [
+    { label: 'Tambah jalur', href: '/paths/create', icon: IconRoute },
     ...Object.values(connectLinks),
     ...(Object.keys(entities) as EntityType[])
         .map(addLinkOf)
@@ -47,13 +48,19 @@ export function SearchPanel({ onClose }: { onClose: () => void }) {
 
     const items = useMemo(
         () =>
-            listings.map((listing) => ({
-                key: keyOf(listing),
-                label: listing.label,
-                entity_type: listing.entity_type,
-                type: entities[listing.entity_type].label,
-                href: hrefOf(listing),
-            })),
+            listings.map((listing) => {
+                const key = keyOf(listing);
+                const type = entities[listing.entity_type].label;
+
+                return {
+                    key,
+                    label: listing.label,
+                    entity_type: listing.entity_type,
+                    type,
+                    href: hrefOf(listing),
+                    keywords: [type, listing.label, key, ...splitTags(listing.tags ?? '')],
+                };
+            }),
         [listings],
     );
 
@@ -64,7 +71,7 @@ export function SearchPanel({ onClose }: { onClose: () => void }) {
             header={<span className="text-sm font-medium text-foreground-secondary">Cari atau buka halaman</span>}
         >
             <Command className="min-h-0 flex-1 rounded-none! bg-transparent">
-                <CommandInput autoFocus placeholder="Domain, IP, server, project..." />
+                <CommandInput autoFocus placeholder="Domain, IP, server, project, tag..." />
                 <CommandList className="max-h-none flex-1">
                     <CommandEmpty>Tidak ada hasil.</CommandEmpty>
                     <CommandGroup heading="Halaman">
@@ -78,11 +85,11 @@ export function SearchPanel({ onClose }: { onClose: () => void }) {
                             ))}
                     </CommandGroup>
                     <CommandGroup heading="Inventaris">
-                        {items.map(({ key, label, entity_type, type, href }) => (
+                        {items.map(({ key, label, entity_type, type, href, keywords }) => (
                             <CommandItem
                                 key={key}
                                 value={`${label} ${key}`}
-                                keywords={[type]}
+                                keywords={keywords}
                                 onSelect={() => visit(href)}
                             >
                                 <EntityIcon type={entity_type} label={label} size="lg" />

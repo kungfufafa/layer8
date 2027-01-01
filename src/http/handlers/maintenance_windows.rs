@@ -77,6 +77,7 @@ pub async fn index(Authenticated(me): Authenticated<User>) -> laravel::Result<Pa
             "targets" => targets(&graph, &access),
             "can_mute_everything" => access.role == Role::Admin,
             "longest_days" => LONGEST_WINDOW_DAYS,
+            "directory" => graph.directory(),
         },
     ))
 }

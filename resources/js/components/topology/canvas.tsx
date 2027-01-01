@@ -41,7 +41,7 @@ export function TopologyCanvas({ view, layout, onToggle, onFocus, onClear }: Pro
     const { nodes, edges, focused } = useMemo(() => flowOf(view, layout), [view, layout]);
 
     useEffect(() => {
-        void fitView({ nodes: focused, padding: '32px', maxZoom: 1.1, duration: 300 });
+        void fitView({ nodes: focused, padding: '32px', minZoom: 0.65, maxZoom: 1.1, duration: 300 });
     }, [fitView, focused]);
 
     return (

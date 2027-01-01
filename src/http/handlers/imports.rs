@@ -11,7 +11,7 @@ use laravel::prelude::*;
 use laravel::validation::invalid;
 use serde_json::{Value, json};
 
-use crate::graph::Cell;
+use crate::graph::{Cell, Graph};
 use crate::http::inventory::notify;
 use crate::models::{EntityType, ImportDraft, Outcome, RowResult, Sheet, SheetColumn, SheetRow, User};
 use crate::rules::HostName;
@@ -68,11 +68,14 @@ pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result
         }));
     }
 
+    let graph = Graph::visible().await?;
+
     Ok(inertia::render(
         "Imports/Create",
         props! {
             drafts,
             "order" => EntityType::import_order(),
+            "directory" => graph.directory(),
         },
     ))
 }
@@ -105,6 +108,8 @@ pub async fn show(Authenticated(user): Authenticated<User>, Params(id): Params<u
         .map(|row| json!({ "line": row.line, "cells": row.cells, "result": row.result }))
         .collect();
 
+    let graph = Graph::visible().await?;
+
     Ok(inertia::render(
         "Imports/Show",
         props! {
@@ -122,6 +127,7 @@ pub async fn show(Authenticated(user): Authenticated<User>, Params(id): Params<u
             "fields" => fields_of(sheet.kind),
             "left_out" => &sheet.left_out,
             rows,
+            "directory" => graph.directory(),
         },
     ))
 }

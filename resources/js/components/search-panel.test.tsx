@@ -1,0 +1,98 @@
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, expect, it, vi } from 'vite-plus/test';
+
+import { SearchPanel } from '@/components/search-panel';
+
+const mock = vi.hoisted(() => ({
+    closed: [] as string[],
+    directory: [] as Array<{
+        entity_type: string;
+        id: number;
+        label: string;
+        lifecycle: string | null;
+        projects: number[];
+        client_id: number | null;
+        tags?: string;
+    }>,
+    visit: vi.fn(),
+}));
+
+vi.mock('@inertiajs/react', async (importOriginal) => ({
+    ...(await importOriginal()),
+    usePage: () => ({
+        url: '/backup-destinations',
+        props: {
+            user: { role: 'admin', sees_every_client: true, closed: mock.closed },
+            directory: mock.directory,
+        },
+    }),
+    router: { visit: mock.visit },
+}));
+
+vi.mock('next-themes', () => ({
+    useTheme: () => ({ setTheme: vi.fn() }),
+}));
+
+class ResizeObserver {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+}
+
+vi.stubGlobal('ResizeObserver', ResizeObserver);
+Element.prototype.scrollIntoView = () => {};
+
+afterEach(() => {
+    cleanup();
+    mock.closed = [];
+    mock.directory = [];
+    mock.visit.mockReset();
+});
+
+const listing = (id: number, label: string, extra: { entity_type?: string; tags?: string } = {}) => ({
+    entity_type: extra.entity_type ?? 'ip',
+    id,
+    label,
+    lifecycle: 'active',
+    projects: [],
+    client_id: null,
+    tags: extra.tags ?? '',
+});
+
+it('finds inventory by tag, IP, and key', () => {
+    mock.directory = [
+        listing(1, '198.51.100.10', { tags: 'prod, pci' }),
+        listing(2, 'db.example', { entity_type: 'subdomain', tags: 'db' }),
+    ];
+
+    render(<SearchPanel onClose={() => {}} />);
+
+    fireEvent.change(screen.getByPlaceholderText('Domain, IP, server, project, tag...'), { target: { value: 'pci' } });
+    expect(screen.getByText('198.51.100.10')).toBeTruthy();
+    expect(screen.queryByText('db.example')).toBeNull();
+
+    fireEvent.change(screen.getByPlaceholderText('Domain, IP, server, project, tag...'), {
+        target: { value: '198.51.100.10' },
+    });
+    expect(screen.getByText('198.51.100.10')).toBeTruthy();
+
+    fireEvent.change(screen.getByPlaceholderText('Domain, IP, server, project, tag...'), {
+        target: { value: 'subdomain:2' },
+    });
+    expect(screen.getByText('db.example')).toBeTruthy();
+});
+
+it('hides Tambah jalur when the person may not open it', () => {
+    mock.closed = ['/paths/create'];
+
+    render(<SearchPanel onClose={() => {}} />);
+
+    expect(screen.queryByText('Tambah jalur')).toBeNull();
+    expect(screen.getByText('Tambah penyimpanan')).toBeTruthy();
+});
+
+it('shows Tambah jalur when the person may open it', () => {
+    render(<SearchPanel onClose={() => {}} />);
+
+    expect(screen.getByText('Tambah jalur')).toBeTruthy();
+});
