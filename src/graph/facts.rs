@@ -20,6 +20,7 @@ pub struct Listing {
     pub lifecycle: Option<Lifecycle>,
     pub projects: BTreeSet<u64>,
     pub client_id: Option<u64>,
+    pub tags: String,
 }
 
 /// An entity that another one points at, or that points at it.
@@ -60,6 +61,11 @@ impl Graph {
                 EntityType::Project => self.find::<Project>(key.id).map(|project| project.client_id),
                 _ => None,
             },
+            tags: self
+                .row(key)
+                .and_then(|row| row["tags"].as_str())
+                .unwrap_or_default()
+                .to_owned(),
         }
     }
 

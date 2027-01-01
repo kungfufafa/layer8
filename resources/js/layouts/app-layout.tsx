@@ -4,6 +4,7 @@ import { AppSidebar } from '@/components/app-sidebar';
 import { SidebarInset, SidebarProvider } from '@/components/ui/sidebar';
 import { ChatPanelContext } from '@/hooks/use-chat-panel';
 import { SearchContext } from '@/hooks/use-search';
+import { isChatShortcut } from '@/lib/shortcuts';
 
 const ChatPanel = lazy(() => import('@/components/chat/chat-panel'));
 
@@ -11,8 +12,20 @@ export function AppLayout({ children }: { children: ReactNode }) {
     const [isSearching, setIsSearching] = useState(false);
     const [isChatting, setIsChatting] = useState(false);
     const [hasChatted, setHasChatted] = useState(false);
+    const [draft, setDraft] = useState<{ text: string } | null>(null);
     const search = useMemo(() => ({ isSearching, setIsSearching }), [isSearching]);
-    const chat = useMemo(() => ({ isChatting, setIsChatting }), [isChatting]);
+    const chat = useMemo(
+        () => ({
+            isChatting,
+            setIsChatting,
+            draft,
+            askAbout: (text: string) => {
+                setDraft({ text });
+                setIsChatting(true);
+            },
+        }),
+        [isChatting, draft],
+    );
 
     if (isChatting && !hasChatted) {
         setHasChatted(true);
@@ -23,6 +36,9 @@ export function AppLayout({ children }: { children: ReactNode }) {
             if (event.key.toLowerCase() === 'k' && (event.metaKey || event.ctrlKey)) {
                 event.preventDefault();
                 setIsSearching((current) => !current);
+            } else if (isChatShortcut(event)) {
+                event.preventDefault();
+                setIsChatting((current) => !current);
             }
         };
 

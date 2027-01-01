@@ -1,11 +1,11 @@
 use std::collections::BTreeSet;
 
 use app::actions::relate;
-use app::graph::Graph;
+use app::graph::{Graph, ProblemCode};
 use app::models::{
-    App, Certificate, ComputeCategory, ComputeNode, DataResource, DataStore, Deployment, DnsRecord, EntityKey,
+    App, Certificate, ComputeCategory, ComputeNode, DataResource, DataStore, Deployment, DnsRecord, Domain, EntityKey,
     EntityType, Exposure, ExternalService, Hop, HopCategory, HopListener, HopRule, HostType, Ip, Lifecycle, Network,
-    Project, Provider, RelationType, Subdomain, User, Workload,
+    Ownership, Project, Provider, RelationType, Subdomain, User, Workload,
 };
 use app::seeders;
 use app::topology::{
@@ -1277,6 +1277,299 @@ async fn only_people_who_are_logged_in_see_the_map(app: Application) -> laravel:
             .await
             .assert_not_found();
     }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_closed_map_of_problems_keeps_the_groups_that_hold_them(_app: Application) -> laravel::Result<()> {
+    seeders::inventory().await?;
+
+    let closed = look_at(Selection {
+        problems_only: true,
+        ..Selection::default()
+    })
+    .await?;
+
+    assert!(!closed.model.items.is_empty());
+    assert!(
+        closed.model.items.iter().any(|item| item.group && item.problem),
+        "{:?}",
+        titles(&closed.model)
+    );
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn broken_paths_that_share_hops_keep_every_broken_hostname(_app: Application) -> laravel::Result<()> {
+    seeders::inventory().await?;
+
+    let whole = map().await?;
+    let open = look_at(Selection {
+        open: whole
+            .items
+            .iter()
+            .filter(|item| item.group)
+            .map(|item| item.id.clone())
+            .collect(),
+        problems_only: true,
+        ..Selection::default()
+    })
+    .await?;
+    let names = titles(&open.model);
+
+    assert!(names.contains(&"api.example.com"), "{names:?}");
+    assert!(names.contains(&"docs.example.net"), "{names:?}");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_open_server_with_a_problem_keeps_the_hostnames_that_lead_to_it(_app: Application) -> laravel::Result<()> {
+    seeders::inventory().await?;
+
+    let whole = map().await?;
+    let open = look_at(Selection {
+        open: BTreeSet::from([
+            "group-dns".to_owned(),
+            id_of(&whole, TopologyLayer::Compute, "Ruang server"),
+            id_of(&whole, TopologyLayer::Compute, "hypervisor-1"),
+            id_of(&whole, TopologyLayer::Compute, "vm-app-1"),
+        ]),
+        problems_only: true,
+        ..Selection::default()
+    })
+    .await?;
+    let names = titles(&open.model);
+
+    assert!(names.contains(&"vm-app-1"), "{names:?}");
+    assert!(names.contains(&"www.example.com"), "{names:?}");
+    assert!(names.contains(&"api.example.com"), "{names:?}");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn mermaid_of_problems_is_the_filtered_map(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let ok_zone = create!(Domain { name: "ok.example" }).await?;
+    let broken_zone = create!(Domain { name: "rusak.example" }).await?;
+    create!(ComputeNode {
+        name: "vps-ok",
+        category: ComputeCategory::Host,
+        host_type: HostType::Vps,
+        ownership: Ownership::SelfOwned,
+        attributes: json!({ "recorded_public_ip": "203.0.113.8" }),
+    })
+    .await?;
+    create!(Ip { address: "203.0.113.8" }).await?;
+    let ok = create!(Subdomain {
+        hostname: "www.ok.example",
+        domain: &ok_zone
+    })
+    .await?;
+    create!(DnsRecord {
+        subdomain: &ok,
+        record_type: "A",
+        target: "203.0.113.8"
+    })
+    .await?;
+    let broken = create!(Subdomain {
+        hostname: "www.rusak.example",
+        domain: &broken_zone
+    })
+    .await?;
+    create!(DnsRecord {
+        subdomain: &broken,
+        record_type: "A",
+        target: "198.51.100.10"
+    })
+    .await?;
+    let filtered = look_at(Selection {
+        open: BTreeSet::from(["group-dns".to_owned()]),
+        problems_only: true,
+        ..Selection::default()
+    })
+    .await?;
+    let mermaid = app
+        .get("/api/topology/mermaid?open[]=group-dns&problems=1")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_download("topologi.mmd")
+        .text();
+    let whole = app
+        .get("/api/topology/mermaid?open[]=group-dns")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .text();
+
+    assert_eq!(mermaid, to_mermaid(&filtered.model));
+    assert_ne!(mermaid, whole);
+    assert!(mermaid.contains("www.rusak.example"), "{mermaid}");
+    assert!(!mermaid.contains("www.ok.example"), "{mermaid}");
+    assert!(whole.contains("www.ok.example"), "{whole}");
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_bad_rule_on_a_shared_proxy_keeps_only_the_broken_hostname(_app: Application) -> laravel::Result<()> {
+    let ip = create!(Ip {
+        address: "203.0.113.10",
+        exposure: Exposure::Public
+    })
+    .await?;
+    let hop = create!(Hop {
+        name: "nginx-bersama",
+        category: HopCategory::Proxy,
+        kind: "nginx"
+    })
+    .await?;
+    let listener = create!(HopListener {
+        hop: &hop,
+        ip: &ip,
+        port: 443u16
+    })
+    .await?;
+    let mut subdomains = Vec::new();
+    for (host, listen_port) in [
+        ("rusak.example.com", 3000u16),
+        ("sehat1.example.com", 8080),
+        ("sehat2.example.com", 8080),
+    ] {
+        let app = create!(App {
+            service_name: host.split('.').next().unwrap_or_default()
+        })
+        .await?;
+        let deployment = create!(Deployment::factory() { app: &app }).await?;
+        let workload = create!(Workload {
+            deployment: &deployment,
+            listen_port
+        })
+        .await?;
+        let subdomain = create!(Subdomain::factory() { hostname: host }).await?;
+        create!(DnsRecord {
+            subdomain: &subdomain,
+            record_type: "A",
+            target: "203.0.113.10"
+        })
+        .await?;
+        create!(HopRule {
+            listener: &listener,
+            match_host: host,
+            target_workload: &workload,
+            target_port: 8080u16
+        })
+        .await?;
+        subdomains.push(subdomain);
+    }
+    let (rusak, sehat1) = (&subdomains[0], &subdomains[1]);
+    let open = BTreeSet::from(["group-dns".to_owned()]);
+    let look_rule = |selection: Selection| async move {
+        let graph = Graph::load().await?;
+        let paths = graph.paths();
+        let mut problems = graph.problems(&paths);
+        problems.retain(|problem| problem.code == ProblemCode::PortMismatch);
+
+        Ok::<_, laravel::Error>(view(&graph, &paths, &problems, &selection))
+    };
+
+    let filtered = look_rule(Selection {
+        open: open.clone(),
+        problems_only: true,
+        ..Selection::default()
+    })
+    .await?;
+    let hosts: Vec<_> = filtered
+        .model
+        .items
+        .iter()
+        .filter(|item| item.entity_type == Some(EntityType::DnsRecord))
+        .map(|item| item.title.as_str())
+        .collect();
+    assert_eq!(hosts, ["rusak.example.com"]);
+
+    let healthy_focus = look_rule(Selection {
+        open: open.clone(),
+        problems_only: true,
+        focus: Some(Focus::Subdomain(sehat1.id)),
+        reveal: true,
+        ..Selection::default()
+    })
+    .await?;
+    assert!(healthy_focus.focus.is_none());
+    let focused_names = titles(&healthy_focus.model);
+    assert!(focused_names.contains(&"Internet"), "{focused_names:?}");
+    assert!(focused_names.contains(&"rusak.example.com"), "{focused_names:?}");
+    assert!(focused_names.contains(&"nginx-bersama"), "{focused_names:?}");
+    assert!(!focused_names.contains(&"sehat1.example.com"), "{focused_names:?}");
+
+    let broken_focus = look_rule(Selection {
+        open,
+        problems_only: true,
+        focus: Some(Focus::Subdomain(rusak.id)),
+        reveal: true,
+        ..Selection::default()
+    })
+    .await?;
+    assert!(broken_focus.focus.is_some());
+    assert!(titles(&broken_focus.model).contains(&"rusak.example.com"));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn healthy_focus_with_problems_filter_keeps_other_broken_hosts(_app: Application) -> laravel::Result<()> {
+    let ok_zone = create!(Domain { name: "ok.example" }).await?;
+    let broken_zone = create!(Domain { name: "rusak.example" }).await?;
+    create!(ComputeNode {
+        name: "vps-ok",
+        category: ComputeCategory::Host,
+        host_type: HostType::Vps,
+        ownership: Ownership::SelfOwned,
+        attributes: json!({ "recorded_public_ip": "203.0.113.8" }),
+    })
+    .await?;
+    create!(Ip { address: "203.0.113.8" }).await?;
+    let ok = create!(Subdomain {
+        hostname: "www.ok.example",
+        domain: &ok_zone
+    })
+    .await?;
+    create!(DnsRecord {
+        subdomain: &ok,
+        record_type: "A",
+        target: "203.0.113.8"
+    })
+    .await?;
+    let broken = create!(Subdomain {
+        hostname: "www.rusak.example",
+        domain: &broken_zone
+    })
+    .await?;
+    create!(DnsRecord {
+        subdomain: &broken,
+        record_type: "A",
+        target: "198.51.100.10"
+    })
+    .await?;
+
+    let view = look_at(Selection {
+        open: BTreeSet::from(["group-dns".to_owned()]),
+        problems_only: true,
+        focus: Some(Focus::Subdomain(ok.id)),
+        reveal: true,
+        ..Selection::default()
+    })
+    .await?;
+
+    assert!(view.focus.is_none());
+    let names = titles(&view.model);
+    assert!(names.contains(&"www.rusak.example"), "{names:?}");
+    assert!(!names.contains(&"www.ok.example"), "{names:?}");
 
     Ok(())
 }

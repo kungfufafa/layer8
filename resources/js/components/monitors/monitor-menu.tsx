@@ -1,7 +1,16 @@
-import { router } from '@inertiajs/react';
-import { IconDotsVertical, IconPencil, IconPlayerPause, IconPlayerPlay, IconTrash } from '@tabler/icons-react';
+import { router, usePage } from '@inertiajs/react';
+import {
+    IconDotsVertical,
+    IconPencil,
+    IconPlayerPause,
+    IconPlayerPlay,
+    IconRefresh,
+    IconTrash,
+} from '@tabler/icons-react';
+import { cn } from 'cn';
 import { useState } from 'react';
 
+import { IncidentItems } from '@/components/incident-items';
 import { MonitorForm } from '@/components/monitors/monitor-form';
 import {
     AlertDialog,
@@ -18,16 +27,26 @@ import {
     DropdownMenu,
     DropdownMenuContent,
     DropdownMenuItem,
+    DropdownMenuSeparator,
     DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { useDirectory } from '@/hooks/use-directory';
+import { useMonitorCheck } from '@/hooks/use-monitor-check';
 import { useRole } from '@/hooks/use-role';
+import { incidentOfMonitor, questionAbout } from '@/lib/incidents';
+import { windowHref, windowTargetOf } from '@/lib/maintenance';
 import type { WatchedMonitor } from '@/types/monitors';
 
 export function MonitorMenu({ monitor }: { monitor: WatchedMonitor }) {
     const [action, setAction] = useState<'edit' | 'remove' | null>(null);
     const { id, name, entity, is_paused, changeable } = monitor;
+    const { isChecking, check } = useMonitorCheck(id);
     const close = () => setAction(null);
+    const { url } = usePage();
+    const { find } = useDirectory();
     const { canEdit } = useRole();
+    const mayChange = canEdit && changeable;
+    const incident = incidentOfMonitor(monitor);
 
     const togglePause = () => {
         const url = `/monitors/${id}/pause`;
@@ -40,28 +59,57 @@ export function MonitorMenu({ monitor }: { monitor: WatchedMonitor }) {
         }
     };
 
-    if (!canEdit || !changeable) {
-        return null;
-    }
-
     return (
         <>
             <DropdownMenu>
-                <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" aria-label={`Atur ${name}`} />}>
-                    <IconDotsVertical />
+                <DropdownMenuTrigger
+                    render={
+                        <Button
+                            variant="ghost"
+                            size="icon-sm"
+                            aria-label={`Aksi untuk ${name}`}
+                            aria-busy={isChecking}
+                        />
+                    }
+                >
+                    {isChecking ? <IconRefresh className="animate-spin" /> : <IconDotsVertical />}
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="w-auto">
-                    <DropdownMenuItem onClick={togglePause}>
-                        {is_paused ? <IconPlayerPlay /> : <IconPlayerPause />}
-                        {is_paused ? 'Lanjutkan' : 'Jeda'}
-                    </DropdownMenuItem>
-                    <DropdownMenuItem onClick={() => setAction('edit')}>
-                        <IconPencil /> {entity ? 'Ganti alamat yang dicek' : 'Ubah'}
-                    </DropdownMenuItem>
-                    {!entity && (
-                        <DropdownMenuItem variant="destructive" onClick={() => setAction('remove')}>
-                            <IconTrash /> Berhenti pantau
-                        </DropdownMenuItem>
+                    <IncidentItems
+                        incident={incident}
+                        question={incident ? questionAbout(incident) : `Seberapa sering ${name} mati belakangan ini?`}
+                        windowHref={
+                            mayChange
+                                ? windowHref({
+                                      target: windowTargetOf(entity, find),
+                                      reason: incident ? `Menangani ${incident.title}` : `Pemeliharaan ${name}`,
+                                      back: url,
+                                  })
+                                : undefined
+                        }
+                    />
+                    {mayChange && (
+                        <>
+                            <DropdownMenuSeparator />
+                            {!is_paused && (
+                                <DropdownMenuItem disabled={isChecking} onClick={check}>
+                                    <IconRefresh className={cn(isChecking && 'animate-spin')} />
+                                    {isChecking ? 'Mengecek...' : 'Cek sekarang'}
+                                </DropdownMenuItem>
+                            )}
+                            <DropdownMenuItem onClick={togglePause}>
+                                {is_paused ? <IconPlayerPlay /> : <IconPlayerPause />}
+                                {is_paused ? 'Lanjutkan' : 'Jeda'}
+                            </DropdownMenuItem>
+                            <DropdownMenuItem onClick={() => setAction('edit')}>
+                                <IconPencil /> {entity ? 'Ganti alamat yang dicek' : 'Ubah'}
+                            </DropdownMenuItem>
+                            {!entity && (
+                                <DropdownMenuItem variant="destructive" onClick={() => setAction('remove')}>
+                                    <IconTrash /> Berhenti pantau
+                                </DropdownMenuItem>
+                            )}
+                        </>
                     )}
                 </DropdownMenuContent>
             </DropdownMenu>

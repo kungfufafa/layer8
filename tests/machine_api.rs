@@ -4,8 +4,8 @@ use app::actions::{AccessInput, change_role, relate, remove_user, set_access};
 use app::graph::{Graph, ProblemCode};
 use app::http::handlers::api::problems::words;
 use app::models::{
-    ApiToken, Change, ChangeAction, Client, ComputeCategory, ComputeNode, EntityType, Environment, EnvironmentClass,
-    Project, RelationType, Role, ServerConnection, SubjectType, User,
+    ApiToken, Change, ChangeAction, Client, ComputeCategory, ComputeNode, DnsRecord, EntityType, Environment,
+    EnvironmentClass, Lifecycle, Monitor, Project, RelationType, Role, ServerConnection, Subdomain, SubjectType, User,
 };
 use laravel::db;
 use laravel::http::Method;
@@ -87,6 +87,17 @@ async fn limited_to(clients: &[&Client], role: Role) -> laravel::Result<User> {
 
     Ok(user)
 }
+
+/// Every answer that `client` narrows, besides the one of a single item.
+const WITH_A_CLIENT: [&str; 7] = [
+    "inventory",
+    "problems",
+    "topology",
+    "renewals",
+    "ansible",
+    "ssh-config",
+    "prometheus-targets",
+];
 
 async fn token_of(user: &User, clients: Option<&[u64]>) -> laravel::Result<String> {
     let (_, value) = ApiToken::issue(user, "skrip", None, clients).await?;
@@ -323,7 +334,7 @@ async fn a_client_that_the_token_doesnt_see_answers_like_none(app: Application) 
     let two = two_clients().await?;
     let token = token_of(&limited_to(&[&two.acme], Role::Viewer).await?, None).await?;
 
-    for path in ["inventory", "problems", "topology", "renewals", "ansible"] {
+    for path in WITH_A_CLIENT {
         let hidden = app
             .get(format!("/api/v1/{path}?client={}", two.beta.id))
             .token(&token)
@@ -351,7 +362,7 @@ async fn a_filter_that_is_empty_or_wrong_is_refused(app: Application) -> laravel
     let two = two_clients().await?;
     let token = token_of(&User::factory().create().await?, None).await?;
 
-    for path in ["inventory", "problems", "topology", "renewals", "ansible"] {
+    for path in WITH_A_CLIENT {
         for (query, field) in [
             ("client=", "client"),
             ("client=acme", "client"),
@@ -763,6 +774,182 @@ async fn no_name_leads_ansible_to_another_server(app: Application) -> laravel::R
             );
         }
     }
+
+    Ok(())
+}
+
+/// A server in no project, entered over SSH when `login` is given.
+async fn server(name: &str, address: Option<&str>, login: Option<(&str, u16, &str)>) -> laravel::Result<ComputeNode> {
+    let server = create!(ComputeNode {
+        name,
+        category: ComputeCategory::Host,
+        attributes: address.map_or(json!({}), |address| json!({ "recorded_public_ip": address })),
+    })
+    .await?;
+    if let Some((host, port, username)) = login {
+        create!(ServerConnection {
+            compute_node_id: server.id,
+            host,
+            port,
+            username,
+            host_key: "ssh-ed25519 AAAARAHASIA",
+        })
+        .await?;
+    }
+
+    Ok(server)
+}
+
+#[laravel::test]
+async fn ssh_gets_every_server_in_use_under_a_name_of_its_own(app: Application) -> laravel::Result<()> {
+    let two = two_clients().await?;
+    let token = token_of(&User::factory().create().await?, None).await?;
+    let same = server("WEB_1", None, Some(("2001:DB8:0:0::1", 22, "root"))).await?;
+    server("Arsip", Some("198.51.100.7"), None).await?;
+    server("Tanpa alamat", None, None).await?;
+    let mut gone = server("Lama", None, Some(("198.51.100.9", 22, "root"))).await?;
+    update!(gone {
+        lifecycle: Lifecycle::Decommissioned
+    })
+    .await?;
+
+    let response = app.get("/api/v1/ssh-config").token(&token).await;
+    response
+        .assert_ok()
+        .assert_header("content-type", "text/plain; charset=utf-8");
+    let (acme, same) = (two.acme_server.id, same.id);
+    assert_eq!(
+        response.text(),
+        format!(
+            "Host arsip\n    HostName 198.51.100.7\n\n\
+             Host web-1--{acme}\n    HostName 203.0.113.10\n    Port 2222\n    User deploy\n\n\
+             Host web-1--{same}\n    HostName 2001:db8::1\n    Port 22\n    User root\n"
+        )
+    );
+
+    let of_acme = app
+        .get(format!("/api/v1/ssh-config?client={}", two.acme.id))
+        .token(&token)
+        .await;
+    assert_eq!(
+        of_acme.text(),
+        "Host web-1\n    HostName 203.0.113.10\n    Port 2222\n    User deploy\n"
+    );
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn nothing_that_a_server_says_adds_a_line_to_an_ssh_config(app: Application) -> laravel::Result<()> {
+    let token = token_of(&User::factory().create().await?, None).await?;
+    for (index, (host, port, username)) in [
+        ("198.51.100.1\n    ProxyCommand id", 22, "root"),
+        ("-oProxyCommand=id", 22, "root"),
+        ("*.example.com", 22, "root"),
+        ("web?.example.com", 22, "root"),
+        ("!web.example.com", 22, "root"),
+        ("%h.example.com", 22, "root"),
+        ("web.example.com #", 22, "root"),
+        ("\"web.example.com\"", 22, "root"),
+        ("web\\example.com", 22, "root"),
+        ("web\u{212a}.example.com", 22, "root"),
+        ("fe80::1%eth0", 22, "root"),
+        ("web..example.com", 22, "root"),
+        ("198.51.100.2", 0, "root"),
+        ("198.51.100.3", 22, "root\n    ProxyCommand id"),
+        ("198.51.100.4", 22, "-oProxyCommand=id"),
+        ("198.51.100.5", 22, "%r"),
+        ("198.51.100.6", 22, ""),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        server(&format!("salah {index}"), None, Some((host, port, username))).await?;
+    }
+    server(
+        "x\n    ProxyCommand id # * ?",
+        None,
+        Some(("db.example.com", 22, "root")),
+    )
+    .await?;
+
+    let config = app.get("/api/v1/ssh-config").token(&token).await.assert_ok().text();
+    assert_eq!(
+        config,
+        "Host x-proxycommand-id\n    HostName db.example.com\n    Port 22\n    User root\n"
+    );
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn prometheus_gets_the_host_and_port_of_what_is_watched(app: Application) -> laravel::Result<()> {
+    let token = token_of(&User::factory().create().await?, None).await?;
+    let site = create!(Subdomain {
+        hostname: "shop.example.com"
+    })
+    .await?;
+    create!(DnsRecord {
+        subdomain_id: site.id,
+        record_type: "A",
+        target: "192.0.2.10"
+    })
+    .await?;
+    let by_address = server("vps 1", None, Some(("2001:db8::1", 2222, "deploy"))).await?;
+    let of_site = create!(Monitor { subdomain_id: site.id }).await?;
+    let of_server = create!(Monitor {
+        compute_node_id: by_address.id
+    })
+    .await?;
+    let mut expected = vec![
+        json!({ "targets": ["shop.example.com:443"], "labels": {
+            "layer8_monitor_id": of_site.id.to_string(), "layer8_kind": "host",
+            "layer8_entity_type": "subdomain", "layer8_entity_id": site.id.to_string(),
+        } }),
+        json!({ "targets": ["[2001:db8::1]:2222"], "labels": {
+            "layer8_monitor_id": of_server.id.to_string(), "layer8_kind": "port",
+            "layer8_entity_type": "compute_node", "layer8_entity_id": by_address.id.to_string(),
+        } }),
+    ];
+    for (address, target) in [
+        (
+            "https://api.example.com/health?token=rahasia#rahasia",
+            Some(("site", "api.example.com:443")),
+        ),
+        ("http://api.example.com:8080/up", Some(("site", "api.example.com:8080"))),
+        ("http://[2001:db8::2]/", Some(("site", "[2001:db8::2]:80"))),
+        ("https://user:rahasia@api.example.com/", None),
+        ("ftp://files.example.com/", None),
+        ("https://*.example.com/", None),
+        ("192.0.2.10:5432", Some(("port", "192.0.2.10:5432"))),
+        ("[2001:db8::3]:5432", Some(("port", "[2001:db8::3]:5432"))),
+        ("db.example.com:0", None),
+        ("db.example.com:99999", None),
+        ("db example.com:22", None),
+    ] {
+        let monitor = create!(Monitor {
+            name: "rahasia",
+            address,
+            failure: "rahasia"
+        })
+        .await?;
+        if let Some((kind, target)) = target {
+            expected.push(json!({ "targets": [target], "labels": {
+                "layer8_monitor_id": monitor.id.to_string(), "layer8_kind": kind,
+            } }));
+        }
+    }
+    create!(Monitor {
+        name: "Dijeda",
+        address: "https://dijeda.example.com/",
+        is_paused: true
+    })
+    .await?;
+
+    let response = app.get("/api/v1/prometheus-targets").token(&token).await;
+    response.assert_ok();
+    assert_eq!(response.json(), json!(expected));
+    assert!(!response.text().contains("rahasia"));
 
     Ok(())
 }

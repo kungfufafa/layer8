@@ -2,10 +2,13 @@
 //! the shape that `docs/api.md` describes, which only changes with the version in the path.
 
 pub mod ansible;
+mod hosts;
 pub mod inventory;
 mod item;
 pub mod problems;
+pub mod prometheus_targets;
 pub mod renewals;
+pub mod ssh_config;
 pub mod terraform;
 pub mod topology;
 

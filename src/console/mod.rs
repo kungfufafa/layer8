@@ -1,6 +1,6 @@
 mod back_up_database;
 mod create_user;
-mod inspire;
+mod doctor;
 mod install_rclone;
 mod list_database_backups;
 mod reencrypt_credentials;
@@ -21,7 +21,6 @@ use crate::models::{Heartbeat, ImportDraft, Process};
 // Being turned off in the middle of a task leaves its lock behind, which shouldn't stop it for a day...
 #[schedule::tasks]
 fn schedule(schedule: &mut Schedule) {
-    schedule.command("inspire").hourly();
     schedule
         .call(async || Heartbeat::record(Process::Scheduler).await)
         .name("heartbeat")

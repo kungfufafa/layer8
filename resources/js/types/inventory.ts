@@ -53,6 +53,7 @@ export interface Listing extends EntityKey {
     lifecycle: Lifecycle | null;
     projects: number[];
     client_id: number | null;
+    tags?: string;
 }
 
 /** What a bulk action needs to know about each item that it acts on. */

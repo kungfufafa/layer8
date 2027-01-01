@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use serde::Serialize;
 
@@ -20,6 +20,8 @@ pub struct Selection {
     pub focus: Option<Focus>,
     /// Whether to open the groups on the way to the focus, and no others.
     pub reveal: bool,
+    /// Whether to keep only the items and ways that a problem is on.
+    pub problems_only: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -46,8 +48,11 @@ pub struct Hostname {
 }
 
 pub fn view(graph: &Graph, all_paths: &[Path], problems: &[Problem], selection: &Selection) -> View {
-    let model = build_topology(graph, all_paths, problems, selection.scope);
+    let mut model = build_topology(graph, all_paths, problems, selection.scope);
     let paths = paths_in(graph, all_paths, selection.scope);
+    if selection.problems_only {
+        model = only_problems(model, graph, all_paths, &paths);
+    }
     let node = match &selection.focus {
         Some(Focus::Node(id)) => inside(&model, graph, id),
         _ => BTreeSet::new(),
@@ -56,6 +61,13 @@ pub fn view(graph: &Graph, all_paths: &[Path], problems: &[Problem], selection: 
         Some(Focus::Subdomain(id)) => paths
             .iter()
             .find(|path| path.subdomain_id == *id)
+            .filter(|path| {
+                !selection.problems_only
+                    || model
+                        .items
+                        .iter()
+                        .any(|item| item.layer == TopologyLayer::Dns && !item.group && item.title == path.host)
+            })
             .map(|path| focus_ids(&model, graph, path)),
         _ => (!node.is_empty()).then(|| {
             let items = Items::of(&model);
@@ -211,7 +223,7 @@ fn path_through(
     let affected: Vec<_> = ways
         .filter(|way| nodes.iter().any(|node| way.contains(*node)))
         .collect();
-    let is_on_the_way = |id: &str| affected.iter().any(|way| way.contains(id));
+    let on_the_way: HashSet<&str> = affected.iter().flatten().map(String::as_str).collect();
     let counts = |edge: &TopologyEdge| {
         let (source, target) = (edge.source.as_str(), edge.target.as_str());
         let is_shared = items.get(source).is_some_and(is_passed);
@@ -219,7 +231,7 @@ fn path_through(
         !is_shared
             || nodes.contains(source)
             || nodes.contains(target)
-            || (is_on_the_way(source) && is_on_the_way(target))
+            || (on_the_way.contains(source) && on_the_way.contains(target))
     };
     let records = affected.iter().flatten().map(String::as_str).filter(|id| {
         items
@@ -268,6 +280,49 @@ fn follow<'a>(
     reached
 }
 
+/// The items and lines that a problem is on, with the ways that lead to them and the groups around them.
+fn only_problems(mut model: TopologyModel, graph: &Graph, all_paths: &[Path], paths: &[&Path]) -> TopologyModel {
+    let mut seeds = BTreeSet::new();
+    for item in model.items.iter().filter(|item| item.problem) {
+        seeds.extend(inside(&model, graph, &item.id).into_iter().map(str::to_owned));
+    }
+    // Only the target of a bad rule belongs to the fault, so healthy hostnames sharing the proxy stay out...
+    for edge in model.edges.iter().filter(|edge| edge.problem) {
+        seeds.extend(inside(&model, graph, &edge.target).into_iter().map(str::to_owned));
+    }
+
+    let kept = if seeds.is_empty() {
+        BTreeSet::new()
+    } else {
+        let nameless = graph.nameless_ways(all_paths);
+        let ways: Vec<_> = {
+            let items = Items::of(&model);
+            paths
+                .iter()
+                .map(|path| focus_ids(&model, graph, path))
+                .chain(
+                    nameless
+                        .iter()
+                        .map(|way| items.with_ancestors(passed(&model, graph, way))),
+                )
+                .collect()
+        };
+        let nodes: BTreeSet<&str> = seeds.iter().map(String::as_str).collect();
+        let mut kept = path_through(&model, ways.into_iter(), &nodes);
+        // A store or a line with a problem may sit on no hostname, and still belongs on the map with its groups...
+        kept.extend(Items::of(&model).with_ancestors(seeds.iter().cloned()));
+        kept
+    };
+
+    model.items.retain(|item| kept.contains(&item.id));
+    model
+        .edges
+        .retain(|edge| kept.contains(&edge.source) && kept.contains(&edge.target));
+    count_items(&mut model, |_| true);
+
+    model
+}
+
 /// Hides the layers that are turned off and what is inside closed groups. Lines to something hidden
 /// go to the nearest group around it that is still visible.
 pub fn collapse_model(
@@ -276,6 +331,12 @@ pub fn collapse_model(
     hidden: &BTreeSet<TopologyLayer>,
 ) -> TopologyModel {
     let items = Items::of(model);
+    let mut troubled_groups: HashSet<&str> = HashSet::new();
+    for item in model.items.iter().filter(|other| other.problem) {
+        for group in items.ancestors(&item.id) {
+            troubled_groups.insert(group.id.as_str());
+        }
+    }
     let stand_in = |id: &str| -> Option<&str> {
         let item = items.get(id)?;
         let mut around: Vec<_> = items.ancestors(id).collect();
@@ -297,6 +358,9 @@ pub fn collapse_model(
     for item in model.items.iter().filter(|item| stand_in(&item.id) == Some(&item.id)) {
         let mut item = item.clone();
         item.parent_id = item.parent_id.as_deref().and_then(stand_in).map(str::to_owned);
+        if item.group && !open.contains(&item.id) {
+            item.problem |= troubled_groups.contains(item.id.as_str());
+        }
         visible.add(item);
     }
 

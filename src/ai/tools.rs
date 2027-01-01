@@ -274,6 +274,7 @@ pub async fn list_monitors(assistant: &Assistant) -> laravel::Result<Value> {
         target.map(|target| target.name.as_str())
     };
     let outages = Outage::query()
+        .filter(Outage::monitor_id.is_in(targets.iter().map(|target| target.monitor.id)))
         .latest(Outage::started_at)
         .limit(REMEMBERED)
         .get()

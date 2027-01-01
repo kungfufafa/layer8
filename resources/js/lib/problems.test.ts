@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import { afterEach, expect, test, vi } from 'vitest';
+import { afterEach, expect, test, vi } from 'vite-plus/test';
 
 import type { AdminProblem, Problem } from '@/types/inventory';
 

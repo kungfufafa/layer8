@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it } from 'vite-plus/test';
 
-import { localValue, momentOf, reachNote, stateOf, targetLabel } from '@/lib/maintenance';
+import { localValue, momentOf, reachNote, stateOf, targetLabel, windowHref, windowTargetOf } from '@/lib/maintenance';
+import { backLinkOf, queryOf } from '@/lib/navigation';
+import type { Listing } from '@/types/inventory';
 import type { MaintenanceWindow } from '@/types/maintenance';
 
 const zone = process.env.TZ;
@@ -76,5 +78,54 @@ describe('reachNote', () => {
         expect(reachNote({ ...window, reach: 'nothing', author: null })).toBe(
             'Tidak membisukan apa pun, karena pembuatnya sudah tidak ada.',
         );
+    });
+});
+
+describe('windowTargetOf', () => {
+    const inProjects =
+        (...projects: number[]) =>
+        () =>
+            ({ projects }) as Listing;
+
+    it('is the item itself for a client, project, or server', () => {
+        expect(windowTargetOf({ entity_type: 'client', id: 1 }, inProjects(3))).toBe('client:1');
+        expect(windowTargetOf({ entity_type: 'project', id: 3 }, inProjects(3))).toBe('project:3');
+        expect(windowTargetOf({ entity_type: 'compute_node', id: 5 }, inProjects(3))).toBe('compute_node:5');
+    });
+
+    it('is the project of anything else, unless that leaves a choice', () => {
+        const subdomain = { entity_type: 'subdomain', id: 4 } as const;
+
+        expect(windowTargetOf(subdomain, inProjects(3))).toBe('project:3');
+        expect(windowTargetOf(subdomain, inProjects(3, 8))).toBeUndefined();
+        expect(windowTargetOf(subdomain, inProjects())).toBeUndefined();
+        expect(windowTargetOf(subdomain, () => undefined)).toBeUndefined();
+        expect(windowTargetOf(null, inProjects(3))).toBeUndefined();
+    });
+});
+
+describe('windowHref', () => {
+    it('opens the form with what is filled in, and leads back to the same list', () => {
+        const href = windowHref({
+            target: 'project:3',
+            reason: 'Menangani a & b: mati',
+            back: '/problems?kind=not_answering&urgent=1',
+        });
+        const query = queryOf(href);
+
+        expect(href.startsWith('/maintenance-windows?add&')).toBe(true);
+        expect(query.get('target')).toBe('project:3');
+        expect(query.get('reason')).toBe('Menangani a & b: mati');
+        expect(backLinkOf(href)).toMatchObject({ label: 'Masalah', href: '/problems?kind=not_answering&urgent=1' });
+    });
+
+    it('leaves the target open when it is not known', () => {
+        expect(queryOf(windowHref({ reason: 'Ganti disk', back: '/monitors' })).has('target')).toBe(false);
+    });
+
+    it('keeps the reason as short as the server wants it, without cutting an emoji in half', () => {
+        const reason = queryOf(windowHref({ reason: '🔴'.repeat(600), back: '/monitors' })).get('reason');
+
+        expect(reason).toBe('🔴'.repeat(500));
     });
 });

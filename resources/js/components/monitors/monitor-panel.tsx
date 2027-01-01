@@ -4,7 +4,7 @@ import type { ReactNode } from 'react';
 
 import { EntityIcon } from '@/components/inventory/entity-icon';
 import { Facts, Row } from '@/components/inventory/facts';
-import { isHttpUrl, OperationalLinks } from '@/components/inventory/operational-links';
+import { isHttpUrl } from '@/components/inventory/operational-links';
 import { MonitorMenu } from '@/components/monitors/monitor-menu';
 import { MonitorStatus } from '@/components/monitors/monitor-status';
 import { ResponseChart } from '@/components/monitors/response-chart';
@@ -175,7 +175,6 @@ export function MonitorPanel({ monitor, now, onClose }: Props) {
                     <ResponseChart periods={hours} />
                 </Section>
                 <Section title="Riwayat mati">
-                    <OperationalLinks runbookUrl={runbook_url} incidentUrl={incident_url} />
                     {outages.length > 0 ? (
                         <ul className="divide-y">
                             {outages.map(({ id, reason, started_at, ended_at, is_planned }) => (

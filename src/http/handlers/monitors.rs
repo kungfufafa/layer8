@@ -1,3 +1,4 @@
+pub mod check;
 pub mod pause;
 
 use laravel::db::{self, AssertSqlSafe, Driver, col};
@@ -5,6 +6,7 @@ use laravel::inertia::{self, Page, props};
 use laravel::lang;
 use laravel::model::{create, update};
 use laravel::prelude::*;
+use laravel::time::Timestamp;
 use laravel::validation::invalid;
 use serde_json::{Value, json};
 
@@ -12,7 +14,7 @@ use crate::actions::held_until;
 use crate::graph::{Graph, Target};
 use crate::http::inventory::toast;
 use crate::models::{
-    AlertSending, Clearance, EntityKey, Monitor, NotificationChannel, Outage, SendingState, start_of_hour,
+    AlertSending, Clearance, EntityKey, Monitor, NotificationChannel, Outage, Process, SendingState, start_of_hour,
 };
 use crate::support::urls;
 
@@ -107,10 +109,34 @@ pub async fn index() -> laravel::Result<Page> {
             monitors,
             channels,
             "can_email" => laravel::config().mail.default != "log",
-            "checked_at" => graph.monitors.iter().filter_map(|monitor| monitor.checked_at).max(),
+            "checked_at" => watched_until(&graph),
             "directory" => graph.directory(),
         },
     ))
+}
+
+/// When everything was last checked. While the scheduler is known to have stopped, that is no later than its last
+/// sign of life, or than when the others began to run without it, because a check that someone asked for says
+/// nothing about the rest.
+fn watched_until(graph: &Graph) -> Option<Timestamp> {
+    let checked_at = graph.monitors.iter().filter_map(|monitor| monitor.checked_at).max()?;
+    let heartbeats = &graph.heartbeats;
+    if !Process::stopped(heartbeats).contains(&Process::Scheduler) {
+        return Some(checked_at);
+    }
+    let stopped_at = match heartbeats
+        .iter()
+        .find(|heartbeat| heartbeat.process == Process::Scheduler)
+    {
+        Some(heartbeat) => Some(heartbeat.beat_at),
+        None => heartbeats
+            .iter()
+            .filter(|heartbeat| heartbeat.is_recent())
+            .map(|heartbeat| heartbeat.running_since)
+            .min(),
+    };
+
+    Some(stopped_at.map_or(checked_at, |stopped_at| checked_at.min(stopped_at)))
 }
 
 /// The channels, each with whether anything waits for it, and when it's tried again after it failed, which is no

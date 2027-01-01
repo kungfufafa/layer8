@@ -1,9 +1,9 @@
-use app::actions::{check_monitors, send_alerts};
+use app::actions::{CheckOutcome, check_monitor, check_monitors, send_alerts};
 use app::graph::{Graph, ProblemCode, Severity};
 use app::models::{
     BackupDestination, BackupPlan, BackupSource, ComputeCategory, ComputeNode, DataStore, DestinationKind, DnsRecord,
-    Engine, Frequency, Monitor, MonitorHour, MonitorStatus, NotificationChannel, Outage, ServerConnection, Subdomain,
-    User,
+    Engine, Frequency, Heartbeat, MaintenanceWindow, Monitor, MonitorHour, MonitorStatus, NotificationChannel, Outage,
+    Process, ServerConnection, Subdomain, User,
 };
 use app::sources::Place;
 use laravel::http::client::{self, HttpFake, Request, failed_connection};
@@ -641,6 +641,272 @@ async fn what_is_in_the_inventory_can_be_checked_elsewhere_but_not_removed(app: 
         .await
         .assert_valid(&[]);
     assert_eq!(monitor(&shop).await?.address, None);
+
+    Ok(())
+}
+
+async fn watched(app: &Application, hostnames: &[&str]) -> laravel::Result<Vec<Monitor>> {
+    let mut monitors = Vec::new();
+    for hostname in hostnames {
+        site(hostname, "192.0.2.10").await?;
+    }
+    let _http = internet();
+    watch(app, 1).await?;
+    for hostname in hostnames {
+        let subdomain = Subdomain::query()
+            .filter(Subdomain::hostname.eq(*hostname))
+            .first_or_fail()
+            .await?;
+        monitors.push(monitor(&subdomain).await?);
+    }
+
+    Ok(monitors)
+}
+
+#[laravel::test]
+async fn one_monitor_is_checked_at_once_as_the_schedule_would(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    add_channel(&app, &user).await?;
+    app.travel_to(at("2026-12-24T03:00:00Z"));
+    app.freeze_time();
+    let monitors = watched(&app, &["shop.example.com", "blog.example.com"]).await?;
+    let (shop, blog) = (&monitors[0], &monitors[1]);
+    let check = async || {
+        let checked = app.post(format!("/monitors/{}/check", shop.id)).acting_as(&user).await;
+        checked.assert_valid(&[]).assert_redirect();
+        app.get("/monitors")
+            .acting_as(&user)
+            .with_cookies_from(&checked)
+            .await
+            .assert_inertia()
+            .flash("toast.message", "Pemeriksaan selesai.");
+    };
+
+    let http = internet().with("shop.example.com", 502);
+    check().await;
+    app.travel(30.seconds());
+    check().await;
+    let current = Monitor::find_or_fail(shop.id).await?;
+    assert_eq!(current.status, MonitorStatus::Up);
+    assert_eq!(current.failing_since, Some(at("2026-12-24T03:01:00Z")));
+    assert_eq!(current.checked_at, Some(at("2026-12-24T03:01:30Z")));
+
+    app.travel(70.seconds());
+    check().await;
+    let current = Monitor::find_or_fail(shop.id).await?;
+    assert_eq!(current.status, MonitorStatus::Down);
+    let outage = Outage::query().first_or_fail().await?;
+    assert_eq!(outage.started_at, at("2026-12-24T03:01:00Z"));
+    assert!(!outage.is_announced && !outage.is_planned);
+    assert!(messages(&http).is_empty());
+    http.assert_not_sent(|request: &Request| request.url().contains("blog.example.com"));
+    assert_eq!(
+        Monitor::find_or_fail(blog.id).await?.checked_at,
+        Some(at("2026-12-24T03:00:00Z"))
+    );
+    drop(http);
+
+    // The schedule is who tells about it...
+    {
+        let http = internet().with("shop.example.com", 502);
+        app.travel(1.minutes());
+        watch(&app, 1).await?;
+        assert_eq!(messages(&http).len(), 1);
+    }
+
+    let _http = internet();
+    check().await;
+    assert_eq!(Monitor::find_or_fail(shop.id).await?.status, MonitorStatus::Up);
+    assert!(Outage::query().first_or_fail().await?.ended_at.is_some());
+    let hour = MonitorHour::query()
+        .filter(MonitorHour::monitor_id.eq(shop.id))
+        .first_or_fail()
+        .await?;
+    assert_eq!((hour.checks, hour.failures), (6, 4));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_outage_found_by_hand_in_a_maintenance_window_is_planned(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    app.travel_to(at("2026-12-24T03:00:00Z"));
+    let shop = watched(&app, &["shop.example.com"]).await?.remove(0);
+    create!(MaintenanceWindow {
+        user_id: user.id,
+        starts_at: at("2026-12-24T03:00:00Z"),
+        ends_at: at("2026-12-24T05:00:00Z"),
+        reason: "Pindah server",
+        created_at: at("2026-12-24T03:00:00Z"),
+    })
+    .await?;
+
+    let _http = internet().with("shop.example.com", 502);
+    for _ in 0..2 {
+        assert_eq!(check_monitor(&shop).await?, CheckOutcome::Recorded);
+        app.travel(2.minutes());
+    }
+    assert!(Outage::query().first_or_fail().await?.is_planned);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn what_is_paused_or_gone_is_not_checked(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let mut monitors = watched(&app, &["shop.example.com", "blog.example.com"]).await?;
+    update!(monitors[0] { is_paused: true }).await?;
+    let blog = Subdomain::query()
+        .filter(Subdomain::hostname.eq("blog.example.com"))
+        .first_or_fail()
+        .await?;
+    DnsRecord::query()
+        .filter(DnsRecord::subdomain_id.eq(blog.id))
+        .delete()
+        .await?;
+
+    let http = client::fake();
+    for (monitor, message) in [
+        (&monitors[0], "Pemantauan ini sedang dijeda."),
+        (&monitors[1], "Tidak ada lagi yang bisa dicek di sini."),
+    ] {
+        app.post(format!("/monitors/{}/check", monitor.id))
+            .acting_as(&user)
+            .await
+            .assert_invalid_messages(&[("monitor", message)]);
+        assert_eq!(Monitor::find_or_fail(monitor.id).await?.checked_at, monitor.checked_at);
+    }
+    http.assert_nothing_sent();
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_check_by_hand_records_nothing_without_internet(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let shop = watched(&app, &["shop.example.com"]).await?.remove(0);
+
+    let _http = client::fake().with("*", failed_connection());
+    app.post(format!("/monitors/{}/check", shop.id))
+        .acting_as(&user)
+        .await
+        .assert_invalid_messages(&[("monitor", "Layer8 tidak bisa mengeceknya sekarang")]);
+    let current = Monitor::find_or_fail(shop.id).await?;
+    assert_eq!((current.checked_at, current.failing_since), (shop.checked_at, None));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_check_by_hand_beside_the_schedule_begins_and_ends_one_outage(app: Application) -> laravel::Result<()> {
+    app.travel_to(at("2026-12-24T03:00:00Z"));
+    app.freeze_time();
+    let shop = watched(&app, &["shop.example.com"]).await?.remove(0);
+
+    {
+        let _http = client::fake().with("shop.example.com", 502);
+        watch(&app, 2).await?;
+        let (by_hand, by_schedule) = tokio::join!(check_monitor(&shop), check_monitors());
+        assert_eq!(by_hand?, CheckOutcome::Recorded);
+        by_schedule?;
+    }
+    assert_eq!(Monitor::find_or_fail(shop.id).await?.status, MonitorStatus::Down);
+    assert_eq!(Outage::query().count().await?, 1);
+
+    let _http = client::fake();
+    app.travel(1.minutes());
+    let (by_hand, by_schedule) = tokio::join!(check_monitor(&shop), check_monitors());
+    assert_eq!(by_hand?, CheckOutcome::Recorded);
+    by_schedule?;
+    assert_eq!(Monitor::find_or_fail(shop.id).await?.status, MonitorStatus::Up);
+    assert_eq!(Outage::query().filter(Outage::ended_at.is_null()).count().await?, 0);
+    let hour = MonitorHour::query()
+        .filter(MonitorHour::monitor_id.eq(shop.id))
+        .first_or_fail()
+        .await?;
+    assert_eq!((hour.checks, hour.failures), (5, 3));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_monitor_paused_during_a_check_reports_it_is_paused(app: Application) -> laravel::Result<()> {
+    use tokio::io::AsyncWriteExt;
+
+    let user = User::factory().create().await?;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let address = format!("http://127.0.0.1:{}/", listener.local_addr()?.port());
+    let monitor = create!(Monitor {
+        name: "pause-test",
+        address: address,
+    })
+    .await?;
+    let (check_response, accept_result) = tokio::join!(
+        app.post(format!("/monitors/{}/check", monitor.id)).acting_as(&user),
+        async {
+            let (mut stream, _) = listener.accept().await?;
+            let mut row = Monitor::find_or_fail(monitor.id).await?;
+            update!(row { is_paused: true }).await?;
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await?;
+            Ok::<_, laravel::Error>(())
+        }
+    );
+    accept_result?;
+    check_response.assert_invalid_messages(&[("monitor", "Pemantauan ini sedang dijeda. Lanjutkan dulu.")]);
+    assert_eq!(Monitor::find_or_fail(monitor.id).await?.checked_at, None);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_check_by_hand_hides_no_scheduler_that_stopped(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    app.travel_to(at("2026-12-24T03:00:00Z"));
+    app.freeze_time();
+    let shop = watched(&app, &["shop.example.com"]).await?.remove(0);
+    let mut web = create!(Heartbeat {
+        process: Process::Web,
+        running_since: at("2026-12-24T02:30:00Z"),
+        beat_at: at("2026-12-24T03:00:00Z"),
+    })
+    .await?;
+    app.travel_to(at("2026-12-24T04:00:00Z"));
+    update!(web {
+        beat_at: at("2026-12-24T04:00:00Z")
+    })
+    .await?;
+    let _http = internet();
+    assert_eq!(check_monitor(&shop).await?, CheckOutcome::Recorded);
+    let page = async || app.get("/monitors").acting_as(&user).await;
+
+    page()
+        .await
+        .assert_inertia()
+        .equals("checked_at", "2026-12-24T02:30:00Z")
+        .equals("monitors.0.checked_at", "2026-12-24T04:00:00Z");
+
+    let mut scheduler = create!(Heartbeat {
+        process: Process::Scheduler,
+        running_since: at("2026-12-24T01:00:00Z"),
+        beat_at: at("2026-12-24T03:10:00Z"),
+    })
+    .await?;
+    page()
+        .await
+        .assert_inertia()
+        .equals("checked_at", "2026-12-24T03:10:00Z")
+        .equals("monitors.0.checked_at", "2026-12-24T04:00:00Z");
+
+    update!(scheduler {
+        beat_at: at("2026-12-24T03:59:30Z")
+    })
+    .await?;
+    page()
+        .await
+        .assert_inertia()
+        .equals("checked_at", "2026-12-24T04:00:00Z");
 
     Ok(())
 }
