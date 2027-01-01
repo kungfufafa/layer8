@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from 'vite-plus/test';
 import { SearchPanel } from '@/components/search-panel';
 
 const mock = vi.hoisted(() => ({
+    role: 'admin' as 'admin' | 'editor' | 'viewer',
     closed: [] as string[],
     directory: [] as Array<{
         entity_type: string;
@@ -22,7 +23,7 @@ vi.mock('@inertiajs/react', async (importOriginal) => ({
     usePage: () => ({
         url: '/backup-destinations',
         props: {
-            user: { role: 'admin', sees_every_client: true, closed: mock.closed },
+            user: { role: mock.role, sees_every_client: true, closed: mock.closed },
             directory: mock.directory,
         },
     }),
@@ -44,6 +45,7 @@ Element.prototype.scrollIntoView = () => {};
 
 afterEach(() => {
     cleanup();
+    mock.role = 'admin';
     mock.closed = [];
     mock.directory = [];
     mock.visit.mockReset();
@@ -82,17 +84,19 @@ it('finds inventory by tag, IP, and key', () => {
     expect(screen.getByText('db.example')).toBeTruthy();
 });
 
-it('hides Tambah jalur when the person may not open it', () => {
-    mock.closed = ['/paths/create'];
+it('shows Tambah jalur when the person may change the inventory', () => {
+    render(<SearchPanel onClose={() => {}} />);
+
+    expect(screen.getByText('Tambah jalur')).toBeTruthy();
+});
+
+it('offers a viewer no Tambah jalur or other add and connect actions', () => {
+    mock.role = 'viewer';
 
     render(<SearchPanel onClose={() => {}} />);
 
     expect(screen.queryByText('Tambah jalur')).toBeNull();
-    expect(screen.getByText('Tambah penyimpanan')).toBeTruthy();
-});
-
-it('shows Tambah jalur when the person may open it', () => {
-    render(<SearchPanel onClose={() => {}} />);
-
-    expect(screen.getByText('Tambah jalur')).toBeTruthy();
+    expect(screen.queryByText('Tambah penyimpanan')).toBeNull();
+    expect(screen.queryByText('Hubungkan akun')).toBeNull();
+    expect(screen.queryByText('Tambah dan hubungkan')).toBeNull();
 });

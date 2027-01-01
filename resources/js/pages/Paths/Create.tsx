@@ -1,6 +1,6 @@
 import { router } from '@inertiajs/react';
 import { IconArrowLeft, IconArrowRight, IconCheck, IconCopy, IconRoute } from '@tabler/icons-react';
-import { lazy, Suspense, type FormEvent, useMemo, useState } from 'react';
+import { Component, lazy, Suspense, type FormEvent, type ReactNode, useMemo, useState } from 'react';
 import { toast } from 'sonner';
 
 import { Page } from '@/components/page';
@@ -34,6 +34,18 @@ import type { Kind } from '@/types/inventory';
 const PathPreviewCard = lazy(() =>
     import('@/components/paths/path-preview').then((module) => ({ default: module.PathPreviewCard })),
 );
+
+class PreviewErrorBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+    state = { failed: false };
+
+    static getDerivedStateFromError() {
+        return { failed: true };
+    }
+
+    render() {
+        return this.state.failed ? null : this.props.children;
+    }
+}
 
 interface Props {
     options: WizardOptions;
@@ -275,14 +287,16 @@ export default function Create({ options, duplicate, requires_project }: Props) 
                         </Card>
                     </form>
 
-                    <Suspense fallback={null}>
-                        <PathPreviewCard
-                            preview={preview}
-                            activeStep={activeStep.key}
-                            errorSteps={errorStepSet}
-                            onSelectStep={goToStep}
-                        />
-                    </Suspense>
+                    <PreviewErrorBoundary>
+                        <Suspense fallback={null}>
+                            <PathPreviewCard
+                                preview={preview}
+                                activeStep={activeStep.key}
+                                errorSteps={errorStepSet}
+                                onSelectStep={goToStep}
+                            />
+                        </Suspense>
+                    </PreviewErrorBoundary>
                 </div>
             </div>
         </Page>

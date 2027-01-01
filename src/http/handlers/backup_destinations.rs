@@ -128,7 +128,6 @@ pub async fn index() -> laravel::Result<Page> {
         false => None,
     };
     let has_self_backup = is_admin && SelfBackupPlan::current().await?.is_some();
-    let graph = Graph::visible().await?;
 
     Ok(inertia::render(
         "Storages/Index",
@@ -139,7 +138,7 @@ pub async fn index() -> laravel::Result<Page> {
             removals,
             keys,
             has_self_backup,
-            "directory" => graph.directory(),
+            "directory" => inertia::lazy(async || -> laravel::Result<_> { Ok(Graph::visible().await?.directory()) }),
             "google_callback" => laravel::url::to(authorization::GOOGLE_CALLBACK),
             "microsoft_callback" => laravel::url::to(authorization::MICROSOFT_CALLBACK),
             "rclone" => inertia::defer(rclone::version),
@@ -188,7 +187,6 @@ pub async fn show(
         false => Vec::new(),
     };
     let (id, seer) = (backup_destination.id, access.clone());
-    let graph = Graph::visible().await?;
 
     Ok(inertia::render(
         "Storages/Show",
@@ -205,7 +203,7 @@ pub async fn show(
             key_count,
             has_self_backup,
             copy_targets,
-            "directory" => graph.directory(),
+            "directory" => inertia::lazy(async || -> laravel::Result<_> { Ok(Graph::visible().await?.directory()) }),
             transfers => inertia::lazy(async move || transfers_seen(&seer, &user, id).await),
             "upload_limit" => upload_limit(),
             "google_callback" => laravel::url::to(authorization::GOOGLE_CALLBACK),

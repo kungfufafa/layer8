@@ -18,6 +18,10 @@ vi.mock('@inertiajs/react', async (importOriginal) => ({
     Link: ({ href, children }: { href: string; children: React.ReactNode }) => <a href={href}>{children}</a>,
 }));
 
+vi.mock('@/components/paths/path-preview', () => {
+    throw new TypeError('Failed to fetch dynamically imported module');
+});
+
 vi.mock('@/components/page', () => ({
     Page: ({ children, title }: { children: React.ReactNode; title: string }) => (
         <div>
@@ -81,4 +85,14 @@ it('submits the same payload as toPathPayload after the last step', () => {
     state.subdomain.hostname = 'app.example.com';
 
     expect(mock.post).toHaveBeenCalledWith('/paths', toPathPayload(state, options), expect.any(Object));
+});
+
+it('keeps the wizard usable when the preview fails to load', async () => {
+    render(<Create options={options} kinds={[]} duplicate={null} requires_project={false} />);
+
+    expect(await screen.findByLabelText('Nama subdomain *')).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('Nama subdomain *'), { target: { value: 'app.example.com' } });
+    fireEvent.click(screen.getByRole('button', { name: /Lanjut/ }));
+
+    expect(screen.getByText('Langkah 2 dari 6: DNS')).toBeTruthy();
 });

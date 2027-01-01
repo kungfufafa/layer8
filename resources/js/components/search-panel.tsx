@@ -39,7 +39,7 @@ const actions = [
 export function SearchPanel({ onClose }: { onClose: () => void }) {
     const { setTheme } = useTheme();
     const { listings } = useDirectory();
-    const { canOpen } = useRole();
+    const { canEdit, canOpen } = useRole();
 
     const visit = (href: string) => {
         onClose();
@@ -98,16 +98,16 @@ export function SearchPanel({ onClose }: { onClose: () => void }) {
                             </CommandItem>
                         ))}
                     </CommandGroup>
-                    <CommandGroup heading="Tambah dan hubungkan">
-                        {actions
-                            .filter(({ href }) => canOpen(href))
-                            .map(({ label, href, icon }) => (
+                    {canEdit && (
+                        <CommandGroup heading="Tambah dan hubungkan">
+                            {actions.map(({ label, href, icon }) => (
                                 <CommandItem key={href} value={label} onSelect={() => visit(href)}>
                                     <IconBox icon={icon} hue={menuItemOf(pathOf(href))?.hue} />
                                     {label}
                                 </CommandItem>
                             ))}
-                    </CommandGroup>
+                        </CommandGroup>
+                    )}
                     <CommandGroup heading="Tema">
                         {themes.map((theme) => (
                             <CommandItem key={theme.value} value={theme.label} onSelect={() => setTheme(theme.value)}>

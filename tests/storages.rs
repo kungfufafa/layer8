@@ -8,12 +8,13 @@ use app::actions::{
 };
 use app::graph::{ProblemCode, Severity, storage_problems};
 use app::jobs::{CheckStorage, InstallRclone};
-use app::models::{Access, BackupDestination, User};
+use app::models::{Access, BackupDestination, DestinationKind, User};
+use app::seeders;
 use app::support::rclone;
 use laravel::auth::social::{self, Provider};
 use laravel::crypt;
 use laravel::http::client;
-use laravel::model::update;
+use laravel::model::{create, update};
 use laravel::process::{self, FakeResult, Invocation, ProcessFake};
 use laravel::queue;
 use laravel::testing::prelude::*;
@@ -1337,6 +1338,34 @@ async fn a_storage_is_nearly_full_from_ninety_percent(app: Application) -> larav
     ] {
         assert_eq!(space(about).await?, Vec::<Map<String, Value>>::new(), "{about}");
     }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn polling_transfers_does_not_reload_the_directory(app: Application) -> laravel::Result<()> {
+    seeders::inventory().await?;
+    let admin = User::factory().create().await?;
+    let storage = create!(BackupDestination {
+        name: "Arsip",
+        kind: DestinationKind::S3,
+        config: ""
+    })
+    .await?;
+    let show = format!("/backup-destinations/{}", storage.id);
+
+    app.get("/backup-destinations")
+        .acting_as(&admin)
+        .await
+        .assert_inertia()
+        .has("directory");
+    let page = app.get(show.as_str()).acting_as(&admin).await.assert_inertia();
+    page.has("directory").has("transfers");
+    page.reload_only(&["transfers"])
+        .await
+        .has("transfers")
+        .missing("directory");
+    page.reload_only(&["directory"]).await.has("directory");
 
     Ok(())
 }

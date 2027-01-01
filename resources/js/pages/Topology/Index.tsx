@@ -1,7 +1,7 @@
 import { Link, usePage } from '@inertiajs/react';
 import { IconDownload, IconRoute, IconSitemap } from '@tabler/icons-react';
 import { ReactFlowProvider, useReactFlow } from '@xyflow/react';
-import { useEffect, useMemo, useState } from 'react';
+import { useState } from 'react';
 import { toast } from 'sonner';
 
 import { Empty, Page, Toolbar } from '@/components/page';
@@ -10,28 +10,40 @@ import { downloadMermaid, downloadPicture } from '@/components/topology/export';
 import { FocusPicker } from '@/components/topology/focus-picker';
 import { LayerPicker } from '@/components/topology/layer-picker';
 import { TopologyLegend } from '@/components/topology/legend';
-import { filterProblemView } from '@/components/topology/problem-view';
 import { Button } from '@/components/ui/button';
 import { useRole } from '@/hooks/use-role';
 import { useScope } from '@/hooks/use-scope';
 import { focusOfUrl, useTopology } from '@/hooks/use-topology';
 import { keyOf } from '@/lib/inventory';
 import { hrefOf } from '@/lib/navigation';
-import { arrange, type Layout } from '@/lib/topology-layout';
 import type { Listing } from '@/types/inventory';
 import type { TopologyItem, TopologyLayer, TopologyView } from '@/types/topology';
 
 export default function Index() {
     const { scope } = useScope();
+    const { url } = usePage();
     const [hidden, setHidden] = useState<TopologyLayer[]>([]);
+    const [problemsOnly, setProblemsOnly] = useState(false);
+    const scopeKey = scope ? keyOf(scope) : 'everything';
+    const [held, setHeld] = useState(() => ({ scope: scopeKey, focus: focusOfUrl(url) }));
+    let initialFocus = held.focus;
+
+    if (held.scope !== scopeKey) {
+        initialFocus = null;
+        setHeld({ scope: scopeKey, focus: null });
+    }
 
     return (
         <ReactFlowProvider>
             <Topology
-                key={scope ? keyOf(scope) : 'everything'}
+                key={scopeKey}
                 scope={scope}
                 hidden={hidden}
                 onHiddenChange={setHidden}
+                problemsOnly={problemsOnly}
+                onProblemsOnlyChange={setProblemsOnly}
+                initialFocus={initialFocus}
+                onClearUrlFocus={() => setHeld((current) => ({ ...current, focus: null }))}
             />
         </ReactFlowProvider>
     );
@@ -41,6 +53,10 @@ interface Props {
     scope: Listing | undefined;
     hidden: TopologyLayer[];
     onHiddenChange: (hidden: TopologyLayer[]) => void;
+    problemsOnly: boolean;
+    onProblemsOnlyChange: (problemsOnly: boolean) => void;
+    initialFocus: ReturnType<typeof focusOfUrl>;
+    onClearUrlFocus: () => void;
 }
 
 function detailOf(view: TopologyView, focus: ReturnType<typeof useTopology>['focus']) {
@@ -53,7 +69,7 @@ function detailOf(view: TopologyView, focus: ReturnType<typeof useTopology>['foc
 
         return item?.entityType && item.entityId !== null
             ? hrefOf({ entity_type: item.entityType, id: item.entityId })
-            : hrefOf({ entity_type: 'subdomain', id: focus.subdomain });
+            : null;
     }
 
     return focus.node.entityType && focus.node.entityId !== null
@@ -61,47 +77,32 @@ function detailOf(view: TopologyView, focus: ReturnType<typeof useTopology>['foc
         : null;
 }
 
-function Topology({ scope, hidden, onHiddenChange }: Props) {
+function Topology({
+    scope,
+    hidden,
+    onHiddenChange,
+    problemsOnly,
+    onProblemsOnlyChange,
+    initialFocus,
+    onClearUrlFocus,
+}: Props) {
     const { canEdit } = useRole();
     const { getNodes, getNodesBounds } = useReactFlow();
-    const { url } = usePage();
-    const [initialFocus] = useState(() => focusOfUrl(url));
     const { drawing, hasFailed, query, focus, retry, toggle, focusOn, clearFocus } = useTopology(
         scope ? keyOf(scope) : null,
         hidden,
         initialFocus,
+        problemsOnly,
     );
-    const [problemsOnly, setProblemsOnly] = useState(false);
-    const [problemLayout, setProblemLayout] = useState<Layout | null>(null);
     const subdomains = drawing?.view.subdomains ?? [];
     const isEmpty = drawing !== null && subdomains.length === 0;
-    const problemView = useMemo(
-        () => (drawing && problemsOnly ? filterProblemView(drawing.view) : null),
-        [drawing, problemsOnly],
-    );
-    const shownView = problemView ?? drawing?.view ?? null;
-    const shownLayout = problemsOnly ? problemLayout : (drawing?.layout ?? null);
-    const hasNoProblems = problemsOnly && problemView !== null && problemView.items.length === 0;
+    const hasNoProblems = problemsOnly && drawing !== null && drawing.view.items.length === 0;
     const detailHref = drawing && focus ? detailOf(drawing.view, focus) : null;
 
-    useEffect(() => {
-        if (!problemView || problemView.items.length === 0) {
-            setProblemLayout(null);
-            return;
-        }
-
-        let cancelled = false;
-
-        void arrange(problemView).then((layout) => {
-            if (!cancelled) {
-                setProblemLayout(layout);
-            }
-        });
-
-        return () => {
-            cancelled = true;
-        };
-    }, [problemView]);
+    const clear = () => {
+        onClearUrlFocus();
+        clearFocus();
+    };
 
     const focusOnItem = (item: TopologyItem) => {
         const subdomain = item.layer === 'dns' && subdomains.find(({ host }) => host === item.title);
@@ -128,7 +129,7 @@ function Topology({ scope, hidden, onHiddenChange }: Props) {
                     </Button>
                 )
             }
-            onClosePanel={focus ? clearFocus : undefined}
+            onClosePanel={focus ? clear : undefined}
         >
             <Toolbar label={scope ? scope.label : 'Semua'}>
                 {drawing && !isEmpty && (
@@ -138,14 +139,14 @@ function Topology({ scope, hidden, onHiddenChange }: Props) {
                                 subdomains={subdomains}
                                 focus={focus}
                                 onFocus={(subdomain) => focusOn({ subdomain })}
-                                onClear={clearFocus}
+                                onClear={clear}
                             />
                             <LayerPicker hidden={hidden} onChange={onHiddenChange} />
                             <Button
                                 variant={problemsOnly ? 'default' : 'outline'}
                                 size="sm"
                                 aria-pressed={problemsOnly}
-                                onClick={() => setProblemsOnly((current) => !current)}
+                                onClick={() => onProblemsOnlyChange(!problemsOnly)}
                             >
                                 Hanya bermasalah
                             </Button>
@@ -161,7 +162,7 @@ function Topology({ scope, hidden, onHiddenChange }: Props) {
                                             Buka detail
                                         </Button>
                                     )}
-                                    <Button variant="ghost" size="sm" onClick={clearFocus}>
+                                    <Button variant="ghost" size="sm" onClick={clear}>
                                         Tampilkan semua
                                     </Button>
                                 </>
@@ -183,24 +184,19 @@ function Topology({ scope, hidden, onHiddenChange }: Props) {
                 )}
             </Toolbar>
             <div className="min-h-0 flex-1 border-t border-border-light">
-                {drawing && !isEmpty && shownView && shownLayout && !hasNoProblems && (
+                {drawing && !isEmpty && !hasNoProblems && (
                     <TopologyCanvas
-                        view={shownView}
-                        layout={shownLayout}
+                        view={drawing.view}
+                        layout={drawing.layout}
                         onToggle={toggle}
                         onFocus={focusOnItem}
-                        onClear={clearFocus}
+                        onClear={clear}
                     />
-                )}
-                {drawing && !isEmpty && problemsOnly && !hasNoProblems && !shownLayout && (
-                    <Empty>
-                        <p>Memuat peta...</p>
-                    </Empty>
                 )}
                 {hasNoProblems && (
                     <Empty>
                         <p>Tidak ada jalur yang bermasalah.</p>
-                        <Button variant="outline" onClick={() => setProblemsOnly(false)}>
+                        <Button variant="outline" onClick={() => onProblemsOnlyChange(false)}>
                             Tampilkan semua
                         </Button>
                     </Empty>

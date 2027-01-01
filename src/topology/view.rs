@@ -20,6 +20,8 @@ pub struct Selection {
     pub focus: Option<Focus>,
     /// Whether to open the groups on the way to the focus, and no others.
     pub reveal: bool,
+    /// Whether to keep only the items and ways that a problem is on.
+    pub problems_only: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -79,10 +81,14 @@ pub fn view(graph: &Graph, all_paths: &[Path], problems: &[Problem], selection: 
         _ => selection.open.clone(),
     };
 
-    let model = match &focus {
+    let mut model = match &focus {
         Some(focus) => focus_visible(&model, focus),
         None => model,
     };
+    let mut focus = focus;
+    if selection.problems_only {
+        (model, focus) = only_problems(model, graph, all_paths, &paths, focus);
+    }
     let visible = collapse_model(&model, &open, &selection.hidden);
 
     let mut subdomains: Vec<_> = paths
@@ -268,6 +274,60 @@ fn follow<'a>(
     reached
 }
 
+/// The items and lines that a problem is on, with the ways that lead to them and the groups around them.
+fn only_problems(
+    mut model: TopologyModel,
+    graph: &Graph,
+    all_paths: &[Path],
+    paths: &[&Path],
+    focus: Option<BTreeSet<String>>,
+) -> (TopologyModel, Option<BTreeSet<String>>) {
+    let mut seeds = BTreeSet::new();
+    for item in model.items.iter().filter(|item| item.problem) {
+        seeds.extend(inside(&model, graph, &item.id).into_iter().map(str::to_owned));
+    }
+    for edge in model.edges.iter().filter(|edge| edge.problem) {
+        seeds.extend(inside(&model, graph, &edge.source).into_iter().map(str::to_owned));
+        seeds.extend(inside(&model, graph, &edge.target).into_iter().map(str::to_owned));
+    }
+
+    let kept = if seeds.is_empty() {
+        BTreeSet::new()
+    } else {
+        let nameless = graph.nameless_ways(all_paths);
+        let ways: Vec<_> = {
+            let items = Items::of(&model);
+            paths
+                .iter()
+                .map(|path| focus_ids(&model, graph, path))
+                .chain(
+                    nameless
+                        .iter()
+                        .map(|way| items.with_ancestors(passed(&model, graph, way))),
+                )
+                .collect()
+        };
+        let nodes: BTreeSet<&str> = seeds.iter().map(String::as_str).collect();
+        let mut kept = path_through(&model, ways.into_iter(), &nodes);
+        // A store or a line with a problem may sit on no hostname, and still belongs on the map with its groups...
+        kept.extend(Items::of(&model).with_ancestors(seeds.iter().cloned()));
+        kept
+    };
+
+    model.items.retain(|item| kept.contains(&item.id));
+    model
+        .edges
+        .retain(|edge| kept.contains(&edge.source) && kept.contains(&edge.target));
+    count_items(&mut model, |_| true);
+
+    let focus = focus.and_then(|focus| {
+        let kept_focus: BTreeSet<_> = focus.intersection(&kept).cloned().collect();
+        (!kept_focus.is_empty()).then_some(kept_focus)
+    });
+
+    (model, focus)
+}
+
 /// Hides the layers that are turned off and what is inside closed groups. Lines to something hidden
 /// go to the nearest group around it that is still visible.
 pub fn collapse_model(
@@ -297,6 +357,12 @@ pub fn collapse_model(
     for item in model.items.iter().filter(|item| stand_in(&item.id) == Some(&item.id)) {
         let mut item = item.clone();
         item.parent_id = item.parent_id.as_deref().and_then(stand_in).map(str::to_owned);
+        if item.group && !open.contains(&item.id) {
+            item.problem |= model
+                .items
+                .iter()
+                .any(|other| other.problem && is_inside(&other.id, &item.id));
+        }
         visible.add(item);
     }
 

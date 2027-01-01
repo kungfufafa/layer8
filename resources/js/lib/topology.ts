@@ -49,9 +49,11 @@ export interface TopologyRequest {
     focus: TopologyFocus | null;
     /** Whether to open the groups on the way to the focus, and no others. */
     reveal: boolean;
+    /** Whether to keep only the items and ways that a problem is on. */
+    problemsOnly?: boolean;
 }
 
-export function queryOf({ scope, hidden, open, focus, reveal }: TopologyRequest) {
+export function queryOf({ scope, hidden, open, focus, reveal, problemsOnly }: TopologyRequest) {
     const query = new URLSearchParams();
 
     if (scope) {
@@ -69,6 +71,10 @@ export function queryOf({ scope, hidden, open, focus, reveal }: TopologyRequest)
 
     if (reveal) {
         query.set('reveal', '1');
+    }
+
+    if (problemsOnly) {
+        query.set('problems', '1');
     }
 
     return query.toString();

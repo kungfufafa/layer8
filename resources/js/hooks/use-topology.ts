@@ -69,7 +69,12 @@ function namedFocus(focus: TopologyFocus | null, view: TopologyView | undefined)
 }
 
 /** The map of a client or project, with what is open and in focus. The last drawing stays until the next is ready. */
-export function useTopology(scope: string | null, hidden: TopologyLayer[], initialFocus: TopologyFocus | null = null) {
+export function useTopology(
+    scope: string | null,
+    hidden: TopologyLayer[],
+    initialFocus: TopologyFocus | null = null,
+    problemsOnly = false,
+) {
     const [selection, setSelection] = useState<Selection>({
         open: [],
         focus: initialFocus,
@@ -80,7 +85,7 @@ export function useTopology(scope: string | null, hidden: TopologyLayer[], initi
     const [hasFailed, setHasFailed] = useState(false);
     const [attempt, setAttempt] = useState(0);
 
-    const query = queryOf({ scope, hidden, ...selection });
+    const query = queryOf({ scope, hidden, problemsOnly, ...selection });
 
     useEffect(() => {
         const controller = new AbortController();
@@ -91,6 +96,10 @@ export function useTopology(scope: string | null, hidden: TopologyLayer[], initi
                     setDrawing(next);
                     setHasFailed(false);
                     setSelection((current) => {
+                        if (current.focus !== null && next.view.focus === null) {
+                            return { ...current, focus: null, reveal: false, openBefore: null };
+                        }
+
                         const focus = namedFocus(current.focus, next.view);
 
                         return focus === current.focus ? current : { ...current, focus };

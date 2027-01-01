@@ -1,6 +1,6 @@
 import '@xyflow/react/dist/base.css';
-import { Controls, MiniMap, type NodeTypes, ReactFlow, useReactFlow } from '@xyflow/react';
-import { type CSSProperties, useEffect, useMemo } from 'react';
+import { Controls, getViewportForBounds, MiniMap, type NodeTypes, ReactFlow, useReactFlow } from '@xyflow/react';
+import { type CSSProperties, useEffect, useMemo, useRef } from 'react';
 
 import { edgesOf, edgeTypes } from '@/components/topology/lines';
 import { FocusContext, GroupNode, ItemNode, type TopologyNode } from '@/components/topology/nodes';
@@ -28,6 +28,8 @@ const texts = {
     'minimap.ariaLabel': 'Peta kecil',
 };
 
+const readableZoom = 0.65;
+
 interface Props {
     view: TopologyView;
     layout: Layout;
@@ -37,44 +39,125 @@ interface Props {
 }
 
 export function TopologyCanvas({ view, layout, onToggle, onFocus, onClear }: Props) {
-    const { fitView } = useReactFlow();
+    const { fitView, setViewport } = useReactFlow();
+    const pane = useRef<HTMLDivElement>(null);
+    const previousOpen = useRef<string[] | null>(null);
+    const hasFittedInitial = useRef(false);
     const { nodes, edges, focused } = useMemo(() => flowOf(view, layout), [view, layout]);
 
     useEffect(() => {
-        void fitView({ nodes: focused, padding: '32px', minZoom: 0.65, maxZoom: 1.1, duration: 300 });
-    }, [fitView, focused]);
+        const before = previousOpen.current;
+        previousOpen.current = view.open;
+        const opened = before === null ? undefined : view.open.find((id) => !before.includes(id));
+
+        if (view.focus !== null) {
+            void fitView({ nodes: focused, padding: '32px', maxZoom: 1.1, duration: 300 });
+            hasFittedInitial.current = true;
+            return;
+        }
+
+        if (opened) {
+            void fitView({ nodes: [{ id: opened }], padding: '48px', maxZoom: 1.0, duration: 300 });
+            hasFittedInitial.current = true;
+            return;
+        }
+
+        if (!hasFittedInitial.current) {
+            hasFittedInitial.current = true;
+            fitInitial(layout, pane.current, fitView, setViewport);
+            return;
+        }
+
+        void fitView({ nodes: focused, padding: '32px', maxZoom: 1.1, duration: 300 });
+    }, [fitView, focused, layout, setViewport, view.focus, view.open]);
 
     return (
         <FocusContext value={onFocus}>
-            <ReactFlow<TopologyNode>
-                nodes={nodes}
-                edges={edges}
-                nodeTypes={nodeTypes}
-                edgeTypes={edgeTypes}
-                nodesDraggable={false}
-                nodesConnectable={false}
-                nodesFocusable={false}
-                edgesFocusable={false}
-                elementsSelectable={false}
-                zoomOnDoubleClick={false}
-                minZoom={0.15}
-                maxZoom={1.8}
-                ariaLabelConfig={texts}
-                style={colors}
-                onNodeClick={(_, { data: { item } }) => (item.group ? onToggle(item.id) : onFocus(item))}
-                onPaneClick={onClear}
-            >
-                <Controls showInteractive={false} className="overflow-hidden rounded-md border" />
-                <MiniMap<TopologyNode>
-                    pannable
-                    zoomable
-                    className="rounded-md border max-md:hidden"
-                    nodeColor={({ data }) => (data.isOpen ? 'transparent' : 'var(--border-strong)')}
-                    nodeStrokeColor="var(--border-strong)"
-                />
-            </ReactFlow>
+            <div ref={pane} className="h-full w-full">
+                <ReactFlow<TopologyNode>
+                    nodes={nodes}
+                    edges={edges}
+                    nodeTypes={nodeTypes}
+                    edgeTypes={edgeTypes}
+                    nodesDraggable={false}
+                    nodesConnectable={false}
+                    nodesFocusable={false}
+                    edgesFocusable={false}
+                    elementsSelectable={false}
+                    zoomOnDoubleClick={false}
+                    minZoom={0.15}
+                    maxZoom={1.8}
+                    ariaLabelConfig={texts}
+                    style={colors}
+                    onNodeClick={(_, { data: { item } }) => (item.group ? onToggle(item.id) : onFocus(item))}
+                    onPaneClick={onClear}
+                >
+                    <Controls showInteractive={false} className="overflow-hidden rounded-md border" />
+                    <MiniMap<TopologyNode>
+                        pannable
+                        zoomable
+                        className="rounded-md border max-md:hidden"
+                        nodeColor={({ data }) => (data.isOpen ? 'transparent' : 'var(--border-strong)')}
+                        nodeStrokeColor="var(--border-strong)"
+                    />
+                </ReactFlow>
+            </div>
         </FocusContext>
     );
+}
+
+function fitInitial(
+    layout: Layout,
+    pane: HTMLDivElement | null,
+    fitView: ReturnType<typeof useReactFlow>['fitView'],
+    setViewport: ReturnType<typeof useReactFlow>['setViewport'],
+) {
+    const bounds = boundsOf(layout);
+    const width = pane?.clientWidth ?? 0;
+    const height = pane?.clientHeight ?? 0;
+
+    if (!bounds || width === 0 || height === 0) {
+        void fitView({ padding: '32px', maxZoom: 1.1, duration: 300 });
+        return;
+    }
+
+    const natural = getViewportForBounds(bounds, width, height, 0.15, 1.1, '32px');
+
+    if (natural.zoom >= readableZoom) {
+        void fitView({ padding: '32px', maxZoom: 1.1, duration: 300 });
+        return;
+    }
+
+    const leftmost = layout.placed.filter(({ onMap }) => onMap.x === bounds.x);
+    const top = Math.min(...leftmost.map(({ onMap }) => onMap.y));
+    const bottom = Math.max(...leftmost.map(({ onMap }) => onMap.y + onMap.height));
+    const zoom = readableZoom;
+
+    void setViewport(
+        {
+            x: 32 - bounds.x * zoom,
+            y: height / 2 - ((top + bottom) / 2) * zoom,
+            zoom,
+        },
+        { duration: 300 },
+    );
+}
+
+function boundsOf(layout: Layout) {
+    if (layout.placed.length === 0) {
+        return null;
+    }
+
+    const frames = layout.placed.map(({ onMap }) => onMap);
+    const x = Math.min(...frames.map((frame) => frame.x));
+    const y = Math.min(...frames.map((frame) => frame.y));
+
+    return {
+        x,
+        y,
+        width: Math.max(...frames.map((frame) => frame.x + frame.width)) - x,
+        height: Math.max(...frames.map((frame) => frame.y + frame.height)) - y,
+    };
 }
 
 function flowOf(view: TopologyView, { placed, routes }: Layout) {
