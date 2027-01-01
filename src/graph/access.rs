@@ -204,6 +204,7 @@ impl Graph {
             .filter(|key| !visible.contains(key) && scope.offers(*key))
             .map(|key| Listing {
                 projects: BTreeSet::new(),
+                tags: String::new(),
                 ..whole.listing(key)
             })
             .collect();

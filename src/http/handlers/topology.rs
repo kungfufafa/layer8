@@ -22,6 +22,8 @@ pub struct Filters {
     node: Option<String>,
     #[default]
     reveal: bool,
+    #[default]
+    problems: bool,
 }
 
 pub async fn index() -> laravel::Result<Page> {
@@ -44,6 +46,7 @@ impl Filters {
             hidden: self.hidden.into_iter().collect(),
             focus: self.subdomain.map(Focus::Subdomain).or(self.node.map(Focus::Node)),
             reveal: self.reveal,
+            problems_only: self.problems,
         };
 
         Ok(topology::view(&graph, &paths, &problems, &selection))

@@ -7316,3 +7316,78 @@ async fn an_access_saved_with_an_old_role_in_hand_follows_the_role_that_was_save
 
     Ok(())
 }
+
+/// What someone may only pick by name is listed without the tags of another client.
+#[laravel::test]
+async fn offered_items_do_not_tell_their_tags(app: Application) -> laravel::Result<()> {
+    let client = create!(Client { name: "Klien Alfa" }).await?;
+    create!(Project {
+        client: &client,
+        name: "Alfa Web"
+    })
+    .await?;
+    let viewer = limited_to(&client, Role::Viewer).await?;
+    create!(Provider::factory() {
+        name: "Registrar Beta",
+        tags: "tag-provider-beta"
+    })
+    .await?;
+    create!(Person {
+        name: "Kontak Beta",
+        notes: "",
+        tags: "tag-person-beta"
+    })
+    .await?;
+    create!(Team {
+        name: "Tim Beta",
+        notes: "",
+        tags: "tag-team-beta"
+    })
+    .await?;
+
+    let mut leaks = Vec::new();
+    for page in [
+        "/topology",
+        "/people",
+        "/backup-destinations",
+        "/maintenance-windows",
+        "/problems",
+    ] {
+        let text = app.get(page).acting_as(&viewer).await.text().replace("&quot;", "\"");
+        for tag in ["tag-provider-beta", "tag-person-beta", "tag-team-beta"] {
+            if text.contains(tag) {
+                leaks.push(format!("{page} -> {tag}"));
+            }
+        }
+    }
+
+    assert!(leaks.is_empty(), "{leaks:#?}");
+
+    let graph = Graph::load_for(&Clearance::of(&viewer).await?).await?;
+    for listing in graph.offered() {
+        assert!(
+            listing.tags.is_empty(),
+            "{} still tells {}",
+            listing.label,
+            listing.tags
+        );
+    }
+    for listing in graph.directory() {
+        if matches!(
+            listing.entity_type,
+            EntityType::Provider | EntityType::Person | EntityType::Team
+        ) {
+            assert!(
+                listing.tags.is_empty()
+                    || ["tag-provider-beta", "tag-person-beta", "tag-team-beta"]
+                        .iter()
+                        .all(|tag| listing.tags != *tag),
+                "{} still tells {}",
+                listing.label,
+                listing.tags
+            );
+        }
+    }
+
+    Ok(())
+}
