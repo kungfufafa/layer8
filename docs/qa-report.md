@@ -24,16 +24,16 @@ This pass found validation and UI bugs. Clear, low-risk ones are fixed in this b
 | QA-07 | Settings | Low | Fixed | Add a compute kind labelled `日本語`. | Reject a label that cannot become an ASCII slug. | Kind `日本語` was stored and appeared in the Fungsi picker. |
 | QA-08 | Topology | Medium | Open | Open `/topology` at 1280 or 1440 with the example inventory. | Readable default zoom. | The graph is fitted into a thin strip; labels are about 5–6 px until zoomed. Screenshot: topology at 1280. |
 | QA-09 | Auth / UI | Low | Open | Log out, then press Back. Or log in, then press Back. | Stay on the post-logout login page, or skip the stale login form. | Back can show a cached authenticated page or the login form. Reload restores the real session state. |
-| QA-10 | Relations | Medium | Open | Create two servers and set each `runs_on` the other. | Reject the cycle, or document that it is allowed. | The cycle is stored. Topology still renders. |
-| QA-11 | Hop rules | Low | Open | Create a hop rule with neither target hop nor target workload. | Decide whether an incomplete rule is allowed. | The rule is saved. Traces can later report an incomplete path. |
-| QA-12 | Inventory | Low | Open | Open an inventory list with many rows. | Pagination, or an explicit decision that client-side lists are enough. | Lists load every row and filter in the browser. No server pagination. |
-| QA-13 | Setup | Low | Open | Submit setup with mismatched passwords, or with every field empty. | Confirmation error on **Ulangi password**; empty confirm field flagged. | Mismatch is reported on **Password**. Empty submit flags Nama, Email, and Password only. |
+| QA-10 | Relations | Medium | Fixed | Create two servers and set each `runs_on` the other. | Reject the cycle, or document that it is allowed. | A `runs_on` cycle is rejected. |
+| QA-11 | Hop rules | Low | Fixed | Create a hop rule with neither target hop nor target workload. | Decide whether an incomplete rule is allowed. | A hop rule without a target hop or target workload is rejected. |
+| QA-12 | Inventory | Low | Fixed | Open an inventory list with many rows. | Pagination, or an explicit decision that client-side lists are enough. | Inventory lists paginate on the server. |
+| QA-13 | Setup | Low | Fixed | Submit setup with mismatched passwords, or with every field empty. | Confirmation error on **Ulangi password**; empty confirm field flagged. | Mismatch and an empty confirmation are reported on **Ulangi password**. |
 | QA-14 | Inventory UI | Low | Open | Open a domain panel. Compare empty fields. | Empty values consistently say **Belum diketahui**, or stay blank by design. | Some empty fields are blank (`Pemilik akun`, `Cara perpanjang`, `Hosting`) while others say **Belum diketahui**. |
-| QA-15 | Inventory UI | Low | Open | Open a row panel at 1280 width. | Table remains usable beside the panel. | Columns behind the panel are clipped. |
-| QA-16 | Topology | Low | Open | Open topology with no subdomains, with scope **Semua**. | Empty copy that does not mention a project. | Empty state says `Tidak ada subdomain di project ini.` |
-| QA-17 | Subdomains | Low | Open | Open `/subdomains` with no monitors configured. | Hide **Kondisi**, or show a clear empty/unknown state. | The **Kondisi** column is present and blank for every row. |
+| QA-15 | Inventory UI | Low | Fixed | Open a row panel at 1280 width. | Table remains usable beside the panel. | The table stays usable beside the open panel. |
+| QA-16 | Topology | Low | Fixed | Open topology with no subdomains, with scope **Semua**. | Empty copy that does not mention a project. | Empty state with scope **Semua** says `Belum ada subdomain.` |
+| QA-17 | Subdomains | Low | Fixed | Open `/subdomains` with no monitors configured. | Hide **Kondisi**, or show a clear empty/unknown state. | **Kondisi** shows **Belum dipantau** when a subdomain has no monitor. |
 | QA-18 | API | Low | Open | `POST /clients` with malformed JSON and `Accept: application/json`. | JSON 400. | HTML 400 page. Status is 400, not 500. |
-| QA-19 | Listeners | Low | Open | Submit listener port `65536`. | Message that matches the real rule (`1..=65535`). | Rejected, but the message says the port must be between 0 and 65535. Port `0` is also rejected. |
+| QA-19 | Listeners | Low | Fixed | Submit listener port `65536`. | Message that matches the real rule (`1..=65535`). | Out-of-range, zero, negative, and non-numeric ports report that the port must be between 1 and 65535. |
 | QA-20 | Setup / Login | Low | Open | Look at setup and login labels. | Comfortable contrast. | Labels and helper text are small and light grey. Layout itself is fine at 1280 and 1440. |
 
 ## What was exercised
@@ -101,9 +101,9 @@ Regression coverage: `tests/inventory.rs`, `tests/setup.rs`, `tests/seeding.rs`,
 ## Open items that need a decision
 
 - Default topology zoom (QA-08).
-- Whether `runs_on` cycles should be illegal (QA-10).
-- Whether hop rules may omit a target (QA-11).
-- Whether inventory lists need pagination (QA-12).
 - Browser Back cache after login/logout (QA-09). Inertia already clears history on logout; the leftover page looks like bfcache.
+- Empty domain panel fields (QA-14).
+- Malformed JSON API requests returning HTML (QA-18).
+- Setup and login label contrast (QA-20).
 
 Existing invalid domain rows created before QA-01 are still in a QA database until they are edited or deleted. New writes are rejected.

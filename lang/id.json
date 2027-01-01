@@ -290,6 +290,7 @@
     "A backup is being copied from or to here. Try again once that's done.": "Sebuah backup sedang disalin dari atau ke sini. Coba lagi setelah selesai.",
     "Domain :name": "Domain :name",
     "Enter a full domain, such as app.example.com.": "Isi domain lengkap, misalnya app.example.com.",
+    "Enter a port between 1 and 65535.": "Isi port antara 1 dan 65535.",
     "Enter a range such as 192.0.2.0/24.": "Isi rentang seperti 192.0.2.0/24.",
     "Enter a full path, such as /srv/app, without . or ..": "Isi path lengkap, seperti /srv/app, tanpa . atau ..",
     "Enter a path below /, outside /proc, /sys, and /dev, such as /srv/app.": "Isi path di bawah /, di luar /proc, /sys, dan /dev, seperti /srv/app.",

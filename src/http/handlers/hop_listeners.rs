@@ -13,7 +13,10 @@ pub struct HopListenerInput {
     hop_id: u64,
     #[validate(exists(Ip::id), label = "IP address")]
     ip_id: Option<u64>,
-    #[validate(min_value(1))]
+    #[validate(
+        min_value(1).message("Enter a port between 1 and 65535."),
+        invalid = "Enter a port between 1 and 65535."
+    )]
     port: Option<u16>,
     #[validate(one_of(["tcp", "udp"]))]
     protocol: String,

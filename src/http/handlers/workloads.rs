@@ -20,7 +20,10 @@ pub struct WorkloadInput {
     runtime_kind: Option<String>,
     #[validate(ip)]
     listen_address: Option<String>,
-    #[validate(min_value(1))]
+    #[validate(
+        min_value(1).message("Enter a port between 1 and 65535."),
+        invalid = "Enter a port between 1 and 65535."
+    )]
     listen_port: Option<u16>,
     #[validate(max_length(255))]
     socket: Option<String>,

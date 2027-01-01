@@ -4,7 +4,7 @@ use app::actions::{delete_entity, relate};
 use app::graph::Graph;
 use app::models::{
     App, ComputeCategory, ComputeNode, DataStore, Deployment, Domain, EntityType, Environment, FieldMeta, FieldState,
-    OnDelete, Provider, Relation, RelationType, Subscription, Team, User,
+    Hop, HopCategory, OnDelete, Provider, Relation, RelationType, Subscription, Team, User,
 };
 use app::seeders;
 use app::support::urls;
@@ -671,6 +671,122 @@ async fn the_known_children_match_the_foreign_keys(_app: Application) -> laravel
     known.sort();
 
     assert_eq!(known, expected);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn hop_listener_ports_must_be_between_1_and_65535(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let hop = create!(Hop {
+        name: "proxy",
+        category: HopCategory::Proxy
+    })
+    .await?;
+    let listener = |port: Value| {
+        json!({
+            "hop_id": hop.id,
+            "port": port,
+            "protocol": "tcp",
+            "details": { "lifecycle": "active" },
+        })
+    };
+
+    for port in [json!(0), json!(65536), json!(-1), json!("abc")] {
+        app.post("/hop-listeners")
+            .acting_as(&user)
+            .json(listener(port))
+            .await
+            .assert_invalid_messages(&[("port", "Isi port antara 1 dan 65535.")]);
+    }
+
+    app.assert_database_empty("hop_listeners").await;
+
+    for port in [json!(1), json!(65535)] {
+        app.post("/hop-listeners")
+            .acting_as(&user)
+            .json(listener(port.clone()))
+            .await
+            .assert_valid(&[]);
+        app.assert_database_has("hop_listeners", json!({ "hop_id": hop.id, "port": port }))
+            .await;
+    }
+
+    app.post("/hop-listeners")
+        .acting_as(&user)
+        .json(json!({
+            "hop_id": hop.id,
+            "protocol": "tcp",
+            "details": { "lifecycle": "active" },
+        }))
+        .await
+        .assert_valid(&[]);
+    app.post("/hop-listeners")
+        .acting_as(&user)
+        .json(listener(json!(null)))
+        .await
+        .assert_valid(&[]);
+    app.assert_database_has("hop_listeners", json!({ "hop_id": hop.id, "port": null }))
+        .await;
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn workload_listen_ports_must_be_between_1_and_65535(app: Application) -> laravel::Result<()> {
+    let user = User::factory().create().await?;
+    let deployment = Deployment::factory().create().await?;
+    let workload = |port: Value| {
+        json!({
+            "deployment_id": deployment.id,
+            "role": "web",
+            "listen_port": port,
+            "details": { "lifecycle": "active" },
+        })
+    };
+
+    for port in [json!(0), json!(65536), json!(-1), json!("abc")] {
+        app.post("/workloads")
+            .acting_as(&user)
+            .json(workload(port))
+            .await
+            .assert_invalid_messages(&[("listen_port", "Isi port antara 1 dan 65535.")]);
+    }
+
+    app.assert_database_empty("workloads").await;
+
+    for port in [json!(1), json!(65535)] {
+        app.post("/workloads")
+            .acting_as(&user)
+            .json(workload(port.clone()))
+            .await
+            .assert_valid(&[]);
+        app.assert_database_has(
+            "workloads",
+            json!({ "deployment_id": deployment.id, "listen_port": port }),
+        )
+        .await;
+    }
+
+    app.post("/workloads")
+        .acting_as(&user)
+        .json(json!({
+            "deployment_id": deployment.id,
+            "role": "web",
+            "details": { "lifecycle": "active" },
+        }))
+        .await
+        .assert_valid(&[]);
+    app.post("/workloads")
+        .acting_as(&user)
+        .json(workload(json!(null)))
+        .await
+        .assert_valid(&[]);
+    app.assert_database_has(
+        "workloads",
+        json!({ "deployment_id": deployment.id, "listen_port": null }),
+    )
+    .await;
 
     Ok(())
 }
