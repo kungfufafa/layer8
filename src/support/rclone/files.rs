@@ -1,12 +1,12 @@
 //! What people do with the files of a place: look through them, fetch, keep, and delete them.
 
 use std::process::Stdio;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use std::{fmt, io};
 
 use laravel::axum::body::Bytes;
 use laravel::lang;
-use laravel::process::{Process, ProcessTimedOut};
+use laravel::process::{Process, ProcessResult, ProcessTimedOut};
 use laravel::stream::{Stream, StreamExt, try_stream};
 use laravel::task;
 use serde::de::DeserializeOwned;
@@ -203,20 +203,33 @@ impl Storage {
     pub async fn entries(&self, folder: &StoragePath) -> Result<Option<Vec<FileEntry>>, Failure> {
         let listing = self.browse(["lsjson", "--no-mimetype", "--", &self.at(folder)]);
 
-        Ok(told(listing.timeout(LIST_LIMIT)).await?)
+        let result = ended(listing.timeout(LIST_LIMIT)).await?;
+
+        Ok(told(result)?)
     }
 
     /// Everything below a folder at any depth, or `None` when it doesn't exist.
     pub async fn everything_in(&self, folder: &StoragePath) -> Result<Option<Vec<FileEntry>>, Failure> {
         let listing = self.browse(["lsjson", "-R", "--no-mimetype", "--", &self.at(folder)]);
 
-        Ok(told(listing.timeout(DEEP_LIST_LIMIT)).await?)
+        let result = ended(listing.timeout(DEEP_LIST_LIMIT)).await?;
+
+        Ok(told(result)?)
     }
 
     /// The file or folder at a path, or `None` when there's nothing there.
     pub async fn entry(&self, path: &StoragePath) -> Result<Option<FileEntry>, Failure> {
-        let stat = self.browse(["lsjson", "--stat", "--no-mimetype", "--", &self.at(path)]);
-        let Some(entry) = told::<FileEntry>(stat.timeout(LIST_LIMIT)).await? else {
+        let target = self.at(path);
+        let stat = || self.browse(["lsjson", "--stat", "--no-mimetype", "--", &target]);
+        let started = Instant::now();
+        let mut result = ended(stat().timeout(LIST_LIMIT)).await?;
+
+        // Some FTP servers answer MLSD for a missing name with 501. Only LIST gives rclone a missing-path exit code.
+        if self.uses_ftp && result.exit_code() == Some(1) {
+            let left = LIST_LIMIT.saturating_sub(started.elapsed()).max(Duration::from_secs(1));
+            result = ended(stat().env("RCLONE_FTP_DISABLE_MLSD", "true").timeout(left)).await?;
+        }
+        let Some(entry) = told::<FileEntry>(result)? else {
             return Ok(None);
         };
 
@@ -507,9 +520,7 @@ pub fn too_large(limit: u64) -> String {
 
 /// What `rclone` told, or `None` when nothing is at the path, which only its exit code says at the level that
 /// it logs at.
-async fn told<T: DeserializeOwned>(process: Process) -> Result<Option<T>, String> {
-    let result = ended(process).await?;
-
+fn told<T: DeserializeOwned>(result: ProcessResult) -> Result<Option<T>, String> {
     match result.exit_code() {
         Some(0) => serde_json::from_slice(result.output_bytes())
             .map(Some)
