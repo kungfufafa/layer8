@@ -107,6 +107,8 @@ subjects:
 EOF
 kubectl get secret layer8 -n kube-system -o jsonpath='{.data.token}' | base64 -d`;
 
+export const isSource = (name: string | null): name is Source => name !== null && Object.hasOwn(sources, name);
+
 export const sources: Record<Source, SourceDetails> = {
     cloudflare: {
         label: 'Cloudflare',

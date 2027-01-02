@@ -86,10 +86,10 @@ function summarize(monitors: WatchedMonitor[]) {
 }
 
 function Channels({ channels, canEmail }: { channels: Channel[]; canEmail: boolean }) {
-    const [isAddingTelegram, setIsAddingTelegram] = useConnecting('telegram');
-    const [adding, setAdding] = useState<'webhook' | 'email' | null>(null);
+    const [isAddingTelegram, setIsAddingTelegram, finishTelegram] = useConnecting('telegram');
+    const [isAddingWebhook, setIsAddingWebhook, finishWebhook] = useConnecting('webhook');
+    const [isAddingEmail, setIsAddingEmail, finishEmail] = useConnecting('email');
     const { isAdmin } = useRole();
-    const close = () => setAdding(null);
 
     return (
         <Card>
@@ -109,17 +109,28 @@ function Channels({ channels, canEmail }: { channels: Channel[]; canEmail: boole
                     <Button variant="ghost" size="sm" onClick={() => setIsAddingTelegram(true)}>
                         <IconBrandTelegram /> Tambah Telegram
                     </Button>
-                    <Button variant="ghost" size="sm" onClick={() => setAdding('webhook')}>
+                    <Button variant="ghost" size="sm" onClick={() => setIsAddingWebhook(true)}>
                         <IconWebhook /> Tambah webhook
                     </Button>
-                    <Button variant="ghost" size="sm" onClick={() => setAdding('email')}>
+                    <Button variant="ghost" size="sm" onClick={() => setIsAddingEmail(true)}>
                         <IconMail /> Tambah email
                     </Button>
                 </CardFooter>
             )}
-            {isAddingTelegram && <ChannelForm channels={channels} onClose={() => setIsAddingTelegram(false)} />}
-            {adding === 'webhook' && <WebhookForm channels={channels} onClose={close} />}
-            {adding === 'email' && <EmailForm channels={channels} canEmail={canEmail} onClose={close} />}
+            {isAddingTelegram && (
+                <ChannelForm channels={channels} onClose={() => setIsAddingTelegram(false)} onSaved={finishTelegram} />
+            )}
+            {isAddingWebhook && (
+                <WebhookForm channels={channels} onClose={() => setIsAddingWebhook(false)} onSaved={finishWebhook} />
+            )}
+            {isAddingEmail && (
+                <EmailForm
+                    channels={channels}
+                    canEmail={canEmail}
+                    onClose={() => setIsAddingEmail(false)}
+                    onSaved={finishEmail}
+                />
+            )}
         </Card>
     );
 }

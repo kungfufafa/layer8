@@ -97,7 +97,7 @@ interface PlansProps {
 
 function Plans({ plans, destinations, servers, onOpen }: PlansProps) {
     const hasServers = servers.length > 0;
-    const [isAdding, setIsAdding] = useConnecting('backup');
+    const [isAdding, setIsAdding, finish] = useConnecting('backup');
     const [isAddingFiles, setIsAddingFiles] = useState(false);
     const canAdd = hasServers && destinations.some(({ checked_at }) => checked_at);
     const { isAdmin, canOpen } = useRole();
@@ -151,7 +151,9 @@ function Plans({ plans, destinations, servers, onOpen }: PlansProps) {
                     </Button>
                 </CardFooter>
             )}
-            {isAdding && canAdd && <AddPlans destinations={destinations} onClose={() => setIsAdding(false)} />}
+            {isAdding && canAdd && (
+                <AddPlans destinations={destinations} onClose={() => setIsAdding(false)} onSaved={finish} />
+            )}
             {isAddingFiles && canAdd && (
                 <AddFiles destinations={destinations} servers={servers} onClose={() => setIsAddingFiles(false)} />
             )}

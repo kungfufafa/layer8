@@ -4,7 +4,7 @@ import { cn } from 'cn';
 import { Button } from '@/components/ui/button';
 import { useRole } from '@/hooks/use-role';
 import { actionOf, applyDifferences } from '@/lib/differences';
-import { hrefOf, pathOf, whereIs } from '@/lib/navigation';
+import { hrefOf, pathOf, whereIs, withBack } from '@/lib/navigation';
 import { nextStepOf } from '@/lib/problems';
 import type { Problem } from '@/types/inventory';
 
@@ -42,15 +42,13 @@ export function ProblemAction({ problem, className }: { problem: Problem; classN
         return null;
     }
 
-    const back = lists.includes(pathOf(url)) ? `${href.includes('?') ? '&' : '?'}back=${encodeURIComponent(url)}` : '';
-
     return (
         <Button
             variant="outline"
             size="sm"
             className={cn('shrink-0', className)}
             nativeButton={false}
-            render={<Link href={`${href}${back}`} />}
+            render={<Link href={lists.includes(pathOf(url)) ? withBack(href, url) : href} />}
         >
             {label}
         </Button>

@@ -23,6 +23,8 @@ interface Props {
     channel?: Channel;
     channels: Channel[];
     onClose: () => void;
+    /** Once it was saved, which closes the form when nothing else is given. */
+    onSaved?: () => void;
 }
 
 function newSecret() {
@@ -31,7 +33,7 @@ function newSecret() {
     return [...bytes].map((byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
-export function WebhookForm({ channel, channels, onClose }: Props) {
+export function WebhookForm({ channel, channels, onClose, onSaved = onClose }: Props) {
     const { data, setData, post, put, processing, errors, setError, clearErrors } = useForm(() => ({
         kind: 'webhook' as const,
         name: channel?.name ?? suggestName('Webhook', channels),
@@ -45,7 +47,7 @@ export function WebhookForm({ channel, channels, onClose }: Props) {
 
     const save = (event: SubmitEvent<HTMLFormElement>) => {
         event.preventDefault();
-        const options = { preserveScroll: true, onSuccess: onClose };
+        const options = { preserveScroll: true, onSuccess: onSaved };
 
         if (channel) {
             put(`/notification-channels/${channel.id}`, options);

@@ -19,6 +19,7 @@ import {
     IconTool,
     IconUsers,
     IconWand,
+    IconWebhook,
     type Icon as TablerIcon,
 } from '@tabler/icons-react';
 
@@ -137,6 +138,8 @@ export const connectLinks = {
     account: { label: 'Hubungkan akun', href: '/syncs?connect=account', icon: IconPlugConnected },
     server: { label: 'Hubungkan server lewat SSH', href: '/syncs?connect=server', icon: IconTerminal2 },
     telegram: { label: 'Tambah Telegram', href: '/monitors?connect=telegram', icon: IconBrandTelegram },
+    email: { label: 'Tambah email', href: '/monitors?connect=email', icon: IconMail },
+    webhook: { label: 'Tambah webhook', href: '/monitors?connect=webhook', icon: IconWebhook },
     storage: { label: 'Tambah penyimpanan', href: '/backup-destinations?connect=storage', icon: IconCloudUpload },
     backup: { label: 'Backup database', href: '/backups?connect=backup', icon: IconDatabaseExport },
     ai: { label: 'Hubungkan AI', href: '/evaluations?connect=ai', icon: IconSparkles },
@@ -163,6 +166,10 @@ export function backLinkOf(url: string): PageLink | undefined {
 
     return page && { ...page, href: back };
 }
+
+/** A link that leads back to the page at `url` once what it is for is done. */
+export const withBack = (href: string, url: string) =>
+    `${href}${href.includes('?') ? '&' : '?'}back=${encodeURIComponent(url)}`;
 
 /** Links to the form for a new entity. */
 export function addLinkOf(type: EntityType): PageLink {

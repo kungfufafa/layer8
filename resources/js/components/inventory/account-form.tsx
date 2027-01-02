@@ -25,18 +25,26 @@ interface Props {
     /** The account to change, or nothing to link a new one. */
     account?: LinkedAccount;
     accounts: LinkedAccount[];
+    /** What a new account starts out as. */
+    initialSource?: Source;
     onClose: () => void;
+    /** Once it was saved, which closes the form when nothing else is given. */
+    onSaved?: () => void;
 }
 
-export function AccountForm({ account, accounts, onClose }: Props) {
-    const { data, setData, transform, errors, clearErrors, processing, post, put } = useForm(() => ({
-        source: account?.source ?? (null as Source | null),
-        name: account?.name ?? '',
-        address: account?.address ?? '',
-        /** The parts that it consists of, until they're sent as one. */
-        token: account ? sources[account.source].credentials.map(() => '') : [],
-        fingerprint: '',
-    }));
+export function AccountForm({ account, accounts, initialSource, onClose, onSaved = onClose }: Props) {
+    const { data, setData, transform, errors, clearErrors, processing, post, put } = useForm(() => {
+        const source = account?.source ?? initialSource ?? null;
+
+        return {
+            source,
+            name: account?.name ?? (source ? suggestName(sources[source].label, accounts) : ''),
+            address: account?.address ?? '',
+            /** The parts that it consists of, until they're sent as one. */
+            token: source ? sources[source].credentials.map(() => '') : [],
+            fingerprint: '',
+        };
+    });
     const details = data.source ? sources[data.source] : null;
     const { server, command, tokenUrl } = details ?? {};
     const keepToken =
@@ -80,7 +88,7 @@ export function AccountForm({ account, accounts, onClose }: Props) {
     const save = (event: SubmitEvent<HTMLFormElement>) => {
         event.preventDefault();
         setTrusted(fingerprint ?? trusted);
-        const options = { preserveScroll: true, onSuccess: onClose };
+        const options = { preserveScroll: true, onSuccess: onSaved };
 
         if (account) {
             put(`/linked-accounts/${account.id}`, options);

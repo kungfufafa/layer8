@@ -30,9 +30,11 @@ interface Props {
     channel?: Channel;
     channels: Channel[];
     onClose: () => void;
+    /** Once it was saved, which closes the form when nothing else is given. */
+    onSaved?: () => void;
 }
 
-export function ChannelForm({ channel, channels, onClose }: Props) {
+export function ChannelForm({ channel, channels, onClose, onSaved = onClose }: Props) {
     const [kind, setKind] = useState<AlertKind>('down');
     const { data, setData, post, put, transform, processing, errors, setError, clearErrors } = useForm(() => ({
         name: channel?.name ?? suggestName('Telegram', channels),
@@ -58,7 +60,7 @@ export function ChannelForm({ channel, channels, onClose }: Props) {
         event.preventDefault();
         const options = {
             preserveScroll: true,
-            onSuccess: onClose,
+            onSuccess: onSaved,
             onError: (errors: Record<string, string>) =>
                 setKind((current) => kinds.find((kind) => errors[fieldOf(kind)]) ?? current),
         };
