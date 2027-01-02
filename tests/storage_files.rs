@@ -2188,6 +2188,11 @@ deletefile) exec rm "$(at "$1")" ;;
 lsjson)
     target=$(at "$1")
     name=$(basename "$target")
+    # This FTP server rejects MLSD for missing names. LIST can still fail independently.
+    if grep -q '^type = ftp$' "$RCLONE_CONFIG"; then
+        [ "$name" = "putus.txt" ] && exit 1
+        [ -e "$target" ] || [ "$RCLONE_FTP_DISABLE_MLSD" = true ] || exit 1
+    fi
     # Another upload of the same name arrives right after the second look, before the move...
     case $target in
     */bersamaan.txt)
@@ -2265,6 +2270,26 @@ esac
         names.sort();
 
         names
+    }
+
+    #[laravel::test(app = with_script)]
+    async fn an_ftp_upload_checks_a_missing_name_again_with_list(_app: Application) -> laravel::Result<()> {
+        let folder = TempDir::new()?;
+        fs::create_dir(folder.path().join("arsip"))?;
+        let config = settings(folder.path()).replace("type = sftp", "type = ftp");
+        let storage = Storage::open(&config, "")?;
+        let path = StoragePath::parse("arsip/baru.txt").expect("a path");
+        let upload = |text| storage.keep(&path, stream::iter([Ok::<_, ()>(Bytes::from_static(text))]), 100, false);
+
+        assert_eq!(upload(b"baru").await.expect("stored"), 4);
+        assert!(matches!(upload(b"lain").await, Err(Failure::Refused(_))));
+        assert_eq!(fs::read(folder.path().join("arsip/baru.txt"))?, b"baru");
+        assert_eq!(left_in(folder.path()), ["baru.txt"]);
+
+        let unavailable = StoragePath::parse("arsip/putus.txt").expect("a path");
+        assert!(matches!(storage.entry(&unavailable).await, Err(Failure::Answered(_))));
+
+        Ok(())
     }
 
     #[laravel::test(app = with_script)]

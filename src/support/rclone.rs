@@ -97,6 +97,7 @@ pub struct Storage {
     encrypting: Option<String>,
     /// Whether the settings already say how an SFTP server identifies itself.
     knows_host: bool,
+    uses_ftp: bool,
 }
 
 /// Whether a place is checked for the first time, which is the only time that an SFTP server is believed.
@@ -162,15 +163,17 @@ pub struct Entry {
 impl Storage {
     pub fn open(config: &str, folder: &str) -> laravel::Result<Self> {
         let name = remote_name(config).unwrap_or_default();
+        let places = sections(config);
 
         Ok(Self {
             program: program(),
             config: private_file(config)?,
             root: format!("{name}:{folder}"),
             encrypting: None,
-            knows_host: sections(config)
+            knows_host: places.values().any(|settings| settings.contains_key("host_keys")),
+            uses_ftp: places
                 .values()
-                .any(|settings| settings.contains_key("host_keys")),
+                .any(|settings| settings.get("type").is_some_and(|kind| kind == "ftp")),
         })
     }
 
