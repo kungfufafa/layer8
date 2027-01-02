@@ -40,10 +40,10 @@ export function ChannelTest({ input, disabled, onSent, onRefuse }: Props) {
 }
 
 /** Tries a saved channel as it is, and says why it didn't arrive. */
-export function testChannel(id: number, onRefuse: (errors: Record<string, string>) => void) {
+export function testChannel(id: number, onRefuse: (errors: Record<string, string>) => void, onSent?: () => void) {
     router.post(
         '/channel-tests',
         { notification_channel_id: id },
-        { preserveScroll: true, only: ['channels'], onError: onRefuse },
+        { preserveScroll: true, only: ['channels'], onError: onRefuse, onSuccess: onSent },
     );
 }

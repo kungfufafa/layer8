@@ -8,8 +8,8 @@ use crate::http::handlers::{
     calendar_feed, certificates, changes, channel_tests, clients, compute_nodes, conversations, data_resources,
     data_stores, deletions, deployments, dns_records, domains, environments, evaluations, exports, external_services,
     file_plans, findings, home, hop_listeners, hop_rules, hops, ignored_differences, imports, ips, kept_records, kinds,
-    linked_accounts, login, mail_checks, maintenance_windows, monitors, networks, notification_channels, password,
-    password_resets, paths, people, policies, problems, project_assignments, projects, providers,
+    linked_accounts, login, mail_checks, maintenance_windows, monitors, networks, notification_channels, onboarding,
+    password, password_resets, paths, people, policies, problems, project_assignments, projects, providers,
     published_differences, rclone_installation, removed_storage_keys, renewals, self_backup_plan, self_backups,
     server_connections, settings, setup, storage_transfers, subdomains, subscriptions, syncs, teams, telegram_chats,
     telegram_messages, templates, topology, two_factor, two_factor_challenge, users, verifications, workloads,
@@ -104,6 +104,8 @@ pub fn routes(route: &mut Router) {
         .middleware((Authenticate, remember_author, reject_secrets))
         .group(|route| {
             route.get("/", home::index);
+            resource!(onboarding).single();
+            route.post("/onboarding/records", onboarding::records::store);
 
             resource!(domains);
             resource!(subdomains);

@@ -30,7 +30,8 @@ export function Page({ icon: Icon, title, parents = [], actions, panel, onCloseP
     const { isChatting, setIsChatting } = useChatPanel();
     const { state } = useSidebar();
     const back = useBackLink();
-    const menuItem = menuItemOf(pathOf(usePage().url));
+    const { url, props } = usePage();
+    const menuItem = menuItemOf(pathOf(url));
     const hasTabs = menuItem !== undefined && menuItem.pages.length > 1;
     /** What the sidebar offers already, as long as it's there. */
     const besidesSidebar = cn(state === 'expanded' && 'md:hidden');
@@ -58,10 +59,16 @@ export function Page({ icon: Icon, title, parents = [], actions, panel, onCloseP
             <Head title={`${title} - Layer8`} />
             <header className="flex min-h-12 shrink-0 items-center gap-2 max-md:flex-wrap max-md:gap-y-0 max-md:pb-1.5">
                 <SidebarTrigger className={besidesSidebar} />
-                {back && (
-                    <Button variant="ghost" size="sm" nativeButton={false} render={<Link href={back.href} />}>
-                        <IconArrowLeft /> {back.label}
+                {props.user?.is_new ? (
+                    <Button size="sm" nativeButton={false} render={<Link href="/onboarding" />}>
+                        <IconArrowLeft /> Kembali ke panduan
                     </Button>
+                ) : (
+                    back && (
+                        <Button variant="ghost" size="sm" nativeButton={false} render={<Link href={back.href} />}>
+                            <IconArrowLeft /> {back.label}
+                        </Button>
+                    )
                 )}
                 <Icon
                     className={cn(

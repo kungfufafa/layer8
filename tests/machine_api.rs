@@ -818,13 +818,15 @@ async fn ssh_gets_every_server_in_use_under_a_name_of_its_own(app: Application) 
         .assert_ok()
         .assert_header("content-type", "text/plain; charset=utf-8");
     let (acme, same) = (two.acme_server.id, same.id);
+    // They're in the order of their names as text, where `--101` comes before `--99`.
+    let mut of_web = [
+        format!("Host web-1--{acme}\n    HostName 203.0.113.10\n    Port 2222\n    User deploy\n"),
+        format!("Host web-1--{same}\n    HostName 2001:db8::1\n    Port 22\n    User root\n"),
+    ];
+    of_web.sort();
     assert_eq!(
         response.text(),
-        format!(
-            "Host arsip\n    HostName 198.51.100.7\n\n\
-             Host web-1--{acme}\n    HostName 203.0.113.10\n    Port 2222\n    User deploy\n\n\
-             Host web-1--{same}\n    HostName 2001:db8::1\n    Port 22\n    User root\n"
-        )
+        format!("Host arsip\n    HostName 198.51.100.7\n\n{}", of_web.join("\n"))
     );
 
     let of_acme = app

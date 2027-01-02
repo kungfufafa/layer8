@@ -3,7 +3,7 @@ use laravel::model::update;
 use laravel::prelude::*;
 use laravel::validation::invalid;
 
-use crate::actions::{change_access, check_zones_at, link_account};
+use crate::actions::{apply_safe_differences, change_access, check_zones_at, link_account};
 use crate::http::inventory::toast;
 use crate::models::{LinkedAccount, Source};
 use crate::sources::Access;
@@ -21,6 +21,9 @@ pub struct NewAccountInput {
     address: Option<String>,
     #[validate(max_length(100))]
     fingerprint: Option<String>,
+    /// Leaves the inventory as it is, for someone who wants to see first what was read. The next sync records it.
+    #[serde(default)]
+    review: bool,
 }
 
 #[laravel::input]
@@ -51,8 +54,11 @@ pub async fn store(Valid(input): Valid<NewAccountInput>) -> laravel::Result<Redi
         fingerprint: input.fingerprint,
     };
     let account = link_account(&input.name, &access).await?;
-    Box::pin(crate::actions::apply_safe_differences()).await?;
-    check_zones_at(&account).await?;
+
+    if !input.review {
+        Box::pin(apply_safe_differences()).await?;
+        check_zones_at(&account).await?;
+    }
 
     toast(&lang::get!(":name was linked.", name = account.name))
 }

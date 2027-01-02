@@ -91,15 +91,7 @@ pub async fn index() -> laravel::Result<Page> {
         .collect();
     // Where alerts go is the same for every client, so someone with limits isn't shown it...
     let channels = match graph.sees_everything() {
-        true => {
-            with_retries(
-                NotificationChannel::query()
-                    .order_by(NotificationChannel::name)
-                    .get()
-                    .await?,
-            )
-            .await?
-        }
+        true => channels().await?,
         false => Vec::new(),
     };
 
@@ -141,7 +133,11 @@ fn watched_until(graph: &Graph) -> Option<Timestamp> {
 
 /// The channels, each with whether anything waits for it, and when it's tried again after it failed, which is no
 /// sooner than the window that holds it back ends.
-async fn with_retries(channels: Vec<NotificationChannel>) -> laravel::Result<Vec<Value>> {
+pub async fn channels() -> laravel::Result<Vec<Value>> {
+    let channels = NotificationChannel::query()
+        .order_by(NotificationChannel::name)
+        .get()
+        .await?;
     let waiting = AlertSending::query()
         .filter(AlertSending::state.is_in([SendingState::Queued, SendingState::Sending]))
         .get()

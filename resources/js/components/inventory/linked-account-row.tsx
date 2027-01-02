@@ -5,16 +5,7 @@ import { useState } from 'react';
 import { AccountForm } from '@/components/inventory/account-form';
 import { AccountPermissions } from '@/components/inventory/account-permissions';
 import { SourceIcon } from '@/components/inventory/source-icon';
-import {
-    AlertDialog,
-    AlertDialogAction,
-    AlertDialogCancel,
-    AlertDialogContent,
-    AlertDialogDescription,
-    AlertDialogFooter,
-    AlertDialogHeader,
-    AlertDialogTitle,
-} from '@/components/ui/alert-dialog';
+import { UnlinkAccount } from '@/components/inventory/unlink-account';
 import { Button } from '@/components/ui/button';
 import {
     DropdownMenu,
@@ -31,7 +22,8 @@ import { hrefOf } from '@/lib/navigation';
 import { sources } from '@/lib/sources';
 import type { LinkedAccount } from '@/types/inventory';
 
-function countsOf(account: LinkedAccount) {
+/** How much was read from an account, in words. */
+export function countsOf(account: LinkedAccount) {
     const { domains, records, servers, subscriptions, tunnels, programs, resources, forwards, firewall_rules, apps } =
         account;
 
@@ -59,7 +51,7 @@ interface Props {
 
 export function LinkedAccountRow({ account, accounts }: Props) {
     const [action, setAction] = useState<'edit' | 'allow' | 'unlink' | null>(null);
-    const { id, name, source, provider, failure, synced_at, unread, left_out, forwards, firewall_rules } = account;
+    const { name, source, provider, failure, synced_at, unread, left_out, forwards, firewall_rules } = account;
     const ProviderIcon = entities.provider.icon;
     const close = () => setAction(null);
     const { isAdmin } = useRole();
@@ -148,28 +140,10 @@ export function LinkedAccountRow({ account, accounts }: Props) {
             {action === 'edit' && <AccountForm account={account} accounts={accounts} onClose={close} />}
             {action === 'allow' && unread.length > 0 && <AccountPermissions account={account} onClose={close} />}
             {action === 'unlink' && (
-                <AlertDialog open onOpenChange={(isOpen) => !isOpen && close()}>
-                    <AlertDialogContent>
-                        <AlertDialogHeader>
-                            <AlertDialogTitle>Putuskan {name}?</AlertDialogTitle>
-                            <AlertDialogDescription>
-                                Tokennya dihapus dari Layer8 dan akun ini tidak dicek lagi. Data yang sudah dicatat dan
-                                isi akun {sources[source].label} itu sendiri tidak berubah.
-                            </AlertDialogDescription>
-                        </AlertDialogHeader>
-                        <AlertDialogFooter>
-                            <AlertDialogCancel>Batal</AlertDialogCancel>
-                            <AlertDialogAction
-                                variant="destructive"
-                                onClick={() =>
-                                    router.delete(`/linked-accounts/${id}`, { preserveScroll: true, onSuccess: close })
-                                }
-                            >
-                                Putuskan
-                            </AlertDialogAction>
-                        </AlertDialogFooter>
-                    </AlertDialogContent>
-                </AlertDialog>
+                <UnlinkAccount account={account} onClose={close}>
+                    Tokennya dihapus dari Layer8 dan akun ini tidak dicek lagi. Data yang sudah dicatat dan isi akun{' '}
+                    {sources[source].label} itu sendiri tidak berubah.
+                </UnlinkAccount>
             )}
         </li>
     );

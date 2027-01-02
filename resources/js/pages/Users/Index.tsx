@@ -328,7 +328,7 @@ function UserForm({ onClose, ...choices }: { onClose: () => void } & Choices) {
                 <DialogHeader>
                     <DialogTitle>Tambah pengguna</DialogTitle>
                     <DialogDescription>
-                        Beri tahu password ini ke orangnya. Setelah masuk, dia bisa menggantinya sendiri.
+                        Beri tahu password ini ke orangnya. Saat pertama masuk, dia diajak menggantinya sendiri.
                     </DialogDescription>
                 </DialogHeader>
                 <form noValidate onSubmit={save} className="flex min-w-0 flex-col gap-4">
