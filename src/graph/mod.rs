@@ -8,6 +8,7 @@ mod certificates;
 mod columns;
 mod differences;
 mod edge;
+mod excerpt;
 mod exposure;
 mod facts;
 mod fields;
@@ -28,7 +29,7 @@ mod suggestions;
 mod trace;
 mod zones;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::pin::Pin;
 use std::sync::Arc;
 
@@ -53,6 +54,7 @@ pub use columns::{Cell, Column, LINK_EXTRA, cell_text, fill, value_in};
 pub use differences::{
     Comparison, Confirmation, Difference, DifferenceKind, DifferenceOrigin, Fix, Report, Reports, RuleTarget,
 };
+pub use excerpt::Excerpt;
 pub use facts::{Connection, Listing};
 pub use fields::{RENEWAL_FIELDS, diff, key_of, parent_of, unnamed};
 pub use history::History;
@@ -113,7 +115,7 @@ const MATCHING_ADDRESS: &str = "target";
 
 macro_rules! graph {
     ($($model:ident: $list:ident),* $(,)?) => {
-        #[derive(Clone)]
+        #[derive(Clone, Default)]
         pub struct Graph {
             $(pub $list: Vec<$model>,)*
             pub relations: Vec<Relation>,
@@ -250,6 +252,18 @@ macro_rules! graph {
                 graph.connect();
 
                 Ok(graph)
+            }
+
+            /// Adds the rows of these items, which every lookup expects to be in the order of their ids.
+            async fn read_items(&mut self, items: &BTreeMap<EntityType, Vec<u64>>) -> laravel::Result<()> {
+                $(if let Some(ids) = items.get(&EntityType::$model) {
+                    self.$list.extend($model::query().filter($model::id.is_in(ids)).get().await?);
+                    self.$list.sort_by_key(|model| model.id);
+                    let rows = self.$list.iter().map(serde_json::to_value).collect::<Result<_, _>>()?;
+                    self.rows.insert(EntityType::$model, rows);
+                })*
+
+                Ok(())
             }
 
             /// Keeps only these entities, and forgets how everything was connected.

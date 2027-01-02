@@ -54,17 +54,20 @@ pub(crate) async fn create_from(input: &DeploymentInput) -> laravel::Result<Depl
 
 pub async fn store(Valid(input): Valid<DeploymentInput>) -> laravel::Result<Redirect> {
     input.reject_duplicate(None).await?;
+    let saved = inventory::created(&input.details, async { create!(Deployment { ..&input }).await }).await;
 
-    inventory::created(&input.details, async { create!(Deployment { ..&input }).await }).await
+    inventory::or_taken(saved, input.reject_duplicate(None)).await
 }
 
 pub async fn update(mut deployment: Deployment, Valid(input): Valid<DeploymentInput>) -> laravel::Result<Redirect> {
-    input.reject_duplicate(Some(deployment.id)).await?;
-
-    inventory::updated((&deployment).into(), &input.details, async {
+    let id = Some(deployment.id);
+    input.reject_duplicate(id).await?;
+    let saved = inventory::updated((&deployment).into(), &input.details, async {
         update!(deployment { ..&input }).await
     })
-    .await
+    .await;
+
+    inventory::or_taken(saved, input.reject_duplicate(id)).await
 }
 
 pub async fn destroy(deployment: Deployment, Query(options): Query<DeleteOptions>) -> laravel::Result<Redirect> {

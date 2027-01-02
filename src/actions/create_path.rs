@@ -8,7 +8,7 @@ use laravel::validation::{InvalidInput, ValidatesRequest};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use crate::graph::{Graph, StepKind, ensure_within_access};
+use crate::graph::{Excerpt, Graph, StepKind, ensure_within_access};
 use crate::http::handlers::{
     apps, compute_nodes, deployments, dns_records, hop_listeners, hop_rules, hops, ips, subdomains, workloads,
 };
@@ -189,8 +189,10 @@ pub async fn create_path(session: &Session, input: &PathWizardInput) -> laravel:
             ));
         }
 
-        let after = Graph::load().await?;
-        ensure_within_access(&after, &made).map_err(|error| remap_field(error, "projects", "project_id"))?;
+        let after = Excerpt::of(&made).await?;
+        ensure_within_access(&made)
+            .await
+            .map_err(|error| remap_field(error, "projects", "project_id"))?;
 
         for &key in &made {
             Change::record(

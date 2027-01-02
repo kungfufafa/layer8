@@ -3,7 +3,7 @@ use laravel::validation::invalid;
 use laravel::{db, lang};
 
 use crate::actions::snapshot::Snapshot;
-use crate::graph::{Graph, ensure_within_access};
+use crate::graph::{Excerpt, ensure_within_access};
 use crate::models::{Change, ChangeAction};
 
 /// Undoes a deletion, with everything that was deleted or detached along with it.
@@ -23,8 +23,7 @@ pub async fn restore_entity(mut deletion: Change) -> laravel::Result<Change> {
             restored_at: laravel::now().timestamp()
         })
         .await?;
-        let graph = Graph::load().await?;
-        ensure_within_access(&graph, &touched)?;
+        ensure_within_access(&touched).await?;
 
         let Some(id) = deletion.entity_id else {
             let summary = lang::get!(":count items were restored.", count = count.to_string());
@@ -32,7 +31,7 @@ pub async fn restore_entity(mut deletion: Change) -> laravel::Result<Change> {
             return Change::record_many(entity_type, ChangeAction::Restore, summary).await;
         };
         let entity = entity_type.key(id);
-        let name = graph.label(entity);
+        let name = Excerpt::of(&[entity]).await?.label(entity);
 
         Change::record(
             entity,

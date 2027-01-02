@@ -29,6 +29,10 @@ impl EnvironmentInput {
             }],
         ))
     }
+
+    async fn reject_taken(&self, id: Option<u64>) -> laravel::Result<()> {
+        inventory::reject_taken(EntityType::Environment, id, ("name", "name"), &self.name).await
+    }
 }
 
 pub async fn index(Query(table): Query<Table>, request: Request) -> laravel::Result<Page> {
@@ -36,14 +40,18 @@ pub async fn index(Query(table): Query<Table>, request: Request) -> laravel::Res
 }
 
 pub async fn store(Valid(input): Valid<EnvironmentInput>) -> laravel::Result<Redirect> {
-    inventory::created(&input.details, async { create!(Environment { ..&input }).await }).await
+    let saved = inventory::created(&input.details, async { create!(Environment { ..&input }).await }).await;
+
+    inventory::or_taken(saved, input.reject_taken(None)).await
 }
 
 pub async fn update(mut environment: Environment, Valid(input): Valid<EnvironmentInput>) -> laravel::Result<Redirect> {
-    inventory::updated((&environment).into(), &input.details, async {
+    let saved = inventory::updated((&environment).into(), &input.details, async {
         update!(environment { ..&input }).await
     })
-    .await
+    .await;
+
+    inventory::or_taken(saved, input.reject_taken(Some(environment.id))).await
 }
 
 pub async fn destroy(environment: Environment, Query(options): Query<DeleteOptions>) -> laravel::Result<Redirect> {

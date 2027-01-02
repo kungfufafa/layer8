@@ -42,6 +42,10 @@ impl DomainInput {
             }],
         ))
     }
+
+    async fn reject_taken(&self, id: Option<u64>) -> laravel::Result<()> {
+        inventory::reject_taken(EntityType::Domain, id, ("name", "domain"), &self.name).await
+    }
 }
 
 pub async fn index(Query(table): Query<Table>, request: Request) -> laravel::Result<Page> {
@@ -51,23 +55,27 @@ pub async fn index(Query(table): Query<Table>, request: Request) -> laravel::Res
 pub async fn store(Valid(input): Valid<DomainInput>) -> laravel::Result<Redirect> {
     let registrar = input.details.target(RelationType::RegisteredAt);
 
-    inventory::created(&input.details, async {
+    let saved = inventory::created(&input.details, async {
         let domain = create!(Domain { ..&input }).await?;
         renew_domain(&domain, &input.renewal, registrar).await?;
 
         Ok(domain)
     })
-    .await
+    .await;
+
+    inventory::or_taken(saved, input.reject_taken(None)).await
 }
 
 pub async fn update(mut domain: Domain, Valid(input): Valid<DomainInput>) -> laravel::Result<Redirect> {
     let registrar = input.details.target(RelationType::RegisteredAt);
 
-    inventory::updated((&domain).into(), &input.details, async {
+    let saved = inventory::updated((&domain).into(), &input.details, async {
         update!(domain { ..&input }).await?;
         renew_domain(&domain, &input.renewal, registrar).await
     })
-    .await
+    .await;
+
+    inventory::or_taken(saved, input.reject_taken(Some(domain.id))).await
 }
 
 pub async fn destroy(domain: Domain, Query(options): Query<DeleteOptions>) -> laravel::Result<Redirect> {
