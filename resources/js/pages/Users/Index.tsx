@@ -460,7 +460,10 @@ function AccessFields({
     onChange: (access: Partial<Access>) => void;
 } & Choices) {
     const { sees_all_clients, client_ids, project_ids } = access;
-    const abilityOf = (id: number) => access.storages.find((grant) => grant.id === id)?.ability ?? '';
+    const abilityOf = (id: number) => {
+        const ability = access.storages.find((grant) => grant.id === id)?.ability;
+        return role === 'viewer' && ability === 'manage' ? 'view' : (ability ?? '');
+    };
     const grant = (id: number, ability: string) =>
         onChange({
             storages: [
