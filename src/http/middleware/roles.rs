@@ -9,10 +9,11 @@ use laravel::prelude::*;
 use super::access::carries_input;
 use crate::models::{Role, User};
 
-/// What anyone may change: their own login, tokens, and calendar address, and their own chats with the AI,
-/// which only does for them what they may do themselves.
-const OWN: [&str; 8] = [
+/// What anyone may change: their own login, tokens, and calendar address, whether they still have to be shown
+/// around, and their own chats with the AI, which only does for them what they may do themselves.
+const OWN: [&str; 9] = [
     "/logout",
+    "/onboarding",
     "/password",
     "/two-factor",
     "/two-factor/recovery-codes",

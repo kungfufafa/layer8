@@ -11,7 +11,23 @@ use crate::sources::ObservedHost;
 
 pub async fn index() -> laravel::Result<Page> {
     let graph = Graph::visible().await?;
-    let accounts: Vec<Value> = graph
+
+    Ok(inertia::render(
+        "Syncs/Index",
+        props! {
+            "accounts" => accounts(&graph),
+            "connections" => &graph.connections,
+            ssh_key => inertia::optional(SshKey::current),
+            "differences" => graph.compare().differences,
+            "auto_apply_sync" => GraphSetting::flag("auto_apply_sync", true).await?,
+            "directory" => graph.directory(),
+        },
+    ))
+}
+
+/// The linked accounts, each with how much was read from it.
+pub fn accounts(graph: &Graph) -> Vec<Value> {
+    graph
         .accounts
         .iter()
         .map(|account| {
@@ -44,19 +60,7 @@ pub async fn index() -> laravel::Result<Page> {
                 "unread": edge.unread,
             })
         })
-        .collect();
-
-    Ok(inertia::render(
-        "Syncs/Index",
-        props! {
-            accounts,
-            "connections" => &graph.connections,
-            ssh_key => inertia::optional(SshKey::current),
-            "differences" => graph.compare().differences,
-            "auto_apply_sync" => GraphSetting::flag("auto_apply_sync", true).await?,
-            "directory" => graph.directory(),
-        },
-    ))
+        .collect()
 }
 
 pub async fn store() -> laravel::Result<Redirect> {

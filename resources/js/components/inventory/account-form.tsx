@@ -27,12 +27,21 @@ interface Props {
     accounts: LinkedAccount[];
     /** What a new account starts out as. */
     initialSource?: Source;
+    /** Whether the person looks at what was read before it's recorded. */
+    needsReview?: boolean;
     onClose: () => void;
     /** Once it was saved, which closes the form when nothing else is given. */
     onSaved?: () => void;
 }
 
-export function AccountForm({ account, accounts, initialSource, onClose, onSaved = onClose }: Props) {
+export function AccountForm({
+    account,
+    accounts,
+    initialSource,
+    needsReview = false,
+    onClose,
+    onSaved = onClose,
+}: Props) {
     const { data, setData, transform, errors, clearErrors, processing, post, put } = useForm(() => {
         const source = account?.source ?? initialSource ?? null;
 
@@ -60,6 +69,7 @@ export function AccountForm({ account, accounts, initialSource, onClose, onSaved
         address: server ? input.address : '',
         token: token.some(Boolean) ? token.map((part) => part.trim()).join(details?.separator ?? ':') : '',
         fingerprint: fingerprint ?? trusted,
+        ...(needsReview && { review: true }),
     }));
 
     const changeSource = (source: Source) => {

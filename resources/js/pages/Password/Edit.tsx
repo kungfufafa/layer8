@@ -1,34 +1,18 @@
-import { useForm, usePage } from '@inertiajs/react';
+import { usePage } from '@inertiajs/react';
 import { IconDeviceFloppy, IconKey } from '@tabler/icons-react';
-import type { SubmitEvent } from 'react';
 
-import { FormField } from '@/components/form-field';
 import { Page, Section, Sections } from '@/components/page';
-import { PasswordInput } from '@/components/password-input';
+import { PasswordFields } from '@/components/password-fields';
 import { type TwoFactor, TwoFactorSection } from '@/components/two-factor-section';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
-
-const fields = [
-    { name: 'current_password', label: 'Password sekarang', autoComplete: 'current-password' },
-    { name: 'password', label: 'Password baru', autoComplete: 'new-password', hint: 'Minimal 8 karakter.' },
-    { name: 'password_confirmation', label: 'Ulangi password baru', autoComplete: 'new-password' },
-] as const;
+import { usePasswordForm } from '@/hooks/use-password-form';
 
 export default function Edit({ two_factor }: { two_factor: TwoFactor }) {
     const { user } = usePage().props;
-    const { data, setData, errors, processing, isDirty, put, reset, clearErrors } = useForm({
-        current_password: '',
-        password: '',
-        password_confirmation: '',
-    });
-    const isComplete = fields.every(({ name }) => data[name]);
-
-    const save = (event: SubmitEvent<HTMLFormElement>) => {
-        event.preventDefault();
-        put('/password', { preserveScroll: true, onSuccess: () => reset() });
-    };
+    const form = usePasswordForm();
+    const { processing, isDirty, isComplete, save, reset, clearErrors } = form;
 
     const cancel = () => {
         reset();
@@ -74,25 +58,7 @@ export default function Edit({ two_factor }: { two_factor: TwoFactor }) {
                     description="Setelah diganti, perangkat lain yang masih masuk dengan akun ini otomatis keluar."
                 >
                     <form id="password-form" noValidate onSubmit={save} className="flex flex-col gap-4">
-                        {/* Tells password managers which account the new password belongs to. */}
-                        <input type="hidden" name="username" autoComplete="username" value={user?.email ?? ''} />
-                        {fields.map(({ name, label, autoComplete, ...field }) => (
-                            <FormField
-                                key={name}
-                                id={name}
-                                label={label}
-                                hint={'hint' in field && field.hint}
-                                error={errors[name]}
-                            >
-                                <PasswordInput
-                                    id={name}
-                                    autoComplete={autoComplete}
-                                    value={data[name]}
-                                    aria-invalid={Boolean(errors[name])}
-                                    onChange={(event) => setData(name, event.target.value)}
-                                />
-                            </FormField>
-                        ))}
+                        <PasswordFields form={form} />
                     </form>
                 </Section>
                 <Section

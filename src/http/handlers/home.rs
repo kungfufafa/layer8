@@ -1,13 +1,19 @@
-use laravel::auth::Authenticated;
-use laravel::inertia::{self, Page, props};
+use laravel::inertia::{self, props};
+use laravel::prelude::*;
 use serde_json::{Value, json};
 
 use crate::graph::{Graph, Target, Windows, admin_problems, muted_marks};
 use crate::http::handlers::maintenance_windows::shown;
+use crate::http::handlers::onboarding;
 use crate::models::{AiConnection, BackupDestination, Clearance, EntityType, NotificationChannel, Role, User};
 
-/// The first page: what needs attention, how things are going, and what isn't set up yet.
-pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
+/// The first page: what needs attention, how things are going, and what isn't set up yet. Someone new is walked
+/// through the first steps before it.
+pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<Response> {
+    if user.onboarded_at.is_none() {
+        return Ok(redirect!(onboarding::show).into_response());
+    }
+
     let graph = Graph::visible_with_ages().await?;
     let problems = graph.problems(&graph.paths());
     let admin_problems = match user.role {
@@ -61,7 +67,8 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
             "setup" => setup(&graph).await?,
             "directory" => graph.directory(),
         },
-    ))
+    )
+    .into_response())
 }
 
 /// What runs out within a year, for the months ahead, with what someone has to renew soon marked.

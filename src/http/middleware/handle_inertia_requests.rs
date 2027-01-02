@@ -23,6 +23,7 @@ impl inertia::Middleware for HandleInertiaRequests {
                 "email": user.email,
                 "role": user.role,
                 "sees_every_client": sees_every_client,
+                "is_new": user.onboarded_at.is_none(),
                 "closed": if sees_every_client { &[][..] } else { &CLOSED[..] },
             })),
             status => request.session().ok().and_then(|session| session.get::<String>("status")),

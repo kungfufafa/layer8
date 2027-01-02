@@ -36,6 +36,8 @@ pub struct User {
     /// The step of the last code that was used, so that no code works twice.
     #[serde(skip)]
     pub two_factor_used_step: Option<u64>,
+    /// When they were walked through the first steps, or skipped that. Until then the first page is that.
+    pub onboarded_at: Option<Timestamp>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
     #[belongs_to_many]
@@ -74,11 +76,17 @@ impl UserFactory {
             password: "password",
             // Tests that don't name a role mean someone who may do everything, as everyone could before roles.
             role: Role::Admin,
+            onboarded_at: laravel::now(),
         })
     }
 
     pub fn unverified(self) -> Self {
         self.state(|user, _| user.email_verified_at(None::<Timestamp>))
+    }
+
+    /// Someone who never logged in before.
+    pub fn newcomer(self) -> Self {
+        self.state(|user, _| user.onboarded_at(None::<Timestamp>))
     }
 
     pub fn editor(self) -> Self {

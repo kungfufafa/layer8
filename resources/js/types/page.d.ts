@@ -12,6 +12,8 @@ declare module '@inertiajs/core' {
                 email: string;
                 role: Role;
                 sees_every_client: boolean;
+                /** Whether they're still being walked through the first steps. */
+                is_new: boolean;
                 /** The pages that someone who sees only some clients may not open. */
                 closed: string[];
             } | null;

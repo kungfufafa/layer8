@@ -100,11 +100,11 @@ npm run dev
 
 Kunjungan pertama membuka halaman penyiapan. Buat akun pertama di sana. Setelah akun itu ada, halaman penyiapan tidak bisa dibuka lagi, dan masuk memakai email serta password tadi.
 
-Sesudah itu **Beranda** memandu dua langkah awal. Pertama, masukkan domain dan server Anda: hubungkan akun penyedia, router, atau panel, hubungkan server lewat SSH, atau catat sendiri. Menghubungkan akun paling cepat, karena domain, DNS, server, dan langganannya langsung terisi sendiri. Kedua, pilih ke mana Layer8 mengabari kalau ada masalah: Telegram, email, atau webhook. Tiap selesai satu langkah, Anda kembali ke Beranda dan langkah berikutnya terbuka. Sisanya boleh dilewati: isi server lewat SSH, backup, dan AI. Semua token dan kuncinya diisi di Layer8, bukan di `.env`. Formulirnya juga bisa dibuka kapan saja lewat **Cari** (⌘K atau Ctrl+K), misalnya dengan mengetik "hubungkan".
+Sesudah itu Layer8 memandu Anda sekali, satu pertanyaan per layar. Pertama, pilih di mana domain atau server Anda: hubungkan akun penyedia, router, atau panel, hubungkan server lewat SSH, catat sendiri, atau impor dari spreadsheet. Menghubungkan akun paling cepat, karena domain, DNS, server, dan langganannya terisi sendiri. Kedua, periksa apa yang ditemukan. Isi akun penyedia baru dicatat setelah Anda bilang benar, atau pada sinkronisasi berikutnya kalau Anda tinggalkan, dan akun yang salah bisa diputuskan sebelum itu tanpa bekas. Ketiga, pilih ke mana Layer8 mengabari kalau ada masalah: Telegram, email, atau webhook, lalu kirim pesan tes. Panduan ini bisa ditinggalkan dan dilanjutkan lewat tombol **Kembali ke panduan**, atau dilewati. Yang belum selesai diingatkan di **Beranda**, juga yang boleh dilewati: isi server lewat SSH, backup, dan AI. Semua token dan kuncinya diisi di Layer8, bukan di `.env`. Formulirnya juga bisa dibuka kapan saja lewat **Cari** (⌘K atau Ctrl+K), misalnya dengan mengetik "hubungkan".
 
 ## Pengguna dan hak akses
 
-Admin menambah orang, mengganti perannya, dan menghapusnya di halaman **Pengguna**. Akun pertama selalu admin, dan Layer8 selalu menyisakan setidaknya satu. Kalau Layer8 Anda sudah punya beberapa akun sebelum ada peran, semuanya menjadi admin.
+Admin menambah orang, mengganti perannya, dan menghapusnya di halaman **Pengguna**. Saat pertama masuk, orang itu diajak mengganti password dari admin, lalu diberi tahu apa yang boleh dan tidak boleh dilakukannya. Akun pertama selalu admin, dan Layer8 selalu menyisakan setidaknya satu. Kalau Layer8 Anda sudah punya beberapa akun sebelum ada peran, semuanya menjadi admin.
 
 | Peran | Yang boleh |
 | --- | --- |
