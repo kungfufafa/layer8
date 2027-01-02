@@ -51,7 +51,7 @@ async fn send_requests_that_carry_secrets(app: Application) -> laravel::Result<(
     app.put("/reset-password")
         .json(json!({ "token": token, "password": PASSWORD, "password_confirmation": "lain" }))
         .await
-        .assert_invalid(&["password"]);
+        .assert_invalid(&["password_confirmation"]);
     app.put("/reset-password")
         .json(json!({ "token": token, "password": PASSWORD, "password_confirmation": PASSWORD }))
         .await
