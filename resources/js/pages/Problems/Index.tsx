@@ -2,6 +2,7 @@ import { router, usePage } from '@inertiajs/react';
 import { IconAlertTriangle, IconCategory, IconCircleCheck, IconLink, IconX } from '@tabler/icons-react';
 import { useMemo, useRef, useState } from 'react';
 
+import { ConnectHint } from '@/components/connect-hint';
 import { OperationalLinks } from '@/components/inventory/operational-links';
 import { ProblemAction } from '@/components/inventory/problem-action';
 import { ProblemMenu } from '@/components/inventory/problem-menu';
@@ -19,7 +20,7 @@ import {
     DataTableViewOptions,
 } from '@/components/ui/data-table';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { useDirectory } from '@/hooks/use-directory';
+import { hasRecords, useDirectory } from '@/hooks/use-directory';
 import { useAbilities } from '@/hooks/use-role';
 import { useScope } from '@/hooks/use-scope';
 import { entities } from '@/lib/entities';
@@ -51,7 +52,7 @@ interface Props {
 }
 
 export default function Index({ problems, interruptions, admin_problems }: Props) {
-    const { find } = useDirectory();
+    const { find, listings } = useDirectory();
     const { scope, includes } = useScope();
     const abilities = useAbilities();
     const [shown, setShown] = useState<Severity | 'all'>('all');
@@ -191,10 +192,21 @@ export default function Index({ problems, interruptions, admin_problems }: Props
                 )}
                 empty={
                     <Empty>
-                        <IconCircleCheck className="size-6 text-tag-green-foreground" />
-                        <p>
-                            {apartShown.length > 0 ? 'Tidak ada masalah lain di sini.' : 'Tidak ada masalah di sini.'}
-                        </p>
+                        {hasRecords(listings) ? (
+                            <>
+                                <IconCircleCheck className="size-6 text-tag-green-foreground" />
+                                <p>
+                                    {apartShown.length > 0
+                                        ? 'Tidak ada masalah lain di sini.'
+                                        : 'Tidak ada masalah di sini.'}
+                                </p>
+                            </>
+                        ) : (
+                            <>
+                                <p>Belum ada yang bisa dicek, karena belum ada yang tercatat.</p>
+                                <ConnectHint source="account" />
+                            </>
+                        )}
                     </Empty>
                 }
             />

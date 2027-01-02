@@ -13,6 +13,7 @@ import {
 import { cn } from 'cn';
 import { useMemo, useState } from 'react';
 
+import { ConnectHint } from '@/components/connect-hint';
 import { Unknown } from '@/components/inventory/attributes';
 import { DomainPanel } from '@/components/mail/domain-panel';
 import { IssueBadges } from '@/components/mail/issue-badges';
@@ -184,6 +185,7 @@ export default function Index({ domains, services }: Props) {
                 empty={
                     <Empty>
                         <p>{inScope.length > 0 ? 'Tidak ada yang cocok.' : 'Belum ada domain.'}</p>
+                        {domains.length === 0 && <ConnectHint source="account" />}
                     </Empty>
                 }
             />

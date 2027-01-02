@@ -4,6 +4,7 @@ import { ReactFlowProvider, useReactFlow } from '@xyflow/react';
 import { useState } from 'react';
 import { toast } from 'sonner';
 
+import { ConnectHint } from '@/components/connect-hint';
 import { Empty, Page, Toolbar } from '@/components/page';
 import { TopologyCanvas } from '@/components/topology/canvas';
 import { downloadMermaid, downloadPicture } from '@/components/topology/export';
@@ -211,6 +212,7 @@ function Topology({
                         <Link href="/subdomains" className="text-primary hover:underline">
                             Buka daftar subdomain
                         </Link>
+                        {!scope && <ConnectHint source="account" />}
                     </Empty>
                 )}
                 {!drawing && (
