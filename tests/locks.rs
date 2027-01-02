@@ -132,6 +132,7 @@ async fn whoever_adds_the_same_item_second_is_told_that_it_is_taken(app: Applica
         };
         saved.assert_valid(&[]);
         refused.assert_invalid(&[field]);
+        assert_eq!(refused.json()["errors"], save().await.json()["errors"], "{path}");
     }
     assert_eq!(Domain::query().filter(Domain::name.eq("example.org")).count().await?, 1);
     assert_eq!(Deployment::query().count().await?, 1);

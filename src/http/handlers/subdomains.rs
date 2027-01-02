@@ -42,6 +42,10 @@ impl SubdomainInput {
         ))
     }
 
+    async fn reject_taken(&self, id: Option<u64>) -> laravel::Result<()> {
+        inventory::reject_taken(EntityType::Subdomain, id, ("hostname", "subdomain"), &self.hostname).await
+    }
+
     async fn domain_id(&self) -> laravel::Result<Option<u64>> {
         let projects = self.details.targets(RelationType::BelongsToProject).unwrap_or_default();
 
@@ -64,16 +68,20 @@ pub(crate) async fn create_from(input: &SubdomainInput) -> laravel::Result<Subdo
 }
 
 pub async fn store(Valid(input): Valid<SubdomainInput>) -> laravel::Result<Redirect> {
-    inventory::created(&input.details, insert(&input)).await
+    let saved = inventory::created(&input.details, insert(&input)).await;
+
+    inventory::or_taken(saved, input.reject_taken(None)).await
 }
 
 pub async fn update(mut subdomain: Subdomain, Valid(input): Valid<SubdomainInput>) -> laravel::Result<Redirect> {
-    inventory::updated((&subdomain).into(), &input.details, async {
+    let saved = inventory::updated((&subdomain).into(), &input.details, async {
         let domain_id = input.domain_id().await?;
 
         update!(subdomain { domain_id, ..&input }).await
     })
-    .await
+    .await;
+
+    inventory::or_taken(saved, input.reject_taken(Some(subdomain.id))).await
 }
 
 pub async fn destroy(subdomain: Subdomain, Query(options): Query<DeleteOptions>) -> laravel::Result<Redirect> {

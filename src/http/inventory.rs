@@ -6,14 +6,15 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use laravel::axum::body::Body;
+use laravel::db::{self, col};
 use laravel::http::Method;
 use laravel::http::header::CONTENT_TYPE;
 use laravel::inertia::{self, Page, props};
+use laravel::lang;
 use laravel::pagination::Paginator;
 use laravel::prelude::*;
 use laravel::session::Session;
-use laravel::validation::ValidatesRequest;
-use laravel::{db, lang};
+use laravel::validation::{ValidatesRequest, invalid};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
@@ -294,6 +295,41 @@ pub async fn updated(
         Some(change) => toast_of(change).await,
         None => toast(&lang::get!("Nothing was changed.")),
     }
+}
+
+/// Answers a save. Its form was checked before it had its turn to save, so when someone else took its place
+/// meanwhile, this checks that again and says so like the form does.
+pub async fn or_taken(
+    saved: laravel::Result<Redirect>,
+    check: impl Future<Output = laravel::Result<()>>,
+) -> laravel::Result<Redirect> {
+    if saved.as_ref().is_err_and(db::is_unique_violation) {
+        check.await?;
+    }
+
+    saved
+}
+
+/// Refuses a name that another item has already, in the words of `Rule::unique`.
+pub async fn reject_taken(
+    entity_type: EntityType,
+    id: Option<u64>,
+    (field, label): (&str, &str),
+    name: &str,
+) -> laravel::Result<()> {
+    let is_taken = db::table(entity_type.table())
+        .filter(col(field).eq(name) & col("id").ne(id.unwrap_or_default()))
+        .exists()
+        .await?;
+
+    if is_taken {
+        invalid!(field.to_owned() => lang::get!(
+            "The :attribute has already been taken.",
+            attribute = lang::get!(label)
+        ));
+    }
+
+    Ok(())
 }
 
 pub async fn deleted(entity: impl Into<EntityKey>, options: DeleteOptions) -> laravel::Result<Redirect> {
