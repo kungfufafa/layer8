@@ -2,12 +2,13 @@ use app::actions::{delete_entity, record_edit, relate};
 use app::http::handlers::changes::{ChangeFilters, history};
 use std::collections::{HashMap, HashSet};
 
-use app::graph::RENEWAL_FIELDS;
+use app::graph::{Excerpt, Graph, RENEWAL_FIELDS, diff};
 use app::models::{
     BackupDestination, Change, ChangeAction, Client, ComputeCategory, ComputeNode, Deployment, DestinationKind, Domain,
-    EntityKey, EntityType, Environment, FieldChange, Hop, HopCategory, HopListener, HopRule, Policy, Project, Provider,
-    Relation, RelationType, Role, StackTemplate, Subdomain, Subscription, User,
+    EntityKey, EntityType, Environment, FieldChange, Hop, HopCategory, HopListener, HopRule, Ip, Network, Policy,
+    Project, Provider, Relation, RelationType, Role, StackTemplate, Subdomain, Subscription, User,
 };
+use app::seeders;
 use app::support::secrets;
 use laravel::db::{self, AssertSqlSafe, Driver};
 use laravel::model::{create, update};
@@ -1097,4 +1098,72 @@ async fn server(name: &str) -> laravel::Result<ComputeNode> {
         category: ComputeCategory::Host
     })
     .await
+}
+
+/// A save reads only what the history keeps of its items, which has to say the same as the whole inventory.
+#[laravel::test]
+async fn an_excerpt_tells_about_every_item_what_the_whole_inventory_does(app: Application) -> laravel::Result<()> {
+    let empty = Graph::load().await?;
+    app.seed(seeders::inventory).await;
+
+    // What the name of an address or a port also depends on is around it...
+    let balancer = create!(Hop {
+        name: "balancer",
+        category: HopCategory::Proxy,
+        kind: "load_balancer"
+    })
+    .await?;
+    for name in ["A", "B"] {
+        let client = create!(Client { name }).await?;
+        let project = create!(Project::factory() { client: &client }).await?;
+        let network = create!(Network {
+            name: format!("LAN {name}"),
+            cidr: "10.0.0.0/24"
+        })
+        .await?;
+        relate(&network, RelationType::BelongsToProject, &project).await?;
+        create!(Ip {
+            address: "10.0.0.5",
+            network: &network
+        })
+        .await?;
+        let ip = create!(Ip { address: "10.0.0.9" }).await?;
+        relate(&ip, RelationType::BelongsToProject, &project).await?;
+        create!(HopListener {
+            hop: &balancer,
+            ip: &create!(Ip {
+                address: format!("10.0.1.{}", client.id)
+            })
+            .await?,
+            port: 443u16
+        })
+        .await?;
+    }
+
+    let whole = Graph::load().await?;
+    let mut labels = Vec::new();
+    for key in whole.keys() {
+        let excerpt = Excerpt::of(&[key]).await?;
+
+        assert_eq!(excerpt.label(key), whole.label(key), "{key}");
+        assert_eq!(
+            Excerpt::default().diff(&excerpt, key),
+            diff(&empty, &whole, key),
+            "{key}"
+        );
+        labels.push(excerpt.label(key));
+    }
+    for label in ["10.0.0.5 (LAN A)", "10.0.0.9 (B)"] {
+        assert!(labels.iter().any(|known| known == label), "{label}: {labels:?}");
+    }
+    assert_eq!(
+        labels
+            .iter()
+            .filter(|label| label.starts_with("balancer 10.0.1."))
+            .count(),
+        2,
+        "{labels:?}"
+    );
+
+    Ok(())
 }

@@ -1,6 +1,6 @@
 use laravel::db;
 
-use crate::graph::{Graph, diff, ensure_within_access};
+use crate::graph::{Excerpt, ensure_within_access};
 use crate::models::{Change, ChangeAction, EntityKey};
 
 /// Makes changes to an entity and records the fields that they changed, or nothing when they
@@ -13,11 +13,11 @@ pub async fn record_edit(
     summary: impl FnOnce(&str, &str) -> String,
 ) -> laravel::Result<Option<Change>> {
     Box::pin(db::transaction(async |_| {
-        let before = Graph::load().await?;
+        let before = Excerpt::of(&[entity]).await?;
         Box::pin(changes).await?;
-        let after = Graph::load().await?;
-        ensure_within_access(&after, &[entity])?;
-        let diff = diff(&before, &after, entity);
+        let after = Excerpt::of(&[entity]).await?;
+        ensure_within_access(&[entity]).await?;
+        let diff = before.diff(&after, entity);
 
         if diff.is_empty() {
             return Ok(None);

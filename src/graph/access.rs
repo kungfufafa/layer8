@@ -1033,12 +1033,13 @@ pub fn way_told(names: impl IntoIterator<Item = Option<String>>) -> String {
 }
 
 /// Refuses what would leave items that a person with limits just saved outside of what they may
-/// change. The graph is the inventory after the save. A sync or a job saves outside of a request,
-/// for nobody in particular.
-pub fn ensure_within_access(graph: &Graph, keys: &[EntityKey]) -> laravel::Result<()> {
+/// change. That depends on everything around them, so it reads the whole inventory for someone with
+/// limits. A sync or a job saves outside of a request, for nobody in particular.
+pub async fn ensure_within_access(keys: &[EntityKey]) -> laravel::Result<()> {
     let Some(limits) = Clearance::current().ok().and_then(|access| access.limits) else {
         return Ok(());
     };
+    let graph = Graph::load().await?;
     let scope = graph.scope(&limits);
 
     if !keys.iter().all(|key| scope.may_change(*key)) {

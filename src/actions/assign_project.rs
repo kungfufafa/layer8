@@ -2,13 +2,14 @@ use laravel::db::{self, col};
 use laravel::lang;
 
 use crate::actions::relate::relate_unsettled;
-use crate::graph::{Graph, diff};
+use crate::graph::Excerpt;
 use crate::models::{Change, ChangeAction, EntityKey, EntityType, Ip, Project, Relation, RelationType};
 
 /// Moves entities to a project, replacing the projects they were in, and returns the project's name.
 pub async fn assign_project(project: &Project, entities: &[EntityKey]) -> laravel::Result<String> {
     db::transaction(async |_| {
-        let before = Graph::load().await?;
+        let items: Vec<EntityKey> = entities.iter().copied().chain([project.into()]).collect();
+        let before = Excerpt::of(&items).await?;
         let project_name = before.label(project.into());
         let addresses: Vec<u64> = entities
             .iter()
@@ -30,10 +31,10 @@ pub async fn assign_project(project: &Project, entities: &[EntityKey]) -> larave
         }))
         .await?;
 
-        let after = Graph::load().await?;
+        let after = Excerpt::of(&items).await?;
 
         for &entity in entities {
-            let diff = diff(&before, &after, entity);
+            let diff = before.diff(&after, entity);
 
             if diff.is_empty() {
                 continue;

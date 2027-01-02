@@ -18,7 +18,7 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use crate::actions::{Details, delete_entities, describe, record_edit};
-use crate::graph::{CheckedSuggestion, Graph, Path, Problem, ensure_within_access};
+use crate::graph::{CheckedSuggestion, Excerpt, Graph, Path, Problem, ensure_within_access};
 use crate::models::{
     Change, ChangeAction, Clearance, DnsRecord, EntityKey, EntityType, GraphKind, Ip, RelationType, SshKey, Subdomain,
 };
@@ -252,13 +252,12 @@ where
     let change = db::transaction(async |_| {
         let model = save_new_entity(details, entity).await?;
         let entity = EntityKey::from(&model);
-        let graph = Graph::load().await?;
-        ensure_within_access(&graph, &[entity])?;
+        ensure_within_access(&[entity]).await?;
 
         Change::record(
             entity,
             ChangeAction::Create,
-            lang::get!(":name was added.", name = graph.label(entity)),
+            lang::get!(":name was added.", name = Excerpt::of(&[entity]).await?.label(entity)),
         )
         .await
     })

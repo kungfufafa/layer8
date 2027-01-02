@@ -4,7 +4,7 @@ use app::actions::relate;
 use app::models::{
     App, Client, ComputeCategory, ComputeNode, Deployment, Domain, Environment, Project, RelationType, Subdomain, User,
 };
-use laravel::db;
+use laravel::db::{self, Driver};
 use laravel::model::create;
 use laravel::testing::prelude::*;
 
@@ -158,6 +158,17 @@ async fn of_two_renames_to_the_same_name_the_second_is_told_that_it_is_taken(app
 
     saved.assert_valid(&[]);
     refused.assert_invalid(&["hostname"]);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn sqlite_waits_for_its_turn_to_save_for_longer_than_usual(_app: Application) -> laravel::Result<()> {
+    let connection = db::default_connection()?;
+    if connection.driver() == Driver::Sqlite {
+        let wait = connection.query("PRAGMA busy_timeout").scalar::<i64>().await?;
+        assert_eq!(wait, Some(20_000));
+    }
 
     Ok(())
 }
