@@ -19,6 +19,9 @@ function finderOf(listings: Listing[]) {
     return find;
 }
 
+/** Whether anything is recorded, apart from the environments that every installation starts with. */
+export const hasRecords = (listings: Listing[]) => listings.some(({ entity_type }) => entity_type !== 'environment');
+
 /** Every item in the inventory by name, for pickers, search, and links. */
 export function useDirectory() {
     const listings = usePage().props.directory ?? noListings;

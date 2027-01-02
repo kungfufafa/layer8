@@ -6,6 +6,7 @@ import { AddMenu } from '@/components/home/add-menu';
 import { Attention } from '@/components/home/attention';
 import { ClientMap } from '@/components/home/client-map';
 import { Endings } from '@/components/home/endings';
+import { FirstSteps } from '@/components/home/first-steps';
 import { Glances, type Monitored, type Sync } from '@/components/home/glances';
 import { Headline } from '@/components/home/headline';
 import { OpenWindows } from '@/components/home/open-windows';
@@ -14,7 +15,7 @@ import { isSetUp, type Setup, SetupSteps } from '@/components/home/setup-steps';
 import { Interruptions } from '@/components/interruptions';
 import { Empty, Page, Section, Sections } from '@/components/page';
 import { Card, CardContent } from '@/components/ui/card';
-import { useDirectory } from '@/hooks/use-directory';
+import { hasRecords, useDirectory } from '@/hooks/use-directory';
 import { useRole } from '@/hooks/use-role';
 import { useScope } from '@/hooks/use-scope';
 import { useSetupHidden } from '@/hooks/use-setup-hidden';
@@ -45,8 +46,10 @@ export default function Home({ problems, admin_problems, renewals, setup, open_w
     const isHidden = useSetupHidden();
     const { canEdit, isAdmin } = useRole();
     const scroller = useRef<HTMLDivElement>(null);
-    const hasInventory = listings.some(({ entity_type }) => entity_type !== 'environment');
-    const showsSetup = isAdmin && !isSetUp(setup) && !(isHidden && hasInventory);
+    const hasInventory = hasRecords(listings);
+    const hasData = hasInventory || setup.account || setup.server;
+    const hasStarted = hasData && setup.telegram;
+    const showsSetup = isAdmin && !scope && !(isHidden && hasInventory) && !(hasStarted && isSetUp(setup));
     const hasOverview = hasInventory || admin_problems.length > 0;
     const scopeKey = scope ? keyOf(scope) : null;
 
@@ -67,8 +70,16 @@ export default function Home({ problems, admin_problems, renewals, setup, open_w
     }, [scopeKey]);
 
     return (
-        <Page icon={IconHome} title="Beranda" actions={canEdit && <AddMenu />}>
+        <Page icon={IconHome} title="Beranda" actions={canEdit && !(showsSetup && !hasData) && <AddMenu />}>
             <Sections isWide ref={scroller}>
+                {showsSetup && !hasStarted && (
+                    <FirstSteps
+                        hasData={hasData}
+                        hasMap={listings.some(({ entity_type }) => entity_type === 'subdomain')}
+                        hasAlerts={setup.telegram}
+                        canHide={hasInventory}
+                    />
+                )}
                 {hasOverview && <Headline urgent={urgent} apart={apart} />}
                 {glances.interruptions.length > 0 && (
                     <Section
@@ -104,11 +115,12 @@ export default function Home({ problems, admin_problems, renewals, setup, open_w
                         </div>
                     </div>
                 )}
-                {showsSetup && !scope && <SetupSteps setup={setup} canHide={hasInventory} />}
+                {showsSetup && hasStarted && <SetupSteps setup={setup} canHide={hasInventory} />}
                 {!hasInventory && !showsSetup && (
                     <Empty>
                         Belum ada yang tercatat.
                         {!isAdmin && ' Isinya muncul setelah admin menghubungkan akun penyedia atau servernya.'}
+                        {!isAdmin && canEdit && ' Anda juga bisa mencatatnya sendiri lewat Tambah.'}
                     </Empty>
                 )}
             </Sections>

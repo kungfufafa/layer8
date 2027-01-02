@@ -34,6 +34,8 @@ def first_run(page, base):
     confirmation.fill(password)
     submit.click()
     expect(page.get_by_role("heading", name="Beranda")).to_be_visible()
+    step = page.get_by_role("listitem").and_(page.locator("[aria-current=step]"))
+    expect(step.get_by_role("heading", name="Masukkan domain dan server Anda")).to_be_visible()
     page.get_by_role("link", name="Topologi", exact=True).click()
     expect(page.get_by_text("Belum ada subdomain.", exact=True)).to_be_visible()
     page.get_by_role("link", name="Buka daftar subdomain").click()
@@ -42,6 +44,8 @@ def first_run(page, base):
     page.get_by_role("button", name="Simpan", exact=True).click()
     row = page.get_by_role("row", name=re.compile(r"qa\.example\.com"))
     expect(row.get_by_role("cell", name="Belum dipantau", exact=True)).to_be_visible()
+    page.get_by_role("link", name="Beranda", exact=True).click()
+    expect(step.get_by_role("heading", name="Pilih ke mana Layer8 mengabari")).to_be_visible()
 
 
 if __name__ == "__main__":

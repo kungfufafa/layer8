@@ -6,13 +6,13 @@ import { Section } from '@/components/page';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { hideSetup } from '@/hooks/use-setup-hidden';
-import { type Connectable, connectLinks } from '@/lib/navigation';
+import { connectLinks, withBack } from '@/lib/navigation';
 
 /** What is connected already. */
-export type Setup = Record<Connectable, boolean>;
+export type Setup = Record<'account' | 'server' | 'telegram' | 'storage' | 'backup' | 'ai', boolean>;
 
 interface Step {
-    what: Connectable;
+    what: 'account' | 'server' | 'backup' | 'ai';
     title: string;
     description: string;
     action: string;
@@ -33,13 +33,6 @@ const steps: Step[] = [
         action: 'Hubungkan',
     },
     {
-        what: 'telegram',
-        title: 'Pasang kabar ke Telegram',
-        description:
-            'Anda dikabari saat ada yang mati atau nyala lagi, langganan atau SSL hampir habis, backup gagal, dan datanya berhenti diperbarui.',
-        action: 'Pasang',
-    },
-    {
         what: 'backup',
         title: 'Jadwalkan backup database',
         description: 'Disalin ke penyimpanan Anda sendiri, lalu dicoba dipulihkan.',
@@ -48,7 +41,7 @@ const steps: Step[] = [
     {
         what: 'ai',
         title: 'Hubungkan AI',
-        description: 'Untuk Tanya AI dan Evaluasi AI, memakai API key Anda sendiri. Boleh dilewati.',
+        description: 'Untuk Tanya AI dan Evaluasi AI, memakai API key Anda sendiri.',
         action: 'Hubungkan',
     },
 ];
@@ -61,18 +54,14 @@ interface Props {
     canHide: boolean;
 }
 
+/** What makes Layer8 know or do more, for after the first steps. */
 export function SetupSteps({ setup, canHide }: Props) {
     const done = steps.filter(({ what }) => setup[what]).length;
-    const next = steps.find(({ what }) => !setup[what]);
 
     return (
         <Section
-            title="Siapkan Layer8"
-            description={
-                done === 0
-                    ? 'Mulai dari yang pertama. Setelah itu sebagian besar data terisi sendiri, jadi tidak perlu diketik.'
-                    : `${done} dari ${steps.length} selesai.`
-            }
+            title="Lengkapi kalau perlu"
+            description={`${done} dari ${steps.length} selesai. Semuanya boleh dilewati, dan urutannya bebas.`}
             action={
                 canHide && (
                     <Button variant="ghost" size="sm" onClick={hideSetup}>
@@ -91,7 +80,7 @@ export function SetupSteps({ setup, canHide }: Props) {
                                     title={step.title}
                                     description={step.description}
                                 >
-                                    <StepAction step={step} setup={setup} isNext={step === next} />
+                                    <StepAction step={step} setup={setup} />
                                 </CardRow>
                             </li>
                         ))}
@@ -102,7 +91,7 @@ export function SetupSteps({ setup, canHide }: Props) {
     );
 }
 
-function StepAction({ step: { what, title, action }, setup, isNext }: { step: Step; setup: Setup; isNext: boolean }) {
+function StepAction({ step: { what, title, action }, setup }: { step: Step; setup: Setup }) {
     if (setup[what]) {
         return (
             <span className="flex shrink-0 items-center gap-1 text-xs text-muted-foreground">
@@ -120,11 +109,11 @@ function StepAction({ step: { what, title, action }, setup, isNext }: { step: St
 
     return (
         <Button
-            variant={isNext ? 'default' : 'outline'}
+            variant="outline"
             size="sm"
             aria-label={title}
             nativeButton={false}
-            render={<Link href={link.href} />}
+            render={<Link href={withBack(link.href, '/')} />}
         >
             {action}
         </Button>
