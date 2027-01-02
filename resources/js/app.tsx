@@ -7,6 +7,7 @@ import { Toaster } from '@/components/ui/sonner';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { AppLayout } from '@/layouts/app-layout';
 import { savedToast } from '@/lib/proposals';
+import { refreshRestoredStorages } from '@/lib/storage-history';
 
 const pagesWithoutLayout = ['Login', 'TwoFactorChallenge', 'PasswordReset/Edit', 'Setup', 'Error'];
 
@@ -37,6 +38,8 @@ function undo(change: number) {
 }
 
 if (typeof document !== 'undefined') {
+    refreshRestoredStorages();
+
     router.on('flash', ({ detail: { flash } }) => {
         if (flash.toast) {
             const { message, undo: change } = flash.toast;
