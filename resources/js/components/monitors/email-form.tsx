@@ -25,11 +25,13 @@ interface Props {
     /** Whether the MAIL_ settings are there. */
     canEmail: boolean;
     onClose: () => void;
+    /** Once it was saved, which closes the form when nothing else is given. */
+    onSaved?: () => void;
 }
 
 const addressesIn = (text: string) => text.split(/[\s,;]+/).filter(Boolean);
 
-export function EmailForm({ channel, channels, canEmail, onClose }: Props) {
+export function EmailForm({ channel, channels, canEmail, onClose, onSaved = onClose }: Props) {
     const { data, setData, post, put, transform, processing, errors, setError, clearErrors } = useForm(() => ({
         kind: 'email' as const,
         name: channel?.name ?? suggestName('Email', channels),
@@ -44,7 +46,7 @@ export function EmailForm({ channel, channels, canEmail, onClose }: Props) {
 
     const save = (event: SubmitEvent<HTMLFormElement>) => {
         event.preventDefault();
-        const options = { preserveScroll: true, onSuccess: onClose };
+        const options = { preserveScroll: true, onSuccess: onSaved };
 
         if (channel) {
             put(`/notification-channels/${channel.id}`, options);

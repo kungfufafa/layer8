@@ -14,6 +14,7 @@ import {
 } from '@tabler/icons-react';
 import { useMemo, useState } from 'react';
 
+import { ConnectHint } from '@/components/connect-hint';
 import { CostText, Unknown } from '@/components/inventory/attributes';
 import { EntityChip, EntityChips } from '@/components/inventory/entity-chip';
 import { ExpiryBadge } from '@/components/inventory/item-facts';
@@ -203,6 +204,7 @@ function Renewals({ renewals, toolbarControls }: { renewals: Renewal[]; toolbarC
             empty={
                 <Empty>
                     <p>Belum ada langganan.</p>
+                    {!scope && <ConnectHint source="account" />}
                 </Empty>
             }
         />

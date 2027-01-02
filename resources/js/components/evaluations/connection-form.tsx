@@ -28,9 +28,11 @@ interface Props {
     connections: AiConnection[];
     defaultModels: DefaultModels;
     onClose: () => void;
+    /** Once it was saved, which closes the form when nothing else is given. */
+    onSaved?: () => void;
 }
 
-export function ConnectionForm({ connection, connections, defaultModels, onClose }: Props) {
+export function ConnectionForm({ connection, connections, defaultModels, onClose, onSaved = onClose }: Props) {
     const { data, setData, post, put, processing, errors, setError, clearErrors } = useForm(() => ({
         name: connection?.name ?? suggestName(aiProviders.anthropic.name, connections),
         provider: connection?.provider ?? ('anthropic' as AiProvider),
@@ -58,7 +60,7 @@ export function ConnectionForm({ connection, connections, defaultModels, onClose
 
     const save = (event: SubmitEvent<HTMLFormElement>) => {
         event.preventDefault();
-        const options = { preserveScroll: true, onSuccess: onClose };
+        const options = { preserveScroll: true, onSuccess: onSaved };
 
         if (connection) {
             put(`/ai-connections/${connection.id}`, options);

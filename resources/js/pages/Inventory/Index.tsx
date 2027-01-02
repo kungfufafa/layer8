@@ -13,6 +13,7 @@ import {
 import type { PaginationState, RowSelectionState, SortingState } from '@tanstack/react-table';
 import { useEffect, useMemo, useRef, useState } from 'react';
 
+import { ConnectHint } from '@/components/connect-hint';
 import { AssignProject } from '@/components/inventory/assign-project';
 import { columnsOf } from '@/components/inventory/attributes';
 import { DeleteItems } from '@/components/inventory/delete-items';
@@ -52,7 +53,7 @@ import { useScope } from '@/hooks/use-scope';
 import { useUnsavedChanges } from '@/hooks/use-unsaved-changes';
 import { entities } from '@/lib/entities';
 import { keyOf, lifecycleKeys, lifecycles, splitTags } from '@/lib/inventory';
-import { connectLinks, queryOf } from '@/lib/navigation';
+import { queryOf } from '@/lib/navigation';
 import type { EntityKey, EntityType, Item, Kind, Picked, Problem, Severity } from '@/types/inventory';
 
 interface Props {
@@ -148,7 +149,7 @@ function Inventory({
     const { scope } = useScope();
     const findDnsHost = useDnsHost();
     const { guard, setHasChanges, isAsking, discard, keepEditing } = useUnsavedChanges();
-    const { canEdit, isAdmin, canOpen } = useRole();
+    const { canEdit, isAdmin } = useRole();
     const [deleting, setDeleting] = useState<Picked[]>([]);
     const [isConnecting, setIsConnecting] = useState(false);
 
@@ -635,17 +636,7 @@ function Inventory({
                             <>
                                 <p className="max-w-sm">{description}</p>
                                 {addButtons()}
-                                {source && canOpen(connectLinks[source].href) && (
-                                    <p>
-                                        Atau{' '}
-                                        <Link href={connectLinks[source].href} className="text-primary hover:underline">
-                                            {source === 'account'
-                                                ? 'hubungkan akun penyedianya'
-                                                : 'hubungkan servernya'}
-                                        </Link>{' '}
-                                        supaya terisi sendiri.
-                                    </p>
-                                )}
+                                {source && <ConnectHint source={source} />}
                             </>
                         ) : (
                             <p>Tidak ada yang cocok dengan filter ini.</p>

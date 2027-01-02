@@ -67,9 +67,18 @@ interface Props {
     destinations: Destination[];
     callbacks: Callbacks;
     onClose: () => void;
+    /** Once it was saved, which closes the form when nothing else is given. */
+    onSaved?: () => void;
 }
 
-export function DestinationForm({ destination, initialChoice = 'drive', destinations, callbacks, onClose }: Props) {
+export function DestinationForm({
+    destination,
+    initialChoice = 'drive',
+    destinations,
+    callbacks,
+    onClose,
+    onSaved = onClose,
+}: Props) {
     const { data, setData, transform, errors, setError, processing, post, put } = useForm(() => {
         const choice = destination ? choiceOf(destination) : initialChoice;
         const settings = destination?.settings;
@@ -123,7 +132,7 @@ export function DestinationForm({ destination, initialChoice = 'drive', destinat
 
     const save = (event: SubmitEvent<HTMLFormElement>) => {
         event.preventDefault();
-        const options = { preserveScroll: true, onSuccess: onClose };
+        const options = { preserveScroll: true, onSuccess: onSaved };
 
         if (choice === 'r2' && !/^[0-9a-f]{32}$/i.test(data.account_id.trim())) {
             setError('account_id', 'Isi Account ID dari dasbor Cloudflare: 32 huruf dan angka.');

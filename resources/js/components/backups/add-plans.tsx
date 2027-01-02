@@ -43,7 +43,14 @@ function describe({ version, databases, is_planned }: FoundStore) {
     return `${databases.map(({ name }) => name).join(', ')} · ${formatSize(size)}`;
 }
 
-export function AddPlans({ destinations, onClose }: { destinations: Destination[]; onClose: () => void }) {
+interface Props {
+    destinations: Destination[];
+    onClose: () => void;
+    /** Once they were saved. */
+    onSaved: () => void;
+}
+
+export function AddPlans({ destinations, onClose, onSaved }: Props) {
     const { found } = usePage().props as { found?: FoundServer[] };
     const [isSearching, setIsSearching] = useState(false);
     const [excluded, setExcluded] = useState<string[]>([]);
@@ -74,7 +81,7 @@ export function AddPlans({ destinations, onClose }: { destinations: Destination[
     const save = (event: SubmitEvent<HTMLFormElement>) => {
         event.preventDefault();
         transform((current) => ({ ...current, stores: chosen }));
-        post('/backup-plans', { preserveScroll: true, onSuccess: onClose });
+        post('/backup-plans', { preserveScroll: true, onSuccess: onSaved });
     };
 
     return (

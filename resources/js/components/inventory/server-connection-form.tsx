@@ -21,9 +21,11 @@ interface Props {
     /** The server to connect, or nothing to add one by connecting to it. */
     server?: Item;
     onClose: () => void;
+    /** Once it was saved, which closes the form when nothing else is given. */
+    onSaved?: () => void;
 }
 
-export function ServerConnectionForm({ server, onClose }: Props) {
+export function ServerConnectionForm({ server, onClose, onSaved = onClose }: Props) {
     const connection = server?.facts?.connection;
     const address = server?.values.attributes.recorded_public_ip ?? server?.facts?.specs?.addresses[0];
     const { data, setData, errors, processing, post } = useForm({
@@ -36,7 +38,7 @@ export function ServerConnectionForm({ server, onClose }: Props) {
 
     const save = (event: SubmitEvent<HTMLFormElement>) => {
         event.preventDefault();
-        post('/server-connections', { preserveScroll: true, preserveState: true, onSuccess: onClose });
+        post('/server-connections', { preserveScroll: true, preserveState: true, onSuccess: onSaved });
     };
 
     return (

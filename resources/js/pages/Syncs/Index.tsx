@@ -1,4 +1,4 @@
-import { router } from '@inertiajs/react';
+import { router, usePage } from '@inertiajs/react';
 import { IconCircleCheck, IconPlugConnected, IconPlus, IconRefresh } from '@tabler/icons-react';
 import { cn } from 'cn';
 import { useState } from 'react';
@@ -13,6 +13,8 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardFooter } from '@/components/ui/card';
 import { useConnecting } from '@/hooks/use-connecting';
 import { useRole } from '@/hooks/use-role';
+import { queryOf } from '@/lib/navigation';
+import { isSource } from '@/lib/sources';
 import type { Difference, LinkedAccount, ServerConnection } from '@/types/inventory';
 
 interface Props {
@@ -95,7 +97,9 @@ export default function Index({ accounts, connections, differences, auto_apply_s
 }
 
 function Accounts({ accounts }: { accounts: LinkedAccount[] }) {
-    const [isLinking, setIsLinking] = useConnecting('account');
+    const [isLinking, setIsLinking, finish] = useConnecting('account');
+    const { url } = usePage();
+    const [asked] = useState(() => queryOf(url).get('source'));
     const { isAdmin } = useRole();
 
     return (
@@ -118,13 +122,20 @@ function Accounts({ accounts }: { accounts: LinkedAccount[] }) {
                     </Button>
                 </CardFooter>
             )}
-            {isAdmin && isLinking && <AccountForm accounts={accounts} onClose={() => setIsLinking(false)} />}
+            {isAdmin && isLinking && (
+                <AccountForm
+                    accounts={accounts}
+                    initialSource={isSource(asked) ? asked : undefined}
+                    onClose={() => setIsLinking(false)}
+                    onSaved={finish}
+                />
+            )}
         </Card>
     );
 }
 
 function Connections({ connections }: { connections: ServerConnection[] }) {
-    const [isConnecting, setIsConnecting] = useConnecting('server');
+    const [isConnecting, setIsConnecting, finish] = useConnecting('server');
     const { isAdmin } = useRole();
 
     return (
@@ -147,7 +158,9 @@ function Connections({ connections }: { connections: ServerConnection[] }) {
                     </Button>
                 </CardFooter>
             )}
-            {isAdmin && isConnecting && <ServerConnectionForm onClose={() => setIsConnecting(false)} />}
+            {isAdmin && isConnecting && (
+                <ServerConnectionForm onClose={() => setIsConnecting(false)} onSaved={finish} />
+            )}
         </Card>
     );
 }

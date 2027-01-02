@@ -46,7 +46,7 @@ export default function Index({
     rclone,
     rclone_installation,
 }: Props) {
-    const [isAsked] = useConnecting('storage');
+    const [isAsked, , finish] = useConnecting('storage');
     const { isAdmin } = useRole();
     const [adding, setAdding] = useState<StorageChoice | null>(isAsked && isAdmin ? 'drive' : null);
     const [isShowingRemoved, setIsShowingRemoved] = useState(false);
@@ -128,6 +128,10 @@ export default function Index({
                     destinations={storages}
                     callbacks={callbacks}
                     onClose={() => setAdding(null)}
+                    onSaved={() => {
+                        setAdding(null);
+                        finish();
+                    }}
                 />
             )}
         </Page>

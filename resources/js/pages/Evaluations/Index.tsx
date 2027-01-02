@@ -311,7 +311,7 @@ function Findings({ findings, items }: { findings: Finding[]; items: Record<stri
 }
 
 function Connections({ connections, defaultModels }: { connections: AiConnection[]; defaultModels: DefaultModels }) {
-    const [isAdding, setIsAdding] = useConnecting('ai');
+    const [isAdding, setIsAdding, finish] = useConnecting('ai');
     const { isAdmin } = useRole();
 
     return (
@@ -346,6 +346,7 @@ function Connections({ connections, defaultModels }: { connections: AiConnection
                     connections={connections}
                     defaultModels={defaultModels}
                     onClose={() => setIsAdding(false)}
+                    onSaved={finish}
                 />
             )}
         </Card>

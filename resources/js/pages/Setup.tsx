@@ -23,10 +23,15 @@ export default function Setup() {
     return (
         <main className="flex min-h-svh flex-col items-center justify-center gap-8 bg-sidebar px-4 py-12">
             <Head title="Siapkan akun - Layer8" />
-            <h1 className="flex items-center gap-3 text-xl font-medium">
-                <LogoMark className="size-8" />
-                Layer8
-            </h1>
+            <div className="flex max-w-90 flex-col items-center gap-3 text-center">
+                <h1 className="flex items-center gap-3 text-xl font-medium">
+                    <LogoMark className="size-8" />
+                    Layer8
+                </h1>
+                <p className="text-foreground-secondary">
+                    Domain, server, aplikasi, dan langganan Anda di satu tempat, dengan kabar kalau ada yang bermasalah.
+                </p>
+            </div>
             <form
                 noValidate
                 onSubmit={createAccount}
@@ -35,7 +40,7 @@ export default function Setup() {
                 <div className="flex flex-col gap-1">
                     <h2 className="font-medium">Buat akun pertama</h2>
                     <p className="text-sm text-foreground-secondary">
-                        Layer8 belum punya akun. Isi data di bawah untuk mulai memakai aplikasi ini.
+                        Akun ini jadi admin Layer8, dan dipakai untuk masuk. Sesudah ini Anda dipandu mengisi datanya.
                     </p>
                 </div>
                 <FormField id="name" label="Nama" error={errors.name}>
