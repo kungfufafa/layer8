@@ -27,8 +27,10 @@ struct SubmittedToken {
 #[validate(anyone)]
 pub struct NewPassword {
     token: Option<String>,
-    #[validate(required, password, confirmed)]
+    #[validate(required, password)]
     password: Password,
+    #[validate(required, same(password), label = "password confirmation")]
+    password_confirmation: Password,
 }
 
 pub async fn edit(Query(link): Query<ResetLink>, request: Request) -> laravel::Result<Page> {

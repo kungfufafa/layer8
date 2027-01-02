@@ -149,7 +149,8 @@ async fn a_validation_error_or_reload_keeps_the_reset_form_open_without_storing_
     back.assert_inertia()
         .equals("email", sari.email.as_str())
         .equals("token", token.as_str())
-        .has("errors.password");
+        .has("errors.password")
+        .missing("errors.password_confirmation");
 
     let without_referer = app
         .put("/reset-password")
@@ -182,7 +183,14 @@ async fn a_validation_error_or_reload_keeps_the_reset_form_open_without_storing_
         .assert_inertia()
         .equals("email", sari.email.as_str())
         .equals("token", token.as_str())
-        .has("errors.password");
+        .has("errors.password_confirmation")
+        .missing("errors.password");
+
+    app.put("/reset-password")
+        .json(json!({ "token": token, "password": "kata sandi baru" }))
+        .await
+        .assert_invalid(&["password_confirmation"])
+        .assert_valid(&["password"]);
 
     for payload in stored_sessions().await? {
         assert!(!payload.contains(&token), "reset token rested in session: {payload}");
